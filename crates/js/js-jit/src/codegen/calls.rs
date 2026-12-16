@@ -32,6 +32,7 @@
 use cranelift_codegen::ir::condcodes::IntCC;
 use cranelift_codegen::ir::{BlockArg, InstBuilder, Value as V, types};
 use oxide_js_bytecode::code::Insn;
+use oxide_js_vm::jit::CELL_OBJECT;
 use oxide_js_vm::object::kind_tags;
 use oxide_js_vm::value::raw_layout as L;
 
@@ -57,6 +58,9 @@ enum Ops {
         argc: V,
         pc: V,
     },
+    /// A getter: the word of the function, the receiver's register number
+    /// and the pc (`i32`s); no arguments.
+    Getter { callee: V, this: V, pc: V },
 }
 
 impl Tx<'_, '_> {
@@ -373,6 +377,39 @@ impl Tx<'_, '_> {
         self.resume(pc, r2);
     }
 
+    /// Calls the getter `callee` (the word a site's holder has for it) with
+    /// the receiver in the register numbered `this`, for the `GetNamed` at
+    /// `pc` of a shared stub, as [`Tx::call_inline`] calls a function: the
+    /// frame is pushed from the template the running backend keeps for the
+    /// getter's code (`rt::h_call_getter` captures it). Returns from the
+    /// stub; a guard failure goes to `slow` with nothing done.
+    pub(crate) fn getter_direct_call(
+        &mut self,
+        o: &rt::ObjLayout,
+        callee: V,
+        this: V,
+        pc: V,
+        slow: cranelift_codegen::ir::Block,
+    ) {
+        let none = self.b.ins().iconst(PTR, 0);
+        let ops = Ops::Getter { callee, this, pc };
+        let (r, flen, flen1) = self.direct_call(none, ops, o, slow, None, 0);
+        let finish = self.cold_block();
+        self.direct_pop(o, r, flen, flen1, finish, None);
+        self.next(0);
+        self.b.switch_to_block(finish);
+        let ctx = self.ctx();
+        let pc = self.b.ins().uextend(PTR, pc);
+        let r2 = self
+            .call(
+                self.sig_finish,
+                self.helpers.finish_getter,
+                &[ctx, pc, flen1, r],
+            )
+            .expect("finish returns a value");
+        self.resume(0, r2);
+    }
+
     /// A call out of inlined code with lazy inlined frames (design-jsir.md
     /// §14.25): the callee in register `callee`, `this` in `this`, `argc`
     /// arguments from `args` (extra slots of the frame), pushed from the
@@ -433,12 +470,13 @@ impl Tx<'_, '_> {
             Ops::Const {
                 callee, this, argc, ..
             } => (callee, this, argc),
-            Ops::Site { .. } => (0, 0, 0),
+            Ops::Site { .. } | Ops::Getter { .. } => (0, 0, 0),
         };
         let (dyn_callee, dyn_this, dyn_argc) = match ops {
             Ops::Site {
                 callee, this, argc, ..
             } => (Some(callee), Some(this), Some(argc)),
+            Ops::Getter { this, .. } => (None, Some(this), None),
             Ops::Const { .. } => (None, None, None),
         };
         let f = o.f;
@@ -446,13 +484,25 @@ impl Tx<'_, '_> {
         let tpl = rt::SITE_TEMPLATE as usize;
 
         // ---------------------------------------------------------- guards
-        if ways == 0 {
+        if ways == 0 && !matches!(ops, Ops::Getter { .. }) {
             let ready = self.load64(site, rt::SITE_READY as usize);
             let c = self.b.ins().icmp_imm_s(IntCC::NotEqual, ready, 0);
             self.guard(c, slow);
         }
-        let ca = self.op_reg(callee, dyn_callee);
-        let ob = self.value_object(o, ca, slow, None);
+        let (ob, fn_index, fn_generation) = match ops {
+            Ops::Getter { callee: w, .. } => {
+                let is_obj = self.w_has_tag(w, L::TAG_OBJECT);
+                self.guard(is_obj, slow);
+                let (i, g) = self.word_handle(w);
+                let ob = self.cell_at(o, i, g, CELL_OBJECT, o.l.object, slow, None);
+                (ob, i, g)
+            }
+            _ => {
+                let ca = self.op_reg(callee, dyn_callee);
+                let ob = self.value_object(o, ca, slow, None);
+                (ob, self.object_index(ca), self.object_generation(ca))
+            }
+        };
         let ktag = self.b.ins().uload8(types::I32, mem(), ob, l.kind as i32);
         let c = self
             .b
@@ -464,6 +514,20 @@ impl Tx<'_, '_> {
             .ins()
             .load(PTR, mem(), ob, (l.kind + f.kind_box) as i32);
         let code = self.load64(fd, f.fn_code);
+        // A getter's template: the table entry its code hashes to.
+        let site = if matches!(ops, Ops::Getter { .. }) {
+            let table = self.ctx_load(PTR, rt::OFF_GETTERS);
+            let h = self.b.ins().imul_imm_s(code, rt::GETTER_HASH as i64);
+            let i = self.b.ins().ushr_imm_s(h, i64::from(rt::GETTER_SHIFT));
+            let at = self.b.ins().imul_imm_s(i, rt::LAZY_WAY_STRIDE);
+            let site = self.b.ins().iadd(table, at);
+            let ready = self.load64(site, rt::SITE_READY as usize);
+            let c = self.b.ins().icmp_imm_s(IntCC::NotEqual, ready, 0);
+            self.guard(c, slow);
+            site
+        } else {
+            site
+        };
         // The way whose template has the callee's code (a way not ready has
         // a zero code word, which no function has).
         let site = if ways > 1 {
@@ -557,7 +621,7 @@ impl Tx<'_, '_> {
         let nf = self.b.ins().iadd(fptr, off);
         let caller = self.b.ins().iadd_imm_s(nf, -fsize);
         let next_pc = match ops {
-            Ops::Site { pc, .. } => {
+            Ops::Site { pc, .. } | Ops::Getter { pc, .. } => {
                 let p = self.b.ins().uextend(types::I64, pc);
                 self.b.ins().iadd_imm_s(p, 1)
             }
@@ -585,8 +649,7 @@ impl Tx<'_, '_> {
         self.b.ins().store(mem(), regs_idx, nf, f.frame_regs as i32);
         self.copy_bytes(nf, f.frame_env, fd, f.fn_env, 8);
         self.copy_bytes(nf, f.frame_sm, fd, f.fn_sm, 8);
-        let idx = self.object_index(ca);
-        let gen_ = self.object_generation(ca);
+        let (idx, gen_) = (fn_index, fn_generation);
         self.b
             .ins()
             .store(mem(), idx, nf, (f.frame_func as i32) + o.opt_index);
@@ -625,6 +688,7 @@ impl Tx<'_, '_> {
         let sbyte = self.b.ins().imul_imm_s(slen, L::SIZE as i64);
         let args_at = self.b.ins().iadd(sptr, sbyte);
         let regs_at = match ops {
+            Ops::Getter { .. } => args_at,
             Ops::Const { args, argc, .. } => {
                 for i in 0..argc {
                     let src = self.reg_addr(args + i);

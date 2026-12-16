@@ -74,6 +74,8 @@ pub(crate) struct Ctx {
     /// The lowest native stack address compiled code calls compiled code
     /// directly at (see `Vm::jit_native_stack_floor`).
     stack_floor: usize,
+    /// The backend's frame templates of getters ([`getter_sites`]).
+    getters: *const CallSite,
     panic: Option<Box<dyn Any + Send>>,
 }
 
@@ -86,6 +88,7 @@ pub(crate) const OFF_BUDGET: i32 = offset_of!(Ctx, budget) as i32;
 pub(crate) const OFF_THIS: i32 = offset_of!(Ctx, this) as i32;
 pub(crate) const OFF_VM: i32 = offset_of!(Ctx, vm) as i32;
 pub(crate) const OFF_STACK_FLOOR: i32 = offset_of!(Ctx, stack_floor) as i32;
+pub(crate) const OFF_GETTERS: i32 = offset_of!(Ctx, getters) as i32;
 
 /// Signature of compiled code: `(ctx, pc) -> exit code`.
 type Entry = unsafe extern "C" fn(*mut Ctx, u32) -> i64;
@@ -138,6 +141,9 @@ pub(crate) struct Helpers {
     /// [`h_call_getter`]: as [`h_get_named`], with the getter word in place
     /// of the site.
     pub(crate) call_getter: i64,
+    /// [`h_finish_getter`]: as [`h_finish`], with the pc in place of the
+    /// call site.
+    pub(crate) finish_getter: i64,
     pub(crate) set_named_fast: i64,
     pub(crate) define_named_fast: i64,
     pub(crate) set_keyed_fast: i64,
@@ -240,6 +246,7 @@ impl Helpers {
             get_named_accessor: h_get_named_accessor as *const () as i64,
             get_named_mega_name: h_get_named_mega_name as *const () as i64,
             call_getter: h_call_getter as *const () as i64,
+            finish_getter: h_finish_getter as *const () as i64,
             get_named_mega: h_get_named_mega as *const () as i64,
             get_keyed_str: h_get_keyed_str as *const () as i64,
             set_named_fast: h_set_named_fast as *const () as i64,
@@ -311,6 +318,7 @@ pub(crate) fn run(jit: &Jit, code: *const u8, vm: &mut Vm, pc: u32) -> i64 {
         vm: null_mut(),
         jit,
         stack_floor: vm.jit_native_stack_floor(),
+        getters: jit.getters.as_ptr(),
         panic: None,
     };
     refresh(&mut ctx, vm);
@@ -648,6 +656,29 @@ impl LazySites {
         }
         (out, overflow)
     }
+}
+
+/// Entries of a backend's table of getter frame templates (a power of two).
+const GETTER_SITES: usize = 128;
+/// The entry of a getter's code (what the function's `fn_code` holds): the
+/// top bits of the product with this odd constant.
+pub(crate) const GETTER_HASH: u64 = 0x9E37_79B9_7F4A_7C15;
+pub(crate) const GETTER_SHIFT: u32 = 64 - GETTER_SITES.trailing_zeros();
+
+/// The frame templates of the getters a backend's code calls: one call site
+/// (its operands unused) per entry, direct-mapped by the getter's code.
+/// Named loads share them, so a getter reached from many sites, or a site
+/// that reaches many getters, has its frame pushed in machine code
+/// (`codegen::calls::getter_direct_call`); [`h_call_getter`] fills them.
+pub(crate) fn getter_sites() -> Box<[CallSite]> {
+    let op = JitCallOp {
+        pc: 0,
+        callee: 0,
+        this: 0,
+        args: 0,
+        argc: 0,
+    };
+    (0..GETTER_SITES).map(|_| CallSite::new(op)).collect()
 }
 
 /// A callee a call site captured a template for ([`CallSite::targets`]).
@@ -1532,6 +1563,12 @@ extern "C" fn h_finish(ctx: *mut Ctx, site: *const CallSite, depth: u64, r: i64)
     unsafe { finish_call(ctx, depth as usize, (*site).op.pc, r) }
 }
 
+/// [`h_finish`] for a getter called by the `GetNamed` at `pc`.
+extern "C" fn h_finish_getter(ctx: *mut Ctx, pc: u64, depth: u64, r: i64) -> i64 {
+    // SAFETY: only called by compiled code, with its context block.
+    unsafe { finish_call(ctx, depth as usize, pc as u32, r) }
+}
+
 /// The value raw storage at `p` stands for.
 ///
 /// # Safety
@@ -1745,7 +1782,44 @@ extern "C" fn h_call_getter(ctx: *mut Ctx, obj: u32, name: u32, getter: u64, pc:
     // SAFETY: only called by compiled code, with its context block; the
     // getter word was read from the holder's slot (a live object the
     // receiver's prototype chain keeps alive) after the guards.
-    unsafe { vm_call(ctx, pc, |vm| vm.jit_call_getter(pc, obj, name, getter)) }
+    unsafe {
+        let r = with_vm(ctx, |vm| vm.jit_call_getter(pc, obj, name, getter));
+        if r > ENTER_BASE {
+            return r;
+        }
+        let func = (ENTER_BASE - r) as u32;
+        let jit = &*(*ctx).jit;
+        let entry = jit.entry(func);
+        // The getter's frame, just pushed, becomes its code's template.
+        if let (Some(e), Some(o)) = (entry, jit.layout()) {
+            let i = top_code_word(ctx, &o).wrapping_mul(GETTER_HASH) >> GETTER_SHIFT;
+            if let Some(s) = jit.getters.get(i as usize) {
+                s.func.set(func);
+                s.capture(ctx, &o, e, jit.opt_entry_addr(func));
+            }
+        }
+        enter_callee(ctx, pc, entry)
+    }
+}
+
+/// What the top frame's record holds for its code (as a function's
+/// `fn_code`).
+///
+/// # Safety
+///
+/// As for [`CallSite::capture`].
+unsafe fn top_code_word(ctx: *mut Ctx, o: &ObjLayout) -> u64 {
+    // SAFETY: as in `CallSite::capture`: the frame vector is read in place
+    // through the VM's offsets and the measured `Vec` layout, and the top
+    // frame exists (it was just pushed).
+    unsafe {
+        let frames = (*ctx).vm.cast_const().cast::<u8>().add(o.f.frames);
+        let fptr = frames.add(o.vec_ptr as usize).cast::<*const u8>().read();
+        let flen = frames.add(o.vec_len as usize).cast::<usize>().read();
+        fptr.add((flen - 1) * o.f.frame_size + o.f.frame_code)
+            .cast::<u64>()
+            .read()
+    }
 }
 
 /// `SetNamed` ([`Vm::jit_set_named`]).

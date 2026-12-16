@@ -133,6 +133,8 @@ pub struct Jit {
     /// for [`JitBackend::tier_up_threshold`], which the interpreter calls
     /// often).
     tpl_on: std::cell::Cell<bool>,
+    /// The frame templates of getters ([`rt::getter_sites`]).
+    getters: Box<[rt::CallSite]>,
 }
 
 struct Inner {
@@ -967,6 +969,7 @@ impl Jit {
             running: std::cell::Cell::new(0),
             virtuals: virtuals.clone(),
             tpl_on: std::cell::Cell::new(cfg!(target_arch = "x86_64") && tpl::enabled()),
+            getters: rt::getter_sites(),
             inner: RefCell::new(Some(Inner {
                 jit_id: id,
                 module: None,
@@ -1388,6 +1391,10 @@ impl Inner {
             return;
         }
         self.stubs_tried = true;
+        if let Some(s) = self.tpl.stubs() {
+            self.helpers.stubs = s;
+            return;
+        }
         let Some(o) = self.layout.as_deref().copied() else {
             return;
         };
@@ -1645,6 +1652,8 @@ impl Inner {
         if !opt::eligible(code) || self.funcs.get(i).is_none_or(|p| p.is_null()) {
             return None;
         }
+        // Getters are called through their stub.
+        self.install_stubs();
         let analysis_start = std::time::Instant::now();
         let mut src = codegen::Source::new(code);
         src.compact = vm.jit_compact_objects();

@@ -24,7 +24,8 @@
 
 use cranelift_codegen::control::ControlPlane;
 use cranelift_codegen::ir::condcodes::IntCC;
-use cranelift_codegen::ir::{Function, InstBuilder, Signature, UserFuncName, types};
+use cranelift_codegen::ir::{BlockArg, Function, InstBuilder, Signature, UserFuncName};
+use cranelift_codegen::ir::{Value as V, types};
 use cranelift_codegen::isa::CallConv;
 use cranelift_frontend::FunctionBuilderContext;
 use oxide_js_bytecode::code::{BinOp, Insn, UnOp};
@@ -93,6 +94,9 @@ pub(crate) enum StubKind {
     /// `LdaGlobal` / `StaGlobal`: `(ctx, 0, name, site, pc)`.
     LdaGlobal,
     StaGlobal,
+    /// A getter call at a `GetNamed` whose guards passed, as
+    /// `rt::h_call_getter`: `(ctx, obj, name, getter word, pc)`.
+    CallGetter,
     /// Binary operator `BIN_OPS[op]` with right operand kind `rhs` (see
     /// [`RHS_KINDS`]): `(ctx, lhs, rhs register or immediate, 0, pc)`.
     Binary(u8, u8),
@@ -113,7 +117,11 @@ impl StubKind {
         ];
         v.extend((0..ENV_DEPTHS as u32).map(StubKind::LdaEnv));
         v.extend((0..ENV_DEPTHS as u32).map(StubKind::StaEnv));
-        v.extend([StubKind::LdaGlobal, StubKind::StaGlobal]);
+        v.extend([
+            StubKind::LdaGlobal,
+            StubKind::StaGlobal,
+            StubKind::CallGetter,
+        ]);
         for op in 0..BIN_OPS.len() as u8 {
             v.extend((0..RHS_KINDS as u8).map(|k| StubKind::Binary(op, k)));
         }
@@ -154,7 +162,7 @@ impl StubKind {
     /// The instruction a stub is emitted from (placeholder operands).
     fn insn(self) -> Insn {
         match self {
-            StubKind::GetNamed => Insn::GetNamed {
+            StubKind::GetNamed | StubKind::CallGetter => Insn::GetNamed {
                 obj: STUB_A,
                 name: 0,
                 ic: 0,
@@ -213,6 +221,7 @@ pub(crate) struct StubTable {
     pub(crate) sta_env: [i64; ENV_DEPTHS],
     pub(crate) lda_global: i64,
     pub(crate) sta_global: i64,
+    pub(crate) call_getter: i64,
     pub(crate) binary: [[i64; RHS_KINDS]; BIN_OPS.len()],
     pub(crate) unary: [i64; UN_OPS.len()],
     /// [`StubSet::vector_saved`].
@@ -232,6 +241,7 @@ impl StubTable {
             StubKind::StaEnv(d) => self.sta_env[d as usize] = addr,
             StubKind::LdaGlobal => self.lda_global = addr,
             StubKind::StaGlobal => self.sta_global = addr,
+            StubKind::CallGetter => self.call_getter = addr,
             StubKind::Binary(op, k) => self.binary[op as usize][k as usize] = addr,
             StubKind::Unary(op) => self.unary[op as usize] = addr,
         }
@@ -492,6 +502,7 @@ fn build(
         StubKind::Call => tx.call_insn(0, 0),
         StubKind::LdaGlobal => tx.global_stub(o, false),
         StubKind::StaGlobal => tx.global_stub(o, true),
+        StubKind::CallGetter => tx.getter_stub(o, cont_site),
         StubKind::Binary(op, k) => {
             let rhs = match k {
                 0 => Rhs::Acc,
@@ -544,6 +555,29 @@ impl Tx<'_, '_> {
         self.fast_helper(0, fast, site, none, vm);
         self.b.switch_to_block(vm);
         self.operand_call(0, slow, 0, 0, 0);
+    }
+
+    /// Calls getter word `g` for a `GetNamed` whose guards passed: the
+    /// frame pushed in machine code, else `rt::h_call_getter`.
+    fn getter_stub(&mut self, o: &ObjLayout, g: V) {
+        let Driver::Stub(c) = &self.drv else {
+            unreachable!("stub driver")
+        };
+        let (a, nm, pc) = (c.a, c.b, c.pc);
+        if crate::codegen::objects::getter_push() {
+            let slow = self.cold_block();
+            self.getter_direct_call(o, g, a, pc, slow);
+            self.b.switch_to_block(slow);
+        }
+        let ctx = self.ctx();
+        let r = self
+            .call(
+                self.sig_prop,
+                self.helpers.call_getter,
+                &[ctx, a, nm, g, pc],
+            )
+            .expect("property helpers return a value");
+        self.resume(0, r);
     }
 
     /// `GetNamed` / `SetNamed` as a stub: the tiers of `named_tiers`,
@@ -626,6 +660,23 @@ impl Tx<'_, '_> {
         let vm = self.cold_block();
         let accessor = self.cold_block();
         let is = |tx: &mut Self, v: u8| tx.b.ins().icmp_imm_s(IntCC::Equal, k, i64::from(v));
+        // Own data (or an empty site) first: the most common kind.
+        let own = is(self, kind::OWN_DATA);
+        let empty = is(self, kind::EMPTY);
+        let own = self.b.ins().bor(own, empty);
+        let own_blk = self.b.create_block();
+        let not_own = self.b.create_block();
+        self.b.ins().brif(own, own_blk, &[], not_own, &[]);
+        self.b.switch_to_block(own_blk);
+        let va = if crate::codegen::objects::pic_inline() {
+            self.own_data_slot_poly(o, ra, site, fast)
+        } else {
+            self.own_data_slot(o, ra, site, fast, None)
+        };
+        let acc = self.acc_addr();
+        self.copy(acc, va);
+        self.next(0);
+        self.b.switch_to_block(not_own);
         // Accessors (plain and extended).
         let base = self.b.ins().band_imm_s(k, i64::from(!kind::X));
         let oa = self
@@ -643,6 +694,18 @@ impl Tx<'_, '_> {
         // Accessors: a plain prototype getter by depth, then the helper.
         self.b.switch_to_block(acc_sel);
         if crate::codegen::objects::getter_inline() {
+            // The getter word's call, shared by the kinds.
+            let call = self.b.create_block();
+            let getter = self.b.append_block_param(call, types::I64);
+            let blk = self.b.create_block();
+            let protos = self.b.create_block();
+            let own = is(self, kind::OWN_ACCESSOR);
+            self.b.ins().brif(own, blk, &[], protos, &[]);
+            self.b.switch_to_block(blk);
+            let va = self.own_slot(o, ra, site, kind::OWN_ACCESSOR, accessor, None);
+            let g = self.load_word(va);
+            self.b.ins().jump(call, &[BlockArg::Value(g)]);
+            self.b.switch_to_block(protos);
             for depth in 1..=4usize {
                 let want = i64::from(kind::PROTO_ACCESSOR) | ((depth as i64) << 8);
                 let hit = self.b.ins().icmp_imm_s(IntCC::Equal, kd, want);
@@ -654,11 +717,15 @@ impl Tx<'_, '_> {
                 };
                 self.b.ins().brif(hit, blk, &[], rest, &[]);
                 self.b.switch_to_block(blk);
-                self.proto_getter_call(0, o, STUB_A, 0, ra, site, depth, accessor);
+                let va = self.proto_slot_of(o, ra, site, depth, kind::PROTO_ACCESSOR, 0, accessor);
+                let g = self.load_word(va);
+                self.b.ins().jump(call, &[BlockArg::Value(g)]);
                 if depth < 4 {
                     self.b.switch_to_block(rest);
                 }
             }
+            self.b.switch_to_block(call);
+            self.getter_stub(o, getter);
         } else {
             self.b.ins().jump(accessor, &[]);
         }
@@ -666,24 +733,8 @@ impl Tx<'_, '_> {
         self.b.switch_to_block(data);
         let ext = self.b.ins().band_imm_s(k, i64::from(kind::X));
         let ext = self.b.ins().icmp_imm_s(IntCC::NotEqual, ext, 0);
-        let sel = self.b.create_block();
-        self.b.ins().brif(ext, mega, &[], sel, &[]);
-        self.b.switch_to_block(sel);
-        let own = is(self, kind::OWN_DATA);
-        let empty = is(self, kind::EMPTY);
-        let own = self.b.ins().bor(own, empty);
-        let own_blk = self.b.create_block();
         let other = self.b.create_block();
-        self.b.ins().brif(own, own_blk, &[], other, &[]);
-        self.b.switch_to_block(own_blk);
-        let va = if crate::codegen::objects::pic_inline() {
-            self.own_data_slot_poly(o, ra, site, fast)
-        } else {
-            self.own_data_slot(o, ra, site, fast, None)
-        };
-        let acc = self.acc_addr();
-        self.copy(acc, va);
-        self.next(0);
+        self.b.ins().brif(ext, mega, &[], other, &[]);
         // A prototype data property of depth 1..=4.
         self.b.switch_to_block(other);
         for depth in 1..=4usize {
