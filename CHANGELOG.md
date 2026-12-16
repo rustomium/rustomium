@@ -5,6 +5,14 @@ libraries have their own changelogs and versions.
 
 ## [Unreleased]
 
+### Fixed
+
+- **JavaScript errors could skip their `catch`:** in hot code, an error
+  thrown while reading or writing a property in a small function called
+  inside `try` could miss the caller's `catch` and `finally` blocks, or
+  run the wrong ones. `for…of` loops could also fail to close their
+  iterator. Present since 0.1.0-alpha.10.
+
 ## [0.1.0-alpha.15] - 2026-12-15
 
 ### Changed
