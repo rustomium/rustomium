@@ -4,7 +4,8 @@
 //! its header is committed up front, each page when it is first taken). Its first
 //! [`META_SIZE`] bytes hold the [`Segment`] header with the descriptors of
 //! its pages; the rest is split into pages: 64 small pages of 64 KiB or 8
-//! medium pages of 512 KiB (page 0 starts after the header). A page holds
+//! medium pages of 512 KiB (page 0 starts after the header, in small segments
+//! also after the pages' free bits). A page holds
 //! blocks of one size class. So for any block `p`, `p & !(SEG_SIZE - 1)` is
 //! its segment and `(p - segment) >> page_shift` its page.
 //!
@@ -17,7 +18,7 @@
 //! A page's free blocks are in up to four places: its local free list,
 //! linked through the blocks' first word, from which blocks are handed out;
 //! the remote list (frees by other threads); for small pages, the free bits
-//! in the segment header; and the area not carved yet. The owner's frees go
+//! after the segment header; and the area not carved yet. The owner's frees go
 //! to the linked list while the page is the current one of its class, so a
 //! block freed soon after its allocation, still in the cache, is the next
 //! one handed out. Frees into other small pages only set a bit, and when
@@ -99,11 +100,15 @@ pub(crate) const META_SIZE: usize =
 const _: () = assert!(META_SIZE.is_multiple_of(crate::class::MAX_CLASS_ALIGN));
 // Page areas (64 KiB and up) are whole commit units.
 const _: () = assert!(COMMIT_SHIFT <= SMALL_PAGE_SHIFT);
+/// Where the blocks of a small segment start: after the header come the free
+/// bits of its pages, committed as pages are taken.
+const SMALL_START: usize = META_SIZE + MAX_PAGES * std::mem::size_of::<FreeBits>();
+const _: () = assert!(SMALL_START.is_multiple_of(1 << COMMIT_SHIFT));
 /// The first page used in small segments: page 0, unless the header leaves it
 /// no room for a block of every small class (the larger header of the
 /// `checks` feature).
 const FIRST_SMALL_PAGE: usize =
-    (META_SIZE + crate::class::MAX_SMALL_PAGE_BLOCK).div_ceil(1 << SMALL_PAGE_SHIFT) - 1;
+    (SMALL_START + crate::class::MAX_SMALL_PAGE_BLOCK).div_ceil(1 << SMALL_PAGE_SHIFT) - 1;
 const _: () = assert!(cfg!(feature = "checks") || FIRST_SMALL_PAGE == 0);
 // Page 0 of the other segments holds at least one block of their classes.
 const _: () = assert!(META_SIZE + crate::class::MAX_MEDIUM_PAGE_BLOCK <= 1 << MEDIUM_PAGE_SHIFT);
@@ -123,6 +128,10 @@ pub(crate) const KIND_FREED: u8 = 0xEE;
 /// fresh page touches its memory gradually).
 const EXTEND_BYTES: usize = 4096;
 
+/// The free bits of a small page (owner only): a bit for every 16 bytes of
+/// its area, set where a free block starts that is not on the page's linked
+/// list.
+type FreeBits = [Cell<u64>; FREE_WORDS];
 /// Words of a small page's free bits: each covers [`WORD_BYTES`].
 const FREE_WORDS: usize = 64;
 /// Bytes of the page area that a word of the free bits covers.
@@ -214,10 +223,6 @@ pub(crate) struct Segment {
     pub(crate) next: Cell<Option<&'static Segment>>,
     pub(crate) prev: Cell<Option<&'static Segment>>,
     pages: [Page; MAX_PAGES],
-    /// Free bits of small pages (owner only): per page a bit for every 16
-    /// bytes of its area, set where a free block starts that is not on the
-    /// page's linked list.
-    free_bits: [[Cell<u64>; FREE_WORDS]; MAX_PAGES],
 }
 
 // SAFETY: the `Cell` fields of pages, segments and heaps are only accessed
@@ -398,10 +403,16 @@ impl Page {
         self.used.store(self.used.load(Relaxed) - 1, Relaxed);
     }
 
-    /// The free bits of this (small) page.
+    /// The free bits of this page, which must be a small page in use.
     #[inline]
-    fn free_bits(&self) -> &'static [Cell<u64>; FREE_WORDS] {
-        &self.segment().free_bits[self.index.get() as usize % MAX_PAGES]
+    fn free_bits(&self) -> &'static FreeBits {
+        let at = self.segment().free_bits_at(self.index.get() as usize);
+        // SAFETY: `take_page` committed these bytes between the header and
+        // the first block when the page was taken; they are 8-byte aligned,
+        // any bytes are valid integers, only the page's owner uses them, and
+        // they stay committed until the segment is released, with no page
+        // in use.
+        unsafe { &*(at as *const FreeBits) }
     }
 
     /// Marks the block at address `b` of this small page free (owner only).
@@ -412,6 +423,15 @@ impl Page {
         let word = &self.free_bits()[w];
         word.set(word.get() | 1 << (off / 16 % 64));
         self.free_words.set(self.free_words.get() | 1 << w);
+    }
+
+    /// Forgets the free bits (of an empty page, before it is given back).
+    fn clear_free_bits(&self) {
+        let mut words = self.free_words.replace(0);
+        while words != 0 {
+            self.free_bits()[words.trailing_zeros() as usize].set(0);
+            words &= words - 1;
+        }
     }
 
     /// Whether this is a page of a small segment.
@@ -604,11 +624,7 @@ impl Page {
         self.remote_pending.store(0, Relaxed);
         self.free.set(null_mut());
         self.linked.set(true);
-        if self.free_words.replace(0) != 0 {
-            for w in self.free_bits() {
-                w.set(0);
-            }
-        }
+        debug_assert_eq!(self.free_words.get(), 0);
         self.purged.set(false);
         self.next.set(None);
         self.prev.set(None);
@@ -666,13 +682,25 @@ impl Segment {
         self.free_pages.get() != 0
     }
 
-    /// Takes a free page (owner only).
+    /// The address of the free bits of page `i` (small segments).
+    #[inline]
+    fn free_bits_at(&self, i: usize) -> usize {
+        let base = self as *const Segment as usize;
+        base + META_SIZE + i % MAX_PAGES * std::mem::size_of::<FreeBits>()
+    }
+
+    /// Takes a free page (owner only); `None` when there is none or the
+    /// system is out of memory.
     pub(crate) fn take_page(&'static self) -> Option<&'static Page> {
         let free = self.free_pages.get();
         if free == 0 {
             return None;
         }
         let i = free.trailing_zeros() as usize;
+        if self.kind() == KIND_SMALL {
+            let bits = self.free_bits_at(i);
+            self.commit_range(bits, bits + std::mem::size_of::<FreeBits>())?;
+        }
         self.free_pages.set(free & !(1 << i));
         self.used_pages.set(self.used_pages.get() + 1);
         Some(&self.pages[i])
@@ -799,6 +827,7 @@ impl Segment {
     /// Returns an empty page (owner only).
     pub(crate) fn put_page(&self, page: &Page) {
         debug_assert!(page.used() == 0 && page.thread_free.load(Relaxed).is_null());
+        page.clear_free_bits();
         page.set_heap(None);
         page.in_full.store(false, Relaxed);
         let i = page.index.get();
@@ -819,10 +848,16 @@ impl Segment {
         self.page_shift.store(shift as u8, Relaxed);
         let base = self as *const Segment as usize;
         let n = SEG_SIZE >> shift;
+        let first = base
+            + if kind == KIND_SMALL {
+                SMALL_START
+            } else {
+                META_SIZE
+            };
         for (i, page) in self.pages.iter().enumerate().take(n) {
             page.index.set(i as u8);
             let start = base + (i << shift);
-            page.start.store(start.max(base + META_SIZE), Relaxed);
+            page.start.store(start.max(first), Relaxed);
             page.set_heap(None);
             page.in_full.store(false, Relaxed);
         }
