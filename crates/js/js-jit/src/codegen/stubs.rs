@@ -469,6 +469,11 @@ fn build(
         StubKind::SetNamed => tx.named_stub(o, true),
         StubKind::GetKeyed => {
             tx.get_keyed_paths(0, STUB_A);
+            let light = tx.b.create_block();
+            let ra = tx.reg_addr(STUB_A);
+            let ka = tx.acc_addr();
+            tx.keyed_probe_load(o, ra, ka, light);
+            tx.b.switch_to_block(light);
             // String keys through the site and the keyed megamorphic cache
             // (the light helper) before the VM, as the Cranelift baseline
             // does.

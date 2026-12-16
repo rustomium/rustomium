@@ -140,6 +140,8 @@ impl Tx<'_, '_> {
         let fp = self.native_behaviour(o, callee, generic);
         let call = self.b.create_block();
         self.b.append_block_param(call, types::I32);
+        // `hasOwnProperty` in machine code (a stub's, below).
+        let has_own = [i::HAS_OWN, i::CALL_HAS_OWN].map(|k| (k, self.b.create_block()));
         for (k, &f) in o.intr.f.iter().enumerate() {
             let k = k as u32;
             let hit = self.b.ins().icmp_imm_s(IntCC::Equal, fp, f as i64);
@@ -153,10 +155,10 @@ impl Tx<'_, '_> {
                     let tf = self.native_behaviour(o, this, generic);
                     let own = o.intr.f[i::HAS_OWN as usize] as i64;
                     let is = self.b.ins().icmp_imm_s(IntCC::Equal, tf, own);
-                    let w = self.iconst32(i64::from(k));
-                    self.b
-                        .ins()
-                        .brif(is, call, &[BlockArg::Value(w)], generic, &[]);
+                    self.b.ins().brif(is, has_own[1].1, &[], generic, &[]);
+                }
+                i::HAS_OWN => {
+                    self.b.ins().brif(hit, has_own[0].1, &[], next, &[]);
                 }
                 i::ARRAY_IS_ARRAY => {
                     let inline = self.b.create_block();
@@ -174,6 +176,31 @@ impl Tx<'_, '_> {
             self.b.switch_to_block(next);
         }
         self.b.ins().jump(generic, &[]);
+        for (k, at) in has_own {
+            self.b.switch_to_block(at);
+            let helper = self.b.create_block();
+            if let Some(a) = args {
+                // `o.hasOwnProperty(key)` or `f.call(o, key)`.
+                let through = k == i::CALL_HAS_OWN;
+                let some =
+                    self.b
+                        .ins()
+                        .icmp_imm_s(IntCC::UnsignedGreaterThan, argc, i64::from(through));
+                self.guard(some, helper);
+                let a0 = self.reg_addr_dyn(a);
+                let (recv, key) = if through {
+                    (a0, self.b.ins().iadd_imm_s(a0, L::SIZE as i64))
+                } else {
+                    (this, a0)
+                };
+                self.keyed_probe_has_own(o, recv, key, helper);
+            } else {
+                self.b.ins().jump(helper, &[]);
+            }
+            self.b.switch_to_block(helper);
+            let w = self.iconst32(i64::from(k));
+            self.b.ins().jump(call, &[BlockArg::Value(w)]);
+        }
         self.b.switch_to_block(call);
         let which = self.b.block_params(call)[0];
         let ctx = self.ctx();

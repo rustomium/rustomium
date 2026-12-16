@@ -147,6 +147,8 @@ pub(crate) struct Helpers {
     pub(crate) set_named_fast: i64,
     pub(crate) define_named_fast: i64,
     pub(crate) set_keyed_fast: i64,
+    /// [`h_verify_keyed`]: `(ctx, receiver ptr, key ptr, value word, has)`.
+    pub(crate) verify_keyed: i64,
     /// [`h_set_keyed_str`]: as [`h_set_keyed_fast`] (string keys and
     /// what the element path leaves).
     pub(crate) set_keyed_str: i64,
@@ -253,6 +255,7 @@ impl Helpers {
             define_named_fast: h_define_named_fast as *const () as i64,
             set_keyed_fast: h_set_keyed_fast as *const () as i64,
             set_keyed_str: h_set_keyed_str as *const () as i64,
+            verify_keyed: h_verify_keyed as *const () as i64,
             lda_global_fast: h_lda_global_fast as *const () as i64,
             sta_global_fast: h_sta_global_fast as *const () as i64,
             binary_fast: h_binary_fast as *const () as i64,
@@ -2730,6 +2733,28 @@ pub(crate) struct StrLayout {
     pub(crate) entry_str: i32,
     pub(crate) len: i32,
     pub(crate) lazy: u32,
+    /// A string's `JsStr::addr` minus its `Rc` pointer.
+    pub(crate) addr: i64,
+    /// The keyed megamorphic cache ([`keyed_probe`]).
+    pub(crate) keyed: Option<oxide_js_vm::jit::JitKeyedLayout>,
+}
+
+/// The keyed megamorphic cache's layout, if an entry's key is the string's
+/// `Rc` pointer (0: none), as compiled code compares it.
+fn keyed_probe(vm: &Vm) -> Option<oxide_js_vm::jit::JitKeyedLayout> {
+    use oxide_js_vm::value::JsStr;
+    if std::mem::size_of::<Option<JsStr>>() != 8 {
+        return None;
+    }
+    let word = |s: &Option<JsStr>| {
+        // SAFETY: an `Option<JsStr>` is 8 bytes (checked above), the `Rc`
+        // pointer or its niche: initialized in both variants.
+        unsafe { std::mem::transmute_copy::<Option<JsStr>, usize>(s) }
+    };
+    let s = JsStr::from("ab");
+    // SAFETY: as in `str_probe`: a `JsStr` is one `Rc` pointer (8 bytes).
+    let rc = unsafe { std::mem::transmute_copy::<JsStr, usize>(&s) };
+    (word(&None) == 0 && word(&Some(s.clone())) == rc).then(|| vm.jit_keyed_layout())
 }
 
 /// Measures [`StrLayout`] and checks it on the empty string's entry of
@@ -2786,6 +2811,8 @@ fn str_probe(vm: &Vm, vec_ptr: i32) -> Option<StrLayout> {
         entry_str: i32::try_from(sl.entry_str).ok()?,
         len,
         lazy: JsStr::JIT_LAZY_LEN,
+        addr: delta as i64,
+        keyed: keyed_probe(vm),
     })
 }
 
@@ -3898,6 +3925,27 @@ extern "C" fn h_get_keyed_str(
             }
             None => 0,
         }
+    }
+}
+
+/// `OXJS_IC_VERIFY=1`: checks a hit of compiled code in the keyed
+/// megamorphic cache ([`Vm::jit_verify_keyed`]). Returns 1, or 0 with the
+/// panic kept for the caller of compiled code.
+extern "C" fn h_verify_keyed(
+    ctx: *mut Ctx,
+    obj: *const RawValue,
+    key: *const RawValue,
+    v: u64,
+    has: u64,
+) -> i64 {
+    // SAFETY: only called by compiled code, with its context block and two
+    // registers of the frame (or the accumulator); the VM is only read.
+    unsafe {
+        let (recv, key) = (*obj, *key);
+        with_vm_light(ctx, |vm| {
+            vm.jit_verify_keyed(recv, key, v, has != 0);
+            1
+        })
     }
 }
 
