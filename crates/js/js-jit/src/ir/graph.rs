@@ -499,6 +499,17 @@ pub(crate) enum Op {
     ClosureV {
         c: u32,
     },
+    /// An allocation or frame read of the compiled function's own frame
+    /// (`oxide_js_vm::jit::light_op` operation `op`, operands `x`, `y`;
+    /// `rt::h_light_v`): the new object or the value, or the hole (the
+    /// bridge runs the instruction then). Allocates (no safepoint), reads
+    /// the frame (its environment, function, arguments count, `new.target`)
+    /// but no register or accumulator. No operand.
+    LightV {
+        op: u32,
+        x: u32,
+        y: u32,
+    },
     /// `GetNamed` of an inlined callee through its site at `site`
     /// (`rt::h_named_get_v`: the site's fast path, then the megamorphic
     /// cache with the name at pool address `name`, 0: none): the
@@ -754,6 +765,7 @@ impl Op {
             | Op::EnvLoad { .. }
             | Op::EnvStore { .. }
             | Op::ClosureV { .. }
+            | Op::LightV { .. }
             | Op::NamedGetV { .. }
             | Op::NamedSetV { .. }
             | Op::NewThis
@@ -785,6 +797,7 @@ impl Op {
             | Op::ArrayLength(_)
             | Op::StrLength(_)
             | Op::InlineGuard { .. }
+            | Op::LightV { .. }
             | Op::PoolWord(_)
             | Op::Virtual(_)
             | Op::LoadGlobalSite { .. } => 0,

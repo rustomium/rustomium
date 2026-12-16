@@ -331,7 +331,11 @@ impl Vm {
             let code = f.code.clone();
             return Ok(self.new_receiver(&code, proto));
         }
-        Ok(self.alloc(JsObject::new(Some(proto), ObjectKind::Ordinary)))
+        Ok(self.alloc_fresh(
+            proto,
+            ObjectKind::Ordinary,
+            crate::shape::Elements::Dense(Vec::new()),
+        ))
     }
 
     /// Creates a function object for a code block (InstantiateFunctionObject /
@@ -751,6 +755,33 @@ impl Vm {
             ObjectKind::Array { length, .. } => length,
             _ => return,
         };
+        // A packed array (the literal being built): the value goes at the
+        // end of its dense elements, which is what defining index `len`
+        // does there (no realm setup is batching its properties, and an
+        // Array never has a pending `prototype`).
+        if self.shapes.building == 0 && len < u32::MAX - 1 {
+            let ob = self.obj_for_kind(a);
+            if ob.extensible
+                && matches!(
+                    ob.kind,
+                    ObjectKind::Array {
+                        length_writable: true,
+                        ..
+                    }
+                )
+                && ob.props.dense().is_some_and(|d| d.len() == len as usize)
+            {
+                let r = self.shapes.prims.raw_heap(&v);
+                let ob = self.obj_mut_storing(a, &v);
+                if let Some(d) = ob.props.dense_mut() {
+                    d.push(r);
+                    if let ObjectKind::Array { length, .. } = &mut ob.kind {
+                        *length = len + 1;
+                    }
+                    return;
+                }
+            }
+        }
         self.define_value(a, PropertyKey::Index(len), v, attrs::WEC);
         if let ObjectKind::Array { length, .. } = &mut self.obj_mut(a).kind {
             *length = len + 1;

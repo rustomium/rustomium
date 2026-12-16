@@ -1664,6 +1664,21 @@ impl PropertyMap {
         matches!(self.named, Named::Dict(_))
     }
 
+    /// A map of shape `shape`, which has no slot words (an object without
+    /// own named properties), and elements `elements`.
+    #[inline(always)]
+    pub(crate) fn empty_of_shape(shape: ShapeId, elements: Elements) -> PropertyMap {
+        PropertyMap {
+            named: Named::Shaped {
+                len: 0,
+                shape,
+                inline: [RawValue::Undefined; INLINE_SLOTS],
+                overflow: None,
+            },
+            elements,
+        }
+    }
+
     /// Shaped storage with shape `shape` and its slot words, in order
     /// ([`Shapes::nslots`] of them: one per data property, the getter and
     /// the setter of an accessor; valid storage, escaped if they are
@@ -1913,7 +1928,7 @@ impl PropertyMap {
         }
     }
 
-    fn make_dict(&mut self, shapes: &Shapes) {
+    pub(crate) fn make_dict(&mut self, shapes: &Shapes) {
         if let Named::Shaped {
             len,
             shape,
