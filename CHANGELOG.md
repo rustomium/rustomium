@@ -5,6 +5,16 @@ libraries have their own changelogs and versions.
 
 ## [Unreleased]
 
+## [0.1.0-alpha.16] - 2026-12-16
+
+### Changed
+
+- **Faster JavaScript in web apps:** newly created functions run their
+  compiled code from the first call, objects, arrays and closures are
+  cheaper to create, and `Array.prototype.concat` and string-keyed reads
+  (`obj[key]`) take a fast path. Speedometer about 3% faster in total, in
+  two steps of 2.4% and 0.9%.
+
 ### Fixed
 
 - **JavaScript errors could skip their `catch`:** in hot code, an error
