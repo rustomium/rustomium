@@ -180,6 +180,9 @@ pub(crate) struct Page {
     /// Whether blocks on the local free list may have decommitted memory
     /// (see `purge_free_blocks`).
     purged: Cell<bool>,
+    /// The carved blocks, the blocks in use and the local free list when the
+    /// heap's last purge period began (see [`Page::idle`]).
+    seen: Cell<(u32, u32, *mut u8)>,
     /// Whether the owner's frees go to the linked list `free` (always in
     /// medium and large pages); otherwise they go to the free bits (see
     /// [`Page::refill`]).
@@ -214,8 +217,11 @@ pub(crate) struct Segment {
     /// header is always committed). Kept on every OS, so purging knows what
     /// it has already released.
     committed: [Cell<u64>; COMMIT_UNITS / 64],
-    /// Whether some free page may still hold committed memory.
-    dirty: Cell<bool>,
+    /// Bit `i` set: page `i` is free and may hold committed memory.
+    warm: Cell<u64>,
+    /// The pages of `warm` that were already there when the heap's last purge
+    /// period began.
+    aged: Cell<u64>,
     /// Link of the list of all segments (`ALL_SEGMENTS`), written once
     /// before the segment is published.
     all_next: AtomicPtr<Segment>,
@@ -342,6 +348,18 @@ impl Page {
         self.used.store(self.used.load(Relaxed) + 1, Relaxed);
         checks::on_alloc(self, b);
         Some(b)
+    }
+
+    /// Whether nothing was allocated from or freed into the page since the
+    /// heap's last purge period began (owner only). With `mark`, a new period
+    /// begins.
+    pub(crate) fn idle(&self, mark: bool) -> bool {
+        let now = (self.capacity.get(), self.used(), self.free.get());
+        let same = self.seen.get() == now;
+        if mark {
+            self.seen.set(now);
+        }
+        same
     }
 
     /// Decommits the committed memory after the carved blocks (committed
@@ -696,12 +714,16 @@ impl Segment {
         if free == 0 {
             return None;
         }
-        let i = free.trailing_zeros() as usize;
+        // A page that still holds its memory first.
+        let warm = self.warm.get();
+        let i = if warm != 0 { warm } else { free }.trailing_zeros() as usize;
         if self.kind() == KIND_SMALL {
             let bits = self.free_bits_at(i);
             self.commit_range(bits, bits + std::mem::size_of::<FreeBits>())?;
         }
         self.free_pages.set(free & !(1 << i));
+        self.warm.set(warm & !(1 << i));
+        self.aged.set(self.aged.get() & !(1 << i));
         self.used_pages.set(self.used_pages.get() + 1);
         Some(&self.pages[i])
     }
@@ -799,19 +821,20 @@ impl Segment {
         }
     }
 
-    /// Returns the memory of the free pages to the OS (owner only).
-    pub(crate) fn purge(&'static self) {
-        if !self.dirty.get() {
-            return;
+    /// Returns memory of the free pages to the OS (owner only): of all of
+    /// them, or of those that were free when the last purge period began.
+    /// With `mark`, a new period begins.
+    pub(crate) fn purge(&'static self, all: bool, mark: bool) {
+        let warm = self.warm.get();
+        let mut go = if all { warm } else { warm & self.aged.get() };
+        self.warm.set(warm & !go);
+        self.aged
+            .set(if mark { warm } else { self.aged.get() } & !go);
+        while go != 0 {
+            let (s, e) = self.pages[go.trailing_zeros() as usize].area();
+            self.decommit_range(s, e);
+            go &= go - 1;
         }
-        let free = self.free_pages.get();
-        for (i, page) in self.pages[..self.page_count()].iter().enumerate() {
-            if free & (1 << i) != 0 {
-                let (s, e) = page.area();
-                self.decommit_range(s, e);
-            }
-        }
-        self.dirty.set(false);
     }
 
     /// Decommits the whole page area of an empty segment.
@@ -821,7 +844,8 @@ impl Segment {
         // and the header (where stale readers look) is not part of it.
         unsafe { os::decommit(p, len) };
         self.set_units(0, COMMIT_UNITS, false);
-        self.dirty.set(false);
+        self.warm.set(0);
+        self.aged.set(0);
     }
 
     /// Returns an empty page (owner only).
@@ -831,7 +855,7 @@ impl Segment {
         page.set_heap(None);
         page.in_full.store(false, Relaxed);
         let i = page.index.get();
-        self.dirty.set(true);
+        self.warm.set(self.warm.get() | (1 << i));
         self.free_pages.set(self.free_pages.get() | (1 << i));
         self.used_pages.set(self.used_pages.get() - 1);
     }

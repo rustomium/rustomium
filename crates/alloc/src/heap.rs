@@ -382,13 +382,16 @@ impl Heap {
 
     /// Returns free memory to the OS: empty current pages are retired, the
     /// insides of free large blocks and the free pages are decommitted.
-    /// With `step`, stops after decommitting [`PURGE_STEP_BYTES`] (the
+    /// With `step`, only memory that was free and left alone since the last
+    /// purge goes (what a program frees and allocates again all the time
+    /// stays), and the purge stops after decommitting [`PURGE_STEP_BYTES`] (the
     /// pages and segments already purged cost little in the next step).
     fn purge(&'static self, now: u32, step: bool) {
         self.last_purge.set(now);
         let start = meta::decommitted();
         let done = || step && meta::decommitted().wrapping_sub(start) >= PURGE_STEP_BYTES;
-        self.purge_more.set(true);
+        // The later steps of a purge belong to the period of the first.
+        let mark = !self.purge_more.replace(true);
         // Blocks other threads freed come back, so pages they emptied can
         // go (otherwise they wait until this heap allocates in their class
         // again).
@@ -408,9 +411,11 @@ impl Heap {
                 } else {
                     // Memory committed ahead of the carved blocks goes, and
                     // free blocks over 4 KiB give back their insides.
-                    page.purge_tail();
-                    if big {
-                        page.purge_free_blocks();
+                    if page.idle(mark) || !step {
+                        page.purge_tail();
+                        if big {
+                            page.purge_free_blocks();
+                        }
                     }
                 }
                 if done() {
@@ -422,7 +427,7 @@ impl Heap {
             let mut cur = list.head.get();
             while let Some(seg) = cur {
                 cur = seg.next.get();
-                seg.purge();
+                seg.purge(!step, mark);
                 if done() {
                     return;
                 }
@@ -490,7 +495,7 @@ impl Heap {
                     page.next.set(None);
                     page.prev.set(None);
                 }
-                seg.purge();
+                seg.purge(true, true);
                 meta::abandon(seg);
             }
         }
