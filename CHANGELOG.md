@@ -5,6 +5,8 @@ libraries have their own changelogs and versions.
 
 ## [Unreleased]
 
+## [0.1.0-alpha.17] - 2026-12-17
+
 ### Changed
 
 - **Faster memory allocation:** the allocator hands out freed memory again

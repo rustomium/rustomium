@@ -7,7 +7,7 @@
 rustOmium does not embed Blink, WebKit, Gecko, V8, SpiderMonkey or any other browser engine. Everything a browser does is implemented in this repository, in Rust: HTML parsing and the DOM, CSS styling and layout, painting and compositing, JavaScript and WebAssembly, networking, storage, media, the multi-process sandbox and the user interface. The interface looks like Chrome's.
 
 > [!WARNING]
-> **rustOmium is alpha software** (current release: `0.1.0-alpha.13`). It renders and runs real websites such as Wikipedia, GitHub, Hacker News, MDN and YouTube, but it is not ready for everyday browsing. Expect missing features, slow JavaScript-heavy pages, crashes and unstable APIs. Don't use it for anything where security or privacy matters yet: the sandbox and the TLS stack have not been audited, and the packages are unsigned.
+> **rustOmium is alpha software** (current release: `0.1.0-alpha.17`). It renders and runs real websites such as Wikipedia, GitHub, Hacker News, MDN and YouTube, but it is not ready for everyday browsing. Expect missing features, slow JavaScript-heavy pages, crashes and unstable APIs. Don't use it for anything where security or privacy matters yet: the sandbox and the TLS stack have not been audited, and the packages are unsigned.
 
 - **Engine:** WHATWG HTML parser and DOM; CSS cascade with Selectors 4 (`:has()`), cascade layers, nesting, custom properties and container queries; block, inline, float, flexbox, grid and table layout; transforms, animations and transitions; SVG; Canvas 2D (also `OffscreenCanvas`); WebGL 1 and 2; web fonts.
 - **JavaScript:** *oxide-js*, a from-scratch ES2025+ engine with `Intl`, `Temporal` and WebAssembly (with SIMD): a bytecode interpreter, a Cranelift baseline JIT and an optimizing tier for hot code. Also usable on its own as a library.
@@ -97,7 +97,7 @@ The suites are downloaded by `cargo xtask fetch` at pinned commits (`xtask/src/s
 
 ### Performance
 
-Measured on 2026-12-16 with `cargo xtask bench all`: rustOmium `0.1.0-alpha.16` plus the faster property reads listed as unreleased in the changelog (release build at `7b651f65`) against Google Chrome 159, on an AMD Ryzen Threadripper PRO 9965WX (24 cores), 127 GB RAM, Windows 11. All in one run on an otherwise idle machine: startup and page load are medians of 5 runs, each suite score is one run. Windows power throttling was turned off for rustOmium in the three suites (Speedometer, JetStream, MotionMark); startup, memory, page load and all of Chrome's runs used the Windows default.
+Measured on 2026-12-16 with `cargo xtask bench all`: rustOmium `0.1.0-alpha.16` plus the faster property reads of `0.1.0-alpha.17`, but not its faster memory allocation (release build at `7b651f65`) against Google Chrome 159, on an AMD Ryzen Threadripper PRO 9965WX (24 cores), 127 GB RAM, Windows 11. All in one run on an otherwise idle machine: startup and page load are medians of 5 runs, each suite score is one run. Windows power throttling was turned off for rustOmium in the three suites (Speedometer, JetStream, MotionMark); startup, memory, page load and all of Chrome's runs used the Windows default.
 
 | Benchmark | rustOmium | Chrome | |
 |---|---|---|---|
@@ -249,7 +249,7 @@ Both are pre-releases (`0.1.0-alpha.1`) and not on crates.io yet. Maintainers re
 .\packaging\package-all.ps1
 ```
 
-The browser app has its own version (`0.1.0-alpha.13`, in `apps/browser/Cargo.toml`); pushing a tag `rustomium-v<version>` builds all packages in CI and creates a draft GitHub Release, unless a draft with the packages already exists (see [Releasing](packaging/README.md#releasing)). The Windows build needs no runtime (static C runtime), is a GUI-subsystem program (use `rustomium-cli.exe` for scripted command-line use), and falls back from the GPU to WARP or CPU rendering on machines without a usable GPU (`--disable-gpu` forces the CPU). If a start crashes while drawing on the GPU, the next starts draw on the CPU; Settings → Graphics offers to try the GPU again.
+The browser app has its own version (`0.1.0-alpha.17`, in `apps/browser/Cargo.toml`); pushing a tag `rustomium-v<version>` builds all packages in CI and creates a draft GitHub Release, unless a draft with the packages already exists (see [Releasing](packaging/README.md#releasing)). The Windows build needs no runtime (static C runtime), is a GUI-subsystem program (use `rustomium-cli.exe` for scripted command-line use), and falls back from the GPU to WARP or CPU rendering on machines without a usable GPU (`--disable-gpu` forces the CPU). If a start crashes while drawing on the GPU, the next starts draw on the CPU; Settings → Graphics offers to try the GPU again.
 
 ## Testbench
 
