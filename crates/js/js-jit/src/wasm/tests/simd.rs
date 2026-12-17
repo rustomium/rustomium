@@ -37,7 +37,8 @@ fn section(out: &mut Vec<u8>, id: u8, body: &[u8]) {
 
 /// A module with one function `(params) -> (results)` whose body is
 /// `code` (without the final `end`), and one page of memory starting
-/// with `data`.
+/// with `data`, if there is any. (No memory otherwise: the tests make
+/// hundreds of thousands of instances, 64 KiB each with one.)
 fn module(params: &[u8], results: &[u8], code: &[u8], data: &[u8]) -> Vec<u8> {
     let mut m = vec![0, 97, 115, 109, 1, 0, 0, 0];
     let mut t = vec![1, 0x60];
@@ -47,7 +48,9 @@ fn module(params: &[u8], results: &[u8], code: &[u8], data: &[u8]) -> Vec<u8> {
     t.extend_from_slice(results);
     section(&mut m, 1, &t);
     section(&mut m, 3, &[1, 0]);
-    section(&mut m, 5, &[1, 0, 1]);
+    if !data.is_empty() {
+        section(&mut m, 5, &[1, 0, 1]);
+    }
     let mut body = vec![0];
     body.extend_from_slice(code);
     body.push(0x0B);
@@ -55,10 +58,12 @@ fn module(params: &[u8], results: &[u8], code: &[u8], data: &[u8]) -> Vec<u8> {
     leb(&mut c, body.len() as u32);
     c.extend_from_slice(&body);
     section(&mut m, 10, &c);
-    let mut d = vec![1, 0, 0x41, 0, 0x0B];
-    leb(&mut d, data.len() as u32);
-    d.extend_from_slice(data);
-    section(&mut m, 11, &d);
+    if !data.is_empty() {
+        let mut d = vec![1, 0, 0x41, 0, 0x0B];
+        leb(&mut d, data.len() as u32);
+        d.extend_from_slice(data);
+        section(&mut m, 11, &d);
+    }
     m
 }
 
