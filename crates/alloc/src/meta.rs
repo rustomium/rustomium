@@ -350,9 +350,11 @@ impl Page {
         Some(b)
     }
 
-    /// Whether nothing was allocated from or freed into the page since the
-    /// heap's last purge period began (owner only). With `mark`, a new period
-    /// begins.
+    /// Whether the page looks as it did when the heap's last purge period
+    /// began (owner only). With `mark`, a new period begins. A page used in
+    /// between can be back in the same state and count as idle; its free
+    /// memory may then be decommitted and committed again, which is only
+    /// slower.
     pub(crate) fn idle(&self, mark: bool) -> bool {
         let now = (self.capacity.get(), self.used(), self.free.get());
         let same = self.seen.get() == now;
