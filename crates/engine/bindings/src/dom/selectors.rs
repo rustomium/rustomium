@@ -6,7 +6,7 @@
 
 use std::rc::Rc;
 
-use rustomium_dom::{DocumentMode, Dom, NodeId};
+use rustomium_dom::{DocumentMode, Dom, ElementData, NodeId};
 use rustomium_style::matching::MatchingContext;
 use rustomium_style::selectors::{
     AttrCase, AttrNamespace, AttrOperator, AttrSelector, Component, Selector, parse_selector_str,
@@ -84,6 +84,7 @@ fn rewrite(comps: &mut [Component], found: &mut bool) {
                 *c = Component::Attribute(Box::new(AttrSelector {
                     name: SCOPE_ATTR.into(),
                     lower_name: SCOPE_ATTR.into(),
+                    bits: rustomium_dom::class_token_bits(SCOPE_ATTR.as_bytes()),
                     namespace: AttrNamespace::None,
                     operator: AttrOperator::Exists,
                     value: "".into(),
@@ -157,20 +158,18 @@ fn matches_el(cx: &MatchingContext<'_>, sel: &[Selector], el: NodeId) -> bool {
 /// element fails on the type, id, class or attribute selectors of the
 /// subject compound, which are checked on the element's own data before
 /// the matcher runs.
-fn query_matches(d: &Dom, cx: &MatchingContext<'_>, sel: &[Selector], n: NodeId) -> bool {
-    d.element(n).is_some_and(|e| {
-        sel.iter()
-            .any(|s| s.pseudo_element.is_none() && cx.may_match(s, e) && cx.matches(s, n))
-    })
+fn query_matches(cx: &MatchingContext<'_>, sel: &[Selector], n: NodeId, e: &ElementData) -> bool {
+    sel.iter()
+        .any(|s| s.pseudo_element.is_none() && cx.may_match(s, e) && cx.matches(s, n))
 }
 
 /// `querySelector()`.
 pub fn query_selector(vm: &mut Vm, this: NodeId, text: &str) -> JsResult<Option<NodeId>> {
     let sel = parse(vm, text)?;
     Ok(with_scope(vm, this, sel, |d, cx, sel| {
-        d.descendants(this)
-            .skip(1)
-            .find(|&n| query_matches(d, cx, sel, n))
+        d.descendant_elements(this)
+            .find(|&(n, e)| query_matches(cx, sel, n, e))
+            .map(|(n, _)| n)
     }))
 }
 
@@ -178,9 +177,9 @@ pub fn query_selector(vm: &mut Vm, this: NodeId, text: &str) -> JsResult<Option<
 pub fn query_selector_all(vm: &mut Vm, this: NodeId, text: &str) -> JsResult<ObjRef> {
     let sel = parse(vm, text)?;
     let found = with_scope(vm, this, sel, |d, cx, sel| {
-        d.descendants(this)
-            .skip(1)
-            .filter(|&n| query_matches(d, cx, sel, n))
+        d.descendant_elements(this)
+            .filter(|&(n, e)| query_matches(cx, sel, n, e))
+            .map(|(n, _)| n)
             .collect::<Vec<_>>()
     });
     Ok(crate::dom::collections::new_node_list(

@@ -926,24 +926,19 @@ impl Shapes {
         self.guard_dead <= self.guard_limits.1 && old()
     }
 
-    /// For compact objects (`crate::compact`): the first slot word and the
-    /// attributes of own property `key` of the objects of shape `shape`.
+    /// The first slot word and the attributes of own property `key` of the
+    /// objects of shape `shape`.
     #[inline]
-    pub(crate) fn own_slot(&self, shape: ShapeId, key: &PropertyKey) -> Option<(u32, u8)> {
+    pub fn own_slot(&self, shape: ShapeId, key: &PropertyKey) -> Option<(u32, u8)> {
         let pos = self.find(shape, key)?;
         Some(self.slot_at(shape, pos))
     }
 
-    /// For compact objects: the shape after adding named property `key`
+    /// The shape after adding named property `key` (which the shape lacks)
     /// with attributes `a` to an object of shape `shape`, as
     /// `PropertyMap::put_named_raw` does it; `None` when such an object
     /// would go to dictionary mode instead.
-    pub(crate) fn add_shape(
-        &mut self,
-        shape: ShapeId,
-        key: &PropertyKey,
-        a: u8,
-    ) -> Option<ShapeId> {
+    pub fn add_shape(&mut self, shape: ShapeId, key: &PropertyKey, a: u8) -> Option<ShapeId> {
         let n = self.shapes[shape as usize].len as usize;
         (n < MAX_SHAPED || (n < MAX_SHAPED_NAMED && self.named_store.get()))
             .then(|| self.transition(shape, key, a))
@@ -1544,6 +1539,47 @@ impl PropertyMap {
             }
             Named::Dict(d) => d.version.set(0),
         }
+    }
+
+    /// Makes every property non-configurable, and read-only if `frozen`,
+    /// with another shape instead of dictionary mode: the one with the same
+    /// keys in the same order and the new attributes (the slots stay where
+    /// they are). Only for a map in shaped mode without elements and
+    /// without accessors, of at most [`MAX_SHAPED`] properties; returns
+    /// whether it did. `proto` is the object's prototype, `old` as in
+    /// [`Shapes::alloc_shape`].
+    pub(crate) fn restrict(
+        &mut self,
+        shapes: &mut Shapes,
+        frozen: bool,
+        proto: Option<ObjRef>,
+        old: impl FnOnce() -> bool,
+    ) -> bool {
+        if !self.dense().is_some_and(Vec::is_empty) {
+            return false;
+        }
+        let Named::Shaped { shape, .. } = &mut self.named else {
+            return false;
+        };
+        let off = attrs::CONFIGURABLE | if frozen { attrs::WRITABLE } else { 0 };
+        let props = shapes.props(*shape);
+        if props.len() > MAX_SHAPED || props.iter().any(|(_, a)| a & attrs::ACCESSOR != 0) {
+            return false;
+        }
+        if props.iter().all(|(_, a)| a & off == 0) {
+            return true;
+        }
+        let props = props.to_vec();
+        let mut to = 0;
+        for (k, a) in &props {
+            to = shapes.transition(to, k, a & !off);
+        }
+        let Some(to) = shapes.alloc_shape(to, proto, old) else {
+            return false;
+        };
+        shapes.leave(*shape);
+        *shape = to;
+        true
     }
 
     /// Realm setup by native code (`Vm::begin_building`) is about to add

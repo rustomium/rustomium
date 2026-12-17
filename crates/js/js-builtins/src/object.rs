@@ -295,6 +295,9 @@ pub(crate) fn set_integrity_level(vm: &mut Vm, o: ObjRef, frozen: bool) -> JsRes
     if !vm.prevent_extensions(o)? {
         return Ok(false);
     }
+    if vm.restrict_plain(o, frozen) {
+        return Ok(true);
+    }
     let keys = vm.own_property_keys(o)?;
     for k in keys {
         let desc = if frozen {
@@ -438,7 +441,7 @@ fn has_own_property(vm: &mut Vm, o: ObjRef, k: &PropertyKey) -> JsResult<Value> 
 
 /// An ordinary object in shaped mode without elements: its shape (whose
 /// enum cache then lists its enumerable own keys, in order).
-fn plain_shape(vm: &Vm, o: ObjRef) -> Option<oxide_js_vm::shape::ShapeId> {
+pub(crate) fn plain_shape(vm: &Vm, o: ObjRef) -> Option<oxide_js_vm::shape::ShapeId> {
     if let Some(s) = vm.compact_shape(o) {
         return Some(s);
     }
@@ -478,8 +481,7 @@ fn shaped_data_at(
         return None;
     }
     let slot = vm.shapes.shape_slot(shape, pos as u32);
-    let raw = vm.obj(o).props.slot_raw(slot)?;
-    Some(vm.val(&raw))
+    vm.named_slot_value(o, slot)
 }
 
 /// Whether own property `k` exists and is enumerable, without building a

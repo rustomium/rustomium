@@ -4,12 +4,14 @@
 //!
 //! Raw JSON objects are `ObjectKind::Slots(RAW_JSON_TAG, [])`.
 
-use oxide_js_vm::shape::attrs;
+use std::rc::Rc;
+
+use oxide_js_vm::shape::{ShapeId, attrs};
 use oxide_js_vm::{
     CallCtx, ErrorType, JsResult, JsStr, ObjRef, ObjectKind, PropertyKey, Throw, Value, Vm,
 };
 
-use crate::object::is_array;
+use crate::object::{is_array, plain_shape};
 use crate::util::{define_global, to_string_tag};
 
 /// `Slots` tag marking objects with an `[[IsRawJSON]]` internal slot.
@@ -51,26 +53,43 @@ struct Record {
 struct Parser<'a> {
     s: &'a [u16],
     i: usize,
-    records: bool,
     /// Recently seen object keys (objects in JSON documents tend to repeat
     /// the same keys): reusing the string saves an allocation and makes
     /// shape lookups compare by identity.
     keys: Vec<Option<JsStr>>,
+    /// The values of the objects and arrays being read, outermost first
+    /// (each is made, with all its values at once, when it ends).
+    values: Vec<Value>,
+    /// By nesting depth, the shape of the last object read there (0: none
+    /// yet): the next one most likely has the same keys in the same order,
+    /// which are then compared with the text in place. Only shapes whose
+    /// keys have no character that JSON escapes.
+    templates: Vec<ShapeId>,
+    depth: usize,
 }
 
 const KEY_CACHE: usize = 256;
+
+/// Whether `c` ends the plain run of a string literal's text: a quote, a
+/// backslash or a control character.
+#[inline]
+fn is_special(c: u16) -> bool {
+    c < 0x20 || c == 0x22 || c == 0x5c
+}
 
 fn is_ws(c: u16) -> bool {
     matches!(c, 0x09 | 0x0a | 0x0d | 0x20)
 }
 
 impl Parser<'_> {
+    #[inline]
     fn ws(&mut self) {
         while self.i < self.s.len() && is_ws(self.s[self.i]) {
             self.i += 1;
         }
     }
 
+    #[inline]
     fn peek(&self) -> Option<u16> {
         self.s.get(self.i).copied()
     }
@@ -99,13 +118,19 @@ impl Parser<'_> {
         Ok(())
     }
 
-    fn value(&mut self, vm: &mut Vm) -> JsResult<Record> {
-        vm.check_stack()?;
+    /// A value, without parse records.
+    fn value(&mut self, vm: &mut Vm) -> JsResult<Value> {
         self.ws();
-        let start = self.i;
-        let v = match self.peek() {
-            Some(0x7b) => return self.object(vm),
-            Some(0x5b) => return self.array(vm),
+        match self.peek() {
+            Some(0x7b) => self.object(vm),
+            Some(0x5b) => self.array(vm),
+            _ => self.scalar(vm),
+        }
+    }
+
+    /// A value that is not an object or an array.
+    fn scalar(&mut self, vm: &mut Vm) -> JsResult<Value> {
+        Ok(match self.peek() {
             Some(0x22) => Value::String(self.string(vm)?),
             Some(0x74) => {
                 self.expect_word(vm, "true")?;
@@ -123,15 +148,41 @@ impl Parser<'_> {
                 Value::Number(self.number(vm)?)
             }
             _ => return Err(self.err(vm)),
-        };
-        let source = self
-            .records
-            .then(|| JsStr::from_units(&self.s[start..self.i]));
-        Ok(Record {
-            value: v,
-            source,
-            ..Record::default()
         })
+    }
+
+    /// A value with its parse record (for a reviver).
+    fn record(&mut self, vm: &mut Vm) -> JsResult<Record> {
+        vm.check_stack()?;
+        self.ws();
+        match self.peek() {
+            Some(0x7b) => {
+                self.i += 1;
+                let o = vm.new_object();
+                let mut entries = Vec::new();
+                self.ws();
+                if self.peek() == Some(0x7d) {
+                    self.i += 1;
+                } else {
+                    self.members(vm, o, Some(&mut entries))?;
+                }
+                Ok(Record {
+                    value: Value::Object(o),
+                    entries,
+                    ..Record::default()
+                })
+            }
+            Some(0x5b) => self.array_record(vm),
+            _ => {
+                let start = self.i;
+                let value = self.scalar(vm)?;
+                Ok(Record {
+                    value,
+                    source: Some(JsStr::from_units(&self.s[start..self.i])),
+                    ..Record::default()
+                })
+            }
+        }
     }
 
     fn digits(&mut self) -> usize {
@@ -226,7 +277,7 @@ impl Parser<'_> {
                 self.i = j + 1;
                 return Ok(k);
             }
-            if c == 0x5c || c < 0x20 {
+            if is_special(c) {
                 break;
             }
             j += 1;
@@ -238,16 +289,15 @@ impl Parser<'_> {
         self.i += 1; // opening quote
         // Fast path: no escapes.
         let start = self.i;
-        let mut j = start;
-        while let Some(&c) = self.s.get(j) {
-            if c == 0x22 {
-                self.i = j + 1;
-                return Ok(JsStr::from_units(&self.s[start..j]));
-            }
-            if c == 0x5c || c < 0x20 {
-                break;
-            }
-            j += 1;
+        let rest = &self.s[start..];
+        let j = start
+            + rest
+                .iter()
+                .position(|&c| is_special(c))
+                .unwrap_or(rest.len());
+        if self.s.get(j) == Some(&0x22) {
+            self.i = j + 1;
+            return Ok(JsStr::from_units(&self.s[start..j]));
         }
         let mut out: Vec<u16> = self.s[start..j].to_vec();
         self.i = j;
@@ -293,51 +343,207 @@ impl Parser<'_> {
         }
     }
 
-    fn object(&mut self, vm: &mut Vm) -> JsResult<Record> {
+    /// The `"key":` at the cursor, if its key is exactly `key` (which has
+    /// no character that JSON escapes): moves past the colon.
+    #[inline]
+    fn follow_key(&mut self, key: &PropertyKey) -> bool {
+        let PropertyKey::String(k) = key else {
+            return false;
+        };
+        let k = k.units();
+        let start = self.i + 1;
+        let end = start + k.len();
+        if self.peek() != Some(0x22) || self.s.get(end) != Some(&0x22) || self.s[start..end] != *k {
+            return false;
+        }
+        let at = self.i;
+        self.i = end + 1;
+        self.ws();
+        if self.peek() != Some(0x3a) {
+            // The error is reported by the general path.
+            self.i = at;
+            return false;
+        }
         self.i += 1;
-        let o = vm.new_object();
-        let mut entries: Vec<(PropertyKey, Record)> = Vec::new();
+        true
+    }
+
+    /// The colon after a key.
+    fn colon(&mut self, vm: &mut Vm) -> JsResult<()> {
+        self.ws();
+        if self.peek() != Some(0x3a) {
+            return Err(self.err(vm));
+        }
+        self.i += 1;
+        Ok(())
+    }
+
+    /// After a member or an element: whether another one follows (`end`:
+    /// the closing bracket).
+    #[inline]
+    fn more(&mut self, vm: &mut Vm, end: u16) -> JsResult<bool> {
+        self.ws();
+        match self.peek() {
+            Some(0x2c) => {
+                self.i += 1;
+                Ok(true)
+            }
+            Some(c) if c == end => {
+                self.i += 1;
+                Ok(false)
+            }
+            _ => Err(self.err(vm)),
+        }
+    }
+
+    /// An object. Its values are collected first and the object is made
+    /// with its final shape, instead of passing through one shape per
+    /// property. Reading the text runs no script, so nothing can see the
+    /// difference.
+    fn object(&mut self, vm: &mut Vm) -> JsResult<Value> {
+        vm.check_stack()?;
+        self.i += 1;
         self.ws();
         if self.peek() == Some(0x7d) {
             self.i += 1;
-        } else {
-            loop {
-                self.ws();
-                if self.peek() != Some(0x22) {
-                    return Err(self.err(vm));
-                }
-                let k = self.key(vm)?;
-                self.ws();
-                if self.peek() != Some(0x3a) {
-                    return Err(self.err(vm));
-                }
-                self.i += 1;
-                let r = self.value(vm)?;
-                let key = PropertyKey::from_str_value(k);
-                vm.create_data_property_or_throw(o, key.clone(), r.value.clone())?;
-                if self.records {
-                    entries.retain(|(k2, _)| *k2 != key);
-                    entries.push((key, r));
-                }
-                self.ws();
-                match self.peek() {
-                    Some(0x2c) => self.i += 1,
-                    Some(0x7d) => {
-                        self.i += 1;
-                        break;
+            return Ok(Value::Object(vm.new_object()));
+        }
+        let base = self.values.len();
+        let depth = self.depth;
+        self.depth += 1;
+        if self.templates.len() <= depth {
+            self.templates.resize(depth + 1, 0);
+        }
+        let template = self.templates[depth];
+        // While the keys are those of the template.
+        let mut following = template != 0;
+        let mut shape: ShapeId = 0;
+        // Whether every key was written without escapes.
+        let mut simple = true;
+        loop {
+            self.ws();
+            let n = self.values.len() - base;
+            if following {
+                if let Some((k, _)) = vm.shapes.shape_props(template).get(n)
+                    && self.follow_key(k)
+                {
+                    let v = self.value(vm)?;
+                    self.values.push(v);
+                    if self.more(vm, 0x7d)? {
+                        continue;
                     }
-                    _ => return Err(self.err(vm)),
+                    break;
                 }
+                following = false;
+                shape = prefix_shape(vm, template, n);
+            }
+            if self.peek() != Some(0x22) {
+                return Err(self.err(vm));
+            }
+            let start = self.i;
+            let k = self.key(vm)?;
+            // (Two quotes and the key itself: no escape in it.)
+            simple &= self.i - start == k.len() + 2;
+            let key = PropertyKey::from_str_value(k);
+            let at = if matches!(key, PropertyKey::Index(_)) {
+                None
+            } else if let Some((i, _)) = vm.shapes.own_slot(shape, &key) {
+                // A repeated key: the last value counts, in the first place.
+                Some(i as usize)
+            } else {
+                vm.shapes.add_shape(shape, &key, attrs::WEC).map(|to| {
+                    shape = to;
+                    n
+                })
+            };
+            let Some(at) = at else {
+                // An element, or more properties than a shape has: the
+                // object as it is so far, then its other members.
+                self.i = start;
+                let o = record_object(vm, shape, &self.values[base..])?;
+                self.values.truncate(base);
+                self.members(vm, o, None)?;
+                self.depth = depth;
+                return Ok(Value::Object(o));
+            };
+            self.colon(vm)?;
+            let v = self.value(vm)?;
+            if at == n {
+                self.values.push(v);
+            } else {
+                self.values[base + at] = v;
+            }
+            if !self.more(vm, 0x7d)? {
+                break;
             }
         }
-        Ok(Record {
-            value: Value::Object(o),
-            entries,
-            ..Record::default()
-        })
+        let n = self.values.len() - base;
+        if following {
+            shape = prefix_shape(vm, template, n);
+        }
+        if simple {
+            self.templates[depth] = shape;
+        }
+        let o = record_object(vm, shape, &self.values[base..])?;
+        self.values.truncate(base);
+        self.depth = depth;
+        Ok(Value::Object(o))
     }
 
-    fn array(&mut self, vm: &mut Vm) -> JsResult<Record> {
+    /// The members of `o` from the cursor (at a key) to the closing brace,
+    /// each defined on its own; with `entries`, also their parse records.
+    fn members(
+        &mut self,
+        vm: &mut Vm,
+        o: ObjRef,
+        mut entries: Option<&mut Vec<(PropertyKey, Record)>>,
+    ) -> JsResult<()> {
+        loop {
+            self.ws();
+            if self.peek() != Some(0x22) {
+                return Err(self.err(vm));
+            }
+            let k = self.key(vm)?;
+            self.colon(vm)?;
+            let key = PropertyKey::from_str_value(k);
+            if let Some(entries) = &mut entries {
+                let r = self.record(vm)?;
+                vm.create_data_property_or_throw(o, key.clone(), r.value.clone())?;
+                entries.retain(|(k2, _)| *k2 != key);
+                entries.push((key, r));
+            } else {
+                let v = self.value(vm)?;
+                vm.create_data_property_or_throw(o, key, v)?;
+            }
+            if !self.more(vm, 0x7d)? {
+                return Ok(());
+            }
+        }
+    }
+
+    fn array(&mut self, vm: &mut Vm) -> JsResult<Value> {
+        vm.check_stack()?;
+        self.i += 1;
+        let base = self.values.len();
+        self.ws();
+        if self.peek() == Some(0x5d) {
+            self.i += 1;
+        } else {
+            self.depth += 1;
+            loop {
+                let v = self.value(vm)?;
+                self.values.push(v);
+                if !self.more(vm, 0x5d)? {
+                    break;
+                }
+            }
+            self.depth -= 1;
+        }
+        let a = vm.new_array(self.values.split_off(base));
+        Ok(Value::Object(a))
+    }
+
+    fn array_record(&mut self, vm: &mut Vm) -> JsResult<Record> {
         self.i += 1;
         let mut values = Vec::new();
         let mut elements = Vec::new();
@@ -346,20 +552,11 @@ impl Parser<'_> {
             self.i += 1;
         } else {
             loop {
-                let r = self.value(vm)?;
-                vm.root(&r.value);
+                let r = self.record(vm)?;
                 values.push(r.value.clone());
-                if self.records {
-                    elements.push(r);
-                }
-                self.ws();
-                match self.peek() {
-                    Some(0x2c) => self.i += 1,
-                    Some(0x5d) => {
-                        self.i += 1;
-                        break;
-                    }
-                    _ => return Err(self.err(vm)),
+                elements.push(r);
+                if !self.more(vm, 0x5d)? {
+                    break;
                 }
             }
         }
@@ -372,15 +569,50 @@ impl Parser<'_> {
     }
 }
 
-/// Parses a complete JSON text.
-fn parse_text(vm: &mut Vm, s: &[u16], records: bool) -> JsResult<Record> {
+/// The canonical shape with the first `n` properties of canonical shape
+/// `shape` (a template: writable, enumerable, configurable data
+/// properties, fewer than a shape may have).
+fn prefix_shape(vm: &mut Vm, shape: ShapeId, n: usize) -> ShapeId {
+    if n == vm.shapes.shape_props(shape).len() {
+        return shape;
+    }
+    let mut s = 0;
+    for i in 0..n {
+        let key = vm.shapes.shape_props(shape)[i].0.clone();
+        s = vm.shapes.transition_to(s, &key, attrs::WEC);
+    }
+    s
+}
+
+/// A new object with the properties of canonical shape `shape` and
+/// `values`.
+fn record_object(vm: &mut Vm, shape: ShapeId, values: &[Value]) -> JsResult<ObjRef> {
+    if let Some(o) = vm.new_record(shape, values) {
+        return Ok(o);
+    }
+    let o = vm.new_object();
+    for (i, v) in values.iter().enumerate() {
+        let key = vm.shapes.shape_props(shape)[i].0.clone();
+        vm.create_data_property_or_throw(o, key, v.clone())?;
+    }
+    Ok(o)
+}
+
+/// Parses a complete JSON text with `read`.
+fn parse_text<T>(
+    vm: &mut Vm,
+    s: &[u16],
+    read: impl FnOnce(&mut Parser<'_>, &mut Vm) -> JsResult<T>,
+) -> JsResult<T> {
     let mut p = Parser {
         s,
         i: 0,
-        records,
         keys: vec![None; KEY_CACHE],
+        values: Vec::new(),
+        templates: Vec::new(),
+        depth: 0,
     };
-    let r = p.value(vm)?;
+    let r = read(&mut p, vm)?;
     p.ws();
     if p.i != s.len() {
         return Err(p.err(vm));
@@ -392,11 +624,10 @@ fn parse_text(vm: &mut Vm, s: &[u16], records: bool) -> JsResult<Record> {
 fn parse(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     let text = vm.to_string(&c.arg(0))?;
     let reviver = c.arg(1);
-    let callable = vm.is_callable(&reviver);
-    let rec = parse_text(vm, text.units(), callable)?;
-    if !callable {
-        return Ok(rec.value);
+    if !vm.is_callable(&reviver) {
+        return parse_text(vm, text.units(), |p, vm| p.value(vm));
     }
+    let rec = parse_text(vm, text.units(), |p, vm| p.record(vm))?;
     let root = vm.new_object();
     vm.create_data_property_or_throw(root, PropertyKey::from_static(""), rec.value.clone())?;
     internalize(vm, root, PropertyKey::from_static(""), &reviver, Some(&rec))
@@ -494,7 +725,7 @@ fn raw_json(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
             "JSON.rawJSON cannot create objects or arrays",
         ));
     }
-    parse_text(vm, u, false)?;
+    parse_text(vm, u, |p, vm| p.value(vm))?;
     let o = vm.new_object_with(None, ObjectKind::Slots(RAW_JSON_TAG, Vec::new().into()));
     vm.define_value(o, "rawJSON", Value::String(s), attrs::ENUMERABLE);
     vm.prevent_extensions(o)?;
@@ -513,6 +744,123 @@ struct State {
     out: Vec<u16>,
     /// The key `toJSON` (built once per call).
     to_json: PropertyKey,
+    /// Shapes of objects found to have no `toJSON`, own or inherited, since
+    /// script last ran ([`State::script_ran`]).
+    no_to_json: Vec<ShapeId>,
+    /// The quoted keys of the record shapes met so far.
+    records: Vec<RecordKeys>,
+}
+
+impl State {
+    /// Script may have run: what is known about prototypes is void.
+    fn script_ran(&mut self) {
+        self.no_to_json.clear();
+    }
+
+    /// Whether `o` has no `toJSON`, own or inherited, as far as that is
+    /// known without running script or asking an exotic object.
+    fn lacks_to_json(&mut self, vm: &Vm, o: ObjRef) -> bool {
+        if !matches!(
+            vm.obj_for_kind(o).kind,
+            ObjectKind::Ordinary | ObjectKind::Array { .. }
+        ) {
+            return false;
+        }
+        // (A shape names its objects' prototype.)
+        let shape = vm.obj(o).props.shape();
+        if let Some(s) = shape
+            && self.no_to_json.contains(&s)
+        {
+            return true;
+        }
+        let lacks = vm.plain_chain_lacks(o, &self.to_json);
+        if lacks && let Some(s) = shape {
+            if self.no_to_json.len() >= MAX_REMEMBERED {
+                self.no_to_json.clear();
+            }
+            self.no_to_json.push(s);
+        }
+        lacks
+    }
+
+    /// The index in `records` of the quoted keys of `shape`, when all its
+    /// properties are enumerable data properties with string keys.
+    fn record_keys(&mut self, vm: &Vm, shape: ShapeId) -> Option<usize> {
+        if let Some(i) = self.records.iter().position(|r| r.shape == shape) {
+            return Some(i);
+        }
+        let props = vm.shapes.shape_props(shape);
+        if props.iter().any(|(k, a)| {
+            k.is_symbol() || *a & (attrs::ENUMERABLE | attrs::ACCESSOR) != attrs::ENUMERABLE
+        }) {
+            return None;
+        }
+        let mut quoted = Vec::new();
+        let mut ends = Vec::with_capacity(props.len());
+        for (k, _) in props {
+            quote(&mut quoted, k.to_js_string().units());
+            ends.push(quoted.len());
+        }
+        if self.records.len() >= MAX_REMEMBERED {
+            self.records.clear();
+        }
+        self.records.push(RecordKeys {
+            shape,
+            quoted: quoted.into(),
+            ends: ends.into(),
+        });
+        Some(self.records.len() - 1)
+    }
+
+    /// What comes before a member or an element (`first`: of its object or
+    /// array).
+    fn separate(&mut self, first: bool) {
+        if !first {
+            self.out.push(0x2c);
+        }
+        if !self.gap.is_empty() {
+            newline_indent(self);
+        }
+    }
+
+    /// The colon after a key.
+    fn colon(&mut self) {
+        self.out.push(0x3a);
+        if !self.gap.is_empty() {
+            self.out.push(0x20);
+        }
+    }
+}
+
+/// Most entries of [`State::no_to_json`] and [`State::records`].
+const MAX_REMEMBERED: usize = 16;
+
+/// The keys of a shape, as `JSON.stringify` writes them.
+struct RecordKeys {
+    shape: ShapeId,
+    /// Every key, quoted, one after the other.
+    quoted: Rc<[u16]>,
+    /// Where each one ends in `quoted`.
+    ends: Rc<[usize]>,
+}
+
+/// The name a value is serialized under; a value only where script sees it.
+#[derive(Clone, Copy)]
+enum Name<'a> {
+    Key(&'a PropertyKey),
+    Index(usize),
+    /// The property at a position of a shape.
+    At(ShapeId, usize),
+}
+
+impl Name<'_> {
+    fn to_value(self, vm: &Vm) -> Value {
+        match self {
+            Name::Key(k) => k.to_value(),
+            Name::Index(i) => PropertyKey::from_u64(i as u64).to_value(),
+            Name::At(shape, pos) => vm.shapes.shape_props(shape)[pos].0.to_value(),
+        }
+    }
 }
 
 /// JSON.stringify ( value [ , replacer [ , space ] ] ) ([§25.5.2](https://tc39.es/ecma262/#sec-json.stringify)).
@@ -528,6 +876,8 @@ fn stringify(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
         gap: Vec::new(),
         out: Vec::new(),
         to_json: PropertyKey::from_static("toJSON"),
+        no_to_json: Vec::new(),
+        records: Vec::new(),
     };
     if let Value::Object(r) = replacer {
         if vm.is_callable(&replacer) {
@@ -580,7 +930,7 @@ fn stringify(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     }
     let wrapper = vm.new_object();
     vm.create_data_property_or_throw(wrapper, PropertyKey::from_static(""), value)?;
-    if serialize_property(vm, &mut st, PropertyKey::from_static(""), wrapper)? {
+    if serialize_property(vm, &mut st, &PropertyKey::from_static(""), wrapper)? {
         if st.out.len() > oxide_js_vm::MAX_STRING_LEN {
             return Err(vm.range_error("Invalid string length"));
         }
@@ -595,25 +945,53 @@ fn stringify(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
 fn serialize_property(
     vm: &mut Vm,
     st: &mut State,
-    key: PropertyKey,
+    key: &PropertyKey,
     holder: ObjRef,
 ) -> JsResult<bool> {
-    vm.check_stack()?;
-    let mut value = vm.get(holder, &key, &Value::Object(holder))?;
-    if matches!(value, Value::Object(_) | Value::BigInt(_)) {
+    let value = vm.get(holder, key, &Value::Object(holder))?;
+    // (A getter, a proxy, ...)
+    st.script_ran();
+    serialize_value(vm, st, value, Name::Key(key), holder)
+}
+
+/// SerializeJSONProperty after its first step: `value` is the property
+/// `name` of `holder`.
+fn serialize_value(
+    vm: &mut Vm,
+    st: &mut State,
+    mut value: Value,
+    name: Name<'_>,
+    holder: ObjRef,
+) -> JsResult<bool> {
+    let ask = match &value {
+        Value::Object(o) => !st.lacks_to_json(vm, *o),
+        Value::BigInt(_) => true,
+        _ => false,
+    };
+    if ask {
         let to_json = vm.get_v(&value, &st.to_json)?;
         if vm.is_callable(&to_json) {
-            value = vm.call(&to_json, value.clone(), &[key.to_value()])?;
+            let name = name.to_value(vm);
+            value = vm.call(&to_json, value.clone(), &[name])?;
         }
+        st.script_ran();
     }
     if let Some(r) = &st.replacer {
         let r = r.clone();
-        value = vm.call(&r, Value::Object(holder), &[key.to_value(), value])?;
+        let name = name.to_value(vm);
+        value = vm.call(&r, Value::Object(holder), &[name, value])?;
+        st.script_ran();
     }
     if let Value::Object(o) = value {
         match &vm.obj_for_kind(o).kind {
-            ObjectKind::Number(_) => value = Value::Number(vm.to_number(&value)?),
-            ObjectKind::String(_) => value = Value::String(vm.to_string(&value)?),
+            ObjectKind::Number(_) => {
+                value = Value::Number(vm.to_number(&value)?);
+                st.script_ran();
+            }
+            ObjectKind::String(_) => {
+                value = Value::String(vm.to_string(&value)?);
+                st.script_ran();
+            }
             ObjectKind::Boolean(b) => value = Value::Bool(*b),
             ObjectKind::BigInt(b) => value = Value::BigInt(b.clone()),
             ObjectKind::Slots(RAW_JSON_TAG, _) => {
@@ -632,8 +1010,7 @@ fn serialize_property(
         Value::String(s) => quote(&mut st.out, s.units()),
         Value::Number(n) => {
             if n.is_finite() {
-                st.out
-                    .extend_from_slice(oxide_js_vm::conv::number_to_jsstr(*n).units());
+                write_number(&mut st.out, *n);
             } else {
                 st.out.extend("null".encode_utf16());
             }
@@ -652,12 +1029,44 @@ fn serialize_property(
     Ok(true)
 }
 
+/// Appends Number::toString of finite `n`.
+fn write_number(out: &mut Vec<u16>, n: f64) {
+    // Small integers (ids, counts) without making a string.
+    if n.fract() == 0.0 && n.abs() < 1e9 {
+        let mut x = n.abs() as u32;
+        let mut buf = [0u16; 10];
+        let mut i = buf.len();
+        loop {
+            i -= 1;
+            buf[i] = u16::from(b'0') + (x % 10) as u16;
+            x /= 10;
+            if x == 0 {
+                break;
+            }
+        }
+        // (-0 is written "0".)
+        if n < 0.0 {
+            out.push(u16::from(b'-'));
+        }
+        out.extend_from_slice(&buf[i..]);
+        return;
+    }
+    out.extend_from_slice(oxide_js_vm::conv::number_to_jsstr(n).units());
+}
+
 /// QuoteJSONString ( value ) ([§25.5.2.3](https://tc39.es/ecma262/#sec-quotejsonstring)).
 fn quote(out: &mut Vec<u16>, s: &[u16]) {
     out.push(0x22);
     let mut i = 0;
     while i < s.len() {
-        let c = s[i];
+        // Text that needs no escape is copied as it is.
+        let run = s[i..]
+            .iter()
+            .position(|&c| is_special(c) || (0xd800..=0xdfff).contains(&c))
+            .unwrap_or(s.len() - i);
+        out.extend_from_slice(&s[i..i + run]);
+        i += run;
+        let Some(&c) = s.get(i) else { break };
         match c {
             0x08 => out.extend("\\b".encode_utf16()),
             0x09 => out.extend("\\t".encode_utf16()),
@@ -695,38 +1104,18 @@ fn newline_indent(st: &mut State) {
 
 /// SerializeJSONObject ( state, value ) ([§25.5.2.5](https://tc39.es/ecma262/#sec-serializejsonobject)).
 fn serialize_object(vm: &mut Vm, st: &mut State, o: ObjRef) -> JsResult<()> {
+    vm.check_stack()?;
     check_cycle(vm, st, o)?;
     vm.root(&Value::Object(o));
     st.stack.push(o);
     let stepback = st.indent.len();
     let gap = st.gap.clone();
     st.indent.extend_from_slice(&gap);
-    let keys = match &st.props {
-        Some(p) => p.clone(),
-        None => enumerable_own_keys(vm, o)?,
-    };
     st.out.push(0x7b);
-    let mut any = false;
-    for k in keys {
-        vm.tick(1)?;
-        let mark = st.out.len();
-        if any {
-            st.out.push(0x2c);
-        }
-        if !gap.is_empty() {
-            newline_indent(st);
-        }
-        quote(&mut st.out, k.to_js_string().units());
-        st.out.push(0x3a);
-        if !gap.is_empty() {
-            st.out.push(0x20);
-        }
-        if serialize_property(vm, st, k, o)? {
-            any = true;
-        } else {
-            st.out.truncate(mark);
-        }
-    }
+    let any = match record_shape(vm, st, o) {
+        Some((shape, keys)) => serialize_record(vm, st, o, shape, keys)?,
+        None => serialize_members(vm, st, o)?,
+    };
     st.indent.truncate(stepback);
     if any && !gap.is_empty() {
         newline_indent(st);
@@ -736,8 +1125,93 @@ fn serialize_object(vm: &mut Vm, st: &mut State, o: ObjRef) -> JsResult<()> {
     Ok(())
 }
 
+/// The shape of `o` and the index of its keys ([`State::record_keys`]) when
+/// all of its properties are written and are plain data properties.
+fn record_shape(vm: &Vm, st: &mut State, o: ObjRef) -> Option<(ShapeId, usize)> {
+    if st.props.is_some() {
+        return None;
+    }
+    let shape = plain_shape(vm, o)?;
+    let keys = st.record_keys(vm, shape)?;
+    Some((shape, keys))
+}
+
+/// The members of `o`, which has `shape` with the keys `keys`; returns
+/// whether there was any.
+fn serialize_record(
+    vm: &mut Vm,
+    st: &mut State,
+    o: ObjRef,
+    shape: ShapeId,
+    keys: usize,
+) -> JsResult<bool> {
+    // (`records` may change while the values are written.)
+    let (quoted, ends) = {
+        let k = &st.records[keys];
+        (k.quoted.clone(), k.ends.clone())
+    };
+    vm.tick(ends.len() as u64)?;
+    let mut any = false;
+    let mut start = 0;
+    for (pos, &end) in ends.iter().enumerate() {
+        let mark = st.out.len();
+        st.separate(!any);
+        st.out.extend_from_slice(&quoted[start..end]);
+        start = end;
+        st.colon();
+        // The keys are those the object had at the start. While it keeps
+        // the shape (a `toJSON` or a getter further down may change it),
+        // the value is in the slot the shape says.
+        let value = if plain_shape(vm, o) == Some(shape) {
+            vm.named_slot_value(o, vm.shapes.shape_slot(shape, pos as u32))
+        } else {
+            None
+        };
+        let written = match value {
+            Some(v) => serialize_value(vm, st, v, Name::At(shape, pos), o)?,
+            None => {
+                let key = vm.shapes.shape_props(shape)[pos].0.clone();
+                serialize_property(vm, st, &key, o)?
+            }
+        };
+        if written {
+            any = true;
+        } else {
+            st.out.truncate(mark);
+        }
+    }
+    Ok(any)
+}
+
+/// The members of `o`, whatever it is; returns whether there was any.
+fn serialize_members(vm: &mut Vm, st: &mut State, o: ObjRef) -> JsResult<bool> {
+    let keys = match &st.props {
+        Some(p) => p.clone(),
+        None => {
+            let keys = enumerable_own_keys(vm, o)?;
+            st.script_ran();
+            keys
+        }
+    };
+    let mut any = false;
+    for k in keys {
+        vm.tick(1)?;
+        let mark = st.out.len();
+        st.separate(!any);
+        quote(&mut st.out, k.to_js_string().units());
+        st.colon();
+        if serialize_property(vm, st, &k, o)? {
+            any = true;
+        } else {
+            st.out.truncate(mark);
+        }
+    }
+    Ok(any)
+}
+
 /// SerializeJSONArray ( state, value ) ([§25.5.2.6](https://tc39.es/ecma262/#sec-serializejsonarray)).
 fn serialize_array(vm: &mut Vm, st: &mut State, o: ObjRef) -> JsResult<()> {
+    vm.check_stack()?;
     check_cycle(vm, st, o)?;
     vm.root(&Value::Object(o));
     st.stack.push(o);
@@ -745,19 +1219,21 @@ fn serialize_array(vm: &mut Vm, st: &mut State, o: ObjRef) -> JsResult<()> {
     let gap = st.gap.clone();
     st.indent.extend_from_slice(&gap);
     let len = vm.length_of_array_like(o)?;
+    if !matches!(vm.obj_for_kind(o).kind, ObjectKind::Array { .. }) {
+        st.script_ran();
+    }
     st.out.push(0x5b);
     for i in 0..len {
         vm.tick(1)?;
         if st.out.len() > oxide_js_vm::MAX_STRING_LEN {
             return Err(vm.range_error("Invalid string length"));
         }
-        if i > 0 {
-            st.out.push(0x2c);
-        }
-        if !gap.is_empty() {
-            newline_indent(st);
-        }
-        if !serialize_property(vm, st, PropertyKey::from_u64(i as u64), o)? {
+        st.separate(i == 0);
+        let written = match array_element(vm, o, i) {
+            Some(v) => serialize_value(vm, st, v, Name::Index(i), o)?,
+            None => serialize_property(vm, st, &PropertyKey::from_u64(i as u64), o)?,
+        };
+        if !written {
             st.out.extend("null".encode_utf16());
         }
     }
@@ -768,4 +1244,14 @@ fn serialize_array(vm: &mut Vm, st: &mut State, o: ObjRef) -> JsResult<()> {
     st.out.push(0x5d);
     st.stack.pop();
     Ok(())
+}
+
+/// Element `i` of `o` if it is an Array that has it as a plain element.
+fn array_element(vm: &Vm, o: ObjRef, i: usize) -> Option<Value> {
+    let ob = vm.obj_for_kind(o);
+    if !matches!(ob.kind, ObjectKind::Array { .. }) {
+        return None;
+    }
+    let r = ob.props.dense()?.get(i).filter(|r| !r.is_empty())?;
+    Some(vm.val(r))
 }

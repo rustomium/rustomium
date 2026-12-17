@@ -225,10 +225,10 @@ fn is_ascii_ws(c: char) -> bool {
 /// Whether element `e` matches attribute selector `a`.
 ///
 /// This runs for every element a `querySelector()` with an attribute
-/// selector walks over, nearly always without finding the attribute: only
-/// the names are compared until one matches.
+/// selector walks over, nearly always without finding the attribute.
 pub(crate) fn attribute_matches(a: &AttrSelector, e: &ElementData) -> bool {
-    if e.attributes.is_empty() {
+    // (The attribute word rejects nearly every element a query walks.)
+    if e.attribute_word() & a.bits != a.bits {
         return false;
     }
     let html = is_html(e);

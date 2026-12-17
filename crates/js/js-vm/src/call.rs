@@ -845,9 +845,9 @@ impl Vm {
     /// none). What adding each property in order (CopyDataProperties, or
     /// `[[Set]]` for `Object.assign` with `assign`) would give, under these
     /// conditions: `from` is an ordinary object in shaped mode whose
-    /// properties are all writable, enumerable, configurable data
-    /// properties (reading them runs no code, and the copies have the same
-    /// attributes); `to` is another extensible ordinary object without
+    /// properties are all enumerable data properties (reading them runs no
+    /// code; the copies are writable and configurable even where the source
+    /// is frozen); `to` is another extensible ordinary object without
     /// properties; with `assign`, the prototype chain of `to` lets
     /// `[[Set]]` add each key (no setter, no read-only property on the
     /// way). Returns false (nothing done) otherwise.
@@ -884,16 +884,30 @@ impl Vm {
         if props.is_empty() && dense.is_empty() {
             return true;
         }
-        if props.iter().any(|(_, a)| *a != attrs::WEC)
+        if props
+            .iter()
+            .any(|(_, a)| a & (attrs::ENUMERABLE | attrs::ACCESSOR) != attrs::ENUMERABLE)
             || (assign && props.iter().any(|(k, _)| !self.chain_allows_add(proto, k)))
         {
             return false;
         }
+        // The shape of the copies' attributes, with the slots in the same
+        // places.
+        let relaxed = props
+            .iter()
+            .any(|(_, a)| *a != attrs::WEC)
+            .then(|| props.to_vec());
         let n = self.shapes.nslots(shape);
         let words: Vec<RawValue> = (0..n)
             .map(|i| f.props.slot_raw(i).unwrap_or(RawValue::Undefined))
             .collect();
         let elems = dense.clone();
+        let shape = match relaxed {
+            None => shape,
+            Some(props) => props
+                .iter()
+                .fold(0, |s, (k, _)| self.shapes.transition_to(s, k, attrs::WEC)),
+        };
         // A compact target with room: its words, in place.
         if elems.is_empty()
             && let Some((w, h)) = self.c_unforwarded(to)
@@ -927,6 +941,35 @@ impl Vm {
             t.props = map;
         }
         true
+    }
+
+    /// A new ordinary object with %Object.prototype% and the properties of
+    /// canonical shape `layout` (see [`crate::shape::Shapes::layout`]),
+    /// which must all be data properties, with values `values`, in order:
+    /// what defining them one by one on [`Vm::new_object`] gives. `None`
+    /// (nothing done) when such an object would not be in shaped mode, or
+    /// when literals make compact objects.
+    pub fn new_record(
+        &mut self,
+        layout: crate::shape::ShapeId,
+        values: &[Value],
+    ) -> Option<ObjRef> {
+        if self.compact_on {
+            return None;
+        }
+        let proto = self.intrinsics().object_prototype;
+        let Vm { heap, shapes, .. } = self;
+        let shape = shapes.alloc_shape(layout, Some(proto), || heap.is_old(proto.0))?;
+        let mut words = shapes.bufs.raws.take(values.len());
+        for v in values {
+            words.push(shapes.prims.raw_heap(v));
+        }
+        let props = PropertyMap::from_shape(shapes, shape, &words);
+        shapes.bufs.raws.give(words);
+        let mut obj = JsObject::new(Some(proto), ObjectKind::Ordinary);
+        obj.props = props;
+        let h = heap.alloc_with(move || crate::heap::Cell::Object(obj));
+        Some(self.allocated(h))
     }
 
     /// CopyDataProperties from an ordinary object in shaped mode without

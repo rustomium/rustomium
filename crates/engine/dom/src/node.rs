@@ -261,7 +261,8 @@ impl Attribute {
 }
 
 /// The two bits a class token sets in an element's class word (see
-/// [`ElementData::class_word`]): from a hash of the token's bytes, ASCII
+/// [`ElementData::class_word`]), and an attribute name in its attribute
+/// word ([`ElementData::attribute_word`]): from a hash of the token's bytes, ASCII
 /// case-folded so that one word serves quirks mode too.
 pub fn class_token_bits(token: &[u8]) -> u64 {
     // FNV-1a.
@@ -273,10 +274,11 @@ pub fn class_token_bits(token: &[u8]) -> u64 {
     (1 << (h & 63)) | (1 << ((h >> 6) & 63))
 }
 
-/// A cache of an element's class word (see [`ElementData::class_word`]),
+/// A cache of an element's class word or attribute word (see
+/// [`ElementData::class_word`] and [`ElementData::attribute_word`]),
 /// `u64::MAX` when unknown (every bit set: a word that rejects nothing).
 /// Reset by every accessor that hands out the element's data mutably, and
-/// computed again from the `class` attribute when next read. Not part of
+/// computed again from the attributes when next read. Not part of
 /// the element's value: equal elements compare equal whatever it holds.
 #[derive(Debug)]
 pub struct ClassWord(AtomicU64);
@@ -373,6 +375,8 @@ pub struct ElementData {
     pub attr_nodes: AttrNodes,
     /// Its class word, cached (see [`ElementData::class_word`]).
     pub class_bits: ClassWord,
+    /// Its attribute word, cached (see [`ElementData::attribute_word`]).
+    pub attr_bits: ClassWord,
 }
 
 impl ElementData {
@@ -394,6 +398,32 @@ impl ElementData {
         let w = self.compute_class_word();
         self.class_bits.0.store(w, Relaxed);
         w
+    }
+
+    /// A 64-bit Bloom word of the local names of the element's attributes
+    /// (two bits per name, [`class_token_bits`]; 0 without attributes): an
+    /// attribute selector whose bits are not all in it cannot match,
+    /// without reading the attributes. Kept like the class word.
+    #[inline]
+    pub fn attribute_word(&self) -> u64 {
+        let w = self.attr_bits.0.load(Relaxed);
+        if w != ClassWord::UNKNOWN {
+            debug_assert_eq!(
+                w,
+                self.compute_attribute_word(),
+                "stale attribute word: an attribute was changed without resetting it"
+            );
+            return w;
+        }
+        let w = self.compute_attribute_word();
+        self.attr_bits.0.store(w, Relaxed);
+        w
+    }
+
+    fn compute_attribute_word(&self) -> u64 {
+        self.attributes
+            .iter()
+            .fold(0, |w, a| w | class_token_bits(a.local_name.as_bytes()))
     }
 
     fn compute_class_word(&self) -> u64 {
@@ -1161,6 +1191,7 @@ impl Dom {
                 template_contents: None,
                 attr_nodes: AttrNodes::default(),
                 class_bits: ClassWord::default(),
+                attr_bits: ClassWord::default(),
             }),
         );
         if is_template {
@@ -1304,6 +1335,7 @@ impl Dom {
         let data = &mut self.node_mut(id).data;
         if let NodeData::Element(e) = data {
             e.class_bits.reset();
+            e.attr_bits.reset();
         }
         data
     }
@@ -1397,6 +1429,16 @@ impl Dom {
         };
         it.next();
         it
+    }
+
+    /// The element descendants of `root` (not `root` itself) in tree order,
+    /// with their data.
+    pub fn descendant_elements(&self, root: NodeId) -> DescendantElements<'_> {
+        DescendantElements {
+            dom: self,
+            root,
+            at: Some((root, self.node(root))),
+        }
     }
 
     /// The root (the topmost inclusive ancestor).
@@ -1591,6 +1633,7 @@ impl Dom {
         match &mut self.node_mut(id).data {
             NodeData::Element(e) => {
                 e.class_bits.reset();
+                e.attr_bits.reset();
                 Some(e)
             }
             _ => None,
@@ -1697,6 +1740,7 @@ impl Dom {
         match &mut self.node_mut_quiet(id).data {
             NodeData::Element(e) => {
                 e.class_bits.reset();
+                e.attr_bits.reset();
                 Some(e)
             }
             _ => None,
@@ -2004,6 +2048,45 @@ impl Iterator for Descendants<'_> {
             }
         });
         Some(cur)
+    }
+}
+
+/// Pre-order iterator over the element descendants of a node (not the node
+/// itself), with their data: each node on the way is looked up once.
+#[derive(Debug)]
+pub struct DescendantElements<'a> {
+    dom: &'a Dom,
+    root: NodeId,
+    at: Option<(NodeId, &'a Node)>,
+}
+
+impl<'a> Iterator for DescendantElements<'a> {
+    type Item = (NodeId, &'a ElementData);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        // (Taken: the iterator stays finished after the last node.)
+        let (mut id, mut node) = self.at.take()?;
+        loop {
+            let next = match node.first_child {
+                Some(c) => c,
+                None => loop {
+                    if id == self.root {
+                        return None;
+                    }
+                    if let Some(s) = node.next_sibling {
+                        break s;
+                    }
+                    id = node.parent?;
+                    node = self.dom.node(id);
+                },
+            };
+            id = next;
+            node = self.dom.node(id);
+            if let NodeData::Element(e) = &node.data {
+                self.at = Some((id, node));
+                return Some((id, e));
+            }
+        }
     }
 }
 

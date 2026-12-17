@@ -1758,6 +1758,7 @@ mod tests {
                     template_contents: None,
                     attr_nodes: Default::default(),
                     class_bits: Default::default(),
+                    attr_bits: Default::default(),
                 },
                 true,
                 false

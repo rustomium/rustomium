@@ -99,6 +99,9 @@ pub struct AttrSelector {
     pub name: Box<str>,
     /// ASCII-lowercased local name (used for HTML elements).
     pub lower_name: Box<str>,
+    /// The name's bits in an element's attribute word
+    /// ([`rustomium_dom::class_token_bits`] of it).
+    pub bits: u64,
     /// Namespace constraint.
     pub namespace: AttrNamespace,
     /// Operator.
@@ -946,10 +949,12 @@ impl Parser<'_> {
         };
         t.skip_ws();
         let lower_name: Box<str> = name.to_ascii_lowercase().into();
+        let bits = rustomium_dom::class_token_bits(name.as_bytes());
         if t.at_end() {
             return Some(AttrSelector {
                 name,
                 lower_name,
+                bits,
                 namespace,
                 operator: AttrOperator::Exists,
                 value: "".into(),
@@ -996,6 +1001,7 @@ impl Parser<'_> {
         Some(AttrSelector {
             name,
             lower_name,
+            bits,
             namespace,
             operator,
             value,

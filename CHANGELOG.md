@@ -5,6 +5,17 @@ libraries have their own changelogs and versions.
 
 ## [Unreleased]
 
+### Changed
+
+- **Faster JSON, selectors and frozen objects:** `JSON.parse` and
+  `JSON.stringify` handle lists of similar objects two to three times
+  faster, `querySelector` with an attribute selector skips elements
+  without reading their attributes, and objects made read-only with
+  `Object.freeze` keep the fast layout of ordinary ones: reading them is
+  about four times faster, copying them about five. Speedometer about 1.4%
+  faster; its two plain JavaScript to-do tests 16 and 23%, the Chart.js
+  test 8%.
+
 ## [0.1.0-alpha.17] - 2026-12-17
 
 ### Changed
