@@ -318,8 +318,8 @@ impl FontContext {
     }
 
     /// Shapes `text` a word at a time from the shaped-word cache (see
-    /// [`crate::words`]), when that gives what shaping it at once would:
-    /// left-to-right plain Latin text ([`crate::words::plain_text`]) whose
+    /// the `words` module), when that gives what shaping it at once would:
+    /// left-to-right plain Latin text (`words::plain_text`) whose
     /// primary font covers it and involves the space glyph in no
     /// substitution or positioning. `push` gets the glyphs of each word, in
     /// order, with the word's offset in `text` (to be added to their

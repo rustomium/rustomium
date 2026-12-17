@@ -308,7 +308,7 @@ fn keyed_index(shape: u32, key: &crate::value::JsStr) -> usize {
     (h >> KEYED_HASH_SHIFT) as usize
 }
 
-/// The multipliers and the shift of [`keyed_index`], which compiled code
+/// The multipliers and the shift of `keyed_index`, which compiled code
 /// computes too.
 pub const KEYED_HASH_SHAPE: u64 = 0x9E37_79B9_7F4A_7C15;
 #[allow(missing_docs)]
