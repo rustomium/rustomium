@@ -119,6 +119,21 @@ struct TestPeer {
     got: Vec<MediaData>,
 }
 
+/// The next datagram within `wait`. (The socket does not block: on Windows
+/// a datagram that arrives as a blocking read times out can be lost.)
+fn receive(sock: &UdpSocket, buf: &mut [u8], wait: Duration) -> Option<(usize, SocketAddr)> {
+    let end = Instant::now() + wait;
+    loop {
+        if let Ok(r) = sock.recv_from(buf) {
+            return Some(r);
+        }
+        if Instant::now() >= end {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
 impl TestPeer {
     fn new() -> (TestPeer, IceCreds, Vec<u8>) {
         let (cert, fingerprint) = rustomium_net::rtc_test_support::certificate();
@@ -132,6 +147,7 @@ impl TestPeer {
             .set_local_ice_credentials(creds.clone())
             .build(Instant::now());
         let sock = UdpSocket::bind((local_ip(), 0)).unwrap();
+        sock.set_nonblocking(true).unwrap();
         let local = sock.local_addr().unwrap();
         rtc.add_local_candidate(Candidate::host(local, "udp").unwrap());
         let spec = |codec, clock, channels| CodecSpec {
@@ -200,11 +216,8 @@ impl TestPeer {
                         return;
                     }
                     let wait = t.min(until).saturating_duration_since(now);
-                    let _ = self
-                        .sock
-                        .set_read_timeout(Some(wait.max(Duration::from_millis(1))));
-                    match self.sock.recv_from(&mut buf) {
-                        Ok((n, from)) => {
+                    match receive(&self.sock, &mut buf, wait) {
+                        Some((n, from)) => {
                             if let Ok(r) = Receive::new(Protocol::Udp, from, self.local, &buf[..n])
                             {
                                 self.rtc
@@ -212,7 +225,7 @@ impl TestPeer {
                                     .unwrap();
                             }
                         }
-                        Err(_) => {
+                        None => {
                             self.rtc
                                 .handle_input(Input::Timeout(Instant::now()))
                                 .unwrap();
