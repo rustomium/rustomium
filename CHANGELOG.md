@@ -7,6 +7,12 @@ libraries have their own changelogs and versions.
 
 ### Changed
 
+- **Faster memory allocation:** the allocator hands out freed memory again
+  in address order instead of following a chain of blocks that have left the
+  processor's cache, and keeps memory that is in constant use a little
+  longer before returning it to the system. Speedometer about 13% faster,
+  every test in it 4 to 24%. Peak memory during Speedometer is about 3%
+  higher; with ten pages open memory grows by less than 2%.
 - **Faster property reads in JavaScript:** compiled code calls getters
   written in JavaScript directly, and looks up `obj[key]` with string keys
   and `hasOwnProperty` in its cache without calling the engine's runtime.
