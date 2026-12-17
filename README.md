@@ -97,40 +97,40 @@ The suites are downloaded by `cargo xtask fetch` at pinned commits (`xtask/src/s
 
 ### Performance
 
-Measured on 2026-12-16 with `cargo xtask bench all`: rustOmium `0.1.0-alpha.16` plus the faster property reads of `0.1.0-alpha.17`, but not its faster memory allocation (release build at `7b651f65`) against Google Chrome 159, on an AMD Ryzen Threadripper PRO 9965WX (24 cores), 127 GB RAM, Windows 11. All in one run on an otherwise idle machine: startup and page load are medians of 5 runs, each suite score is one run. Windows power throttling was turned off for rustOmium in the three suites (Speedometer, JetStream, MotionMark); startup, memory, page load and all of Chrome's runs used the Windows default.
+Measured on 2026-12-17 with `cargo xtask bench all`: rustOmium `0.1.0-alpha.17` (release build at `298bc68c`) against Google Chrome 159, on an AMD Ryzen Threadripper PRO 9965WX (24 cores), 127 GB RAM, Windows 11. All in one run on an otherwise almost idle machine: startup and page load are medians of 5 runs, each suite score is one run. Windows power throttling was turned off for rustOmium in the three suites (Speedometer, JetStream, MotionMark); startup, memory, page load and all of Chrome's runs used the Windows default.
 
 | Benchmark | rustOmium | Chrome | |
 |---|---|---|---|
-| Startup to the first frame, headless (warm) | **109 ms** | 740 ms (first contentful paint) | 6.8× faster |
-| Startup to the first window frame (warm) | 692 ms | 528 ms (first contentful paint) | 1.3× slower |
-| Memory, empty browser | **66 MB** (3 processes) | 410 MB (8 processes) | 6.2× less |
-| Memory, 10 pages open | **930 MB** (12 processes) | 1,260 MB (18 processes) | 26% less |
-| Page load, 6 recorded real pages (median of the load event) | 155 ms | 120 ms | 1.3× slower |
-| [Speedometer 3.1](https://browserbench.org/Speedometer3.1/) (web app responsiveness) | 6.83 | 32.7 | 4.8× slower |
-| [JetStream 2.2](https://browserbench.org/JetStream2.2/) (JavaScript and WebAssembly) | 33.0 | 442 | 13.4× slower |
-| [MotionMark 1.3.2](https://browserbench.org/MotionMark1.3.2/) (graphics) | 650 | 4,225 | 6.5× slower |
+| Startup to the first frame, headless (warm) | **97 ms** | 690 ms (first contentful paint) | 7.1× faster |
+| Startup to the first window frame (warm) | 661 ms | 700 ms (first contentful paint) | about equal |
+| Memory, empty browser | **68 MB** (3 processes) | 418 MB (8 processes) | 6.1× less |
+| Memory, 10 pages open | **938 MB** (12 processes) | 1,280 MB (18 processes) | 27% less |
+| Page load, 6 recorded real pages (median of the load event) | 134 ms | 92 ms | 1.5× slower |
+| [Speedometer 3.1](https://browserbench.org/Speedometer3.1/) (web app responsiveness) | 7.64 | 34.5 | 4.5× slower |
+| [JetStream 2.2](https://browserbench.org/JetStream2.2/) (JavaScript and WebAssembly) | 34.6 | 395 | 11.4× slower |
+| [MotionMark 1.3.2](https://browserbench.org/MotionMark1.3.2/) (graphics) | 745 | 4,018 | 5.4× slower |
 | Rendering similarity to Chrome, 11 synthetic CSS pages | mean SSIM 0.99 | reference | |
 | Rendering similarity to Chrome, 6 real pages | mean SSIM 0.83 | reference | mostly text anti-aliasing and font fallback |
 
-**How much the results vary.** Repeated runs on the same evening:
-- Speedometer, 7 runs each: rustOmium 6.83 to 6.93, Chrome 29.7 to 32.7, so rustOmium is 4.3 to 4.8× slower.
-- JetStream, 2 runs each: rustOmium 33.0 and 32.8, Chrome 442 and 399 (12 to 13× slower).
-- MotionMark, 3 runs each: rustOmium 650 to 669, Chrome 3,578 to 4,225 (5.4 to 6.5× slower).
-- First window frame, 3 runs each: rustOmium 659 to 692 ms, Chrome 528 to 724 ms. Which of the two is faster changes from run to run.
-- Page load, 3 runs each: rustOmium 136 to 155 ms, Chrome 120, 141 and 463 ms.
+**How much the results vary.** Repeated runs on the same day:
+- Speedometer, 7 runs each: rustOmium 7.64 to 7.73, Chrome 29.7 to 34.5, so rustOmium is 3.9 to 4.5× slower.
+- JetStream, 2 runs each: rustOmium 34.6 and 35.6, Chrome 395 and 398 (about 11× slower).
+- MotionMark, 3 runs each: rustOmium 745 to 795, Chrome 4,011 to 4,038 (5.1 to 5.4× slower).
+- Startup and page load were not repeated. On 2026-12-16 they varied a lot: which browser shows its first window frame sooner changed from run to run, and Chrome's page load went from 120 to 463 ms.
 
-**Compared with the previous run (2026-12-12, alpha.13).** Chrome's version is the same, but its scores moved too, so part of every change comes from the machine.
-- Better: Speedometer 6.43 → 6.83 and JetStream 30.2 → 33.0 (Chrome: 34.3 → 32.7 and 403 → 442). Memory is about the same.
-- Worse: headless startup 78 → 109 ms, first window frame 498 → 692 ms, page load 111 → 155 ms (Chrome: 632 → 740, 643 → 528 and 82 → 120 ms). Code changes since 2026-12-13 explain little of it: on the same evening, a build from that day opened its window just as slowly, and its headless startup was about 8 ms faster. With power throttling also turned off for the browser, the first window frame took 531 and 551 ms in two runs. The rest of the difference is not explained.
-- MotionMark fell from 739 to 650 (Chrome: 3,719 → 4,225). About half of the drop is in one of its eight tests, Design, which gives 97 to 219 with the same build. Two more runs each showed no difference from a build of 2026-12-13 (643 and 711 against 648 and 705), so this looks like noise, not a regression.
+**Compared with the previous run (2026-12-16, before the faster memory allocation of alpha.17).** Chrome's version is the same, but its scores moved too, so part of every change comes from the machine.
+- Speedometer, median of 7 runs: 6.86 → 7.70, 12% better (Chrome: 31.2 → 33.4).
+- JetStream 33.0 → 34.6 (Chrome: 442 → 395).
+- MotionMark 650 → 745 (Chrome: 4,225 → 4,018). Most of it is one of its eight tests, Design, whose result changes a lot from run to run; the other seven are about 5% better.
+- Headless startup 109 → 97 ms, first window frame 692 → 661 ms, page load 155 → 134 ms (Chrome: 740 → 690, 528 → 700 and 120 → 92 ms). Memory is about the same.
 
 **Where rustOmium is slower, and why.** JavaScript is the main gap. oxide-js has a baseline JIT and a young optimizing tier, 8-byte NaN-boxed values and int32 arithmetic, but V8 has three JIT tiers, a moving garbage collector and inline allocation. Compute-heavy code was 12–27× slower than in Chrome when last measured on 2026-12-02 (SunSpider 11.6×, 26 JetStream subtests 27×, our microbenchmarks 13.6×; WebAssembly only 2.5×); on 2026-11-30, before the optimizing tier, the same tests were 21×, 38× and 25× slower.
 
-Speedometer measures DOM-heavy apps built with React, Angular, Vue, jQuery and others. In this run its subtests range from 2.8× (Editor-TipTap) to 9.5× (Charts-chartjs) slower. A profile of all 20 shows where the time goes: about 11% is style, layout and text, and most of the rest is JavaScript: compiled code, the engine's runtime (property access, calls, strings, creating objects) and garbage collection. Style and layout matter most in the small TodoMVC apps, the news sites and the rich-text editor, where they take roughly a fifth to a third of the time. Speedometer's score fell from 6.9 to 6.4 after 2026-12-08 because two subtests now do the work they skipped before: navigations inside an iframe (`location.hash`, links, `pushState`) did not change its URL until the Navigation API rewrite, so Perf-Dashboard drew one chart instead of four and NewsSite-Next never left its home page.
+Speedometer measures DOM-heavy apps built with React, Angular, Vue, jQuery and others. In this run its subtests range from 2.9× (Editor-TipTap) to 9.2× (Charts-chartjs) slower. A profile of all 20 shows where the time goes: about 11% is style, layout and text, and most of the rest is JavaScript: compiled code, the engine's runtime (property access, calls, strings, creating objects) and garbage collection. Style and layout matter most in the small TodoMVC apps, the news sites and the rich-text editor, where they take roughly a fifth to a third of the time. Speedometer's score fell from 6.9 to 6.4 after 2026-12-08 because two subtests now do the work they skipped before: navigations inside an iframe (`location.hash`, links, `pushState`) did not change its URL until the Navigation API rewrite, so Perf-Dashboard drew one chart instead of four and NewsSite-Next never left its home page.
 
-From 2026-12-03 to 2026-12-08, JetStream rose from 18.7 to 30.7 and Speedometer from 5.5 to 6.9, with the largest gains on object-heavy subtests (raytrace, delta-blue, earley-boyer, Box2D), from the optimizing tier's inlining and object-shape work and a faster VM runtime (no `arguments` objects where they are not needed, cheaper callbacks from array built-ins); the last step (2026-12-08) came from a JavaScript-level SSA optimizer with range analysis and bounds-check elimination for array loops, inlining, faster WebAssembly compilation (compiled lazily, on first call) and a larger JavaScript code cache. Later steps were each measured in paired runs of rustOmium against itself: a template baseline compiler (Speedometer +1.9%, JetStream +1.5%), then cached text shaping, direct getter reads and faster common built-ins (Speedometer +2.2%) by 2026-12-14, and cheaper function calls, object creation and property reads (Speedometer +2.4%, +0.9% and +1.9%) by 2026-12-16. In the 2026-12-14 tests, the longest garbage-collection pause on JetStream fell from about 280 ms to about 130 ms.
+From 2026-12-03 to 2026-12-08, JetStream rose from 18.7 to 30.7 and Speedometer from 5.5 to 6.9, with the largest gains on object-heavy subtests (raytrace, delta-blue, earley-boyer, Box2D), from the optimizing tier's inlining and object-shape work and a faster VM runtime (no `arguments` objects where they are not needed, cheaper callbacks from array built-ins); the last step (2026-12-08) came from a JavaScript-level SSA optimizer with range analysis and bounds-check elimination for array loops, inlining, faster WebAssembly compilation (compiled lazily, on first call) and a larger JavaScript code cache. Later steps were each measured in paired runs of rustOmium against itself: a template baseline compiler (Speedometer +1.9%, JetStream +1.5%), then cached text shaping, direct getter reads and faster common built-ins (Speedometer +2.2%) by 2026-12-14, and cheaper function calls, object creation and property reads (Speedometer +2.4%, +0.9% and +1.9%) by 2026-12-16. Faster memory allocation followed in alpha.17. In the 2026-12-14 tests, the longest garbage-collection pause on JetStream fell from about 280 ms to about 130 ms.
 
-Headless startup and memory are better than Chrome's, because rustOmium starts fewer and smaller processes. Windowed startup was 167 ms on 2026-12-03, 498 ms on 2026-12-12 and 692 ms in this run: Windows now uses Direct3D 12 by default instead of Vulkan, which creates the renderer's GPU pipelines about 200 ms more slowly, and GPU setup on this machine has become slower for older builds too.
+Headless startup and memory are better than Chrome's, because rustOmium starts fewer and smaller processes. Windowed startup was 167 ms on 2026-12-03, 498 ms on 2026-12-12, 692 ms on 2026-12-16 and 661 ms in this run: Windows now uses Direct3D 12 by default instead of Vulkan, which creates the renderer's GPU pipelines about 200 ms more slowly, and GPU setup on this machine has become slower for older builds too.
 
 MotionMark scored almost zero until a frame-scheduling fix on 2026-12-03 (frames were scheduled 16 ms after the previous one ended, never reaching 60 fps), and rose from 389 to 784 by 2026-12-08 with frames on a 60 Hz grid and a high-resolution frame timer; the remaining gap comes from re-laying out and re-painting every element on every frame, with no display-list reuse or compositor layers yet.
 
