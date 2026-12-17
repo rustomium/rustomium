@@ -44,7 +44,18 @@ use crate::shape::ShapedGlyph;
 /// characters taking the script of the letters) and one bidi level in a
 /// left-to-right paragraph.
 pub(crate) fn plain_text(text: &str) -> bool {
-    text.chars().all(|c| {
+    // (Checked by bytes as far as it is ASCII.)
+    let ascii = |b: &u8| matches!(b, 0x20..=0x7E);
+    let bytes = text.as_bytes();
+    let mut plain = 0;
+    for c in bytes.chunks(32) {
+        if !c.iter().fold(true, |all, b| all & ascii(b)) {
+            break;
+        }
+        plain += c.len();
+    }
+    // (A chunk's end is a char boundary: all before it is ASCII.)
+    text[plain..].chars().all(|c| {
         matches!(c as u32,
             0x20..=0x7E | 0xA0..=0xAC | 0xAE..=0x24F | 0x2010..=0x2027 | 0x2030..=0x205E)
     })

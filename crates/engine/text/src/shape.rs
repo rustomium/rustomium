@@ -219,6 +219,17 @@ impl FontContext {
         if let Some(shaped) = self.shape_by_words(text, style, base) {
             return shaped;
         }
+        self.shape_at_once(text, style, base)
+    }
+
+    /// [`FontContext::shape_with_direction`] for a text that
+    /// [`FontContext::shape_words`] declined.
+    pub fn shape_at_once(
+        &mut self,
+        text: &str,
+        style: &TextStyle,
+        base: BaseDirection,
+    ) -> ShapedText {
         let generation = self.generation();
         let hash = ShapeCache::hash(text, style, base);
         if let Some(hit) = self.shape_cache.get(generation, hash, text, style, base) {
@@ -259,17 +270,68 @@ impl FontContext {
         self.word_cache.size()
     }
 
-    /// Shapes `text` a word at a time from the shaped-word cache (see
-    /// [`crate::words`]), when that gives what shaping it at once would:
-    /// left-to-right plain Latin text ([`crate::words::plain_text`]) whose
-    /// primary font covers it and involves the space glyph in no
-    /// substitution or positioning. `None`: shape it at once.
+    /// Shapes `text` a word at a time from the shaped-word cache, as a
+    /// [`ShapedText`] (see [`FontContext::shape_words`]).
     pub(crate) fn shape_by_words(
         &mut self,
         text: &str,
         style: &TextStyle,
         base: BaseDirection,
     ) -> Option<ShapedText> {
+        let mut glyphs: Vec<ShapedGlyph> = Vec::new();
+        let mut advance = 0.0;
+        let font = self.shape_words(text, style, base, &mut |word, at| {
+            if glyphs.is_empty() {
+                glyphs.reserve_exact(text.len());
+            }
+            for g in word {
+                advance += g.x_advance;
+                glyphs.push(ShapedGlyph {
+                    cluster: g.cluster + at as u32,
+                    ..*g
+                });
+            }
+        })?;
+        let metrics = font.metrics(style.size);
+        let run = ShapedRun {
+            font,
+            size: style.size,
+            range: 0..text.len(),
+            level: 0,
+            script: *b"Latn",
+            x: 0.0,
+            advance,
+            glyphs,
+        };
+        let mut clusters = Vec::with_capacity(run.glyphs.len());
+        collect_clusters(&run, &mut clusters);
+        Some(ShapedText {
+            runs: vec![run],
+            width: advance,
+            ascent: metrics.ascent,
+            descent: metrics.descent,
+            line_gap: metrics.line_gap,
+            text_len: text.len(),
+            clusters,
+            rtl: false,
+        })
+    }
+
+    /// Shapes `text` a word at a time from the shaped-word cache (see
+    /// [`crate::words`]), when that gives what shaping it at once would:
+    /// left-to-right plain Latin text ([`crate::words::plain_text`]) whose
+    /// primary font covers it and involves the space glyph in no
+    /// substitution or positioning. `push` gets the glyphs of each word, in
+    /// order, with the word's offset in `text` (to be added to their
+    /// clusters); all are of the font returned. `None`: shape it at once
+    /// ([`FontContext::shape_at_once`]) and drop the glyphs pushed.
+    pub fn shape_words(
+        &mut self,
+        text: &str,
+        style: &TextStyle,
+        base: BaseDirection,
+        push: &mut dyn FnMut(&[ShapedGlyph], usize),
+    ) -> Option<Font> {
         if base == BaseDirection::Rtl
             || text.is_empty()
             || style.small_caps != SmallCaps::None
@@ -296,7 +358,6 @@ impl FontContext {
         if !font.covers(text.chars().next()?) {
             return None;
         }
-        let metrics = font.metrics(style.size);
         let index = self.word_cache.style_index(generation, hash, style);
         let features: Vec<Feature> = style
             .features
@@ -304,23 +365,12 @@ impl FontContext {
             .map(|f| Feature::new(Tag::new(&f.tag), f.value, ..))
             .collect();
         let language = style.language.as_deref().and_then(Language::new);
-        let mut glyphs: Vec<ShapedGlyph> = Vec::with_capacity(text.len());
-        let mut advance = 0.0;
         let mut shaped_any = false;
-        let mut push = |glyphs: &mut Vec<ShapedGlyph>, word: &[ShapedGlyph], at: usize| {
-            for g in word {
-                advance += g.x_advance;
-                glyphs.push(ShapedGlyph {
-                    cluster: g.cluster + at as u32,
-                    ..*g
-                });
-            }
-        };
         for range in crate::words::words(text) {
             let word = &text[range.clone()];
             let keep = word.len() <= crate::words::MAX_WORD;
             if keep && let Some(cached) = self.word_cache.get(index, word) {
-                push(&mut glyphs, cached?, range.start);
+                push(cached?, range.start);
                 continue;
             }
             shaped_any = true;
@@ -342,35 +392,14 @@ impl FontContext {
             if !covered {
                 return None;
             }
-            push(&mut glyphs, &run.glyphs, range.start);
+            push(&run.glyphs, range.start);
         }
         if shaped_any {
             self.shape_cache.misses += 1;
         } else {
             self.shape_cache.hits += 1;
         }
-        let run = ShapedRun {
-            font,
-            size: style.size,
-            range: 0..text.len(),
-            level: 0,
-            script: *b"Latn",
-            x: 0.0,
-            advance,
-            glyphs,
-        };
-        let mut clusters = Vec::with_capacity(run.glyphs.len());
-        collect_clusters(&run, &mut clusters);
-        Some(ShapedText {
-            runs: vec![run],
-            width: advance,
-            ascent: metrics.ascent,
-            descent: metrics.descent,
-            line_gap: metrics.line_gap,
-            text_len: text.len(),
-            clusters,
-            rtl: false,
-        })
+        Some(font)
     }
 
     pub(crate) fn shape_uncached(

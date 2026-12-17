@@ -239,7 +239,7 @@ pub fn layout_incremental(
         incremental::update_tree(tree, root);
         let full = matches!(plan, box_tree::Plan::Full(_));
         tree.finish_pass(dom, document, full);
-        tree.set_intrinsic_epoch(hook.and_then(IntrinsicSizes::epoch));
+        tree.set_intrinsic_epochs(hook);
         let dirty = match plan {
             box_tree::Plan::Partial(d) => Some(d),
             _ => None,
@@ -270,7 +270,7 @@ pub fn layout_incremental(
     if let Some(e) = plan_info.check {
         cache.box_tree_check = Some(Err(e));
     }
-    let mut pass = incremental::PassState::new(prev.as_ref(), &tree);
+    let mut pass = incremental::PassState::new(prev, &tree);
     pass.stats.built = built;
     pass.stats.built_elements = built_elements;
     pass.stats.kept_elements = kept_elements;
@@ -299,12 +299,10 @@ pub fn layout_incremental(
         let mut ctx = LayoutContext::new(&tree, fonts);
         ctx.incremental = Some(pass);
         let fragments = layout_with_context(&mut ctx, dom, options.viewport);
-        let mut pass = ctx.incremental.take().expect("set above");
-        pass.rec.intrinsic = std::mem::take(&mut ctx.intrinsic_cache);
-        pass.carry_intrinsic();
-        (fragments, pass.rec, pass.stats)
+        let pass = ctx.incremental.take().expect("set above");
+        let (rec, stats) = pass.finish(&ctx.intrinsic_cache);
+        (fragments, rec, stats)
     };
-    drop(prev);
     stats.layout_us = t2.elapsed().as_micros() as u64;
     let (hits1, shaped1) = fonts.shape_counts();
     stats.shape_hits = hits1 - hits0;

@@ -48,20 +48,22 @@
 //! whatever their changed sizes affect; everything else is copied (child
 //! lists are shared, see [`crate::FragmentList`]). Line boxes of a changed
 //! inline formatting context are rebuilt (re-shaping only that paragraph).
-//! Min/max-content sizes of clean boxes are kept as well.
+//! Min/max-content sizes of clean boxes are kept as well. The results of a
+//! box stay until it is released, also while the pass keeps the layout of
+//! a box around it and never gets there: a later change inside that one
+//! finds them.
 //!
 //! Not kept: subtrees with a fieldset's rendered legend (their legend gap
 //! is a side table), subgrids (their tracks come from the parent grid),
 //! and everything after a font change (the cache is dropped).
 
-use std::collections::HashMap;
 use std::rc::Rc;
 
 use crate::block::{Cb, PendingAbs, Strut};
 use std::sync::Arc;
 
 use crate::box_tree::{BoxId, BoxKind, BoxTree, LayoutBox};
-use crate::context::{IntrinsicSizes, LayoutContext};
+use crate::context::{BoxMap, IntrinsicSizes, LayoutContext};
 use crate::fragment::BoxFragment;
 use crate::sizing::Horizontal;
 
@@ -262,9 +264,14 @@ impl LayoutCache {
             box_bytes: p.tree.arena_bytes(),
             memos,
             memo_bytes,
-            fc: p.results.fc.values().map(Vec::len).sum(),
-            block: p.results.block.values().map(Vec::len).sum(),
-            intrinsic: p.results.intrinsic.len(),
+            fc: p.results.boxes.iter().map(|r| r.fc.0.len()).sum(),
+            block: p.results.boxes.iter().map(|r| r.block.0.len()).sum(),
+            intrinsic: p
+                .results
+                .boxes
+                .iter()
+                .filter(|r| r.intrinsic.is_some())
+                .count(),
         }
     }
 
@@ -322,65 +329,150 @@ pub struct KeptSize {
 #[derive(Debug)]
 pub(crate) struct PreviousPass(Recorded);
 
-/// What a pass records for the next one.
+/// The layout results kept between passes, by box ([`BoxId::index`]).
+///
+/// A pass updates them in place, so it costs nothing for the boxes it does
+/// not look at; those inside a kept layout keep their own results, for the
+/// pass that changes something next to them.
 #[derive(Debug, Default)]
 pub(crate) struct Recorded {
-    fc: HashMap<BoxId, Vec<Rc<FcEntry>>>,
-    block: HashMap<BoxId, Vec<Rc<BlockEntry>>>,
-    pub(crate) intrinsic: HashMap<BoxId, IntrinsicSizes>,
+    boxes: Vec<BoxResults>,
+}
+
+/// What is kept for a box. A clean box is what it was when its results
+/// were recorded, so they stay valid until the box is released.
+#[derive(Debug, Default)]
+struct BoxResults {
+    /// When the box was made ([`BoxTree::born`]): the results of another
+    /// box that had the slot before are not this one's.
+    born: u32,
+    /// The last pass that looked the layouts of the box up.
+    visited: u32,
+    fc: Entries<FcEntry>,
+    block: Entries<BlockEntry>,
+    intrinsic: Option<IntrinsicSizes>,
+}
+
+/// Kept layouts of a box with the pass that last used each. After a pass
+/// that looked them up, those it used are left.
+#[derive(Debug)]
+struct Entries<T>(Vec<(u32, Rc<T>)>);
+
+impl<T> Default for Entries<T> {
+    fn default() -> Self {
+        Entries(Vec::new())
+    }
+}
+
+impl<T> Entries<T> {
+    /// The entry that satisfies `wanted`, used by `pass` from now on, and
+    /// whether the pass had used it before.
+    fn find(&mut self, pass: u32, wanted: impl Fn(&T) -> bool) -> Option<(Rc<T>, bool)> {
+        let find = |now: bool| {
+            self.0
+                .iter()
+                .position(|(p, e)| (*p == pass) == now && wanted(e))
+        };
+        if let Some(i) = find(true) {
+            return Some((self.0[i].1.clone(), true));
+        }
+        let (_, e) = self.0.remove(find(false)?);
+        self.push(pass, e.clone());
+        Some((e, false))
+    }
+
+    /// Adds an entry used by `pass`, in the place of the oldest of
+    /// [`MAX_ENTRIES`] of that pass.
+    fn push(&mut self, pass: u32, e: Rc<T>) {
+        if self.0.iter().filter(|(p, _)| *p == pass).count() >= MAX_ENTRIES
+            && let Some(i) = self.0.iter().position(|(p, _)| *p == pass)
+        {
+            self.0.remove(i);
+        }
+        // (Nearly always the only one.)
+        if self.0.is_empty() {
+            self.0.reserve_exact(1);
+        }
+        self.0.push((pass, e));
+    }
 }
 
 /// Per-pass incremental state (in the [`LayoutContext`]).
 #[derive(Debug)]
 pub(crate) struct PassState<'p> {
-    /// The previous pass's results: valid for the boxes kept from it
-    /// ([`BoxTree::is_kept`]), under the same ids.
-    prev: Option<&'p Recorded>,
     tree: &'p BoxTree,
-    pub(crate) rec: Recorded,
+    rec: Recorded,
+    /// The boxes whose layouts this pass looked up.
+    visited: Vec<BoxId>,
     pub(crate) stats: IncrementalStats,
 }
 
 impl<'p> PassState<'p> {
     /// The state of a pass over `tree`, which was updated
     /// ([`update_tree`]) from the tree `prev` was recorded with.
-    pub(crate) fn new(prev: Option<&'p PreviousPass>, tree: &'p BoxTree) -> PassState<'p> {
-        // (Sized like the previous pass's: most of it is carried over, and
-        // growing the tables entry by entry was a visible part of small
-        // passes.)
-        let rec = prev.map_or_else(Recorded::default, |p| Recorded {
-            fc: HashMap::with_capacity(p.0.fc.len()),
-            block: HashMap::with_capacity(p.0.block.len()),
-            intrinsic: HashMap::with_capacity(p.0.intrinsic.len()),
-        });
-        let mut s = PassState {
-            prev: prev.map(|p| &p.0),
-            tree,
-            rec,
-            stats: IncrementalStats::default(),
+    pub(crate) fn new(prev: Option<PreviousPass>, tree: &'p BoxTree) -> PassState<'p> {
+        let mut stats = IncrementalStats {
+            boxes: tree.len(),
+            ..IncrementalStats::default()
         };
-        s.stats.boxes = tree.len();
-        if s.prev.is_some() {
-            s.stats.clean = tree.kept();
-            s.stats.incremental = true;
+        if prev.is_some() {
+            stats.clean = tree.kept();
+            stats.incremental = true;
         }
-        s
-    }
-
-    /// Keeps the previous pass's min/max-content sizes of clean boxes this
-    /// pass did not ask for (inside kept subtrees).
-    pub(crate) fn carry_intrinsic(&mut self) {
-        let Some(p) = self.prev else { return };
-        for (id, sizes) in &p.intrinsic {
-            if self.tree.is_kept(*id) {
-                self.rec.intrinsic.entry(*id).or_insert(*sizes);
+        let mut rec = prev.map(|p| p.0).unwrap_or_default();
+        for &i in tree.released() {
+            if let Some(r) = rec.boxes.get_mut(i as usize) {
+                *r = BoxResults::default();
             }
         }
+        rec.boxes
+            .resize_with(tree.slot_count(), BoxResults::default);
+        PassState {
+            tree,
+            rec,
+            visited: Vec::new(),
+            stats,
+        }
     }
 
-    /// The previous pass's results, if box `id` is clean.
-    fn kept(&self, id: BoxId) -> Option<&'p Recorded> {
-        self.prev.filter(|_| self.tree.is_kept(id))
+    /// Ends the pass, which asked for the min/max-content sizes
+    /// `intrinsic`: what it recorded for the next one, and its counters.
+    pub(crate) fn finish(
+        mut self,
+        intrinsic: &BoxMap<IntrinsicSizes>,
+    ) -> (Recorded, IncrementalStats) {
+        let pass = self.tree.pass();
+        for (&id, &sizes) in intrinsic {
+            self.results(id).intrinsic = Some(sizes);
+        }
+        for id in std::mem::take(&mut self.visited) {
+            let r = self.results(id);
+            r.fc.0.retain(|(p, _)| *p == pass);
+            r.block.0.retain(|(p, _)| *p == pass);
+        }
+        (self.rec, self.stats)
+    }
+
+    /// The results kept for box `id` (empty for a new box).
+    fn results(&mut self, id: BoxId) -> &mut BoxResults {
+        let born = self.tree.born(id);
+        let r = &mut self.rec.boxes[id.index()];
+        if r.born != born {
+            *r = BoxResults {
+                born,
+                ..BoxResults::default()
+            };
+        }
+        r
+    }
+
+    /// [`PassState::results`], to look a layout up or add one.
+    fn layouts(&mut self, id: BoxId) -> &mut BoxResults {
+        let pass = self.tree.pass();
+        if std::mem::replace(&mut self.results(id).visited, pass) != pass {
+            self.visited.push(id);
+        }
+        self.results(id)
     }
 }
 
@@ -565,28 +657,15 @@ impl LayoutContext<'_> {
         inputs: &FcInputs,
     ) -> Option<(BoxFragment, Vec<PendingAbs>)> {
         let s = self.incremental.as_mut()?;
-        if let Some(e) = s
-            .rec
-            .fc
-            .get(&id)
-            .and_then(|v| v.iter().find(|e| e.inputs == *inputs))
-        {
-            s.stats.kept_contexts += 1;
-            return Some((e.frag.clone(), e.pending.clone()));
-        }
-        let e = s
-            .kept(id)?
-            .fc
-            .get(&id)?
-            .iter()
-            .find(|e| e.inputs == *inputs)?
-            .clone();
-        let pending = claimed(&e.pending);
-        let frag = e.frag.clone();
+        let pass = s.tree.pass();
+        let (e, again) = s.layouts(id).fc.find(pass, |e| e.inputs == *inputs)?;
         s.stats.kept_contexts += 1;
-        // Kept for the next pass too.
-        push_entry(s.rec.fc.entry(id).or_default(), e);
-        Some((frag, pending))
+        let pending = if again {
+            e.pending.clone()
+        } else {
+            claimed(&e.pending)
+        };
+        Some((e.frag.clone(), pending))
     }
 
     /// Records the layout of formatting context `id`.
@@ -605,7 +684,8 @@ impl LayoutContext<'_> {
             frag: result.0.clone(),
             pending: result.1.clone(),
         });
-        push_entry(s.rec.fc.entry(id).or_default(), e);
+        let pass = s.tree.pass();
+        s.layouts(id).fc.push(pass, e);
     }
 
     /// A kept layout of in-flow block `id` for containing block `cb`, with
@@ -619,26 +699,14 @@ impl LayoutContext<'_> {
             return None;
         }
         let s = self.incremental.as_mut()?;
-        if let Some(e) = s
-            .rec
-            .block
-            .get(&id)
-            .and_then(|v| v.iter().find(|e| e.cb == cb))
-        {
-            s.stats.kept_blocks += 1;
-            return Some((e.clone(), e.pending.clone()));
-        }
-        let e = s
-            .kept(id)?
-            .block
-            .get(&id)?
-            .iter()
-            .find(|e| e.cb == cb)?
-            .clone();
-        let pending = claimed(&e.pending);
+        let pass = s.tree.pass();
+        let (e, again) = s.layouts(id).block.find(pass, |e| e.cb == cb)?;
         s.stats.kept_blocks += 1;
-        // Kept for the next pass too.
-        push_entry(s.rec.block.entry(id).or_default(), e.clone());
+        let pending = if again {
+            e.pending.clone()
+        } else {
+            claimed(&e.pending)
+        };
         Some((e, pending))
     }
 
@@ -651,21 +719,16 @@ impl LayoutContext<'_> {
             return;
         };
         s.stats.laid_out += 1;
-        push_entry(s.rec.block.entry(id).or_default(), Rc::new(entry));
+        let pass = s.tree.pass();
+        s.layouts(id).block.push(pass, Rc::new(entry));
     }
 
-    /// Min/max-content sizes of clean box `id` from the previous pass.
+    /// Min/max-content sizes of clean box `id` from an earlier pass.
     pub(crate) fn kept_intrinsic(&self, id: BoxId) -> Option<IntrinsicSizes> {
         let s = self.incremental.as_ref()?;
-        s.kept(id)?.intrinsic.get(&id).copied()
+        let r = &s.rec.boxes[id.index()];
+        r.intrinsic.filter(|_| r.born == s.tree.born(id))
     }
-}
-
-fn push_entry<T>(v: &mut Vec<Rc<T>>, e: Rc<T>) {
-    if v.len() >= MAX_ENTRIES {
-        v.remove(0);
-    }
-    v.push(e);
 }
 
 #[cfg(test)]
@@ -801,6 +864,53 @@ mod tests {
         dom.all_nodes()
             .find(|&n| dom.get_attribute(n, "id") == Some(id))
             .unwrap_or_else(|| panic!("no #{id}"))
+    }
+
+    /// The results inside a kept layout stay: a change there, passes
+    /// later, lays out the boxes around it only.
+    #[test]
+    fn results_inside_kept_layouts_stay() {
+        use std::fmt::Write as _;
+        let mut html = String::from("<div id=a>a</div><div id=list style='overflow: hidden'>");
+        for i in 0..50 {
+            let _ = write!(html, "<div id=i{i}><p>item</p><p>{i}</p></div>");
+        }
+        html.push_str("</div>");
+        let (mut dom, doc) = Dom::parse_html(&html, Default::default());
+        let mut fonts = FontContext::bundled_only();
+        let options = LayoutOptions {
+            viewport: Size::new(800.0, 600.0),
+            intrinsic_sizes: None,
+        };
+        let mut cache = LayoutCache::new();
+        cache.set_partial_builds(true);
+        let mut styles = restyle(&dom, doc, "", &Stable(HashMap::new()));
+        layout_incremental(&dom, doc, &styles, &mut fonts, options, &mut cache);
+        let all = cache.stats.laid_out;
+        assert!(all > 150, "{all}");
+        let kept = cache.kept_size();
+        for id in ["a", "a", "i7", "a", "i9", "i7"] {
+            let mut n = by_id(&dom, id);
+            while let Some(c) = dom.first_child(n) {
+                n = c;
+            }
+            dom.replace_data(n, 0, 0, "x");
+            styles = restyle(&dom, doc, "", &styles);
+            let incremental =
+                layout_incremental(&dom, doc, &styles, &mut fonts, options, &mut cache);
+            let full = layout_with_options(&dom, doc, &styles, &mut fonts, options);
+            assert_eq!(first_difference(&incremental, &full, &dom), None);
+            assert!(cache.stats.laid_out < 10, "#{id}: {:?}", cache.stats);
+            // (Nothing piles up.)
+            let now = cache.kept_size();
+            assert_eq!((now.fc, now.block), (kept.fc, kept.block), "#{id}");
+        }
+        // Boxes that go away take their results along.
+        dom.remove(by_id(&dom, "list"));
+        styles = restyle(&dom, doc, "", &styles);
+        layout_incremental(&dom, doc, &styles, &mut fonts, options, &mut cache);
+        let now = cache.kept_size();
+        assert!(now.fc + now.block < 10, "{now:?}");
     }
 
     /// Says which `<object>` elements show a document.

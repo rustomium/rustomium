@@ -1425,7 +1425,7 @@ impl Engine {
         // have changed.)
         let mut widget_cache = self.widget_cache.borrow_mut();
         let all_widgets;
-        let mut epoch = None;
+        let mut epochs = None;
         let widgets = if incremental {
             widget_cache.update(dom, document, styles, &mut fonts);
             let widgets = widget_cache.sizes();
@@ -1444,7 +1444,7 @@ impl Engine {
                 self.check
                     .report_layout(dom, "the widget sizes", difference);
             }
-            epoch = Some(crate::forms::hooks_epoch(
+            epochs = Some(crate::forms::hooks_epochs(
                 self.layout_generation,
                 widget_cache.version(),
                 &self.frame_docs,
@@ -1459,7 +1459,7 @@ impl Engine {
             widgets,
             dom,
             frames: &self.frame_docs,
-            epoch,
+            epochs,
         };
         let options = LayoutOptions {
             viewport: Size::new(self.viewport.width, self.viewport.height),

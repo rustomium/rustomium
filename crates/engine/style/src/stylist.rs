@@ -17,6 +17,7 @@
 
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use rustomium_base::trace::{self, Category};
@@ -527,6 +528,9 @@ pub struct Stylist {
     cascade_cache: Option<CachedCascade>,
     /// The rule maps of each shadow tree, reused like `cascade_cache`.
     shadow_cache: HashMap<NodeId, CachedCascade>,
+    /// The sheets of the `adoptedStyleSheets` lists seen last, with the
+    /// lists' versions ([`Dom::adopted_sheets_version`]).
+    adopted_sheets: crate::fxhash::FxHashMap<NodeId, (u64, Vec<Arc<Stylesheet>>)>,
     /// The stylesheets of a document or shadow root as of a DOM version
     /// (see [`Stylist::document_stylesheets`]).
     sheet_lists: HashMap<NodeId, (u64, Vec<DocumentStylesheet>)>,
@@ -1836,6 +1840,7 @@ impl Stylist {
             stale_memo: None,
             cascade_cache: None,
             shadow_cache: HashMap::new(),
+            adopted_sheets: Default::default(),
             sheet_lists: HashMap::new(),
             merged: None,
             owner_changes: None,
@@ -1912,6 +1917,29 @@ impl Stylist {
     #[cfg(test)]
     pub(crate) fn parse_author_sheet_for_test(&mut self, text: &str) -> Arc<Stylesheet> {
         self.style_sheet_for_text(text)
+    }
+
+    /// Appends the `adoptedStyleSheets` of `root` (found by their texts
+    /// once, then kept while the list is the same).
+    fn push_adopted_sheets(&mut self, dom: &Dom, root: NodeId, sheets: &mut Vec<Arc<Stylesheet>>) {
+        let version = dom.adopted_sheets_version(root);
+        if version == 0 {
+            self.adopted_sheets.remove(&root);
+            return;
+        }
+        if let Some((v, list)) = self.adopted_sheets.get(&root)
+            && *v == version
+        {
+            sheets.extend(list.iter().cloned());
+            return;
+        }
+        let list: Vec<Arc<Stylesheet>> = dom
+            .adopted_style_sheets(root)
+            .iter()
+            .map(|text| self.style_sheet_for_text(text))
+            .collect();
+        sheets.extend(list.iter().cloned());
+        self.adopted_sheets.insert(root, (version, list));
     }
 
     fn style_sheet_for_text(&mut self, text: &str) -> Arc<Stylesheet> {
@@ -2143,9 +2171,7 @@ impl Stylist {
             }
             sheets.push(ds.sheet);
         }
-        for text in dom.adopted_style_sheets(document) {
-            sheets.push(self.style_sheet_for_text(text));
-        }
+        self.push_adopted_sheets(dom, document, &mut sheets);
         drop_repeated_sheets(&mut sheets);
         let script_registrations = if matches!(dom.data(document), NodeData::Document(_)) {
             dom.registered_properties(document)
@@ -2358,9 +2384,7 @@ impl Stylist {
             }
             sheets.push(ds.sheet);
         }
-        for text in dom.adopted_style_sheets(root) {
-            sheets.push(self.style_sheet_for_text(text));
-        }
+        self.push_adopted_sheets(dom, root, &mut sheets);
         if let Some(c) = self.shadow_cache.get(&root)
             && c.media == *media
             && c.quirks == quirks
@@ -2422,9 +2446,12 @@ impl Stylist {
         let mut shadow = ShadowCascades::new();
         if dom.has_shadow_roots() {
             // (The arena's shadow roots, not a walk of the document.)
+            let connected = ConnectedNodes::new(dom);
             let roots: Vec<NodeId> = dom
                 .shadow_roots()
-                .filter(|&r| dom.contains(r) && dom.shadow_including_root(r) == document)
+                .filter(|&r| {
+                    dom.contains(r) && dom.node_document(r) == document && connected.is_connected(r)
+                })
                 .collect();
             for n in roots {
                 let d = self.collect_shadow(dom, n, media, quirks);
@@ -2436,6 +2463,7 @@ impl Stylist {
             // do not), so only drop roots that no longer exist.
             self.shadow_cache
                 .retain(|r, _| dom.contains(*r) && dom.is_shadow_root(*r));
+            self.adopted_sheets.retain(|r, _| dom.contains(*r));
         }
         Arc::new(shadow)
     }
@@ -3136,8 +3164,10 @@ impl Stylist {
             has_hosts,
             ..
         } = &env;
-        let in_document =
-            |n: NodeId| dom.contains(n) && dom.node_document(n) == document && dom.is_connected(n);
+        let connected = ConnectedNodes::new(dom);
+        let in_document = |n: NodeId| {
+            dom.contains(n) && dom.node_document(n) == document && connected.is_connected(n)
+        };
         // A host whose light-DOM children may be distributed differently.
         let host_of_slottable = |n: NodeId| dom.parent(n).filter(|&p| dom.shadow_root(p).is_some());
         // The host of the shadow tree of slot `n`.
@@ -4976,10 +5006,9 @@ impl Stylist {
         // the elements restyled alone below an ancestor without styles;
         // the others are restyled alone like elsewhere.
         let mut alone = alone;
-        // Flat-tree ancestors (`None`: not in the flat tree), computed once
-        // per element (the elements restyled alone come with repeats).
-        let mut ancestors_of: crate::fxhash::FxHashMap<NodeId, Option<Vec<NodeId>>> =
-            Default::default();
+        // Flat-tree ancestors (`None`: not in the flat tree), one list for
+        // the children of an element (siblings often change together).
+        let mut ancestors_of = FlatAncestors::new(dom);
         {
             let svg =
                 |n: NodeId| dom.element(n).map(|e| &e.namespace) == Some(&Some(Namespace::Svg));
@@ -4990,22 +5019,29 @@ impl Stylist {
             };
             let mut moved_up = Vec::new();
             let mut has_svg: crate::fxhash::FxHashMap<NodeId, bool> = Default::default();
+            // By parent: the outermost hidden ancestor of its children, and
+            // whether one below it has no styles.
+            let mut hidden_above: crate::fxhash::FxHashMap<NodeId, Option<(NodeId, bool)>> =
+                Default::default();
             let mut lift = |r: &mut NodeId, whole: bool| -> bool {
-                let Some(ancestors) = ancestors_of
-                    .entry(*r)
-                    .or_insert_with(|| flat_ancestors(dom, *r))
-                    .as_ref()
-                else {
+                let Some(ancestors) = ancestors_of.of(*r) else {
                     return false;
                 };
-                // (Nearest first: the last hidden one is the outermost.)
-                let Some(&top) = ancestors.iter().rev().find(|&&a| hidden(a)) else {
+                let Some(&parent) = ancestors.first() else {
                     return false;
                 };
-                let unstyled_between = ancestors
-                    .iter()
-                    .take_while(|&&a| a != top)
-                    .any(|&a| previous.element_styles(a).is_none());
+                let found = *hidden_above.entry(parent).or_insert_with(|| {
+                    // (Nearest first: the last hidden one is the outermost.)
+                    let &top = ancestors.iter().rev().find(|&&a| hidden(a))?;
+                    let unstyled_between = ancestors
+                        .iter()
+                        .take_while(|&&a| a != top)
+                        .any(|&a| previous.element_styles(a).is_none());
+                    Some((top, unstyled_between))
+                });
+                let Some((top, unstyled_between)) = found else {
+                    return false;
+                };
                 // (A subtree restyled whole: whatever SVG it held before.)
                 if whole
                     || unstyled_between
@@ -5035,23 +5071,16 @@ impl Stylist {
             return fallback("the root element changed");
         }
         // Flat-tree ancestors (`None`: not in the flat tree).
-        let mut seen = std::collections::HashSet::new();
-        roots.retain(|&r| seen.insert(r));
-        let ancestry: Vec<(NodeId, Option<Vec<NodeId>>)> = roots
-            .iter()
-            .map(|&r| {
-                let a = ancestors_of
-                    .remove(&r)
-                    .unwrap_or_else(|| flat_ancestors(dom, r));
-                (r, a)
-            })
-            .collect();
+        let mut set: crate::fxhash::FxHashSet<NodeId> = Default::default();
+        roots.retain(|&r| set.insert(r));
+        let mut ancestry: Vec<(NodeId, Option<Rc<[NodeId]>>)> =
+            roots.iter().map(|&r| (r, ancestors_of.of(r))).collect();
         // The ancestors of every root: a pass that restyles an element
         // alone never stops above another root.
         let mut above: crate::fxhash::FxHashSet<NodeId> = Default::default();
         if !alone.is_empty() {
             for (_, a) in &ancestry {
-                for &x in a.iter().flatten() {
+                for &x in a.iter().flat_map(|a| a.iter()) {
                     if !above.insert(x) {
                         break;
                     }
@@ -5066,14 +5095,15 @@ impl Stylist {
             timeline: &timeline,
         };
         // Outermost roots only.
-        let set: std::collections::HashSet<NodeId> = roots.iter().copied().collect();
-        let ancestry: Vec<(NodeId, Option<Vec<NodeId>>)> = ancestry
-            .into_iter()
-            .filter(|(_, a)| {
-                a.as_ref()
-                    .is_none_or(|a| !a.iter().any(|x| set.contains(x)))
-            })
-            .collect();
+        let mut below_root: crate::fxhash::FxHashMap<NodeId, bool> = Default::default();
+        ancestry.retain(|(_, a)| {
+            let Some((a, &parent)) = a.as_ref().and_then(|a| Some((a, a.first()?))) else {
+                return true;
+            };
+            !*below_root
+                .entry(parent)
+                .or_insert_with(|| a.iter().any(|x| set.contains(x)))
+        });
 
         let mctx = MatchingContext::new(dom, quirks, options.state);
         let mut out = previous.clone();
@@ -5140,7 +5170,9 @@ impl Stylist {
             }
         };
         // Check every root before changing anything.
-        let mut work: Vec<(NodeId, Vec<NodeId>)> = Vec::new();
+        let mut work: Vec<(NodeId, Rc<[NodeId]>)> = Vec::new();
+        // (The parent whose ancestors were all found styled and shown.)
+        let mut shown_parent: Option<NodeId> = None;
         for (r, ancestors) in ancestry {
             let Some(ancestors) = ancestors else {
                 // Not in the flat tree (an unassigned light-DOM child): no
@@ -5150,9 +5182,14 @@ impl Stylist {
             };
             // Ancestors inside a `display: none` subtree have no styles:
             // only a missing style above every hidden ancestor is unexpected.
+            let parent = ancestors.first().copied();
+            if parent.is_some() && parent == shown_parent {
+                work.push((r, ancestors));
+                continue;
+            }
             let mut hidden = false;
             let mut missing = false;
-            for &a in &ancestors {
+            for &a in ancestors.iter() {
                 match out.element_styles(a) {
                     None => missing = true,
                     Some(styles) => hidden |= styles.primary.display == Display::None,
@@ -5216,6 +5253,7 @@ impl Stylist {
                 remove_subtree(&mut out, r);
                 continue;
             }
+            shown_parent = parent;
             work.push((r, ancestors));
         }
         if let Some(t) = options.timeline {
@@ -5223,13 +5261,22 @@ impl Stylist {
         }
         let span = MatchSpan::start("Match and cascade (restyled subtrees)");
         let subtrees = work.len();
+        // (The size containers around a subtree, outermost first: the same
+        // for the next one if it has the same parent.)
+        let mut containers: Option<(Option<NodeId>, usize)> = None;
         for (r, ancestors) in work {
-            // The size containers around the subtree, outermost first.
-            resolver.containers.clear();
-            for &a in ancestors.iter().rev() {
-                if let Some(s) = out.element_styles(a) {
-                    let style = s.primary.clone();
-                    resolver.enter_container(a, &style);
+            let parent = ancestors.first().copied();
+            match containers {
+                Some((p, count)) if p == parent => resolver.containers.truncate(count),
+                _ => {
+                    resolver.containers.clear();
+                    for &a in ancestors.iter().rev() {
+                        if let Some(s) = out.element_styles(a) {
+                            let style = s.primary.clone();
+                            resolver.enter_container(a, &style);
+                        }
+                    }
+                    containers = Some((parent, resolver.containers.len()));
                 }
             }
             resolver.restyle_subtree(r, &ancestors, &mut out, ctx_root, &prune);
@@ -5608,10 +5655,6 @@ fn invalidate_descendants(
     }
 }
 
-/// The flat-tree ancestor elements of `n`, nearest first (the parents its
-/// styles inherit from), or `None` if `n` is not in the flat tree of its
-/// document (an unassigned light-DOM child, fallback content of a slot
-/// with assigned nodes, or a disconnected node).
 /// [`Dom::is_connected`] of many nodes, each ancestor looked at once (the
 /// nodes of one tree share most of their ancestors).
 struct ConnectedNodes<'d> {
@@ -5649,6 +5692,38 @@ impl<'d> ConnectedNodes<'d> {
     }
 }
 
+/// [`flat_ancestors`] of many nodes, computed once for the children of a
+/// node.
+struct FlatAncestors<'d> {
+    dom: &'d Dom,
+    by_parent: crate::fxhash::FxHashMap<NodeId, Option<Rc<[NodeId]>>>,
+}
+
+impl<'d> FlatAncestors<'d> {
+    fn new(dom: &'d Dom) -> Self {
+        FlatAncestors {
+            dom,
+            by_parent: Default::default(),
+        }
+    }
+
+    fn of(&mut self, n: NodeId) -> Option<Rc<[NodeId]>> {
+        let dom = self.dom;
+        match dom.flat_tree_parent(n) {
+            Some(p) => self
+                .by_parent
+                .entry(p)
+                .or_insert_with(|| flat_ancestors(dom, n).map(Rc::from))
+                .clone(),
+            None => flat_ancestors(dom, n).map(Rc::from),
+        }
+    }
+}
+
+/// The flat-tree ancestor elements of `n`, nearest first (the parents its
+/// styles inherit from), or `None` if `n` is not in the flat tree of its
+/// document (an unassigned light-DOM child, fallback content of a slot
+/// with assigned nodes, or a disconnected node).
 fn flat_ancestors(dom: &Dom, n: NodeId) -> Option<Vec<NodeId>> {
     let mut out = Vec::new();
     let mut cur = n;
