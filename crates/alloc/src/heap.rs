@@ -203,7 +203,7 @@ impl Heap {
     #[inline]
     pub(crate) fn alloc(&'static self, class: usize) -> Option<NonNull<u8>> {
         if let Some(page) = self.bins[class].head.get()
-            && let Some(b) = page.pop()
+            && let Some(b) = page.pop().or_else(|| page.refill())
         {
             return Some(b);
         }
@@ -225,6 +225,7 @@ impl Heap {
                     page.in_full.store(true, SeqCst);
                     if !page.has_remote() {
                         bin.remove(page);
+                        page.retire();
                         self.full.push_back(page);
                         continue;
                     }
@@ -235,7 +236,7 @@ impl Heap {
                     bin.remove(page);
                     bin.push_front(page);
                 }
-                if let Some(b) = page.pop() {
+                if let Some(b) = page.pop().or_else(|| page.refill()) {
                     return Some(b);
                 }
                 return if page.extend() { page.pop() } else { None };
@@ -381,13 +382,16 @@ impl Heap {
 
     /// Returns free memory to the OS: empty current pages are retired, the
     /// insides of free large blocks and the free pages are decommitted.
-    /// With `step`, stops after decommitting [`PURGE_STEP_BYTES`] (the
+    /// With `step`, only memory that was free and left alone since the last
+    /// purge goes (what a program frees and allocates again all the time
+    /// stays), and the purge stops after decommitting [`PURGE_STEP_BYTES`] (the
     /// pages and segments already purged cost little in the next step).
     fn purge(&'static self, now: u32, step: bool) {
         self.last_purge.set(now);
         let start = meta::decommitted();
         let done = || step && meta::decommitted().wrapping_sub(start) >= PURGE_STEP_BYTES;
-        self.purge_more.set(true);
+        // The later steps of a purge belong to the period of the first.
+        let mark = !self.purge_more.replace(true);
         // Blocks other threads freed come back, so pages they emptied can
         // go (otherwise they wait until this heap allocates in their class
         // again).
@@ -407,9 +411,11 @@ impl Heap {
                 } else {
                     // Memory committed ahead of the carved blocks goes, and
                     // free blocks over 4 KiB give back their insides.
-                    page.purge_tail();
-                    if big {
-                        page.purge_free_blocks();
+                    if page.idle(mark) || !step {
+                        page.purge_tail();
+                        if big {
+                            page.purge_free_blocks();
+                        }
                     }
                 }
                 if done() {
@@ -421,7 +427,7 @@ impl Heap {
             let mut cur = list.head.get();
             while let Some(seg) = cur {
                 cur = seg.next.get();
-                seg.purge();
+                seg.purge(!step, mark);
                 if done() {
                     return;
                 }
@@ -445,6 +451,7 @@ impl Heap {
         // empty (and be released) at the last page.
         for page in seg.used_pages() {
             page.set_heap(Some(self));
+            page.retire();
             page.collect_remote();
             if page.used() == 0 {
                 self.free_page(page);
@@ -488,7 +495,7 @@ impl Heap {
                     page.next.set(None);
                     page.prev.set(None);
                 }
-                seg.purge();
+                seg.purge(true, true);
                 meta::abandon(seg);
             }
         }

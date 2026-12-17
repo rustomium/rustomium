@@ -4,13 +4,30 @@
 //! its header is committed up front, each page when it is first taken). Its first
 //! [`META_SIZE`] bytes hold the [`Segment`] header with the descriptors of
 //! its pages; the rest is split into pages: 64 small pages of 64 KiB or 8
-//! medium pages of 512 KiB (page 0 starts after the header). A page holds
+//! medium pages of 512 KiB (page 0 starts after the header, in small segments
+//! also after the pages' free bits). A page holds
 //! blocks of one size class. So for any block `p`, `p & !(SEG_SIZE - 1)` is
 //! its segment and `(p - segment) >> page_shift` its page.
 //!
 //! Huge allocations (`huge.rs`) are separate [`SEG_SIZE`]-aligned mappings
 //! that start with the same `kind` byte, which is how `dealloc` tells them
 //! apart.
+//!
+//! # Free blocks
+//!
+//! A page's free blocks are in up to four places: its local free list,
+//! linked through the blocks' first word, from which blocks are handed out;
+//! the remote list (frees by other threads); for small pages, the free bits
+//! after the segment header; and the area not carved yet. The owner's frees go
+//! to the linked list while the page is the current one of its class, so a
+//! block freed soon after its allocation, still in the cache, is the next
+//! one handed out. Frees into other small pages only set a bit, and when
+//! such a page becomes the current one its blocks are linked a few at a time
+//! in address order ([`Page::refill`]). Blocks freed long ago (by a garbage
+//! collection, say) are out of the cache, and following a list through them
+//! would wait for memory at every block; linking them in order only writes,
+//! which the processor does in the background, and neighbours share cache
+//! lines.
 //!
 //! # Ownership
 //!
@@ -83,8 +100,18 @@ pub(crate) const META_SIZE: usize =
 const _: () = assert!(META_SIZE.is_multiple_of(crate::class::MAX_CLASS_ALIGN));
 // Page areas (64 KiB and up) are whole commit units.
 const _: () = assert!(COMMIT_SHIFT <= SMALL_PAGE_SHIFT);
-// Page 0 of a small segment holds at least one block of every small class.
-const _: () = assert!(META_SIZE + crate::class::MAX_SMALL_PAGE_BLOCK <= 1 << SMALL_PAGE_SHIFT);
+/// Where the blocks of a small segment start: after the header come the free
+/// bits of its pages, committed as pages are taken.
+const SMALL_START: usize = META_SIZE + MAX_PAGES * std::mem::size_of::<FreeBits>();
+const _: () = assert!(SMALL_START.is_multiple_of(1 << COMMIT_SHIFT));
+/// The first page used in small segments: page 0, unless the header leaves it
+/// no room for a block of every small class (the larger header of the
+/// `checks` feature).
+const FIRST_SMALL_PAGE: usize =
+    (SMALL_START + crate::class::MAX_SMALL_PAGE_BLOCK).div_ceil(1 << SMALL_PAGE_SHIFT) - 1;
+const _: () = assert!(cfg!(feature = "checks") || FIRST_SMALL_PAGE == 0);
+// Page 0 of the other segments holds at least one block of their classes.
+const _: () = assert!(META_SIZE + crate::class::MAX_MEDIUM_PAGE_BLOCK <= 1 << MEDIUM_PAGE_SHIFT);
 
 /// `kind` of a segment of small pages.
 pub(crate) const KIND_SMALL: u8 = 1;
@@ -100,6 +127,18 @@ pub(crate) const KIND_FREED: u8 = 0xEE;
 /// Bytes of blocks a page carves from its unused area at a time (so a
 /// fresh page touches its memory gradually).
 const EXTEND_BYTES: usize = 4096;
+
+/// The free bits of a small page (owner only): a bit for every 16 bytes of
+/// its area, set where a free block starts that is not on the page's linked
+/// list.
+type FreeBits = [Cell<u64>; FREE_WORDS];
+/// Words of a small page's free bits: each covers [`WORD_BYTES`].
+const FREE_WORDS: usize = 64;
+/// Bytes of the page area that a word of the free bits covers.
+const WORD_BYTES: usize = 64 * 16;
+const _: () = assert!(FREE_WORDS * WORD_BYTES == 1 << SMALL_PAGE_SHIFT);
+/// Blocks [`Page::refill`] links at least, if there are as many.
+const REFILL_MIN: u32 = 8;
 
 /// The descriptor of a page.
 ///
@@ -141,6 +180,15 @@ pub(crate) struct Page {
     /// Whether blocks on the local free list may have decommitted memory
     /// (see `purge_free_blocks`).
     purged: Cell<bool>,
+    /// The carved blocks, the blocks in use and the local free list when the
+    /// heap's last purge period began (see [`Page::idle`]).
+    seen: Cell<(u32, u32, *mut u8)>,
+    /// Whether the owner's frees go to the linked list `free` (always in
+    /// medium and large pages); otherwise they go to the free bits (see
+    /// [`Page::refill`]).
+    linked: Cell<bool>,
+    /// Bit `w` set: word `w` of the page's free bits is not zero.
+    free_words: Cell<u64>,
     /// Links of the heap list the page is in (a class queue or the full list).
     pub(crate) next: Cell<Option<&'static Page>>,
     pub(crate) prev: Cell<Option<&'static Page>>,
@@ -169,8 +217,11 @@ pub(crate) struct Segment {
     /// header is always committed). Kept on every OS, so purging knows what
     /// it has already released.
     committed: [Cell<u64>; COMMIT_UNITS / 64],
-    /// Whether some free page may still hold committed memory.
-    dirty: Cell<bool>,
+    /// Bit `i` set: page `i` is free and may hold committed memory.
+    warm: Cell<u64>,
+    /// The pages of `warm` that were already there when the heap's last purge
+    /// period began.
+    aged: Cell<u64>,
     /// Link of the list of all segments (`ALL_SEGMENTS`), written once
     /// before the segment is published.
     all_next: AtomicPtr<Segment>,
@@ -265,7 +316,9 @@ impl Page {
     /// Whether the page has a block to hand out (free or not yet carved).
     #[inline]
     pub(crate) fn has_free(&self) -> bool {
-        !self.free.get().is_null() || self.capacity.get() < self.reserved.get()
+        !self.free.get().is_null()
+            || self.free_words.get() != 0
+            || self.capacity.get() < self.reserved.get()
     }
 
     /// Whether other threads have freed blocks the owner has not collected.
@@ -279,8 +332,8 @@ impl Page {
         let b = NonNull::new(self.free.get())?;
         // SAFETY: the local free list only holds free blocks of this page
         // (mapped, 16-byte aligned, owned by the current thread), whose
-        // first word is the link written by `push_local`, `extend` or
-        // `collect_remote`.
+        // first word is the link written by `push_local`, `extend`,
+        // `refill` or `collect_remote`.
         let next = unsafe { b.as_ptr().cast::<*mut u8>().read() };
         if self.purged.get() {
             let (s, bs) = (b.as_ptr() as usize, self.block_size());
@@ -295,6 +348,20 @@ impl Page {
         self.used.store(self.used.load(Relaxed) + 1, Relaxed);
         checks::on_alloc(self, b);
         Some(b)
+    }
+
+    /// Whether the page looks as it did when the heap's last purge period
+    /// began (owner only). With `mark`, a new period begins. A page used in
+    /// between can be back in the same state and count as idle; its free
+    /// memory may then be decommitted and committed again, which is only
+    /// slower.
+    pub(crate) fn idle(&self, mark: bool) -> bool {
+        let now = (self.capacity.get(), self.used(), self.free.get());
+        let same = self.seen.get() == now;
+        if mark {
+            self.seen.set(now);
+        }
+        same
     }
 
     /// Decommits the committed memory after the carved blocks (committed
@@ -345,11 +412,103 @@ impl Page {
     pub(crate) unsafe fn push_local(&self, b: NonNull<u8>) {
         // SAFETY: forwarded from the caller.
         unsafe { checks::on_free(self, b) };
-        // SAFETY: the block is ours and unused, so its first word may hold
-        // the link.
-        unsafe { b.as_ptr().cast::<*mut u8>().write(self.free.get()) };
-        self.free.set(b.as_ptr());
+        if self.linked.get() {
+            // SAFETY: the block is ours and unused, so its first word may
+            // hold the link.
+            unsafe { b.as_ptr().cast::<*mut u8>().write(self.free.get()) };
+            self.free.set(b.as_ptr());
+        } else {
+            self.set_free_bit(b.as_ptr() as usize);
+        }
         self.used.store(self.used.load(Relaxed) - 1, Relaxed);
+    }
+
+    /// The free bits of this page, which must be a small page in use (or
+    /// being taken, with its free bits committed).
+    #[inline]
+    fn free_bits(&self) -> &'static FreeBits {
+        let at = self.segment().free_bits_at(self.index.get() as usize);
+        // SAFETY: `take_page` commits these bytes between the header and
+        // the first block before it calls this; they are 8-byte aligned,
+        // any bytes are valid integers, only the page's owner uses them, and
+        // they stay committed until the segment is released, with no page
+        // in use.
+        unsafe { &*(at as *const FreeBits) }
+    }
+
+    /// Marks the block at address `b` of this small page free (owner only).
+    #[inline]
+    fn set_free_bit(&self, b: usize) {
+        let off = b % (1 << SMALL_PAGE_SHIFT);
+        let w = off / WORD_BYTES;
+        let word = &self.free_bits()[w];
+        word.set(word.get() | 1 << (off / 16 % 64));
+        self.free_words.set(self.free_words.get() | 1 << w);
+    }
+
+    /// Forgets the free bits (of an empty page, before it is given back).
+    fn clear_free_bits(&self) {
+        let mut words = self.free_words.replace(0);
+        while words != 0 {
+            self.free_bits()[words.trailing_zeros() as usize].set(0);
+            words &= words - 1;
+        }
+    }
+
+    /// Whether this is a page of a small segment.
+    fn is_small(&self) -> bool {
+        self.segment().kind() == KIND_SMALL
+    }
+
+    /// The page stops being its class's current page: later frees go to the
+    /// free bits (small pages only).
+    pub(crate) fn retire(&self) {
+        if self.is_small() {
+            self.linked.set(false);
+        }
+    }
+
+    /// Links the next blocks of the free bits, in address order, into the
+    /// (empty) local free list and takes the first; `None` when there are
+    /// none. The page becomes the current one: frees go to the linked list
+    /// from now on.
+    #[inline(never)]
+    pub(crate) fn refill(&self) -> Option<NonNull<u8>> {
+        let mut words = self.free_words.get();
+        if words == 0 || !self.free.get().is_null() {
+            return None;
+        }
+        let bits = self.free_bits();
+        let area = self.segment() as *const Segment as usize
+            + ((self.index.get() as usize) << SMALL_PAGE_SHIFT);
+        let (mut head, mut tail, mut n) = (null_mut::<u8>(), null_mut::<u8>(), 0);
+        while words != 0 && n < REFILL_MIN {
+            let w = words.trailing_zeros() as usize;
+            words &= words - 1;
+            let mut v = bits[w].replace(0);
+            n += v.count_ones();
+            while v != 0 {
+                let b = (area + w * WORD_BYTES + v.trailing_zeros() as usize * 16) as *mut u8;
+                v &= v - 1;
+                if tail.is_null() {
+                    head = b;
+                } else {
+                    // SAFETY: `tail` is the block before (see below).
+                    unsafe { tail.cast::<*mut u8>().write(b) };
+                }
+                tail = b;
+            }
+        }
+        // SAFETY: a set bit marks the start of a free block of this page
+        // (`take_page` clears them all, only `set_free_bit` sets them, with
+        // blocks given up by their owners, and they were cleared above), so
+        // the block is ours, mapped
+        // and 16-byte aligned; `words` was not zero, so there is one.
+        unsafe { tail.cast::<*mut u8>().write(null_mut()) };
+        self.free_words.set(words);
+        self.free.set(head);
+        self.linked.set(true);
+        self.pop()
     }
 
     /// Pushes a block freed by a thread that does not own the page.
@@ -413,8 +572,12 @@ impl Page {
             // Acquire swap); the swap made them ours.
             unsafe {
                 let next = b.cast::<*mut u8>().read();
-                b.cast::<*mut u8>().write(self.free.get());
-                self.free.set(b);
+                if self.linked.get() {
+                    b.cast::<*mut u8>().write(self.free.get());
+                    self.free.set(b);
+                } else {
+                    self.set_free_bit(b as usize);
+                }
                 b = next;
             }
             n += 1;
@@ -482,6 +645,8 @@ impl Page {
         self.used.store(0, Relaxed);
         self.remote_pending.store(0, Relaxed);
         self.free.set(null_mut());
+        self.linked.set(true);
+        debug_assert_eq!(self.free_words.get(), 0);
         self.purged.set(false);
         self.next.set(None);
         self.prev.set(None);
@@ -507,13 +672,24 @@ impl Segment {
         SEG_SIZE >> self.page_shift.load(Relaxed)
     }
 
+    /// The first page that blocks are allocated from.
+    fn first_page(&self) -> usize {
+        if self.kind() == KIND_SMALL {
+            FIRST_SMALL_PAGE
+        } else {
+            0
+        }
+    }
+
     /// The pages in use (owner only).
     pub(crate) fn used_pages(&'static self) -> impl Iterator<Item = &'static Page> {
         let free = self.free_pages.get();
         let n = self.page_count();
+        let first = self.first_page();
         self.pages[..n]
             .iter()
             .enumerate()
+            .skip(first)
             .filter(move |&(i, _)| free & (1 << i) == 0)
             .map(|(_, p)| p)
     }
@@ -528,14 +704,36 @@ impl Segment {
         self.free_pages.get() != 0
     }
 
-    /// Takes a free page (owner only).
+    /// The address of the free bits of page `i` (small segments).
+    #[inline]
+    fn free_bits_at(&self, i: usize) -> usize {
+        let base = self as *const Segment as usize;
+        base + META_SIZE + i % MAX_PAGES * std::mem::size_of::<FreeBits>()
+    }
+
+    /// Takes a free page (owner only); `None` when there is none or the
+    /// system is out of memory.
     pub(crate) fn take_page(&'static self) -> Option<&'static Page> {
         let free = self.free_pages.get();
         if free == 0 {
             return None;
         }
-        let i = free.trailing_zeros() as usize;
+        // A page that still holds its memory first.
+        let warm = self.warm.get();
+        let i = if warm != 0 { warm } else { free }.trailing_zeros() as usize;
+        if self.kind() == KIND_SMALL {
+            let bits = self.free_bits_at(i);
+            self.commit_range(bits, bits + std::mem::size_of::<FreeBits>())?;
+            // They may hold old block contents: the segment may have had
+            // pages of another kind, and a decommit keeps partial OS pages
+            // (4 KiB units on a system with 64 KiB pages).
+            for word in self.pages[i].free_bits() {
+                word.set(0);
+            }
+        }
         self.free_pages.set(free & !(1 << i));
+        self.warm.set(warm & !(1 << i));
+        self.aged.set(self.aged.get() & !(1 << i));
         self.used_pages.set(self.used_pages.get() + 1);
         Some(&self.pages[i])
     }
@@ -633,19 +831,20 @@ impl Segment {
         }
     }
 
-    /// Returns the memory of the free pages to the OS (owner only).
-    pub(crate) fn purge(&'static self) {
-        if !self.dirty.get() {
-            return;
+    /// Returns memory of the free pages to the OS (owner only): of all of
+    /// them, or of those that were free when the last purge period began.
+    /// With `mark`, a new period begins.
+    pub(crate) fn purge(&'static self, all: bool, mark: bool) {
+        let warm = self.warm.get();
+        let mut go = if all { warm } else { warm & self.aged.get() };
+        self.warm.set(warm & !go);
+        self.aged
+            .set(if mark { warm } else { self.aged.get() } & !go);
+        while go != 0 {
+            let (s, e) = self.pages[go.trailing_zeros() as usize].area();
+            self.decommit_range(s, e);
+            go &= go - 1;
         }
-        let free = self.free_pages.get();
-        for (i, page) in self.pages[..self.page_count()].iter().enumerate() {
-            if free & (1 << i) != 0 {
-                let (s, e) = page.area();
-                self.decommit_range(s, e);
-            }
-        }
-        self.dirty.set(false);
     }
 
     /// Decommits the whole page area of an empty segment.
@@ -655,16 +854,18 @@ impl Segment {
         // and the header (where stale readers look) is not part of it.
         unsafe { os::decommit(p, len) };
         self.set_units(0, COMMIT_UNITS, false);
-        self.dirty.set(false);
+        self.warm.set(0);
+        self.aged.set(0);
     }
 
     /// Returns an empty page (owner only).
     pub(crate) fn put_page(&self, page: &Page) {
         debug_assert!(page.used() == 0 && page.thread_free.load(Relaxed).is_null());
+        page.clear_free_bits();
         page.set_heap(None);
         page.in_full.store(false, Relaxed);
         let i = page.index.get();
-        self.dirty.set(true);
+        self.warm.set(self.warm.get() | (1 << i));
         self.free_pages.set(self.free_pages.get() | (1 << i));
         self.used_pages.set(self.used_pages.get() - 1);
     }
@@ -681,16 +882,21 @@ impl Segment {
         self.page_shift.store(shift as u8, Relaxed);
         let base = self as *const Segment as usize;
         let n = SEG_SIZE >> shift;
+        let first = base
+            + if kind == KIND_SMALL {
+                SMALL_START
+            } else {
+                META_SIZE
+            };
         for (i, page) in self.pages.iter().enumerate().take(n) {
             page.index.set(i as u8);
             let start = base + (i << shift);
-            page.start
-                .store(if i == 0 { base + META_SIZE } else { start }, Relaxed);
+            page.start.store(start.max(first), Relaxed);
             page.set_heap(None);
             page.in_full.store(false, Relaxed);
         }
-        self.free_pages
-            .set(if n == 64 { u64::MAX } else { (1 << n) - 1 });
+        let all = if n == 64 { u64::MAX } else { (1 << n) - 1 };
+        self.free_pages.set(all & (u64::MAX << self.first_page()));
         self.used_pages.set(0);
         self.in_avail.set(false);
         self.next.set(None);
@@ -883,5 +1089,25 @@ pub(crate) fn new_heap() -> Option<&'static Heap> {
     unsafe {
         p.write(Heap::new());
         Some(&*p)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_taken_page_has_no_free_bits() {
+        // Old contents where the free bits lie (a decommit may keep them)
+        // must not be taken for free blocks.
+        let seg = new_segment(KIND_SMALL).unwrap();
+        let page = seg.take_page().unwrap();
+        page.free_bits().iter().for_each(|w| w.set(u64::MAX));
+        seg.put_page(page);
+        let again = seg.take_page().unwrap();
+        assert!(std::ptr::eq(page, again));
+        assert!(again.free_bits().iter().all(|w| w.get() == 0));
+        seg.put_page(again);
+        release_segment(seg);
     }
 }
