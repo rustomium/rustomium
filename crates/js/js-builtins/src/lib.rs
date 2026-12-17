@@ -41,6 +41,8 @@ mod intl;
 mod iterator;
 mod iterhelp;
 mod json;
+#[cfg(test)]
+mod json_tests;
 mod math;
 mod module_source;
 mod number;

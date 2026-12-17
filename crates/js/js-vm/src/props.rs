@@ -915,6 +915,33 @@ impl Vm {
         true
     }
 
+    /// Whether neither `o` nor any object of its prototype chain has
+    /// property `key`, when finding that out runs no code and needs no
+    /// exotic lookup; `false` when the key is there, or for any other
+    /// object on the way (a proxy, a host object, ...).
+    pub fn plain_chain_lacks(&self, o: ObjRef, key: &PropertyKey) -> bool {
+        let mut p = Some(o);
+        let mut depth = 0;
+        while let Some(c) = p {
+            depth += 1;
+            let ob = self.obj(c);
+            let plain = match ob.kind {
+                ObjectKind::Ordinary | ObjectKind::Function(_) | ObjectKind::Native(_) => true,
+                ObjectKind::Array { .. } => !key.is_str("length"),
+                _ => false,
+            };
+            if depth > 64
+                || !plain
+                || self.proto_pending_key(c, key)
+                || ob.props.contains(&self.shapes, key)
+            {
+                return false;
+            }
+            p = ob.proto;
+        }
+        true
+    }
+
     /// OrdinarySetWithOwnDescriptor ([§10.1.9.2](https://tc39.es/ecma262/#sec-ordinarysetwithowndescriptor)).
     pub(crate) fn set_with_own_desc(
         &mut self,

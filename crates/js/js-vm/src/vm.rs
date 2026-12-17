@@ -1009,6 +1009,24 @@ impl Vm {
         }
     }
 
+    /// The second half of SetIntegrityLevel (the properties; the object
+    /// is already not extensible) for an ordinary object that stays in
+    /// shaped mode (see `PropertyMap::restrict`); `false` (nothing done)
+    /// for any other.
+    pub fn restrict_plain(&mut self, o: ObjRef, frozen: bool) -> bool {
+        if !matches!(self.obj_for_kind(o).kind, ObjectKind::Ordinary) {
+            return false;
+        }
+        let h = self.fat_mut(o);
+        let proto = self.obj(o).proto;
+        let old = proto.is_some_and(|p| self.heap.is_old(p.0));
+        let Vm { heap, shapes, .. } = self;
+        match heap.get_mut(h) {
+            Cell::Object(ob) => ob.props.restrict(shapes, frozen, proto, || old),
+            Cell::Env(_) => unreachable!("object handle refers to an environment"),
+        }
+    }
+
     /// Starts the setup of a realm by native code (nested calls count):
     /// until the matching [`Vm::end_building`], an object with a
     /// prototype that is given more than a few properties through
@@ -1245,7 +1263,7 @@ impl Vm {
 
     /// The value of data slot `i` of shaped object `o`, if it has one.
     pub fn named_slot_value(&self, o: ObjRef, i: u32) -> Option<Value> {
-        let r = self.obj(o).props.slot_raw(i)?;
+        let r = self.slot_of(o, i)?;
         Some(self.shapes.prims.val(&r))
     }
 
