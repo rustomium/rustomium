@@ -268,7 +268,11 @@ impl TestPeer {
             let mid: Mid = mid.into();
             api.declare_media(mid, kind);
             api.set_remote_pts(mid, vec![pt.into()]);
-            api.declare_stream_tx(ssrc.into(), rtx.map(Into::into), mid, None);
+            // Every lost packet is sent again: by default str0m drops the
+            // resends above 15 % of the bytes sent, about what the test
+            // loses, and the frame never arrives.
+            api.declare_stream_tx(ssrc.into(), rtx.map(Into::into), mid, None)
+                .set_rtx_cache(1024, Duration::from_secs(3), None);
         }
         (
             TestPeer {
