@@ -423,12 +423,13 @@ impl Page {
         self.used.store(self.used.load(Relaxed) - 1, Relaxed);
     }
 
-    /// The free bits of this page, which must be a small page in use.
+    /// The free bits of this page, which must be a small page in use (or
+    /// being taken, with its free bits committed).
     #[inline]
     fn free_bits(&self) -> &'static FreeBits {
         let at = self.segment().free_bits_at(self.index.get() as usize);
-        // SAFETY: `take_page` committed these bytes between the header and
-        // the first block when the page was taken; they are 8-byte aligned,
+        // SAFETY: `take_page` commits these bytes between the header and
+        // the first block before it calls this; they are 8-byte aligned,
         // any bytes are valid integers, only the page's owner uses them, and
         // they stay committed until the segment is released, with no page
         // in use.
@@ -499,8 +500,9 @@ impl Page {
             }
         }
         // SAFETY: a set bit marks the start of a free block of this page
-        // (only `set_free_bit` sets them, with blocks given up by their
-        // owners, and they were cleared above), so the block is ours, mapped
+        // (`take_page` clears them all, only `set_free_bit` sets them, with
+        // blocks given up by their owners, and they were cleared above), so
+        // the block is ours, mapped
         // and 16-byte aligned; `words` was not zero, so there is one.
         unsafe { tail.cast::<*mut u8>().write(null_mut()) };
         self.free_words.set(words);
@@ -722,6 +724,12 @@ impl Segment {
         if self.kind() == KIND_SMALL {
             let bits = self.free_bits_at(i);
             self.commit_range(bits, bits + std::mem::size_of::<FreeBits>())?;
+            // They may hold old block contents: the segment may have had
+            // pages of another kind, and a decommit keeps partial OS pages
+            // (4 KiB units on a system with 64 KiB pages).
+            for word in self.pages[i].free_bits() {
+                word.set(0);
+            }
         }
         self.free_pages.set(free & !(1 << i));
         self.warm.set(warm & !(1 << i));
@@ -1081,5 +1089,25 @@ pub(crate) fn new_heap() -> Option<&'static Heap> {
     unsafe {
         p.write(Heap::new());
         Some(&*p)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_taken_page_has_no_free_bits() {
+        // Old contents where the free bits lie (a decommit may keep them)
+        // must not be taken for free blocks.
+        let seg = new_segment(KIND_SMALL).unwrap();
+        let page = seg.take_page().unwrap();
+        page.free_bits().iter().for_each(|w| w.set(u64::MAX));
+        seg.put_page(page);
+        let again = seg.take_page().unwrap();
+        assert!(std::ptr::eq(page, again));
+        assert!(again.free_bits().iter().all(|w| w.get() == 0));
+        seg.put_page(again);
+        release_segment(seg);
     }
 }
