@@ -384,7 +384,7 @@ impl TextOffsets {
 /// containers, boxes with images) skip the rest: a relayout shares most
 /// lists with the previous one, and what they remember with them. It
 /// remembers the scrollable overflow its subtrees reach as well
-/// ([`FragmentList::extent`]), which every pass needs for the document's
+/// (`FragmentList::extent`), which every pass needs for the document's
 /// size and for sticky boxes.
 #[derive(Clone, Default)]
 pub struct FragmentList(Arc<ListInner>);
@@ -707,7 +707,7 @@ impl FragmentList {
 
 impl FragmentTree {
     /// Checks what the child lists remember about their subtrees
-    /// ([`FragmentList::kinds`], [`FragmentList::extent`]) against the
+    /// ([`FragmentList::kinds`], `FragmentList::extent`) against the
     /// fragments: a description of
     /// the first list that is wrong (a fragment was changed without its
     /// list knowing), or `None`. For tests and layout verification.

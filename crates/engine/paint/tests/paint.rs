@@ -195,8 +195,15 @@ fn deep_documents_paint_without_stack_overflow() {
         "<div style=\"position: relative; opacity: 0.99; overflow: hidden\">".repeat(depth),
         "</div>".repeat(depth)
     );
+    // (Unoptimized layout frames take over 7 KiB per level, for up to
+    // `MAX_DEPTH` levels: slightly more than 1 MiB in all.)
+    let stack = if cfg!(debug_assertions) {
+        4 << 20
+    } else {
+        1 << 20
+    };
     std::thread::Builder::new()
-        .stack_size(1 << 20)
+        .stack_size(stack)
         .spawn(move || {
             let l = list(&html, "");
             assert_eq!(l.depth(), 0);

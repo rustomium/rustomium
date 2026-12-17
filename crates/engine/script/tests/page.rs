@@ -426,12 +426,25 @@ fn run_for_unless_gives_way_to_input_between_tasks() {
     // current task (input is handled before the remaining tasks).
     let mut p = page_with(&[]);
     p.feed(
-        "<script>let n = 0; const ch = new MessageChannel();
+        "<script>let n = 0, shown = Infinity; const ch = new MessageChannel();
          ch.port1.onmessage = () => { n++; ch.port2.postMessage(0); };
-         ch.port2.postMessage(0);</script>",
+         ch.port2.postMessage(0);
+         onpageshow = () => { shown = n; };</script>",
     );
     p.finish();
-    p.run_for(std::time::Duration::from_millis(5));
+    // Until the tasks of loading the page are done: only messages are left.
+    let start = std::time::Instant::now();
+    loop {
+        p.run_for(std::time::Duration::from_millis(5));
+        p.eval("console.log(String(n > shown + 10))").unwrap();
+        if log(&mut p) == ["true"] {
+            break;
+        }
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(30),
+            "the page never finished loading"
+        );
+    }
     p.eval("globalThis.before = n").unwrap();
     let checks = std::cell::Cell::new(0);
     let start = std::time::Instant::now();
