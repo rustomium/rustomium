@@ -1171,3 +1171,50 @@ fn class_words_follow_the_class_attribute() {
     dom.remove_attribute(e, "class");
     assert_eq!(word(&dom), 0);
 }
+
+#[test]
+fn attribute_words_follow_the_attributes() {
+    use crate::class_token_bits as bits;
+    let mut dom = Dom::new();
+    let document = dom.create_document();
+    let e = dom.create_element(document, Some(Namespace::Html), None, "div", Vec::new());
+    let word = |dom: &Dom| dom.element(e).expect("element").attribute_word();
+    assert_eq!(word(&dom), 0);
+    dom.set_attribute(e, "data-id", "1");
+    assert_eq!(word(&dom), bits(b"data-id"));
+    dom.set_attribute(e, "data-id", "2");
+    dom.set_attribute(e, "title", "t");
+    assert_eq!(word(&dom), bits(b"data-id") | bits(b"title"));
+    dom.remove_attribute(e, "data-id");
+    assert_eq!(word(&dom), bits(b"title"));
+    let copy = dom.element(e).expect("element").clone();
+    assert_eq!(copy.attribute_word(), bits(b"title"));
+    dom.element_mut(e).expect("element").attributes.clear();
+    assert_eq!(word(&dom), 0);
+}
+
+/// [`Dom::descendant_elements`] gives the elements of
+/// [`Dom::descendants`], without the root, from any node of the tree.
+#[test]
+fn descendant_elements_are_the_element_descendants() {
+    let mut dom = Dom::new();
+    crate::parse_document(
+        &mut dom,
+        "<!doctype html><title>t</title><div>a<p><b>x</b>y</p><!--c--><ul><li>1<li>2</ul></div><i></i>",
+        Default::default(),
+    );
+    let mut nodes = 0;
+    for root in dom.all_nodes().collect::<Vec<_>>() {
+        nodes += 1;
+        let want: Vec<_> = dom
+            .descendants(root)
+            .skip(1)
+            .filter(|&n| dom.element(n).is_some())
+            .collect();
+        let mut it = dom.descendant_elements(root);
+        let got: Vec<_> = it.by_ref().map(|(n, _)| n).collect();
+        assert_eq!(got, want);
+        assert!(it.next().is_none());
+    }
+    assert!(nodes > 12);
+}
