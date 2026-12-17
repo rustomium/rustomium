@@ -32,22 +32,26 @@ pub(crate) struct IntrinsicSizes {
     pub(crate) max: f32,
 }
 
+/// A map by box (with the fast hasher of ids).
+pub(crate) type BoxMap<V> =
+    HashMap<BoxId, V, std::hash::BuildHasherDefault<rustomium_dom::NodeIdHasher>>;
+
 pub(crate) struct LayoutContext<'a> {
     pub(crate) tree: &'a BoxTree,
     pub(crate) fonts: &'a mut FontContext,
 
     font_cache: HashMap<usize, Rc<FontInfo>>,
-    pub(crate) intrinsic_cache: HashMap<BoxId, IntrinsicSizes>,
-    pub(crate) prepared_cache: HashMap<BoxId, Rc<Prepared>>,
-    pub(crate) table_cache: HashMap<BoxId, Rc<crate::table::TableData>>,
+    pub(crate) intrinsic_cache: BoxMap<IntrinsicSizes>,
+    pub(crate) prepared_cache: BoxMap<Rc<Prepared>>,
+    pub(crate) table_cache: BoxMap<Rc<crate::table::TableData>>,
     /// See `flex::depends_on_definite_height`.
-    pub(crate) height_dependency: HashMap<BoxId, bool>,
+    pub(crate) height_dependency: BoxMap<bool>,
     /// Tracks a parent grid passes to a subgrid (rows, columns) while the
     /// subgrid item is laid out (see `grid`).
-    pub(crate) subgrid: HashMap<BoxId, [Option<Rc<crate::grid::SubgridAxis>>; 2]>,
+    pub(crate) subgrid: BoxMap<[Option<Rc<crate::grid::SubgridAxis>>; 2]>,
     /// Row contributions a row subgrid's measuring layout leaves for its
     /// parent grid (see `grid`).
-    pub(crate) subgrid_rows: HashMap<BoxId, Vec<crate::grid::Contrib>>,
+    pub(crate) subgrid_rows: BoxMap<Vec<crate::grid::Contrib>>,
     /// Fieldset legend gaps (see `FragmentTree::legend_gaps`).
     pub(crate) legend_gaps: HashMap<rustomium_dom::NodeId, crate::fragment::LegendGap>,
     /// Kept layouts (incremental relayout; see `incremental`).
@@ -73,12 +77,12 @@ impl<'a> LayoutContext<'a> {
             fonts,
 
             font_cache: HashMap::new(),
-            intrinsic_cache: HashMap::new(),
-            prepared_cache: HashMap::new(),
-            table_cache: HashMap::new(),
-            height_dependency: HashMap::new(),
-            subgrid: HashMap::new(),
-            subgrid_rows: HashMap::new(),
+            intrinsic_cache: BoxMap::default(),
+            prepared_cache: BoxMap::default(),
+            table_cache: BoxMap::default(),
+            height_dependency: BoxMap::default(),
+            subgrid: BoxMap::default(),
+            subgrid_rows: BoxMap::default(),
             legend_gaps: HashMap::new(),
             incremental: None,
             wm: None,

@@ -474,13 +474,18 @@ pub(crate) struct LayoutHooks<'a> {
     pub(crate) dom: &'a Dom,
     /// The frame elements showing a document (frame, document).
     pub(crate) frames: &'a [(NodeId, NodeId)],
-    /// See [`IntrinsicSizes::epoch`].
-    pub(crate) epoch: Option<u64>,
+    /// See [`IntrinsicSizes::epoch`] and
+    /// [`IntrinsicSizes::epoch_without_widgets`].
+    pub(crate) epochs: Option<(u64, u64)>,
 }
 
 impl IntrinsicSizes for LayoutHooks<'_> {
     fn epoch(&self) -> Option<u64> {
-        self.epoch
+        self.epochs.map(|e| e.0)
+    }
+
+    fn epoch_without_widgets(&self) -> Option<u64> {
+        self.epochs.map(|e| e.1)
     }
 
     fn natural_dimensions(&self, node: NodeId) -> Option<rustomium_layout::NaturalDimensions> {
@@ -514,19 +519,22 @@ impl IntrinsicSizes for LayoutHooks<'_> {
     }
 }
 
-/// The [`IntrinsicSizes::epoch`] of the layout hooks: image sizes change
+/// The [`IntrinsicSizes::epoch`] of the layout hooks, and the
+/// [`IntrinsicSizes::epoch_without_widgets`]: image sizes change
 /// only with the engine's layout generation (`Engine::invalidate_layout`),
 /// widget sizes with the cache's version, videos' with their control
 /// state (a logged DOM change of the element).
-pub(crate) fn hooks_epoch(
+pub(crate) fn hooks_epochs(
     layout_generation: u64,
     widgets_version: u64,
     frames: &[(NodeId, NodeId)],
-) -> u64 {
+) -> (u64, u64) {
     use std::hash::{Hash, Hasher};
     let mut h = std::hash::DefaultHasher::new();
-    (layout_generation, widgets_version, frames).hash(&mut h);
-    h.finish()
+    (layout_generation, frames).hash(&mut h);
+    let naturals = h.finish();
+    widgets_version.hash(&mut h);
+    (h.finish(), naturals)
 }
 
 // ------------------------------------------------------------ videos

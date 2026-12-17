@@ -182,6 +182,8 @@ pub(crate) struct Prepared {
     /// Prefix sums of `base_adv`.
     pre_text: Vec<f64>,
     flags: Vec<Flags>,
+    /// Every flag set in `flags` or `boundaries`.
+    any_flags: Flags,
     /// Allowed break opportunities `(offset, mandatory)`, ending with `text.len()`.
     breaks: Vec<(usize, bool)>,
     /// Bidi level per byte when the paragraph needs bidi.
@@ -233,11 +235,12 @@ impl Prepared {
 
     /// Whether [`Self::can_cut`] may hold somewhere in `[s, e)`.
     fn may_cut(&self, s: usize, e: usize, kind: Flags) -> bool {
-        self.flags[s..e].iter().any(|f| f & kind != 0)
-            || self
-                .boundaries
-                .iter()
-                .any(|&(o, f)| s < o && o < e && f & kind != 0)
+        self.any_flags & kind != 0
+            && (self.flags[s..e].iter().any(|f| f & kind != 0)
+                || self
+                    .boundaries
+                    .iter()
+                    .any(|&(o, f)| s < o && o < e && f & kind != 0))
     }
 
     /// Whether opportunity `b` is inside an inline box with
@@ -254,6 +257,45 @@ impl Prepared {
             let f = self.flags.get(i).copied().unwrap_or(0);
             f & COLLAPSIBLE == 0 && !(f & NEWLINE != 0 && i + 1 == n)
         })
+    }
+}
+
+/// The prefix sums of `adv`, one more than it has entries.
+fn prefix_sums(adv: &[f32]) -> Vec<f64> {
+    let mut v = Vec::with_capacity(adv.len() + 1);
+    let mut acc = 0.0f64;
+    v.push(0.0);
+    v.extend(adv.iter().map(|a| {
+        acc += f64::from(*a);
+        acc
+    }));
+    v
+}
+
+/// The advances per byte of a paragraph with what its inline boxes add to
+/// those of the text; copied only when something is added (most
+/// paragraphs are text, perhaps with inline boxes without edges).
+struct Advances<'p> {
+    prep: &'p Prepared,
+    own: Option<Vec<f32>>,
+}
+
+impl<'p> Advances<'p> {
+    fn of(prep: &'p Prepared) -> Self {
+        Advances { prep, own: None }
+    }
+
+    fn add(&mut self, at: usize, e: f32) {
+        if e != 0.0 {
+            self.own.get_or_insert_with(|| self.prep.base_adv.clone())[at] += e;
+        }
+    }
+
+    fn prefix_sums(self) -> Cow<'p, [f64]> {
+        match self.own {
+            Some(adv) => Cow::Owned(prefix_sums(&adv)),
+            None => Cow::Borrowed(&self.prep.pre_text),
+        }
     }
 }
 
@@ -527,16 +569,28 @@ fn rules_of(flags: Flags) -> segment::BreakRules {
     }
 }
 
+/// The sets of line breaking rules in `flags`, in order of appearance.
+fn rule_sets(flags: &[Flags]) -> Vec<Flags> {
+    let Some(first) = flags.first().map(|f| f & RULES_MASK) else {
+        return Vec::new();
+    };
+    let mut sets = vec![first];
+    if flags.iter().any(|f| f & RULES_MASK != first) {
+        for f in flags {
+            let r = f & RULES_MASK;
+            if !sets.contains(&r) {
+                sets.push(r);
+            }
+        }
+    }
+    sets
+}
+
 /// The soft wrap opportunities of `text` that `word-break: keep-all`
 /// (or `auto-phrase`) suppresses from `breaks`.
 fn relaxed_opportunities(text: &str, flags: &[Flags], breaks: &[(usize, bool)]) -> Vec<usize> {
-    let mut rule_sets: Vec<Flags> = Vec::new();
-    for f in flags {
-        let r = f & RULES_MASK;
-        if (r >> RULES_SHIFT) & 3 >= 2 && !rule_sets.contains(&r) {
-            rule_sets.push(r);
-        }
-    }
+    let mut rule_sets = rule_sets(flags);
+    rule_sets.retain(|r| (r >> RULES_SHIFT) & 3 >= 2);
     let mut out = Vec::new();
     for r in rule_sets {
         let mut rules = rules_of(r);
@@ -619,13 +673,7 @@ fn after_shy(text: &str, o: usize) -> bool {
 /// use), without those after `nowrap` text and those after a soft hyphen
 /// with `hyphens: none`.
 fn break_opportunities(text: &str, flags: &[Flags]) -> Vec<(usize, bool)> {
-    let mut rule_sets: Vec<Flags> = Vec::new();
-    for f in flags {
-        let r = f & RULES_MASK;
-        if !rule_sets.contains(&r) {
-            rule_sets.push(r);
-        }
-    }
+    let rule_sets = rule_sets(flags);
     let mut out: Vec<(usize, bool)> = if rule_sets.len() <= 1 {
         let rules = rules_of(rule_sets.first().copied().unwrap_or(0));
         segment::line_breaks_with(text, rules)
@@ -782,10 +830,13 @@ fn prepare(ctx: &mut LayoutContext<'_>, id: BoxId) -> Prepared {
             } else {
                 BaseDirection::Ltr
             };
-            let shaped = ctx
-                .fonts
-                .shape_with_direction(&text[start..end], &info.style, dir);
-            let mut piece = piece_from_shaped(&shaped, start, end, level);
+            let mut piece = match piece_by_words(ctx, &text, start..end, &info.style, dir, level) {
+                Some(piece) => piece,
+                None => {
+                    let shaped = ctx.fonts.shape_at_once(&text[start..end], &info.style, dir);
+                    piece_from_shaped(&shaped, start, end, level)
+                }
+            };
             if text[start..end].contains('\u{ad}') {
                 piece.hyphen = shape_hyphen(ctx, &info.style, dir, &mut piece.fonts);
             }
@@ -797,13 +848,7 @@ fn prepare(ctx: &mut LayoutContext<'_>, id: BoxId) -> Prepared {
             start = end;
         }
     }
-    let mut pre_text = Vec::with_capacity(base_adv.len() + 1);
-    let mut acc = 0.0f64;
-    pre_text.push(0.0);
-    for a in &base_adv {
-        acc += f64::from(*a);
-        pre_text.push(acc);
-    }
+    let pre_text = prefix_sums(&base_adv);
 
     let mut breaks = break_opportunities(&text, &flags);
     if breaks.last().is_none_or(|b| b.0 != text.len()) {
@@ -862,6 +907,10 @@ fn prepare(ctx: &mut LayoutContext<'_>, id: BoxId) -> Prepared {
         items,
         base_adv,
         pre_text,
+        any_flags: flags
+            .iter()
+            .chain(boundaries.iter().map(|b| &b.1))
+            .fold(0, |a, f| a | f),
         flags,
         breaks,
         levels,
@@ -927,6 +976,45 @@ fn has_horizontal_mbp(style: &ComputedValues) -> bool {
         || p(style.padding.right)
         || m(style.margin.left)
         || m(style.margin.right)
+}
+
+/// The piece of `text[range]` with the glyphs of the shaped-word cache
+/// (see [`rustomium_text::FontContext::shape_words`]); `None` when the
+/// text must be shaped at once.
+fn piece_by_words(
+    ctx: &mut LayoutContext<'_>,
+    text: &str,
+    range: Range<usize>,
+    style: &rustomium_text::TextStyle,
+    dir: BaseDirection,
+    level: u8,
+) -> Option<Piece> {
+    let mut glyphs: Vec<Glyph> = Vec::new();
+    let font = ctx
+        .fonts
+        .shape_words(&text[range.clone()], style, dir, &mut |word, at| {
+            if glyphs.is_empty() {
+                glyphs.reserve_exact(range.len());
+            }
+            let at = (range.start + at) as u32;
+            glyphs.extend(word.iter().map(|g| Glyph {
+                run: 0,
+                id: g.id,
+                cluster: at + g.cluster,
+                adv: g.x_advance,
+                dx: g.x_offset,
+                dy: g.y_offset,
+            }));
+        })?;
+    let order = ClusterOrder::of(&glyphs);
+    Some(Piece {
+        range,
+        level,
+        fonts: vec![(font, style.size)],
+        glyphs,
+        order,
+        hyphen: None,
+    })
 }
 
 fn piece_from_shaped(shaped: &ShapedText, start: usize, end: usize, level: u8) -> Piece {
@@ -1016,8 +1104,9 @@ fn prev_char_start(text: &str, o: usize) -> usize {
 pub(crate) fn intrinsic_inline_sizes(ctx: &mut LayoutContext<'_>, id: BoxId) -> IntrinsicSizes {
     let prep = prepared(ctx, id);
     let n = prep.text.len();
-    let mut adv_min = prep.base_adv.clone();
-    let mut adv_max = prep.base_adv.clone();
+    // (Like the text's own, unless something adds to them.)
+    let mut adv_min = Advances::of(&prep);
+    let mut adv_max = Advances::of(&prep);
     let mut starts: Vec<(BoxId, usize)> = Vec::new();
     let mut float_min: f32 = 0.0;
     let mut float_max: f32 = 0.0;
@@ -1026,8 +1115,8 @@ pub(crate) fn intrinsic_inline_sizes(ctx: &mut LayoutContext<'_>, id: BoxId) -> 
             ItemKind::Atomic(b) => {
                 let s = intrinsic_sizes(ctx, b);
                 let mh = margin_horizontal(&ctx.tree.get(b).style);
-                adv_min[item.range.start] += s.min + mh;
-                adv_max[item.range.start] += s.max + mh;
+                adv_min.add(item.range.start, s.min + mh);
+                adv_max.add(item.range.start, s.max + mh);
             }
             ItemKind::Float(b) => {
                 let s = intrinsic_sizes(ctx, b);
@@ -1041,8 +1130,8 @@ pub(crate) fn intrinsic_inline_sizes(ctx: &mut LayoutContext<'_>, id: BoxId) -> 
                 if bx.first_part {
                     let (m, bo, p) = inline_edges(&bx.style, 0.0);
                     let e = m.left + bo.left + p.left;
-                    adv_min[item.range.start] += e;
-                    adv_max[item.range.start] += e;
+                    adv_min.add(item.range.start, e);
+                    adv_max.add(item.range.start, e);
                 }
             }
             ItemKind::End(b) => {
@@ -1056,25 +1145,15 @@ pub(crate) fn intrinsic_inline_sizes(ctx: &mut LayoutContext<'_>, id: BoxId) -> 
                     } else {
                         item.range.start
                     };
-                    adv_min[at] += e;
-                    adv_max[at] += e;
+                    adv_min.add(at, e);
+                    adv_max.add(at, e);
                 }
             }
             _ => {}
         }
     }
-    let prefix = |adv: &[f32]| {
-        let mut v = Vec::with_capacity(adv.len() + 1);
-        let mut acc = 0.0f64;
-        v.push(0.0);
-        for a in adv {
-            acc += f64::from(*a);
-            v.push(acc);
-        }
-        v
-    };
-    let pmin = prefix(&adv_min);
-    let pmax = prefix(&adv_max);
+    let pmin = adv_min.prefix_sums();
+    let pmax = adv_max.prefix_sums();
     let measure = |pre: &[f64], s: usize, e: usize| -> f32 {
         let (a, b) = trimmed(&prep.flags, s, e);
         let b_idx = if e == n && b == n { n + 1 } else { b };
@@ -1313,7 +1392,7 @@ struct InlineLayout<'p> {
     content_x: f32,
     cb: Cb,
     /// Prefix sums of advances including inline edges and atomic widths.
-    pre: Vec<f64>,
+    pre: Cow<'p, [f64]>,
     atomics: Vec<Option<BoxFragment>>,
     floats: Vec<Option<BoxFragment>>,
     item_cursor: usize,
@@ -1391,7 +1470,7 @@ pub(crate) fn layout_inline_content(
     let marks = text_overflow_marks(ctx, id, &container);
 
     // Per-layout advances: text + inline edges + atomic margin boxes.
-    let mut adv = prep.base_adv.clone();
+    let mut adv = Advances::of(&prep);
     let mut atomics: Vec<Option<BoxFragment>> = Vec::with_capacity(prep.items.len());
     let mut floats: Vec<Option<BoxFragment>> = Vec::with_capacity(prep.items.len());
     let mut starts: Vec<usize> = Vec::new();
@@ -1418,7 +1497,10 @@ pub(crate) fn layout_inline_content(
                 {
                     frag.baseline = None;
                 }
-                adv[item.range.start] += (frag.rect.width + frag.margin.horizontal()).max(0.0);
+                adv.add(
+                    item.range.start,
+                    (frag.rect.width + frag.margin.horizontal()).max(0.0),
+                );
                 if !pend.is_empty() {
                     atomic_pending.push((i, pend));
                 }
@@ -1437,11 +1519,12 @@ pub(crate) fn layout_inline_content(
                 if bx.first_part {
                     let (m, bo, p) = inline_edges(&bx.style, cb.width);
                     let rtl = bx.style.direction == Direction::Rtl;
-                    adv[item.range.start] += if rtl {
+                    let e = if rtl {
                         m.right + bo.right + p.right
                     } else {
                         m.left + bo.left + p.left
                     };
+                    adv.add(item.range.start, e);
                 }
             }
             ItemKind::End(b) => {
@@ -1460,7 +1543,7 @@ pub(crate) fn layout_inline_content(
                     } else {
                         item.range.start
                     };
-                    adv[at] += e;
+                    adv.add(at, e);
                 }
             }
             _ => {}
@@ -1468,13 +1551,7 @@ pub(crate) fn layout_inline_content(
         atomics.push(atomic);
         floats.push(float);
     }
-    let mut pre = Vec::with_capacity(n + 2);
-    let mut acc = 0.0f64;
-    pre.push(0.0);
-    for a in &adv {
-        acc += f64::from(*a);
-        pre.push(acc);
-    }
+    let pre = adv.prefix_sums();
 
     let mut st = InlineLayout {
         id,
@@ -2120,7 +2197,7 @@ fn emit_line(
     kern_mark(ctx, st, &mut root);
 
     // ----- fragments -----
-    let mut children = Vec::new();
+    let mut children = Vec::with_capacity(root.children.len());
     let line_origin = Point::ZERO;
     st.line_h = line_h;
     for child in &root.children {
@@ -2850,7 +2927,8 @@ fn slice_glyphs(
     let n = piece.glyphs.len();
     let mut last_cluster: Option<u32> = None;
     let span = piece.glyph_span(range);
-    stops.reserve(span.len());
+    // (One more: the end of the fragment, see `text_offsets`.)
+    stops.reserve_exact(span.len() + 1);
     // The soft hyphen the line breaks at shows as a hyphen.
     let hyphen = st
         .line_hyphen
@@ -2953,7 +3031,7 @@ fn build_fragments(
             );
             // Children are positioned relative to the unshifted origin, so
             // they move together with a relatively positioned inline box.
-            let mut children = Vec::new();
+            let mut children = Vec::with_capacity(node.children.len());
             st.inline_depth += 1;
             for c in &node.children {
                 build_fragments(
@@ -3147,7 +3225,8 @@ fn text_offsets(
     mut stops: Vec<(u32, f32)>,
     width: f32,
 ) -> TextOffsets {
-    let mut map: Vec<(u32, u32)> = Vec::new();
+    // (Nearly always one entry: the text as it is in the node.)
+    let mut map: Vec<(u32, u32)> = Vec::with_capacity(1);
     for i in range.clone() {
         let Some(&s) = src.get(i) else { break };
         // The later bytes of a char share its source offset: no

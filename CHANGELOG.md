@@ -15,6 +15,11 @@ libraries have their own changelogs and versions.
   about four times faster, copying them about five. Speedometer about 1.4%
   faster; its two plain JavaScript to-do tests 16 and 23%, the Chart.js
   test 8%.
+- **Faster style and layout updates:** lines of text are laid out with
+  fewer copies, and after a small change in a page the parts that did not
+  change keep their layout results and are looked at less often.
+  Speedometer about 2% faster; its rich-text editor test 6%, the news site
+  tests 4 to 5%.
 
 ## [0.1.0-alpha.17] - 2026-12-17
 

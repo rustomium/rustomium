@@ -114,8 +114,9 @@ pub(crate) struct ShadowStates {
     manual: NodeMap<Vec<NodeId>>,
     /// Last observed assigned nodes per slot (for `slotchange`).
     assigned: NodeMap<Vec<NodeId>>,
-    /// `adoptedStyleSheets` texts of documents and shadow roots.
-    adopted: NodeMap<Vec<String>>,
+    /// `adoptedStyleSheets` texts of documents and shadow roots, with
+    /// their version (see [`Dom::adopted_sheets_version`]).
+    adopted: NodeMap<(u64, Vec<String>)>,
     /// CSSOM-modified sheets of `<style>` elements: (text content the
     /// sheet was created from, current sheet text).
     cssom: NodeMap<(String, String)>,
@@ -701,7 +702,16 @@ impl Dom {
     /// The CSS texts of the `adoptedStyleSheets` of a document or shadow
     /// root, in order.
     pub fn adopted_style_sheets(&self, root: NodeId) -> &[String] {
-        self.shadow.adopted.get(&root).map_or(&[], Vec::as_slice)
+        self.shadow
+            .adopted
+            .get(&root)
+            .map_or(&[], |a| a.1.as_slice())
+    }
+
+    /// Identifies the texts of [`Dom::adopted_style_sheets`]: 0 without
+    /// any, else a number no other list had (of any DOM).
+    pub fn adopted_sheets_version(&self, root: NodeId) -> u64 {
+        self.shadow.adopted.get(&root).map_or(0, |a| a.0)
     }
 
     /// The CSSOM text of a `<style>` element whose sheet was modified with
@@ -785,7 +795,9 @@ impl Dom {
         if sheets.is_empty() {
             self.shadow.adopted.remove(&root);
         } else {
-            self.shadow.adopted.insert(root, sheets);
+            static VERSION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+            let version = VERSION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.shadow.adopted.insert(root, (version, sheets));
         }
         self.record_data_change(root);
     }

@@ -179,6 +179,14 @@ pub trait IntrinsicSizes {
     fn epoch(&self) -> Option<u64> {
         None
     }
+
+    /// [`IntrinsicSizes::epoch`] leaving the sizes of widgets out: while it
+    /// stays the same, only [`IntrinsicSizes::widget`] answers may differ,
+    /// in the size of a node that is a widget before and after (one that
+    /// becomes a widget or no longer is one had a DOM change).
+    fn epoch_without_widgets(&self) -> Option<u64> {
+        None
+    }
 }
 
 /// A text decoration that applies to text in a box (propagated from the
@@ -367,6 +375,9 @@ pub struct BoxTree {
     slots: Vec<Slot>,
     /// Released slots.
     free: Vec<u32>,
+    /// The slots of the kept boxes the current pass released (they may
+    /// hold new boxes).
+    released: Vec<u32>,
     /// Number of boxes.
     live: usize,
     /// Number of boxes created in the current pass.
@@ -412,8 +423,12 @@ pub struct BoxTree {
     styles_epoch: Option<u64>,
     watch: rustomium_dom::NodeSet,
     stale: rustomium_dom::NodeSet,
-    /// The [`IntrinsicSizes::epoch`] of the hook of the last pass.
+    /// The elements of `watch` with volatile memos or widgets.
+    watch_widgets: rustomium_dom::NodeSet,
+    /// The [`IntrinsicSizes::epoch`] of the hook of the last pass, and the
+    /// [`IntrinsicSizes::epoch_without_widgets`].
     intrinsic_epoch: Option<u64>,
+    natural_epoch: Option<u64>,
 }
 
 impl BoxTree {
@@ -561,7 +576,6 @@ impl BoxTree {
     }
 
     /// Number of slots of the arena (boxes and released slots).
-    #[cfg(test)]
     pub(crate) fn slot_count(&self) -> usize {
         self.slots.len()
     }
@@ -572,6 +586,7 @@ impl BoxTree {
         self.fresh = 0;
         self.built = 0;
         self.created.clear();
+        self.released.clear();
         self.recorded.clear();
         self.spliced.clear();
         self.memo_hits = 0;
@@ -583,6 +598,22 @@ impl BoxTree {
         self.slots
             .get(id.index())
             .is_some_and(|s| s.live && s.born < self.pass)
+    }
+
+    /// The current pass.
+    pub(crate) fn pass(&self) -> u32 {
+        self.pass
+    }
+
+    /// The pass that made box `id`.
+    pub(crate) fn born(&self, id: BoxId) -> u32 {
+        self.slots[id.index()].born
+    }
+
+    /// The slots of the boxes of earlier passes that the current pass
+    /// released.
+    pub(crate) fn released(&self) -> &[u32] {
+        &self.released
     }
 
     /// Number of boxes kept from earlier passes.
@@ -703,12 +734,15 @@ impl BoxTree {
         let born = slot.born;
         if born == self.pass {
             self.fresh -= 1;
-        } else if let Some(node) = self.boxes[i].node
-            && self.memo.get(&node).is_some_and(|m| m.holds(id, born))
-        {
-            // A box of an element that was not built again: its memo
-            // would only be found unusable later.
-            self.memo.remove(&node);
+        } else {
+            self.released.push(i as u32);
+            if let Some(node) = self.boxes[i].node
+                && self.memo.get(&node).is_some_and(|m| m.holds(id, born))
+            {
+                // A box of an element that was not built again: its memo
+                // would only be found unusable later.
+                self.memo.remove(&node);
+            }
         }
         self.live -= 1;
         let tombstone = self

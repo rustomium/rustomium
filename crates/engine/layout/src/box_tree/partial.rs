@@ -427,12 +427,20 @@ impl BoxTree {
         let same_sizes = intrinsic
             .and_then(IntrinsicSizes::epoch)
             .is_some_and(|e| self.intrinsic_epoch == Some(e));
+        let same_naturals = intrinsic
+            .and_then(IntrinsicSizes::epoch_without_widgets)
+            .is_some_and(|e| self.natural_epoch == Some(e));
+        let watch = if same_sizes || same_naturals {
+            &self.watch_widgets
+        } else {
+            &self.watch
+        };
         let touched =
             self.styles_epoch
                 .and_then(|e| styles.touched_since(e))
                 .map(|mut t| {
                     t.extend(
-                        self.watch.iter().copied().filter(|n| {
+                        watch.iter().copied().filter(|n| {
                             !same_sizes || self.memo.get(n).is_some_and(|m| m.volatile)
                         }),
                     );
@@ -541,14 +549,26 @@ impl BoxTree {
     }
 
     /// Whether every plan looks at the memo of `node` (volatile, or a
-    /// replaced box: its sizes come from the embedder).
-    fn watched(&self, node: NodeId) -> bool {
-        self.memo.get(&node).is_some_and(|m| {
-            m.volatile
-                || matches!(m.items.as_slice(), [(item, born)]
-                    if self.slots.get(item.id().index()).is_some_and(|s| s.live && s.born == *born)
-                        && matches!(self.boxes[item.id().index()].kind, BoxKind::Replaced(_)))
-        })
+    /// replaced box: its sizes come from the embedder), and whether also
+    /// the plans of passes where only widgets' sizes changed do.
+    fn watched(&self, node: NodeId) -> (bool, bool) {
+        let Some(m) = self.memo.get(&node) else {
+            return (false, false);
+        };
+        if m.volatile {
+            return (true, true);
+        }
+        let [(item, born)] = m.items.as_slice() else {
+            return (false, false);
+        };
+        let i = item.id().index();
+        if self.slots.get(i).is_none_or(|s| !s.live || s.born != *born) {
+            return (false, false);
+        }
+        match &self.boxes[i].kind {
+            BoxKind::Replaced(r) => (true, r.kind == super::ReplacedKind::Widget),
+            _ => (false, false),
+        }
     }
 
     /// Whether the replaced box of `node` would be built with other sizes.
@@ -618,6 +638,7 @@ impl BoxTree {
     pub(super) fn clear_memos(&mut self) {
         self.memo.clear();
         self.watch.clear();
+        self.watch_widgets.clear();
         self.stale.clear();
     }
 
@@ -648,10 +669,13 @@ impl BoxTree {
                     *born = self.slots[by.index()].born;
                 }
             }
-            if self.watched(node) {
-                self.watch.insert(node);
-            } else {
-                self.watch.remove(&node);
+            let (any, widget) = self.watched(node);
+            for (set, on) in [(&mut self.watch, any), (&mut self.watch_widgets, widget)] {
+                if on {
+                    set.insert(node);
+                } else {
+                    set.remove(&node);
+                }
             }
         }
         if full {
@@ -664,10 +688,11 @@ impl BoxTree {
         self.top_layer = !dom.top_layer().is_empty();
     }
 
-    /// Notes the [`IntrinsicSizes::epoch`] of the hook the pass was built
-    /// with.
-    pub(crate) fn set_intrinsic_epoch(&mut self, epoch: Option<u64>) {
-        self.intrinsic_epoch = epoch;
+    /// Notes the epochs ([`IntrinsicSizes::epoch`]) of the hook the pass was
+    /// built with.
+    pub(crate) fn set_intrinsic_epochs(&mut self, hook: Option<&dyn IntrinsicSizes>) {
+        self.intrinsic_epoch = hook.and_then(IntrinsicSizes::epoch);
+        self.natural_epoch = hook.and_then(IntrinsicSizes::epoch_without_widgets);
     }
 
     /// Asks for a full build in the next pass.
@@ -693,6 +718,7 @@ impl BoxTree {
         self.has_memos = false;
         self.memo_floor = 0;
         self.watch = Default::default();
+        self.watch_widgets = Default::default();
         self.stale = Default::default();
     }
 
