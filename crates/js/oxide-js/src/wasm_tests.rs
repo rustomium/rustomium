@@ -820,3 +820,223 @@ fn gc_objects_survive_gc_during_calls() {
         }
     }
 }
+
+/// Runtimes for the tests of calls between compiled JS and WebAssembly: the
+/// interpreter, the JIT at its default threshold and at threshold 0.
+fn call_tiers() -> Vec<(&'static str, Runtime)> {
+    let mut out = tiers();
+    let mut rt = Runtime::builder().jit(true).jit_threshold(0).build();
+    if rt.set_wasm_compiled(true) {
+        out.push(("jit-t0", rt));
+    }
+    out
+}
+
+/// [`check`] in every tier of [`call_tiers`], on a thread whose stack is
+/// larger than the VM's 4 MiB limit (recursion across the boundary).
+fn check_calls(wat: &str, js: &str) {
+    let (wat, js) = (wat.to_string(), js.to_string());
+    std::thread::Builder::new()
+        .stack_size(64 << 20)
+        .spawn(move || check_calls_here(&wat, &js))
+        .expect("thread")
+        .join()
+        .unwrap_or_else(|p| std::panic::resume_unwind(p));
+}
+
+fn check_calls_here(wat: &str, js: &str) {
+    for (tier, mut rt) in call_tiers() {
+        let src = format!(
+            "(function () {{ const BYTES = {}; const fails = [];\n\
+             function ok(c, what) {{ if (!c) fails.push(what); }}\n\
+             function throws(f, ctor, what) {{ try {{ f(); fails.push(what + ': no exception'); }}\n\
+             catch (e) {{ if (!(e instanceof ctor)) fails.push(what + ': ' + e); }} }}\n\
+             function message(f) {{ try {{ f(); }} catch (e) {{ return e.constructor.name + ': ' + e.message; }} return 'none'; }}\n\
+             {js}\n return fails.length ? fails.join('; ') : 'ok'; }})()",
+            bytes(wat)
+        );
+        match rt.eval(&src) {
+            Ok(v) => assert_eq!(
+                v.as_string().map(|s| s.to_string()).as_deref(),
+                Some("ok"),
+                "tier {tier}"
+            ),
+            Err(e) => panic!("tier {tier}: {e}"),
+        }
+    }
+}
+
+const CALLS: &str = r#"(module
+  (import "env" "cb" (func $cb (param i32) (result i32)))
+  (type $ii (func (param i32) (result i32)))
+  (type $ff (func (param f64) (result f64)))
+  (memory (export "mem") 1 200)
+  (table (export "tab") 4 funcref)
+  (elem (i32.const 0) $inc $dbl $fsq)
+  (func $inc (export "inc") (type $ii) (i32.add (local.get 0) (i32.const 1)))
+  (func $dbl (export "dbl") (type $ii) (i32.shl (local.get 0) (i32.const 1)))
+  (func $fsq (export "fsq") (type $ff) (f64.mul (local.get 0) (local.get 0)))
+  (func (export "i32add") (param i32 i32) (result i32) (i32.add (local.get 0) (local.get 1)))
+  (func (export "f32add") (param f32 f32) (result f32) (f32.add (local.get 0) (local.get 1)))
+  (func (export "f64add") (param f64 f64) (result f64) (f64.add (local.get 0) (local.get 1)))
+  (func (export "i64add") (param i64 i64) (result i64) (i64.add (local.get 0) (local.get 1)))
+  (func (export "mixed") (param i32 f64 f32) (result f64)
+    (f64.add (f64.add (f64.convert_i32_s (local.get 0)) (local.get 1)) (f64.promote_f32 (local.get 2))))
+  (func (export "none") (param i32) (drop (local.get 0)))
+  (func (export "ind") (param i32 i32) (result i32)
+    (call_indirect (type $ii) (local.get 1) (local.get 0)))
+  (func (export "viacb") (param i32) (result i32) (call $cb (local.get 0)))
+  (func (export "grow") (param i32) (result i32) (memory.grow (local.get 0)))
+  (func (export "store") (param i32 i32) (i32.store (local.get 0) (local.get 1)))
+  (func (export "load") (param i32) (result i32) (i32.load (local.get 0)))
+  ;; calls the import (which may grow the memory), then reads address $a
+  (func (export "cbload") (param $a i32) (param $x i32) (result i32)
+    (drop (call $cb (local.get $x))) (i32.load (local.get $a))))"#;
+
+/// Compiled JS calling exports of every value type in hot loops (directly
+/// and through an Emscripten-style `apply` wrapper), with the conversions
+/// of the JS API: numbers, `undefined`, strings and objects with
+/// `valueOf` (in argument order), BigInts for `i64`.
+#[test]
+fn compiled_js_calls_exports() {
+    check_calls(
+        CALLS,
+        "const e = new WebAssembly.Instance(new WebAssembly.Module(BYTES),
+           { env: { cb: x => x } }).exports;
+        const asm = { i32add: e.i32add };
+        function wrap() { return asm['i32add'].apply(null, arguments); }
+        let s = 0, f = 0, d = 0, m = 0, u = 0, b = 0n;
+        for (let i = 0; i < 3000; i++) {
+          s = (s + e.i32add(i, 1) + wrap(i, 2)) | 0;
+          f += e.f32add(i + 0.1, 0.2);
+          d += e.f64add(i, 0.5);
+          m += e.mixed(i, 0.25, 0.5);
+          u += e.none(i) === undefined ? 1 : 0;
+          b += e.i64add(BigInt(i), 1n);
+        }
+        let s2 = 0, f2 = 0, d2 = 0, m2 = 0, b2 = 0n;
+        for (let i = 0; i < 3000; i++) {
+          s2 = (s2 + (i + 1) + (i + 2)) | 0;
+          f2 += Math.fround(Math.fround(i + 0.1) + Math.fround(0.2));
+          d2 += i + 0.5;
+          m2 += i + 0.25 + 0.5;
+          b2 += BigInt(i) + 1n;
+        }
+        ok(s === s2, 'i32 ' + s + ' ' + s2);
+        ok(f === f2, 'f32 ' + f + ' ' + f2);
+        ok(d === d2, 'f64');
+        ok(m === m2, 'mixed');
+        ok(u === 3000, 'no result');
+        ok(b === b2, 'i64');
+        // Conversions, hot.
+        const order = [];
+        const va = { valueOf() { order.push('a'); return 4; } };
+        const vb = { valueOf() { order.push('b'); return 5; } };
+        let bad = 0;
+        for (let i = 0; i < 2000; i++) {
+          if (e.i32add(2.9, -1.9) !== 1) bad++;
+          if (e.i32add(0x100000005, 0) !== 5) bad++;
+          if (e.i32add(NaN, Infinity) !== 0) bad++;
+          if (e.i32add(7) !== 7) bad++;
+          if (e.i32add(-0, 0) !== 0 || 1 / e.i32add(-0, 0) !== Infinity) bad++;
+          if (e.i32add(0x7fffffff, 1) !== -0x80000000) bad++;
+          if (!Number.isNaN(e.f64add(undefined, 1))) bad++;
+          if (!Object.is(e.f64add(-0, -0), -0)) bad++;
+          if (e.f32add(16777217, 0) !== 16777216) bad++;
+          if (e.i32add('4', true) !== 5) bad++;
+          if (e.i32add(va, vb) !== 9) bad++;
+          if (e.f64add(1n === 1n ? 1 : 0, null) !== 1) bad++;
+          if (e.i64add(-1n, 0n) !== -1n || e.i64add(2n ** 63n, 0n) !== -(2n ** 63n)) bad++;
+          if (e.i32add(1, 2, 3, 4) !== 3) bad++;
+        }
+        ok(bad === 0, 'conversions ' + bad);
+        ok(order.length === 4000 && order.join('').startsWith('abab'), 'valueOf order');
+        let te = 0;
+        for (let i = 0; i < 2000; i++) {
+          try { e.i64add(1, 2n); } catch (x) { if (x instanceof TypeError) te++; }
+          try { e.i32add(Symbol(), 1); } catch (x) { if (x instanceof TypeError) te++; }
+          try { e.i32add(1n, 1); } catch (x) { if (x instanceof TypeError) te++; }
+        }
+        ok(te === 6000, 'TypeErrors ' + te);",
+    );
+}
+
+/// A call site whose callee changes after warm-up: another export, an
+/// export of another instance, a JS function, a non-callable.
+#[test]
+fn compiled_js_call_site_with_changing_callee() {
+    check_calls(
+        CALLS,
+        "const e = new WebAssembly.Instance(new WebAssembly.Module(BYTES),
+           { env: { cb: x => x } }).exports;
+        const e2 = new WebAssembly.Instance(new WebAssembly.Module(BYTES),
+           { env: { cb: x => x } }).exports;
+        const asm = { f: e.inc };
+        function call(x) { return asm['f'].apply(null, arguments); }
+        function direct(f, x) { return f(x); }
+        let s = 0;
+        for (let i = 0; i < 3000; i++) s += call(i) + direct(e.inc, i);
+        ok(s === 2 * (3000 * 2999 / 2 + 3000), 'warm');
+        asm.f = e.dbl;
+        ok(call(21) === 42 && direct(e.dbl, 21) === 42, 'other export');
+        asm.f = e2.inc;
+        ok(call(1) === 2 && direct(e2.inc, 1) === 2, 'other instance');
+        asm.f = e.fsq;
+        ok(call(1.5) === 2.25 && direct(e.fsq, 1.5) === 2.25, 'other signature');
+        asm.f = e.i64add;
+        ok(call(2n, 3n) === 5n, 'i64 export');
+        asm.f = x => x * 3;
+        ok(call(5) === 15 && direct(x => x - 1, 5) === 4, 'JS function');
+        asm.f = 5;
+        throws(() => call(1), TypeError, 'not callable');
+        throws(() => direct(null, 1), TypeError, 'null callee');
+        asm.f = e.inc;
+        let t = 0;
+        for (let i = 0; i < 3000; i++) t += call(i);
+        ok(t === 3000 * 2999 / 2 + 3000, 'warm again');",
+    );
+}
+
+/// An import calling back into the instance (re-entrancy), deep
+/// recursion across the boundary (stack overflow as a RangeError), and
+/// `memory.grow` during a call (by the instance and from JS).
+#[test]
+fn reentrancy_recursion_and_memory_growth_across_calls() {
+    check_calls(
+        CALLS,
+        "let e, mode = 0;
+        const cb = x => {
+          if (mode === 0) return x > 0 ? e.viacb(x - 1) + 1 : 0;
+          if (mode === 1) return e.viacb(x + 1);
+          if (mode === 2) { e.grow(1); return 0; }
+          if (mode === 3) { e.mem.grow(1); return 0; }
+          return x;
+        };
+        e = new WebAssembly.Instance(new WebAssembly.Module(BYTES), { env: { cb } }).exports;
+        let s = 0;
+        for (let i = 0; i < 2000; i++) s += e.viacb(i % 20);
+        ok(s === 100 * (19 * 20 / 2), 're-entrant');
+        mode = 1;
+        throws(() => e.viacb(0), RangeError, 'stack overflow');
+        mode = 0;
+        ok(e.viacb(10) === 10, 'after the overflow');
+        // Growth inside a call: the load after the import sees the new page.
+        for (let k = 2; k <= 3; k++) {
+          mode = 4;
+          for (let i = 0; i < 2000; i++) e.cbload(16, i);
+          const pages = e.mem.buffer.byteLength >> 16;
+          const old = e.mem.buffer;
+          const a = pages * 65536 + 8;
+          throws(() => e.cbload(a, 0), WebAssembly.RuntimeError, 'out of bounds before ' + k);
+          mode = k;
+          ok(e.cbload(a, 0) === 0, 'new page after growth in the import ' + k);
+          ok(old.byteLength === 0, 'old buffer detached ' + k);
+          ok(e.mem.buffer.byteLength === (pages + 1) * 65536, 'grown ' + k);
+          mode = 4;
+          e.store(a, 77);
+          let t = 0;
+          for (let i = 0; i < 2000; i++) t += e.cbload(a, i);
+          ok(t === 77 * 2000, 'stored in the grown page ' + k);
+        }",
+    );
+}
