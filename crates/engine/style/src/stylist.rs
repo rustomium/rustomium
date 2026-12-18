@@ -2690,7 +2690,10 @@ impl Stylist {
             out.has_matches = Arc::new(data.features.has.all_matches(&mctx, document));
         }
         if let Some(t) = options.timeline {
-            t.borrow_mut().end_resolve();
+            let mut t = t.borrow_mut();
+            t.end_resolve();
+            // (It keeps only the elements styled: connected.)
+            t.set_connected_at(Some(dom.version()));
         }
         out
     }
@@ -5327,10 +5330,22 @@ impl Stylist {
         }
         if let Some(t) = options.timeline {
             // Elements outside the restyled subtrees keep their animations.
-            let connected = ConnectedNodes::new(dom);
-            t.borrow_mut().end_partial_resolve(&|n: NodeId| {
-                out.element_styles(n).is_some() && dom.contains(n) && connected.is_connected(n)
+            // (Those it kept last time are still connected while no node
+            // was removed since.)
+            let mut t = t.borrow_mut();
+            let removed = t.connected_at().is_none_or(|v| {
+                dom.changes_since(v).is_none_or(|changes| {
+                    changes
+                        .iter()
+                        .any(|(_, c)| matches!(c, DomChange::Removed { .. }))
+                })
             });
+            let connected = ConnectedNodes::new(dom);
+            t.end_partial_resolve(&|n: NodeId| {
+                out.element_styles(n).is_some()
+                    && (!removed || (dom.contains(n) && connected.is_connected(n)))
+            });
+            t.set_connected_at(Some(dom.version()));
         }
         Some(out)
     }

@@ -414,6 +414,9 @@ pub struct Timeline {
     structure_dirty: HashSet<AnimKey>,
     /// Recent answers of `transition: all`'s value comparisons.
     all_diffs: AllDiffs,
+    /// The DOM version at which every element tracked was last known to
+    /// be connected (see [`Timeline::connected_at`]).
+    connected_at: Option<u64>,
 }
 
 /// Most pairs of styles [`AllDiffs`] keeps.
@@ -725,6 +728,19 @@ impl Timeline {
             }
         }
         self.end_resolve();
+    }
+
+    /// The DOM version at which every element in [`Timeline::elements`]
+    /// was last known to be connected (set by the resolver at the end of a
+    /// resolve): while no node was removed since, the elements a partial
+    /// resolve did not style still are.
+    pub fn connected_at(&self) -> Option<u64> {
+        self.connected_at
+    }
+
+    /// Sets [`Timeline::connected_at`].
+    pub fn set_connected_at(&mut self, version: Option<u64>) {
+        self.connected_at = version;
     }
 
     /// Ends a style resolve: the animations and transitions of elements
