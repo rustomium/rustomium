@@ -900,7 +900,10 @@ impl Walk<'_, '_> {
                 forget(ab);
                 return;
             }
-            Op::Safepoint(_) | Op::ExecInlined { .. } | Op::CallLazy { .. } => {
+            Op::Safepoint(_)
+            | Op::ExecInlined { .. }
+            | Op::CallLazy { .. }
+            | Op::CallWasm { .. } => {
                 for &a in &args {
                     if let Some(o) = self.al(a) {
                         self.escape(o);

@@ -76,6 +76,7 @@ pub(crate) fn changes_shapes(g: &Graph, body: &[bool]) -> bool {
                         Op::Insn(_)
                             | Op::ExecInlined { .. }
                             | Op::CallLazy { .. }
+                            | Op::CallWasm { .. }
                             | Op::NamedSetV { .. }
                     )
                 }))

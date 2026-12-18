@@ -137,6 +137,36 @@ pub(crate) struct LazyCall {
     /// it (`f.call(x, ...)`, `rt::CallSite::through`): such a call forwards
     /// to `f` with lazy frames (design-jsir.md §14.26).
     pub(crate) call_fn: Option<(usize, usize)>,
+    /// The WebAssembly function the call's site called (a call, `None`
+    /// for accessors): compiled code calls it directly behind a guard on
+    /// the callee (`ir::Op::CallWasm`).
+    pub(crate) wasm: Option<WasmTarget>,
+}
+
+/// A WebAssembly function a call out of inlined code calls directly
+/// (`ir::Op::CallWasm`, design-jsir.md §14.25): the callee's word the guard
+/// compares with, the `wasm::jscall::WasmDirect` compiled code passes to
+/// `rt::h_call_wasm`, and the signature (`wasm::jscall::sig_code`).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct WasmTarget {
+    pub(crate) word: u64,
+    pub(crate) site: i64,
+    pub(crate) sig: u32,
+}
+
+/// Whether calls out of inlined code call WebAssembly functions directly
+/// (`OXJS_IR_WASM_CALLS=0`: through `rt::h_call_lazy`, as before).
+#[cfg(feature = "wasm")]
+pub(crate) fn wasm_calls() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("OXJS_IR_WASM_CALLS").map_or(true, |v| v.trim() != "0"))
+}
+
+thread_local! {
+    /// While the calls inlined at one call of the compiled function are
+    /// snapshotted: a direct WebAssembly call there deoptimized before
+    /// (`ir::analysis::REASON_WASM`), so none is made again.
+    pub(crate) static WASM_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 impl InlineCall {

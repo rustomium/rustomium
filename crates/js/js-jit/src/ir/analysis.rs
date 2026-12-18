@@ -739,6 +739,11 @@ pub(crate) const REASON_PACKED: u32 = 1 << 28;
 /// run inline at the call (or `new`) at the pc in the low bits: the next
 /// compilation keeps every slow path there.
 pub(crate) const REASON_SINK: u32 = 1 << 29;
+/// With [`REASON_INLINE`]: the guard or an argument check of a direct
+/// WebAssembly call in code run inline at the call at the pc in the low
+/// bits failed (`Op::CallWasm`): the next compilation calls through the
+/// generic path there.
+pub(crate) const REASON_WASM: u32 = 1 << 30;
 
 /// Whether dense element accesses may deoptimize on a miss
 /// (design-jsir.md §14.30; `OXJS_IR_DENSE=0`: they take the VM bridge as

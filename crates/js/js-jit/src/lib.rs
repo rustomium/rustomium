@@ -226,6 +226,11 @@ struct Inner {
     /// callee's function index and pc (shared by every compilation that
     /// inlines the callee; kept for the backend's life).
     lazy_sites: RefCell<std::collections::HashMap<(u32, u32), Box<rt::LazySites>>>,
+    /// The WebAssembly functions optimized code calls directly
+    /// (`ir::Op::CallWasm`), by the callee's word (optimized code embeds
+    /// their addresses; kept for the backend's life).
+    #[cfg(feature = "wasm")]
+    wasm_direct: RefCell<std::collections::HashMap<u64, Box<wasm::jscall::WasmDirect>>>,
     /// The constructor (handle bits) of the `new` whose callee
     /// `Inner::inline_code` inlines next (`Inner::inline_new` sets it, the
     /// callee takes it): its receivers' methods are the likely targets of
@@ -746,6 +751,8 @@ fn deopt_kind(code: &CodeBlock, r: u32) -> String {
     );
     if r & opt::REASON_SINK != 0 {
         format!("sink:{name}")
+    } else if r & REASON_INLINE != 0 && r & opt::REASON_WASM != 0 {
+        format!("wasm:{name}")
     } else if r & REASON_INLINE != 0 {
         format!("inline:{name}")
     } else if r & REASON_HOISTED != 0 && r & REASON_PACKED != 0 {
@@ -1006,6 +1013,8 @@ impl Jit {
                 inlined: Vec::new(),
                 new_sites: RefCell::new(std::collections::HashMap::new()),
                 lazy_sites: RefCell::new(std::collections::HashMap::new()),
+                #[cfg(feature = "wasm")]
+                wasm_direct: RefCell::new(std::collections::HashMap::new()),
                 ctor_hint: std::cell::Cell::new(None),
                 mat_descs: Vec::new(),
                 jsir: JsirStats::default(),
@@ -2186,6 +2195,11 @@ impl Inner {
         let mut why = InlineRefusals::default();
         let mut out = Vec::new();
         for (pc, k) in calls {
+            // Direct WebAssembly calls under this call deoptimized before:
+            // none is made there again.
+            inline::WASM_OFF.with(|w| {
+                w.set(failed.contains(&(opt::REASON_INLINE | opt::REASON_WASM | pc as u32)));
+            });
             let c = if k == usize::MAX {
                 self.inline_new(
                     code,
@@ -2216,6 +2230,7 @@ impl Inner {
                 out.push((pc, c));
             }
         }
+        inline::WASM_OFF.with(|w| w.set(false));
         if throttled {
             inline::POLY_OVERRIDE.with(|o| o.set(saved.0));
             inline::LAZY_OVERRIDE.with(|o| o.set(saved.1));
@@ -2916,12 +2931,14 @@ impl Inner {
                     {
                         nested.push((p, 0, nc));
                     }
+                    let wasm = self.lazy_wasm(func, p, ways, Some(s), None, vm);
                     lazy.push(inline::LazyCall {
                         pc: p,
                         site,
                         desc: std::sync::atomic::AtomicU32::new(0),
                         ways: ways as u8,
                         call_fn,
+                        wasm,
                     });
                 }
             }
@@ -2973,6 +2990,7 @@ impl Inner {
                         desc: std::sync::atomic::AtomicU32::new(0),
                         ways: 0,
                         call_fn: None,
+                        wasm: None,
                     });
                 }
             }
@@ -3039,12 +3057,22 @@ impl Inner {
                     }
                     chain.pop();
                 }
+                // A `CallApplyArgs` that forwarded to JavaScript functions
+                // keeps the generic path.
+                let apply = callee
+                    .jit
+                    .apply_targets(p)
+                    .is_none_or(|t| t.0.is_empty() && !t.1)
+                    .then(|| callee.jit.apply_native(p))
+                    .flatten();
+                let wasm = self.lazy_wasm(func, p, ways, None, apply, vm);
                 lazy.push(inline::LazyCall {
                     pc: p,
                     site,
                     desc: std::sync::atomic::AtomicU32::new(0),
                     ways: ways as u8,
                     call_fn: None,
+                    wasm,
                 });
             }
         }
@@ -3093,6 +3121,77 @@ impl Inner {
     /// at pc `pc` of function `func` (`rt::LazySites`, design-jsir.md
     /// §14.26), made on first use, and whether it called through another
     /// function (`rt::CallSite::through`).
+    /// The WebAssembly function the call out of inlined code at pc `pc` of
+    /// function `func` calls directly (`ir::Op::CallWasm`), if any: the
+    /// site made for it (the first way of its `rt::LazySites` with `ways`
+    /// templates, else the site made for a `CallApplyArgs`), the callee's
+    /// own baseline site `baseline` (a `Call`) or the built-in its
+    /// `CallApplyArgs` forwarded to (`apply`, a raw word) saw one whose
+    /// signature the direct path handles, no frame template of a JavaScript
+    /// callee was captured there, and no direct call there deoptimized
+    /// before (`inline::WASM_OFF`).
+    fn lazy_wasm(
+        &self,
+        func: usize,
+        pc: usize,
+        ways: usize,
+        baseline: Option<&rt::CallSite>,
+        apply: Option<u64>,
+        vm: &Vm,
+    ) -> Option<inline::WasmTarget> {
+        #[cfg(feature = "wasm")]
+        {
+            if !inline::wasm_calls() || inline::WASM_OFF.with(std::cell::Cell::get) {
+                return None;
+            }
+            if baseline.is_some_and(rt::CallSite::is_ready) {
+                return None;
+            }
+            let key = (func as u32, pc as u32);
+            let own = if ways > 0 {
+                let m = self.lazy_sites.borrow();
+                let g = m.get(&key)?;
+                if g.ways.iter().any(rt::CallSite::is_ready) {
+                    return None;
+                }
+                g.ways[0].wasm.target()
+            } else {
+                let m = self.new_sites.borrow();
+                match m.get(&key) {
+                    Some(s) if s.is_ready() => return None,
+                    Some(s) => s.wasm.target(),
+                    None => None,
+                }
+            };
+            let (word, f, realm) = own
+                .or_else(|| baseline.and_then(|s| s.wasm.target()))
+                .or_else(|| {
+                    let w = apply?;
+                    let (f, realm) = wasm::jscall::direct_of_word(vm, w)?;
+                    Some((w, f, realm))
+                })?;
+            let sig = wasm::jscall::sig_code(&f.ty);
+            let mut m = self.wasm_direct.borrow_mut();
+            let d = m.entry(word).or_insert_with(|| {
+                Box::new(wasm::jscall::WasmDirect {
+                    func: Rc::downgrade(&f),
+                    realm,
+                    sig,
+                })
+            });
+            Some(inline::WasmTarget {
+                word,
+                site: std::ptr::from_ref::<wasm::jscall::WasmDirect>(d) as i64,
+                sig: d.sig,
+            })
+        }
+        #[cfg(not(feature = "wasm"))]
+        {
+            let _ = (func, pc, ways, baseline, apply, vm);
+            None
+        }
+    }
+
     fn lazy_group(&self, func: usize, pc: usize) -> (i64, bool) {
         let mut m = self.lazy_sites.borrow_mut();
         let g = m

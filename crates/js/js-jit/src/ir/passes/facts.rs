@@ -318,6 +318,7 @@ pub(crate) fn run(g: &mut Graph) -> Stats {
                 Op::Insn(_)
                 | Op::ExecInlined { .. }
                 | Op::CallLazy { .. }
+                | Op::CallWasm { .. }
                 | Op::NamedSetV { .. } => f = Facts::default(),
                 _ => {}
             }

@@ -1873,6 +1873,21 @@ impl Builder<'_> {
         regs: &[ValueId],
         acc: Option<ValueId>,
     ) -> super::graph::StateId {
+        self.inl_state_with(lv, p, mode, regs, acc, 0)
+    }
+
+    /// [`Builder::inl_state`] whose deopt reason has the flags `extra` too
+    /// (such a state never resumes at an earlier checkpoint, whose reason
+    /// lacks them).
+    fn inl_state_with(
+        &mut self,
+        lv: &Level<'_>,
+        p: usize,
+        mode: Mode,
+        regs: &[ValueId],
+        acc: Option<ValueId>,
+        extra: u32,
+    ) -> super::graph::StateId {
         let mut inlined = lv.parents.clone();
         inlined.push(InlinedFrame {
             site: lv.site,
@@ -1888,13 +1903,14 @@ impl Builder<'_> {
         let s = FrameState {
             pc: call,
             mode,
-            reason: opt::REASON_INLINE | call,
+            reason: opt::REASON_INLINE | extra | call,
             acc: None,
             regs: lv.caller_regs.clone(),
             inlined,
             sunk: Vec::new(),
         };
         if mode == Mode::Before
+            && extra == 0
             && exit_merge()
             && let Some(id) = self.resumable(&s)
         {
@@ -1947,7 +1963,7 @@ impl Builder<'_> {
             let op = self.g.inst(v).op;
             if matches!(
                 op,
-                Op::Insn(_) | Op::ExecInlined { .. } | Op::CallLazy { .. }
+                Op::Insn(_) | Op::ExecInlined { .. } | Op::CallLazy { .. } | Op::CallWasm { .. }
             ) {
                 return false;
             }
@@ -2192,6 +2208,11 @@ impl Builder<'_> {
         argc: u32,
         lz: &crate::inline::LazyCall,
     ) -> ValueId {
+        if let Some(w) = lz.wasm
+            && let Some(r) = self.push_wasm(lv, p, regs, &ops, argc, lz, w)
+        {
+            return r;
+        }
         let st = self.inl_state(lv, p, Mode::After, regs, None);
         for (f, a) in &lv.chain {
             ops.push(*f);
@@ -2216,6 +2237,97 @@ impl Builder<'_> {
             lv.call as u32,
         );
         self.push(Op::FrameLoad(Slot::Acc), Vec::new(), Rep::Tagged, Type::ANY)
+    }
+
+    /// The call [`Builder::push_lazy`] would make (operands `ops`: the
+    /// accumulator, callee, `this` and `argc` arguments) as a direct call of
+    /// the WebAssembly function `w` its site called (`Op::CallWasm`): a
+    /// guard on the callee's word, each argument a Number (`undefined`
+    /// known statically: NaN) converted for its parameter, both
+    /// deoptimizing before the call otherwise (`REASON_WASM`: the next
+    /// compilation calls through the generic path); the result boxed.
+    /// `None` (nothing pushed) when an argument is never a Number.
+    #[allow(clippy::too_many_arguments)]
+    fn push_wasm(
+        &mut self,
+        lv: &Level<'_>,
+        p: usize,
+        regs: &[ValueId],
+        ops: &[ValueId],
+        argc: u32,
+        lz: &crate::inline::LazyCall,
+        w: crate::inline::WasmTarget,
+    ) -> Option<ValueId> {
+        use super::graph::{SIG_I32, sig_param, sig_params, sig_result};
+        let np = sig_params(w.sig);
+        let arg = |i: usize| (i < argc as usize).then(|| ops[3 + i]);
+        let num = Type::NUMBER.join(Type::UNDEFINED);
+        for i in 0..np {
+            if let Some(a) = arg(i)
+                && self.g.inst(a).ty.meet(num) == Type::BOT
+            {
+                return None;
+            }
+        }
+        let st = self.inl_state_with(lv, p, Mode::Before, regs, Some(ops[0]), opt::REASON_WASM);
+        self.push_state(Op::CheckWord(w.word), vec![ops[1]], Rep::Tagged, st);
+        let mut xs: Vec<ValueId> = Vec::new();
+        for (f, a) in &lv.chain {
+            xs.push(*f);
+            xs.extend(a.iter().copied());
+        }
+        for i in 0..np {
+            let int = sig_param(w.sig, i) == SIG_I32;
+            let a = arg(i);
+            let x = match a.map(|a| (a, self.rep(a), self.g.inst(a).ty)) {
+                // ToInt32(NaN) is 0.
+                None if int => self.c_i32(0),
+                None => self.c_f64(f64::NAN),
+                Some((_, _, t)) if t.is_subset(Type::UNDEFINED) && int => self.c_i32(0),
+                Some((_, _, t)) if t.is_subset(Type::UNDEFINED) => self.c_f64(f64::NAN),
+                Some((a, Rep::Int32, _)) if int => a,
+                Some((a, Rep::Int32, _)) => {
+                    self.push(Op::Int32ToFloat64, vec![a], Rep::Float64, Type::NUMBER)
+                }
+                Some((a, Rep::Float64, _)) => a,
+                Some((a, _, _)) => {
+                    let b = self.boxed(a);
+                    self.push_state(Op::CheckedUnboxNumber, vec![b], Rep::Float64, st)
+                }
+            };
+            let x = if int && self.rep(x) == Rep::Float64 {
+                self.push(Op::TruncateFloat64ToInt32, vec![x], Rep::Int32, Type::INT32)
+            } else {
+                x
+            };
+            xs.push(x);
+        }
+        let after = self.inl_state(lv, p, Mode::After, regs, None);
+        let desc = lz.desc.load(std::sync::atomic::Ordering::Relaxed);
+        let (rep, ty) = match sig_result(w.sig) {
+            SIG_I32 => (Rep::Int32, Type::INT32),
+            0 => (Rep::Int32, Type::BOT),
+            _ => (Rep::Float64, Type::NUMBER),
+        };
+        let v = self.g.push(
+            self.cur,
+            Op::CallWasm {
+                pc: p as u32,
+                site: w.site,
+                desc,
+                sig: w.sig,
+            },
+            xs,
+            rep,
+            ty,
+            Some(after),
+            lv.call as u32,
+        );
+        Some(if sig_result(w.sig) == 0 {
+            self.word(L::UNDEFINED)
+        } else {
+            self.boxed(v)
+        })
     }
 
     /// The `CallApplyArgs` (`f.apply(x, arguments)`) at callee instruction
