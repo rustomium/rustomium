@@ -117,6 +117,15 @@ const POW10: [f64; 23] = [
     1e17, 1e18, 1e19, 1e20, 1e21, 1e22,
 ];
 
+thread_local! {
+    /// [`Parser::strs`] between calls: made once, and the strings of one
+    /// text are found again in the next (the same kind of data is often
+    /// parsed again). It keeps at most [`STR_CACHE`] strings of up to
+    /// [`MAX_CACHED_LEN`] units alive. (A nested call, from a reviver,
+    /// starts with an empty one.)
+    static STRINGS: std::cell::Cell<Vec<Option<JsStr>>> = const { std::cell::Cell::new(Vec::new()) };
+}
+
 /// Entries of [`Parser::strs`] (a power of two).
 const STR_CACHE: usize = 512;
 /// Longer strings are not looked up in [`Parser::strs`].
@@ -397,12 +406,15 @@ impl Parser<'_> {
             return JsStr::from_units(u);
         }
         let slot = string_slot(u);
-        if let Some(k) = &self.strs[slot]
+        if let Some(Some(k)) = self.strs.get(slot)
             && k.units() == u
         {
             return k.clone();
         }
         let k = JsStr::from_units(u);
+        if self.strs.is_empty() {
+            self.strs.resize(STR_CACHE, None);
+        }
         self.strs[slot] = Some(k.clone());
         k
     }
@@ -701,12 +713,14 @@ fn parse_text<T>(
     let mut p = Parser {
         s,
         i: 0,
-        strs: vec![None; STR_CACHE],
+        strs: STRINGS.take(),
         values: Vec::new(),
         templates: Vec::new(),
         depth: 0,
     };
-    let r = read(&mut p, vm)?;
+    let r = read(&mut p, vm);
+    STRINGS.set(std::mem::take(&mut p.strs));
+    let r = r?;
     p.ws();
     if p.i != s.len() {
         return Err(p.err(vm));
@@ -847,9 +861,20 @@ struct State {
     /// How many times [`State::script_ran`] was called: while it stays the
     /// same, no object has changed.
     ran: u64,
+    /// The capacity to give `out` once it is long ([`OUT_HINT`]).
+    hint: usize,
 }
 
 impl State {
+    /// Before an object or an array: grows `out` to the hint at once if
+    /// the result is getting long.
+    #[inline]
+    fn grow(&mut self) {
+        if self.out.len() >= MIN_OUT_HINT && self.out.capacity() < self.hint {
+            self.out.reserve_exact(self.hint - self.out.len());
+        }
+    }
+
     /// Script may have run: what is known about prototypes and objects is
     /// void.
     fn script_ran(&mut self) {
@@ -960,14 +985,16 @@ impl State {
 
 thread_local! {
     /// The length of the last long result of `JSON.stringify` (0 after a
-    /// short one): the next call reserves that much at once. Programs
-    /// tend to serialize the same kind of data again, and a long result
-    /// otherwise grows its buffer a dozen times, copying it each time
-    /// (and once more if the buffer ends up longer than the result).
+    /// short one): the next call reserves that much at once when its
+    /// result becomes long too ([`State::grow`]). Programs tend to
+    /// serialize the same kind of data again, and a long result otherwise
+    /// grows its buffer a dozen times, copying it each time (and once more
+    /// if the buffer ends up longer than the result).
     static OUT_HINT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// Results shorter than this leave no hint ([`OUT_HINT`]).
+/// Results shorter than this leave no hint ([`OUT_HINT`]), and a buffer
+/// is grown to the hint once it holds this much.
 const MIN_OUT_HINT: usize = 4096;
 /// The longest hint, in code units.
 const MAX_OUT_HINT: usize = 1 << 24;
@@ -1022,7 +1049,8 @@ fn stringify(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
         stack: Vec::new(),
         indent: Vec::new(),
         gap: Vec::new(),
-        out: Vec::with_capacity(OUT_HINT.get()),
+        out: Vec::new(),
+        hint: OUT_HINT.get(),
         to_json: PropertyKey::from_static("toJSON"),
         no_to_json: Vec::new(),
         records: Vec::new(),
@@ -1363,6 +1391,7 @@ fn serialize_object(vm: &mut Vm, st: &mut State, o: ObjRef) -> JsResult<()> {
     check_cycle(vm, st, o)?;
     vm.root(&Value::Object(o));
     st.stack.push(o);
+    st.grow();
     let stepback = st.indent.len();
     let gap = st.gap.clone();
     st.indent.extend_from_slice(&gap);
@@ -1484,6 +1513,7 @@ fn serialize_array(vm: &mut Vm, st: &mut State, o: ObjRef) -> JsResult<()> {
     check_cycle(vm, st, o)?;
     vm.root(&Value::Object(o));
     st.stack.push(o);
+    st.grow();
     let stepback = st.indent.len();
     let gap = st.gap.clone();
     st.indent.extend_from_slice(&gap);
