@@ -22,6 +22,10 @@ windows-sys.workspace = true
 landlock.workspace = true
 libc.workspace = true
 seccompiler.workspace = true
+secret-service.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+security-framework.workspace = true
 
 [dev-dependencies]
 serde.workspace = true
