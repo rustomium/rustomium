@@ -249,7 +249,10 @@ fn exec_last_index() {
             r"var r = /a/g; r.exec('aa'); var a = r.lastIndex; r.exec('aa'); [a, r.lastIndex, r.exec('aa'), r.lastIndex].join()",
             "1,2,,0",
         ),
-        (r"var r = /b/y; r.lastIndex = 1; [r.exec('ab').index, r.lastIndex].join()", "1,2"),
+        (
+            r"var r = /b/y; r.lastIndex = 1; [r.exec('ab').index, r.lastIndex].join()",
+            "1,2",
+        ),
         // lastIndex an object: valueOf runs once and may change the RegExp.
         (
             r"var r = /a/g, n = 0; r.lastIndex = { valueOf() { n++; return 1; } }; [r.exec('aa').index, r.lastIndex, n].join()",
@@ -269,7 +272,33 @@ fn exec_last_index() {
             "0",
         ),
         // An own property besides lastIndex (other shape): same results.
-        (r"var r = /a/g; r.x = 1; r.exec('ba'); r.lastIndex + ''", "2"),
+        (
+            r"var r = /a/g; r.x = 1; r.exec('ba'); r.lastIndex + ''",
+            "2",
+        ),
+    ]);
+}
+
+#[test]
+fn construction() {
+    check(&[
+        (
+            r"var r = new RegExp('a', 'g'); r.lastIndex = 5; r.compile('b'); [new RegExp('a', 'g').lastIndex, r.lastIndex].join()",
+            "0,0",
+        ),
+        (
+            r"class R extends RegExp {} var r = new R('a', 'y'); [r.lastIndex, r.exec('a').index].join()",
+            "0,0",
+        ),
+        // Bad flags throw every time (only valid patterns are cached).
+        (
+            r"var n = 0; for (var i = 0; i < 2; i++) { new RegExp('a', 'g'); try { new RegExp('a', 'gg'); } catch (e) { n++; } } n + ''",
+            "2",
+        ),
+        (
+            r"var r = /a/g; Object.defineProperty(r, 'lastIndex', { writable: false }); try { r.compile('b'); 'no' } catch (e) { e.name }",
+            "TypeError",
+        ),
     ]);
 }
 

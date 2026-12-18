@@ -273,6 +273,17 @@ fn regexp_alloc(vm: &mut Vm, new_target: ObjRef) -> JsResult<ObjRef> {
 
 /// Compiles `pattern` with `flags`, throwing a SyntaxError for early errors.
 fn compile_pattern(vm: &mut Vm, pattern: &JsStr, flags: &JsStr) -> JsResult<Compiled> {
+    // Only valid patterns and flags are cached.
+    let cacheable = pattern.len() <= PATTERN_CACHE_MAX_LEN;
+    if cacheable
+        && let Some(pat) =
+            PATTERN_CACHE.with(|c| c.borrow().get(&(pattern.clone(), flags.clone())).cloned())
+    {
+        return Ok(Compiled {
+            pat,
+            realm: vm.realm,
+        });
+    }
     let fl = match Flags::parse(&flags.to_rust_string()) {
         Ok(f)
             if !flags
@@ -290,16 +301,6 @@ fn compile_pattern(vm: &mut Vm, pattern: &JsStr, flags: &JsStr) -> JsResult<Comp
             ));
         }
     };
-    let cacheable = pattern.len() <= PATTERN_CACHE_MAX_LEN;
-    if cacheable
-        && let Some(pat) =
-            PATTERN_CACHE.with(|c| c.borrow().get(&(pattern.clone(), flags.clone())).cloned())
-    {
-        return Ok(Compiled {
-            pat,
-            realm: vm.realm,
-        });
-    }
     vm.tick(pattern.len() as u64 / 8)?;
     let re = match Regex::new(pattern.units(), fl) {
         Ok(r) => r,
@@ -365,7 +366,11 @@ fn regexp_initialize(vm: &mut Vm, o: ObjRef, pattern: &Value, flags: &Value) -> 
         d.flags = f;
         d.matcher = Some(Rc::new(compiled));
     }
-    vm.set_prop(o, "lastIndex", Value::Number(0.0), true)?;
+    if initial_shape(vm, o) {
+        fast_set_last_index(vm, o, Value::Number(0.0));
+    } else {
+        vm.set_prop(o, "lastIndex", Value::Number(0.0), true)?;
+    }
     Ok(Value::Object(o))
 }
 
