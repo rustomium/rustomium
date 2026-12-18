@@ -8,7 +8,8 @@
 //! the natural sizes of the replaced elements it knows. What it cannot see
 //! is engine state that decides *which* elements are replaced: the frame
 //! elements that show a document. Those are compared here, together with
-//! the generation of the other layout inputs (images, frames) and the
+//! the generation of the other layout inputs (frames, fonts; not the
+//! natural sizes of images, which partial builds ask for again) and the
 //! viewport, which rebuild all boxes to be on the safe side; the engine
 //! then asks for a full build (`LayoutCache::rebuild_box_tree`).
 //!
@@ -28,6 +29,8 @@ use crate::protocol::Viewport;
 /// The inputs of the last incremental layout pass (see the module docs).
 #[derive(Default)]
 pub(crate) struct BoxTreeInputs {
+    /// The engine's structure generation (layout inputs other than the
+    /// natural sizes of replaced elements).
     layout_generation: u64,
     viewport: Option<Viewport>,
     /// The frame elements showing a document (frame, document).

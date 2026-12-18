@@ -168,6 +168,10 @@ pub(crate) fn count_incremental_layout(stats: &rustomium_layout::IncrementalStat
         );
         add("layout.memos_looked_at", stats.memos_looked_at as u64);
         add("layout.replaced_queried", stats.replaced_queried as u64);
+        add("layout.prepared", stats.prepared as u64);
+        add("layout.prepared_bytes", stats.prepared_bytes as u64);
+        add("layout.intrinsic_kept", stats.intrinsic_kept as u64);
+        add("layout.intrinsic_computed", stats.intrinsic_computed as u64);
     }
     STATS.with_borrow_mut(|s| {
         s.incremental_layouts += u64::from(stats.incremental);

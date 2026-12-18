@@ -163,6 +163,13 @@ pub struct IncrementalStats {
     pub kept_blocks: usize,
     /// Formatting-context and block layouts computed.
     pub laid_out: usize,
+    /// Inline formatting contexts prepared (text collected and shaped),
+    /// and the bytes of their text.
+    pub prepared: usize,
+    pub prepared_bytes: usize,
+    /// Intrinsic sizes taken from the previous pass, and computed.
+    pub intrinsic_kept: usize,
+    pub intrinsic_computed: usize,
     /// Whether the previous layout was usable at all.
     pub incremental: bool,
     /// Time spent building the box tree, matching it against the previous

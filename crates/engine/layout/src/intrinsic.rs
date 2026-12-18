@@ -57,7 +57,13 @@ pub(crate) fn intrinsic_sizes(ctx: &mut LayoutContext<'_>, id: BoxId) -> Intrins
     }
     if let Some(s) = ctx.kept_intrinsic(id) {
         ctx.intrinsic_cache.insert(id, s);
+        if let Some(p) = &mut ctx.incremental {
+            p.stats.intrinsic_kept += 1;
+        }
         return s;
+    }
+    if let Some(p) = &mut ctx.incremental {
+        p.stats.intrinsic_computed += 1;
     }
     let b = ctx.tree.get(id);
     let style = b.style.clone();

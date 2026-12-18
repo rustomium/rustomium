@@ -236,6 +236,90 @@ fn shadow_hosts_and_slotted_elements() {
     assert!(hits > 0, "nothing shared");
 }
 
+#[test]
+fn unique_ids_no_selector_mentions_share() {
+    let items: String = (0..30)
+        .map(|i| format!("<li id=item-{i} class=item><span id=t-{i}>x</span></li>"))
+        .collect();
+    let hits = check(&format!(
+        "<style>.item {{ color: red }} .item span {{ margin: 1px }}</style><ul>{items}</ul>"
+    ));
+    assert!(hits >= 50, "{hits} shared");
+    // IDs that selectors mention, in any place.
+    for css in [
+        "#item-3 { color: blue }",
+        "#t-4 { color: blue }",
+        ":is(#item-5, .z) span { color: blue }",
+        "li:not(#item-6) { color: blue }",
+        "#item-7 > span { color: blue }",
+        "li:has(#t-8) { color: blue }",
+        "li:nth-child(1 of #item-9, #item-10) { color: blue }",
+        "[id=item-11] { color: blue }",
+        "[id^=item-1] span { color: blue }",
+    ] {
+        check(&format!(
+            "<style>.item {{ color: red }} {css}</style><ul>{items}</ul>"
+        ));
+    }
+}
+
+#[test]
+fn shadow_trees_with_the_same_sheets_share() {
+    // A list of components (as TodoMVC's web components): each item's
+    // shadow root adopts the same sheets; what depends on the host is
+    // in `:host()` selectors.
+    let items: String = (0..12)
+        .map(|i| {
+            let class = if i % 3 == 0 { " class=done" } else { "" };
+            format!("<todo-item{class}></todo-item>")
+        })
+        .collect();
+    let light = format!(
+        "<style>todo-item {{ margin: 1px }}</style><ul id=list>{items}</ul><todo-item></todo-item>"
+    );
+    let shared_sheets = vec![
+        "*, *::before, *::after { box-sizing: border-box } button { color: green }".to_owned(),
+        ":host { display: block } :host(.done) .text { color: gray }          :host(:last-child) > .item { border-bottom: 0 } .item { padding: 2px }          .item .text::before { content: 'x' } .toggle:checked + .text { color: red }"
+            .to_owned(),
+    ];
+    let tree = "<div class=item><input class=toggle type=checkbox><span class=text>t</span>                <button>b</button></div>";
+    let (mut dom, doc) = Dom::parse_html(&light, ParseOptions::default());
+    let hosts: Vec<NodeId> = dom
+        .descendants(doc)
+        .filter(|&n| {
+            dom.element(n)
+                .is_some_and(|e| &*e.local_name == "todo-item")
+        })
+        .collect();
+    for (n, &host) in hosts.iter().enumerate() {
+        let root = dom.attach_shadow_root(host, ShadowRootData::new(host, ShadowRootMode::Open));
+        let frag = rustomium_dom::parse_fragment(&mut dom, host, tree);
+        let kids: Vec<NodeId> = dom.children(frag).collect();
+        for k in kids {
+            dom.append_child(root, k).expect("append");
+        }
+        // The last host has other sheets (it must not share with the
+        // others' trees).
+        let sheets = if n + 1 == hosts.len() {
+            vec![".item { padding: 7px } .text { color: blue }".to_owned()]
+        } else {
+            shared_sheets.clone()
+        };
+        dom.set_adopted_style_sheets(root, sheets);
+    }
+    // A checked box in one item.
+    let toggle = dom
+        .shadow_including_descendants(doc)
+        .into_iter()
+        .filter(|&n| dom.get_attribute(n, "class") == Some("toggle"))
+        .nth(4)
+        .expect("toggle");
+    dom.set_attribute(toggle, "checked", "");
+    let hits = check_dom(&dom, doc, &crate::matching::NoElementState, "same sheets");
+    // Most hosts and most of their trees' elements.
+    assert!(hits >= 30, "{hits} shared");
+}
+
 // ---------------------------------------------------------------------
 // Rule maps merged from per-sheet maps: sheets inserted and removed in
 // the middle of the list, changed through the CSSOM, with layers,

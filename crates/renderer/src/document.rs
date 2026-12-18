@@ -1995,7 +1995,7 @@ impl Document {
                             if let Some(&r) = self.ratio_only.get(&key) {
                                 engine.ratio_only.insert(node, r);
                             }
-                            engine.invalidate_layout();
+                            engine.invalidate_replaced_sizes();
                             image_events.push((node, "load"));
                         } else if self.failed_images.contains(&key) {
                             self.engine.borrow_mut().broken_images.insert(node);
@@ -2294,7 +2294,7 @@ impl Document {
                         };
                         events.push((node, "load"));
                     }
-                    engine.invalidate_layout();
+                    engine.invalidate_replaced_sizes();
                     drop(engine);
                     self.decoded.insert(key, image);
                     self.dirty = true;
