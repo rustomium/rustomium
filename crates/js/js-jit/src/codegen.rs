@@ -629,6 +629,7 @@ fn straight(insn: &Insn) -> bool {
             | Insn::BinaryInt { .. }
             | Insn::Unary(_)
             | Insn::ThrowIfHole(_)
+            | Insn::RequireObjectCoercible
     )
 }
 
@@ -760,6 +761,7 @@ pub(crate) fn light(insn: &Insn) -> bool {
             | Insn::LdaArg(_)
             | Insn::LdaThisArg
             | Insn::ThrowIfHole(_)
+            | Insn::RequireObjectCoercible
     )
 }
 
@@ -2340,6 +2342,17 @@ impl Tx<'_, '_> {
                 self.b.switch_to_block(slow);
                 self.exec(pc);
             }
+            Insn::RequireObjectCoercible => {
+                // The VM throws the TypeError.
+                let a = self.acc_addr();
+                let w = self.word(a);
+                let bad = self.w_is_nullish(w);
+                let slow = self.cold_block();
+                let next = self.next_block(pc);
+                self.b.ins().brif(bad, slow, &[], next, &[]);
+                self.b.switch_to_block(slow);
+                self.exec(pc);
+            }
             Insn::Ldar(r) => {
                 let w = self.reg_word(r);
                 let dst = self.acc_addr();
@@ -2640,6 +2653,17 @@ impl Tx<'_, '_> {
     }
 
     pub(crate) fn binary(&mut self, pc: usize, op: BinOp, lhs: u32, rhs: Rhs) {
+        if op == BinOp::InstanceOf && !matches!(rhs, Rhs::Imm(_) | Rhs::ImmV(_)) {
+            // A plain function's default `@@hasInstance` without the VM
+            // round trip (`Vm::jit_binary_prim`), else the VM.
+            let vm_path = self.cold_block();
+            let p = self.pc_word(pc);
+            let none = self.b.ins().iconst(PTR, 0);
+            self.fast_helper(pc, self.helpers.binary_fast, p, none, vm_path);
+            self.b.switch_to_block(vm_path);
+            self.exec(pc);
+            return;
+        }
         if matches!(op, BinOp::Exp | BinOp::InstanceOf | BinOp::In) {
             self.exec(pc);
             return;

@@ -456,6 +456,18 @@ impl<M: Masm> Gen<'_, M> {
                 self.exec(pc);
                 self.m.bind(ok);
             }
+            Insn::RequireObjectCoercible => {
+                // `undefined` and `null` differ in bit 0 only (as in
+                // `JumpIfNullish`); the VM throws the TypeError.
+                let ok = self.m.new_label();
+                self.m.load(R::W0, Base::Acc, 0);
+                self.m.or_imm(R::W0, 1);
+                self.m.undef_plus(R::W1, special(L::NULL));
+                self.m.cmp(R::W0, R::W1);
+                self.m.jump_if(Cond::Ne, ok);
+                self.exec(pc);
+                self.m.bind(ok);
+            }
             Insn::Jump(t) => {
                 let l = self.edge(pc, t as usize);
                 self.m.jump(l);

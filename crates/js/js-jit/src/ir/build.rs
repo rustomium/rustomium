@@ -1582,6 +1582,19 @@ impl Builder<'_> {
                 self.set_acc_word(w);
                 self.join(s, true);
             }
+            // A check that deopts on `undefined` or `null` (the VM then
+            // throws), nothing for a Number or a Boolean; the bridge once
+            // the check failed in this code.
+            Insn::RequireObjectCoercible if !self.plan.failed[pc] => {
+                let unboxed = matches!(self.env.acc, Val::V(v)
+                    if matches!(self.rep(v), Rep::Int32 | Rep::Float64 | Rep::Bool));
+                let ty = self.plan.acc_in[pc];
+                if !unboxed && !ty.is_num() && ty != Ty::Bool {
+                    let w = self.tagged_acc();
+                    let st = self.deopt_state();
+                    self.push_state(Op::CheckNotNullish, vec![w], Rep::Tagged, st);
+                }
+            }
             _ => self.bridge(pc)?,
         }
         Ok(())
@@ -3132,6 +3145,12 @@ impl Builder<'_> {
                     // The VM throws the `ReferenceError` (a hole is never
                     // the instruction's result).
                     let ok = self.push(Op::IsNotHole, vec![acc], Rep::Bool, Type::BOOL);
+                    self.inl_unless(lv, p, &regs, acc, ok);
+                }
+                Insn::RequireObjectCoercible => {
+                    // The VM throws the TypeError on `undefined` or `null`.
+                    let bad = self.push(Op::IsNullish, vec![acc], Rep::Bool, Type::BOOL);
+                    let ok = self.push(Op::BoolNot, vec![bad], Rep::Bool, Type::BOOL);
                     self.inl_unless(lv, p, &regs, acc, ok);
                 }
                 Insn::Binary { op, .. }

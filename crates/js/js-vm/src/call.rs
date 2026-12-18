@@ -1459,6 +1459,11 @@ impl Vm {
         if !target.is_object() {
             return Err(self.type_error("Right-hand side of 'instanceof' is not an object"));
         }
+        if let Value::Object(t) = target
+            && let Some(r) = self.instance_of_cached(v.as_object(), *t)
+        {
+            return Ok(r);
+        }
         // A function of a shape seen before without an own @@hasInstance,
         // inheriting from the %Function.prototype% seen then: its
         // @@hasInstance is the default (that property is non-writable and
@@ -1466,9 +1471,11 @@ impl Vm {
         let fn_shape = match target {
             Value::Object(t) => {
                 let ob = self.obj(*t);
-                match (&ob.kind, ob.props.shape(), ob.proto) {
-                    (ObjectKind::Function(_), Some(s), Some(p)) => {
+                let func = matches!(ob.kind, ObjectKind::Function(_));
+                match (func, ob.props.shape(), ob.proto) {
+                    (true, Some(s), Some(p)) => {
                         if self.has_instance_default == Some((s, p)) {
+                            self.note_instanceof_slot(*t, s, p);
                             return self.ordinary_has_instance(target, v);
                         }
                         Some((s, p))
@@ -1491,6 +1498,7 @@ impl Vm {
                 && self.obj(*t).props.shaped_slot(&self.shapes, &key).is_none()
             {
                 self.has_instance_default = Some((s, p));
+                self.note_instanceof_slot(*t, s, p);
             }
             return self.ordinary_has_instance(target, v);
         }
@@ -1502,6 +1510,74 @@ impl Vm {
             return Err(self.type_error("Right-hand side of 'instanceof' is not callable"));
         }
         self.ordinary_has_instance(target, v)
+    }
+
+    /// Records the slot of the `prototype` data property of function `t`
+    /// of shape `s` (`Vm::instanceof_slots`), once `instance_of` found that
+    /// functions of that shape have no own `@@hasInstance` and inherit
+    /// the default one from `p`, the current realm's %Function.prototype%
+    /// (its `@@hasInstance` is non-writable and non-configurable). A
+    /// pending `prototype` (`Vm::proto_pending`) is not in the shape yet.
+    fn note_instanceof_slot(&mut self, t: ObjRef, s: ShapeId, p: ObjRef) {
+        if p != self.intrinsics().function_prototype
+            || self.instanceof_slots.iter().any(|e| e.0 == s)
+        {
+            return;
+        }
+        let key = self.keys.prototype.clone();
+        let Some((slot, a)) = self.obj(t).props.shaped_slot(&self.shapes, &key) else {
+            return;
+        };
+        if a & attrs::ACCESSOR != 0 {
+            return;
+        }
+        let i = usize::from(self.instanceof_next) % self.instanceof_slots.len();
+        self.instanceof_slots[i] = (s, slot);
+        self.instanceof_next = self.instanceof_next.wrapping_add(1);
+    }
+
+    /// `v instanceof t` without lookups (InstanceofOperator's common case):
+    /// `t` an ordinary function of a shape in `Vm::instanceof_slots` that
+    /// inherits from the current realm's %Function.prototype% (so its
+    /// `@@hasInstance` is the default, OrdinaryHasInstance), whose
+    /// `prototype` is an object, and a prototype chain of `v` (`None`: a
+    /// primitive) without proxies. `None`: anything else; nothing was done
+    /// (the walk observes nothing), the caller takes the general path.
+    pub fn instance_of_cached(&self, v: Option<ObjRef>, t: ObjRef) -> Option<bool> {
+        if self.c_unforwarded(t).is_some() {
+            return None;
+        }
+        let ob = self.obj(t);
+        if !matches!(ob.kind, ObjectKind::Function(_)) {
+            return None;
+        }
+        let s = ob.props.shape()?;
+        let &(_, slot) = self.instanceof_slots.iter().find(|e| e.0 == s)?;
+        if ob.proto != Some(self.intrinsics().function_prototype) {
+            return None;
+        }
+        let proto = ob.props.slot_raw(slot)?.as_object()?;
+        let Some(mut o) = v else {
+            return Some(false);
+        };
+        // Longer chains take the general path (it charges the budget).
+        for _ in 0..1000 {
+            let next = match self.c_unforwarded(o) {
+                Some((w, _)) => self.c_proto(w),
+                None => {
+                    if matches!(self.obj_for_kind(o).kind, ObjectKind::Proxy(_)) {
+                        return None;
+                    }
+                    self.obj(o).proto
+                }
+            };
+            match next {
+                None => return Some(false),
+                Some(p) if p == proto => return Some(true),
+                Some(p) => o = p,
+            }
+        }
+        None
     }
 
     /// OrdinaryHasInstance.

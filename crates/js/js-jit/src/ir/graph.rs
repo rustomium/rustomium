@@ -542,6 +542,11 @@ pub(crate) enum Op {
     /// the prototype of a sunk receiver is the one the compilation assumed,
     /// [`super::passes::escape`]). No result.
     CheckWord(u64),
+    /// Deopts if the operand word is `undefined` or `null`
+    /// (`RequireObjectCoercible`: the VM throws the TypeError after the
+    /// deopt). No result; no other effect, so it keeps nothing in a loop
+    /// from being hoisted.
+    CheckNotNullish,
     /// An allocation that escape analysis removed (design-jsir.md §5.4):
     /// it has no machine value and appears only in frame states, whose
     /// [`super::state::FrameState::sunk`] says how to build the object if
@@ -650,6 +655,7 @@ impl Op {
                 | Op::DenseStoreAt { .. }
                 | Op::CheckPacked
                 | Op::CheckWord(_)
+                | Op::CheckNotNullish
         )
     }
 
@@ -690,6 +696,7 @@ impl Op {
                 | Op::LoadArrayLength
                 | Op::CheckPacked
                 | Op::CheckWord(_)
+                | Op::CheckNotNullish
         )
     }
 
@@ -771,6 +778,7 @@ impl Op {
             | Op::NewThis
             | Op::CtorProto
             | Op::CheckWord(_)
+            | Op::CheckNotNullish
             | Op::IsObject
             | Op::NoFields
             | Op::TypedView

@@ -857,3 +857,88 @@ fn dense_lengths_that_change_inside_loops() {
         assert!(totals[4] > 0 && totals[5] > 0, "{totals:?}");
     }
 }
+
+#[test]
+fn compound_keyed_assignment_on_nullish_throws() {
+    // `a[i] op= x` checks its base (`RequireObjectCoercible`) without a
+    // bridge: a deopt when `undefined` or `null` reaches the hot loop, and
+    // the VM's TypeError with its message. `inc` is inlined into `run`.
+    let (r, _) = check_jsir(
+        "function f(a, n) { for (var i = 0; i < n; i++) { a[i & 7] += i; a[i & 7] |= 1; } return a[3]; } \
+         function inc(o, k) { o[k] += 1; return o[k]; } \
+         function run(o, n) { var s = 0; for (var i = 0; i < n; i++) s += inc(o, 'x'); return s; } \
+         var out = []; \
+         for (var k = 0; k < 40; k++) out.push(f([0, 0, 0, 0, 0, 0, 0, 0], 50), run({x: 1}, 20)); \
+         for (var b of [null, undefined, null]) { \
+           try { f(b, 50); } catch (e) { out.push(e.constructor.name + ': ' + e.message); } \
+           try { run(b, 20); } catch (e) { out.push(e.constructor.name + ': ' + e.message); } } \
+         for (var k = 0; k < 40; k++) out.push(f([1, 2, 3, 4, 5, 6, 7, 8], 20)); \
+         out.join()",
+    );
+    assert!(
+        r.contains("TypeError: Cannot destructure 'undefined' or 'null'"),
+        "{r}"
+    );
+}
+
+#[test]
+fn instanceof_of_plain_functions_and_the_rest() {
+    // `instanceof` of a plain function reads its `prototype` by shape
+    // (`Vm::instance_of_cached`), in the interpreter and from compiled
+    // code. After the site got hot: an own `@@hasInstance`, a new
+    // `prototype`, a changed prototype chain, a function whose
+    // [[Prototype]] changed, bound functions, proxies on either side,
+    // primitives and the TypeErrors all take the general path. The
+    // expected text is spelled out (the interpreter uses the cache too).
+    let (r, _) = check_jsir(
+        "function A() {} function B() {} B.prototype = Object.create(A.prototype); \
+         function t(x, F) { var n = 0; for (var i = 0; i < 4; i++) if (x instanceof F) n++; return n; } \
+         function e(x, F) { try { return t(x, F); } catch (err) { return err.constructor.name + ':' + err.message; } } \
+         var a = new A(), b = new B(), out = []; \
+         for (var k = 0; k < 40; k++) out[0] = '' + t(a, A) + t(b, A) + t(a, B) + t(b, B) + t(1, A) + t(null, A); \
+         var c = new A(); Object.setPrototypeOf(c, B.prototype); out.push(t(c, B)); \
+         var BA = A.bind(null); out.push(t(b, BA), t(a, BA)); \
+         out.push(t(b, new Proxy(A, {})), t({}, new Proxy(A, {}))); \
+         var pl = Object.create(new Proxy(Object.create(A.prototype), {})); out.push(t(pl, A)); \
+         var tr = new Proxy({}, { getPrototypeOf: function () { return A.prototype; } }); out.push(t(tr, A), t(tr, B)); \
+         function C() {} var c1 = new C(); for (var k = 0; k < 40; k++) t(c1, C); \
+         Object.defineProperty(C, Symbol.hasInstance, { value: function (v) { return v === 7; } }); out.push(t(7, C), t(c1, C)); \
+         function D() {} var d1 = new D(); for (var k = 0; k < 40; k++) t(d1, D); \
+         D.prototype = {}; out.push(t(d1, D), t(new D(), D)); \
+         function E() {} var e1 = new E(); for (var k = 0; k < 40; k++) t(e1, E); \
+         var hp = {}; hp[Symbol.hasInstance] = function () { return true; }; Object.setPrototypeOf(E, hp); out.push(t(1, E)); \
+         function G() {} for (var k = 0; k < 40; k++) t(new G(), G); \
+         G.prototype = 5; out.push(e(new G(), G), e({}, G), e(1, G)); \
+         out.push(e(a, {}), e(a, 3), e(a, Math.max)); \
+         var fp = Object.getOwnPropertyDescriptor(Function.prototype, Symbol.hasInstance); \
+         out.push(fp.writable + ',' + fp.configurable); \
+         out.push(t([], Array), t([], Object), t(a, Function), t(A, Function)); \
+         out.join()",
+    );
+    assert_eq!(
+        r,
+        "string 440400,4,4,4,4,0,4,4,0,4,0,0,4,4,TypeError:Function has non-object prototype in instanceof check,TypeError:Function has non-object prototype in instanceof check,0,TypeError:Right-hand side of 'instanceof' is not callable,TypeError:Right-hand side of 'instanceof' is not an object,TypeError:Function has non-object prototype in instanceof check,false,false,4,4,0,4"
+    );
+}
+
+#[test]
+fn math_built_ins_by_identity() {
+    // `Math` built-ins called through other names (call-site feedback)
+    // and `Math.pow` run inline, bit for bit as the built-ins; a replaced
+    // `Math.sin` and an aliased function swapped for another (built-in or
+    // not) fail the identity check.
+    check_jsir(
+        "function f(n) { var sin = Math.sin, pw = Math.pow, s = 0; \
+             for (var i = 0; i < n; i++) s += sin(i * 0.37) + pw(1.0001 + i, 0.5 + i % 3) + Math.pow(2 / 3, i - 1) + Math.pow(i, -0.5); \
+             return s; } \
+         function g(h, n) { var s = 0; for (var i = 0; i < n; i++) s += h(i * 0.25); return s; } \
+         function p(x, y) { return Math.pow(x, y); } \
+         var out = []; \
+         for (var k = 0; k < 30; k++) out.push(f(k), g(Math.sin, k), p(1.5, k - 9)); \
+         out.push(g(Math.cos, 9), g(Math.sqrt, 9), g(function (x) { return x * 2; }, 9), g(Math.sin, 9)); \
+         out.push(p(NaN, 0), p(1, Infinity), p(-0, -3), p(-8, 1 / 3), p(2, 1023), p(10, -5), p(-2, 0.5), p(0.1, 3)); \
+         Math.sin = function (x) { return -x; }; out.push(f(10)); \
+         Math.pow = Math.max; out.push(f(10), p(3, 4)); \
+         out.join()",
+    );
+}

@@ -1429,6 +1429,20 @@ impl Vm {
         }
     }
 
+    /// The behaviour of the native function in register `reg` of the top
+    /// frame, as an address (compared with [`Vm::jit_builtin`]'s): call
+    /// feedback that recognizes built-ins by identity rather than by the
+    /// name they were loaded with.
+    pub fn jit_callee_native(&self, reg: u32) -> Option<usize> {
+        use crate::object::ObjectKind;
+        let top = self.frames.last()?;
+        let o = self.stack.get(top.regs + reg as usize)?.as_object()?;
+        match &self.obj_for_kind(o).kind {
+            ObjectKind::Native(n) => Some(n.f as usize),
+            _ => None,
+        }
+    }
+
     /// Register 0 of frame `index` (counted from the bottom of the frame
     /// stack), for compiled code writing a frame back after a helper pushed
     /// frames above it; valid like [`Vm::jit_frame`]'s pointers.

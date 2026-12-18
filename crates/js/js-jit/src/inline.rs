@@ -473,6 +473,7 @@ pub(crate) fn rule(s: &Source, pc: usize, soft: bool, leaf: bool) -> Rule {
         | Insn::StaEnv { .. }
         | Insn::CreateClosure(_)
         | Insn::ThrowIfHole(_)
+        | Insn::RequireObjectCoercible
         | Insn::InitFields { .. }
             if !leaf && value_ops() =>
         {
