@@ -404,6 +404,19 @@ pub(crate) fn func_of_exported(vm: &Vm, o: ObjRef) -> Option<Rc<FuncInst>> {
     h.payload::<Traced<FuncInst>>().map(|t| t.0.clone())
 }
 
+/// The native behaviour (`NativeData::f`, as an address) of every
+/// Exported Function object: compiled JS code recognizes calls of
+/// WebAssembly functions by it.
+pub fn exported_behaviour() -> usize {
+    call_exported as oxide_js_vm::object::NativeFn as usize
+}
+
+/// The function instance of Exported Function object `o` (`None` for any
+/// other object).
+pub fn exported_func(vm: &Vm, o: ObjRef) -> Option<Rc<FuncInst>> {
+    func_of_exported(vm, o)
+}
+
 fn call_exported(vm: &mut Vm, c: &CallCtx<'_>) -> R {
     let Some(fi) = func_of_exported(vm, c.callee) else {
         return Err(vm.type_error("not a WebAssembly function"));

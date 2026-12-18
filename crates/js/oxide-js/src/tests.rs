@@ -1850,3 +1850,52 @@ fn await_using_declarations() {
         ["body,wrapped,async,sync,after"]
     );
 }
+
+/// `o["name"]` with a string literal that spells an identifier compiles as
+/// `o.name`: the same property, getters, stores, updates, `delete`,
+/// optional chains, calls with `this`, `arguments`, typed arrays' numeric
+/// strings (`"NaN"`, `"Infinity"` stay keyed), compiled and interpreted.
+#[test]
+fn string_literal_members_are_named_accesses() {
+    let src = r#"
+        var log = [];
+        var o = { get x() { log.push('get'); return 1; }, set x(v) { log.push('set' + v); }, y: 2, $_a1: 3, '1a': 4 };
+        var r = [];
+        for (var i = 0; i < 3000; i++) {
+          r[0] = o["x"]; o["x"] = 5; o["y"]++; r[1] = o["$_a1"] + o["1a"];
+          r[2] = "abc"["length"]; r[3] = (function () { return arguments["length"]; })(1, 2);
+          r[4] = o?.["y"]; r[5] = null?.["y"]; r[6] = ({ m() { return this; } })["m"]() !== undefined;
+        }
+        print(r.join(), o.y, log.length, log[1]);
+        delete o["y"];
+        print('y' in o, o["__proto__"] === Object.prototype);
+        var ta = new Float64Array(2);
+        ta["NaN"] = 5; ta["Infinity"] = 6; ta["foo"] = 7;
+        print(ta.NaN, ta.Infinity, ta.foo, Object.keys(ta).join());
+        class A { m() { return 1; } }
+        class B extends A { m() { return super["m"]() + 1; } }
+        print(new B()["m"]());
+        try { undefined["x"]; } catch (e) { print(e instanceof TypeError); }
+        "use strict";
+        var f = Object.freeze({ k: 1 });
+        (function () { "use strict"; try { f["k"] = 2; print('no'); } catch (e) { print(e instanceof TypeError); } })();
+    "#;
+    for jit in [false, true] {
+        let mut rt = Runtime::new();
+        rt.set_jit(jit, 0);
+        rt.eval_script(src, "t.js")
+            .unwrap_or_else(|e| panic!("jit {jit}: {e}"));
+        assert_eq!(
+            rt.take_printed(),
+            [
+                "1,7,3,2,3002,,true 3002 6000 set5",
+                "false true",
+                "undefined undefined 7 0,1,foo",
+                "2",
+                "true",
+                "true"
+            ],
+            "jit {jit}"
+        );
+    }
+}

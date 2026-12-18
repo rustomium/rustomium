@@ -24,6 +24,7 @@
 
 mod codegen;
 mod guard;
+pub(crate) mod jscall;
 mod lazy;
 mod rt;
 

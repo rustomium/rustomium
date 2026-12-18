@@ -577,6 +577,10 @@ pub(crate) struct CallSite {
     /// The callee register's word at the last native call (the callee is
     /// looked at again only when it changes).
     native_word: std::cell::Cell<u64>,
+    /// The WebAssembly function the site calls directly
+    /// ([`call_wasm_direct`]).
+    #[cfg(feature = "wasm")]
+    wasm: crate::wasm::jscall::WasmSite,
 }
 
 /// [`CallSite::native`] of a site that called several native functions.
@@ -745,6 +749,8 @@ impl CallSite {
             waited: std::cell::Cell::new(false),
             native: std::cell::Cell::new(0),
             native_word: std::cell::Cell::new(0),
+            #[cfg(feature = "wasm")]
+            wasm: Default::default(),
         }
     }
 
@@ -850,6 +856,60 @@ impl CallSite {
     }
 }
 
+/// A call of a WebAssembly function from compiled code, ready to run (see
+/// [`wasm_direct`]).
+#[cfg(feature = "wasm")]
+struct WasmCall {
+    func: std::rc::Rc<oxide_js_wasm::runtime::FuncInst>,
+    realm: oxide_js_vm::object::RealmId,
+    slots: [u64; crate::wasm::jscall::MAX_ARGS],
+}
+
+#[cfg(feature = "wasm")]
+impl WasmCall {
+    /// Runs the call as the callee's activation
+    /// ([`Vm::jit_call_native_direct`]): the next pc (the result in the
+    /// accumulator) or an exception's exit code.
+    fn run(self, vm: &mut Vm, op: &JitCallOp) -> i64 {
+        let WasmCall { func, realm, slots } = self;
+        vm.jit_call_native_direct(op, realm, |vm| crate::wasm::jscall::call(vm, &func, slots))
+    }
+}
+
+/// The call through `op` (of `site`) as a direct call of a WebAssembly
+/// function (`wasm::jscall`): its callee register holds an Exported
+/// Function of a numeric signature and its arguments are Numbers or
+/// `undefined`, converted here. `None` (nothing done, nothing converted)
+/// for any other call: the generic path makes it.
+///
+/// # Safety
+///
+/// `ctx` is the context block of the running compiled frame, whose
+/// register file (`regs`) holds the callee and the arguments of `op`.
+#[cfg(feature = "wasm")]
+unsafe fn wasm_direct(ctx: *mut Ctx, site: &CallSite, op: &JitCallOp) -> Option<WasmCall> {
+    use crate::wasm::jscall::{MAX_ARGS, convert_args};
+    // SAFETY: the contract: `regs` is the running frame's register file
+    // (no stack was resized since compiled code called the helper) and the
+    // callee register and the arguments are in it; the shared reference to
+    // the VM lives for the lookup only.
+    unsafe {
+        let regs = (*ctx).regs;
+        let word = regs.add(op.callee as usize).cast::<u64>().read();
+        let (func, realm) = site.wasm.lookup(&*(*ctx).vm, op.callee, word)?;
+        let n = (op.argc as usize).min(func.ty.params.len()).min(MAX_ARGS);
+        let mut args = [RawValue::Undefined; MAX_ARGS];
+        for (i, a) in args.iter_mut().enumerate().take(n) {
+            *a = regs.add(op.args as usize + i).read();
+        }
+        let slots = convert_args(&func, &args[..n])?;
+        if crate::stats_enabled() {
+            rt_count(|| "call wasm export directly".to_string());
+        }
+        Some(WasmCall { func, realm, slots })
+    }
+}
+
 /// `Call` through call site `site` ([`Vm::jit_call_op`]) when compiled
 /// code could not push the frame itself: a callee compiled by this backend
 /// runs directly, its entry taken from the site's cache (guarded by the
@@ -887,6 +947,10 @@ extern "C" fn h_call(ctx: *mut Ctx, site: *const CallSite) -> i64 {
                     if let Some(f) = (*(*ctx).vm).jit_callee_native(site.op.callee) {
                         site.note_native(f);
                     }
+                }
+                #[cfg(feature = "wasm")]
+                if let Some(call) = wasm_direct(ctx, site, &site.op) {
+                    return with_vm(ctx, |vm| call.run(vm, &site.op));
                 }
                 let r = with_vm(ctx, |vm| vm.jit_call_native(&site.op));
                 if r != CALL_NOT_NATIVE {
@@ -1415,6 +1479,21 @@ extern "C" fn h_call_lazy(
         // SAFETY: the context block is live; no reference into the VM is
         // held while this short borrow exists.
         let depth = (*(*ctx).vm).jit_depth();
+        // A WebAssembly callee: called directly (the first way's cache when
+        // `site` is a `LazySites`, which starts with it).
+        #[cfg(feature = "wasm")]
+        if let Some(call) = wasm_direct(ctx, &*site, &op) {
+            let r = with_vm(ctx, |vm| {
+                vm.jit_lazy_begin(virt, levels);
+                call.run(vm, &op)
+            });
+            let r = unwind_lazy(ctx, depth, r, op.pc);
+            with_vm_light(ctx, |vm| {
+                vm.jit_lazy_done(depth.saturating_sub(1), levels);
+                0
+            });
+            return if r == i64::from(op.pc) + 1 { 0 } else { r };
+        }
         let mut r = with_vm(ctx, |vm| vm.jit_call_lazy(&op, virt, levels));
         if r <= ENTER_BASE {
             let func = (ENTER_BASE - r) as u32;

@@ -326,10 +326,67 @@ impl Vm {
     /// [`Vm::jit_lazy_done`]), then [`Vm::jit_call_op`] (a callee that is not
     /// callable gets the error text of the innermost virtual frame's call).
     pub fn jit_call_lazy(&mut self, op: &JitCallOp, virt: u64, levels: usize) -> i64 {
+        self.jit_lazy_begin(virt, levels);
+        self.jit_call_op(op)
+    }
+
+    /// The first half of [`Vm::jit_call_lazy`]: sets the top frame's
+    /// virtual-frames word to `virt` and lowers the frame limit by
+    /// `levels` (undone by [`Vm::jit_lazy_done`]), for a call compiled code
+    /// makes itself ([`Vm::jit_call_native_direct`]).
+    pub fn jit_lazy_begin(&mut self, virt: u64, levels: usize) {
         let fi = self.frames.len() - 1;
         self.frames[fi].virt = virt;
         self.max_frames = self.max_frames.saturating_sub(levels);
-        self.jit_call_op(op)
+    }
+
+    /// The built-in in register `reg` of the top frame: its object, native
+    /// behaviour (`NativeData::f`) and realm. `None` for anything else.
+    pub fn jit_callee_native_info(
+        &self,
+        reg: u32,
+    ) -> Option<(crate::value::ObjRef, usize, crate::object::RealmId)> {
+        use crate::object::{NativeSpecial, ObjectKind};
+        let top = self.frames.last()?;
+        let o = self.stack.get(top.regs + reg as usize)?.as_object()?;
+        match &self.obj_for_kind(o).kind {
+            ObjectKind::Native(n) if n.special == NativeSpecial::None => {
+                Some((o, n.f as usize, n.realm))
+            }
+            _ => None,
+        }
+    }
+
+    /// A `Call` of compiled code (through `op`) whose callee the backend
+    /// identified as a built-in of realm `realm` (see
+    /// [`Vm::jit_callee_native_info`]) and runs itself: `run` is the
+    /// built-in's activation, as [`Vm::jit_call_native`] gives it one (the
+    /// frame's pc past the call, the native stack checked, the callee's
+    /// realm current). Its result goes to the accumulator; returns the
+    /// next pc, or an exception's exit code. `run` must have read what it
+    /// needs from the registers before anything that may collect garbage.
+    pub fn jit_call_native_direct(
+        &mut self,
+        op: &JitCallOp,
+        realm: crate::object::RealmId,
+        run: impl FnOnce(&mut Vm) -> JsResult<RawValue>,
+    ) -> i64 {
+        let fi = self.frames.len() - 1;
+        self.frames[fi].pc = op.pc as usize + 1;
+        if let Err(e) = self.check_stack() {
+            return self.jit_throw(e);
+        }
+        let saved = self.realm;
+        self.realm = realm;
+        let r = run(self);
+        self.realm = saved;
+        match r {
+            Ok(v) => {
+                self.acc = v;
+                i64::from(op.pc) + 1
+            }
+            Err(e) => self.jit_throw(e),
+        }
     }
 
     /// `GetNamed` (`set`: `SetNamed` of `value`) of an inlined callee

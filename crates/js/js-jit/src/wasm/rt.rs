@@ -24,6 +24,11 @@
 //! * The `globals` and `globals_hi` arrays hold pointers to the value cells
 //!   (low and high halves) of the instance's globals, which the instance
 //!   keeps alive.
+//! * `tab0_base` / `tab0_len` describe the elements of table 0, set like
+//!   `mem_base` / `mem_len` (by [`Instance::call`] and after every helper:
+//!   only code that runs inside a helper or a call out changes a table).
+//!   `icache` points at the instance's [`IndirectCache`], which only
+//!   [`h_call_indirect`] writes.
 //! * The entries of `funcs` are null or the finalized code of the module,
 //!   which the compiled module keeps alive as long as any instance of it
 //!   exists. Lazy code (see `lazy`) sets entries on the VM's thread
@@ -76,6 +81,11 @@ pub(crate) struct WasmCtx {
     /// The function a direct call of lazy code calls (stored by the
     /// caller for the lazy thunk, see `codegen::lazy_thunk`).
     callee: u32,
+    /// The elements of table 0 (see the module docs).
+    tab0_base: *const u64,
+    tab0_len: u64,
+    /// The dispatch cache of `call_indirect` ([`IndirectCache`]).
+    icache: *const Cell<u64>,
     // ---- not read by compiled code
     vm: *mut Vm,
     inst: *const Rc<InstanceRt>,
@@ -98,6 +108,27 @@ pub(crate) const OFF_GLOBALS: i32 = offset_of!(WasmCtx, globals) as i32;
 pub(crate) const OFF_GLOBALS_HI: i32 = offset_of!(WasmCtx, globals_hi) as i32;
 pub(crate) const OFF_RET: i32 = offset_of!(WasmCtx, ret) as i32;
 pub(crate) const OFF_CALLEE: i32 = offset_of!(WasmCtx, callee) as i32;
+pub(crate) const OFF_TAB0_BASE: i32 = offset_of!(WasmCtx, tab0_base) as i32;
+pub(crate) const OFF_TAB0_LEN: i32 = offset_of!(WasmCtx, tab0_len) as i32;
+pub(crate) const OFF_ICACHE: i32 = offset_of!(WasmCtx, icache) as i32;
+
+/// Entries of an [`IndirectCache`] (a power of two).
+pub(crate) const ICACHE_ENTRIES: usize = 256;
+
+/// The `call_indirect` dispatch cache of an instance: [`ICACHE_ENTRIES`]
+/// entries of two words, indexed by the low bits of a table element (a
+/// function reference): the reference, and `type << 32 | function index`
+/// of a compiled function of this instance whose type matches module type
+/// `type` (the expected type of a `call_indirect`). Compiled code calls
+/// such a function directly when the element it loaded and the site's type
+/// equal an entry's (`codegen::Tx::indirect_fast`); [`h_call_indirect`]
+/// fills it. A cached reference is the instance's own Exported Function
+/// object of that function (`InstanceRt::func_ref`), which lives as long
+/// as the instance, and a handle never names another object (its
+/// generation never wraps): equal references are the same function.
+/// Empty entries hold reference 0 (null) with type `u32::MAX`, which no
+/// module type index equals: a null element never matches.
+type IndirectCache = Box<[Cell<u64>]>;
 
 /// Addresses of the helpers, embedded in compiled code.
 #[derive(Debug, Clone, Copy)]
@@ -174,12 +205,17 @@ pub(crate) struct Instance {
     /// Storage of the `globals` and `globals_hi` arrays.
     _globals: Box<[*mut u64]>,
     _globals_hi: Box<[*mut u64]>,
+    /// Storage of `icache`.
+    _icache: IndirectCache,
 }
 
 impl Instance {
     pub(crate) fn new(module: Rc<CompiledWasm>, inst: &InstanceRt) -> Instance {
         let globals: Box<[*mut u64]> = inst.globals.iter().map(|g| g.lo.as_ptr()).collect();
         let globals_hi: Box<[*mut u64]> = inst.globals.iter().map(|g| g.hi.as_ptr()).collect();
+        let icache: IndirectCache = (0..2 * ICACHE_ENTRIES)
+            .map(|i| Cell::new(if i % 2 == 0 { 0 } else { u64::MAX }))
+            .collect();
         let ctx = WasmCtx {
             mem_base: null_mut(),
             mem_len: 0,
@@ -193,6 +229,9 @@ impl Instance {
             globals_hi: globals_hi.as_ptr(),
             ret: [0; MAX_RET],
             callee: 0,
+            tab0_base: std::ptr::null(),
+            tab0_len: 0,
+            icache: icache.as_ptr(),
             vm: null_mut(),
             inst: std::ptr::null(),
             exit: None,
@@ -205,11 +244,13 @@ impl Instance {
             ctx: Box::new(UnsafeCell::new(ctx)),
             _globals: globals,
             _globals_hi: globals_hi,
+            _icache: icache,
         }
     }
 }
 
-/// Points `ctx` at the bytes of the instance's memory 0.
+/// Points `ctx` at the bytes of the instance's memory 0 and the elements
+/// of its table 0.
 ///
 /// # Safety
 ///
@@ -221,10 +262,19 @@ unsafe fn refresh_mem(ctx: *mut WasmCtx) {
         Some(m) => memory_ptr(vm, m),
         None => (null_mut(), 0),
     };
+    let (tb, tl) = match inst.tables.first() {
+        Some(t) => {
+            let e = t.elems.borrow();
+            (e.as_ptr(), e.len() as u64)
+        }
+        None => (std::ptr::null(), 0),
+    };
     // SAFETY: `ctx` is valid (contract).
     unsafe {
         (*ctx).mem_base = p;
         (*ctx).mem_len = n as u64;
+        (*ctx).tab0_base = tb;
+        (*ctx).tab0_len = tl;
     }
 }
 
@@ -414,11 +464,59 @@ unsafe extern "C" fn h_call_indirect(
             if !oxide_js_wasm::runtime::sig_matches(fi.sig, inst.module.sigs[ty as usize]) {
                 return Err(Exit::Trap(Trap::IndirectCallTypeMismatch));
             }
+            if table == 0 {
+                remember_indirect(ctx, inst, bits, ty, &fi.kind);
+            }
             let n = fi.ty.param_slots().max(fi.ty.result_slots()) as usize;
             let slots = std::slice::from_raw_parts_mut(buf, n.max(1));
             vm.truncate_roots((*ctx).root_mark);
             call_func(vm, &fi, slots)
         })
+    }
+}
+
+/// Records in the instance's dispatch cache (see [`IndirectCache`]) that
+/// table element `bits` is a function of kind `kind` matching module type
+/// `ty`, if it is a compiled function of this instance whose Exported
+/// Function object is the instance's own (anything else is never cached).
+///
+/// # Safety
+///
+/// `ctx` must be the context block of a running call of `inst`.
+unsafe fn remember_indirect(
+    ctx: *mut WasmCtx,
+    inst: &Rc<InstanceRt>,
+    bits: u64,
+    ty: u32,
+    kind: &FuncKind,
+) {
+    let FuncKind::Wasm { inst: owner, index } = kind else {
+        return;
+    };
+    let Some(d) = index.checked_sub(inst.num_imported_funcs()) else {
+        return;
+    };
+    let own = Rc::ptr_eq(owner, inst)
+        && inst.module.compiled_mask.get(d as usize) == Some(&true)
+        && inst
+            .func_objs
+            .borrow()
+            .get(d as usize)
+            .copied()
+            .flatten()
+            .map(|o| oxide_js_wasm::runtime::ref_bits(Some(o)))
+            == Some(bits);
+    if !own {
+        return;
+    }
+    let h = (bits as usize) & (ICACHE_ENTRIES - 1);
+    // SAFETY: the contract; `icache` points at the instance's
+    // `2 * ICACHE_ENTRIES` cells, which nothing else borrows (compiled
+    // code of the instance is suspended in this helper).
+    unsafe {
+        let e = (*ctx).icache.add(2 * h);
+        (*e).set(bits);
+        (*e.add(1)).set(u64::from(ty) << 32 | u64::from(*index));
     }
 }
 

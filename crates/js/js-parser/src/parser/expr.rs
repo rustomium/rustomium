@@ -586,11 +586,12 @@ impl Parser<'_> {
                             let p = self.with_in(|p| p.parse_expression())?;
                             self.expect(T::RBracket)?;
                             let span = self.span_from(start);
+                            let property = self.computed_member(p);
                             expr = self.ast.expr(
                                 span,
                                 ExprKind::Member {
                                     object: expr,
-                                    property: MemberProp::Computed(p),
+                                    property,
                                     optional: true,
                                 },
                             );
@@ -620,11 +621,12 @@ impl Parser<'_> {
                     let p = self.with_in(|p| p.parse_expression())?;
                     self.expect(T::RBracket)?;
                     let span = self.span_from(start);
+                    let property = self.computed_member(p);
                     expr = self.ast.expr(
                         span,
                         ExprKind::Member {
                             object: expr,
-                            property: MemberProp::Computed(p),
+                            property,
                             optional: false,
                         },
                     );
@@ -662,6 +664,32 @@ impl Parser<'_> {
             expr = self.ast.expr(span, ExprKind::OptionalChain(expr));
         }
         Ok(expr)
+    }
+
+    /// The property of `o[p]`: a name when `p` is a string literal that
+    /// spells an identifier (ASCII letters, digits, `_` and `$`, not
+    /// starting with a digit) other than `Infinity` and `NaN`, so `o["x"]`
+    /// compiles as `o.x` (the key is the same string and converting it runs
+    /// no code; such a string is never an array index or a canonical
+    /// numeric string). Anything else stays computed.
+    fn computed_member(&self, p: ExprId) -> MemberProp {
+        let e = &self.ast[p];
+        if let ExprKind::String(a) = e.kind {
+            let s = self.lx.atoms.get(a);
+            let ident = |c: u16, first: bool| {
+                matches!(c, 0x24 | 0x5f | 0x41..=0x5a | 0x61..=0x7a)
+                    || !first && (0x30..=0x39).contains(&c)
+            };
+            let is = |t: &str| s.iter().copied().eq(t.encode_utf16());
+            let numeric = is("Infinity") || is("NaN");
+            if !s.is_empty() && !numeric && s.iter().enumerate().all(|(i, &c)| ident(c, i == 0)) {
+                return MemberProp::Name(Ident {
+                    name: a,
+                    span: e.span,
+                });
+            }
+        }
+        MemberProp::Computed(p)
     }
 
     /// The name after `.` or `?.`.
