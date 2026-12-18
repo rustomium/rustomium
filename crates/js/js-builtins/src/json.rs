@@ -1207,23 +1207,27 @@ fn serialize_value(
 /// Appends Number::toString of finite `n`.
 fn write_number(out: &mut Vec<u16>, n: f64) {
     // Small integers (ids, counts) without making a string.
-    if n.fract() == 0.0 && n.abs() < 1e9 {
-        let mut x = n.abs() as u32;
+    let i = n as i64;
+    if i as f64 == n && i.unsigned_abs() < 1_000_000_000 {
+        let mut x = i.unsigned_abs() as u32;
         let mut buf = [0u16; 10];
-        let mut i = buf.len();
+        let mut at = buf.len();
         loop {
-            i -= 1;
-            buf[i] = u16::from(b'0') + (x % 10) as u16;
+            at -= 1;
+            buf[at] = u16::from(b'0') + (x % 10) as u16;
             x /= 10;
             if x == 0 {
                 break;
             }
         }
         // (-0 is written "0".)
-        if n < 0.0 {
+        if i < 0 {
             out.push(u16::from(b'-'));
         }
-        out.extend_from_slice(&buf[i..]);
+        // (Unit by unit: a call to copy a few units costs more.)
+        for &u in &buf[at..] {
+            out.push(u);
+        }
         return;
     }
     write_number_general(out, n);
