@@ -340,6 +340,76 @@ fn style_element(dom: &mut Dom, d: NodeId, css: &str) -> NodeId {
 }
 
 #[test]
+fn sheets_removed_inside_other_nodes() {
+    // The sheet list is kept while no removed node held a sheet owner:
+    // removed text, wrappers holding `<style>` elements, a wrapper too
+    // big to look through, and an owner moved out of a removed wrapper.
+    let html = "<!doctype html><body><div id=w1><style>.x { color: red }</style></div>\
+                <p class=\"x y z\">text</p></body>";
+    let mut dom = Dom::new();
+    let d = parse_document(&mut dom, html, ParseOptions::default());
+    let find = |dom: &Dom, name: &str| {
+        dom.descendants(d)
+            .find(|&n| dom.element(n).is_some_and(|e| &*e.local_name == name))
+            .expect(name)
+    };
+    let body = find(&dom, "body");
+    let p = find(&dom, "p");
+    let w1 = find(&dom, "div");
+    let div = |dom: &mut Dom| {
+        dom.create_element(
+            d,
+            Some(rustomium_dom::Namespace::Html),
+            None,
+            "div",
+            Vec::new(),
+        )
+    };
+    // A wrapper with more nodes than are looked through, its `<style>` last.
+    let w2 = div(&mut dom);
+    for _ in 0..1100 {
+        let c = div(&mut dom);
+        let _ = dom.append_child(w2, c);
+    }
+    let s2 = style_element(&mut dom, d, ".y { margin-top: 3px }");
+    let _ = dom.append_child(w2, s2);
+    let _ = dom.append_child(body, w2);
+    let w3 = div(&mut dom);
+    let s3 = style_element(&mut dom, d, ".z { padding-left: 2px }");
+    let _ = dom.append_child(w3, s3);
+    let _ = dom.append_child(body, w3);
+    // (A long list: answered by what the removed nodes hold first.)
+    for i in 0..20 {
+        let s = style_element(&mut dom, d, &format!(".u{i} {{ color: blue }}"));
+        let _ = dom.append_child(body, s);
+    }
+    let mut stylist = Stylist::new();
+    let check = |dom: &Dom, stylist: &mut Stylist, what: &str| {
+        let styles = stylist.resolve(dom, d, &DEVICE);
+        let full = Stylist::new().resolve_unshared(dom, d, &DEVICE);
+        assert_same(dom, d, &styles, &full, what);
+    };
+    check(&dom, &mut stylist, "start");
+    let text = dom.first_child(p).expect("text");
+    let _ = dom.remove_child(p, text);
+    check(&dom, &mut stylist, "text removed");
+    let _ = dom.remove_child(body, w1);
+    check(&dom, &mut stylist, "wrapper removed");
+    let _ = dom.append_child(body, w1);
+    check(&dom, &mut stylist, "wrapper inserted again");
+    let _ = dom.remove_child(body, w2);
+    check(&dom, &mut stylist, "big wrapper removed");
+    // Removed, then its `<style>` moved out of it into a detached node.
+    let _ = dom.remove_child(body, w3);
+    let elsewhere = div(&mut dom);
+    let _ = dom.remove_child(w3, s3);
+    let _ = dom.append_child(elsewhere, s3);
+    check(&dom, &mut stylist, "owner moved out of a removed wrapper");
+    let _ = dom.remove_child(body, w1);
+    check(&dom, &mut stylist, "wrapper removed again");
+}
+
+#[test]
 fn sheets_inserted_and_removed_mid_list() {
     let html = "<!doctype html><head><style>@layer b, a; .x { color: red } @keyframes k { to { margin-left: 1px } }\
                 @font-face { font-family: f1; src: url(a.woff) }</style>\
