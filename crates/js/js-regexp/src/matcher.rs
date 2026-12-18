@@ -97,12 +97,19 @@ enum Inst {
         back: bool,
     },
     /// `test{min,max}` on a body that always consumes exactly one character.
+    /// The loop runs without a choice point per character: it counts the
+    /// characters, then gives them back one at a time on backtracking.
+    /// `follow` (an index into [`Program::admits`], or [`NO_ADMIT`]): what
+    /// the instructions after the loop can start with, so that positions
+    /// where they cannot are skipped when giving back or extending a lazy
+    /// loop.
     Repeat1 {
         test: Test,
         back: bool,
         min: u64,
         max: Option<u64>,
         greedy: bool,
+        follow: u32,
     },
     Bol {
         multiline: bool,
@@ -114,10 +121,14 @@ enum Inst {
         negate: bool,
         uic: bool,
     },
-    /// Try `first`; on failure resume at `second`.
+    /// Try `first`; on failure resume at `second`. `guard` (an index into
+    /// [`Program::admits`], or [`NO_ADMIT`]): what the two branches can start
+    /// with (entries `guard` and `guard + 1`), so that a branch which cannot
+    /// match at the current character is not tried.
     Split {
         first: usize,
         second: usize,
+        guard: u32,
     },
     Jmp(usize),
     /// Remember the group's starting position in register `reg`.
@@ -151,6 +162,7 @@ enum Inst {
     LoopInit {
         reg: usize,
     },
+    /// `guard`: as for [`Inst::Split`], for `enter` and `exit`.
     LoopHead {
         reg: usize,
         min: u64,
@@ -158,6 +170,7 @@ enum Inst {
         greedy: bool,
         enter: usize,
         exit: usize,
+        guard: u32,
     },
     LoopEnter {
         reg: usize,
@@ -181,18 +194,109 @@ pub(crate) struct Program {
     /// Number of capture slots (2 per group, group 0 included).
     slots: usize,
     regs: usize,
-    /// A code unit every match must start with, if known.
-    first_unit: Option<u16>,
     /// Matches can only start at index 0 (`^` without multiline).
     anchored: bool,
-    /// `prefilter[k]`: the ASCII code units a match can have at offset `k`
-    /// from its start (see [`prefilter`]); every match is at least this
-    /// many characters long.
-    prefilter: Vec<u128>,
+    /// Start positions that cannot begin a match (see [`Prefilter`]).
+    pf: Prefilter,
+    /// What the instructions at some targets can start with (see
+    /// [`Admit`]), referenced by `Split`, `LoopHead` and `Repeat1`.
+    admits: Vec<Admit>,
+    /// Use the fast paths (the start filter, guards, follow sets and the
+    /// unit loops of `Repeat1`). Off only in [`Regex::new_reference`]
+    /// (the plain matcher the tests compare against).
+    ///
+    /// [`Regex::new_reference`]: crate::Regex::new_reference
+    fast: bool,
 }
 
-/// Offsets from a match start that [`prefilter`] describes at most.
+/// "No entry" in [`Program::admits`].
+const NO_ADMIT: u32 = u32::MAX;
+
+/// What the character at a position must be for some instructions to
+/// match there: one of the ASCII units in `ascii`, or any non-ASCII unit.
+/// When `known` is false nothing is known (they may match without
+/// consuming anything, or start with something the analysis does not
+/// follow), and every position, the end of the input included, is
+/// admitted.
+#[derive(Debug, Clone, Copy)]
+struct Admit {
+    ascii: u128,
+    known: bool,
+}
+
+/// Admits everything.
+const ANY: Admit = Admit {
+    ascii: u128::MAX,
+    known: false,
+};
+
+impl Admit {
+    /// Whether the unit `u` at a position (`None`: the end of the input)
+    /// may begin a match of the instructions. Non-ASCII units are always
+    /// admitted: only ASCII units are complete characters in every mode
+    /// and fold only to ASCII.
+    #[inline]
+    fn admits(self, u: Option<&u16>) -> bool {
+        match u {
+            None => !self.known,
+            Some(&u) => u >= 128 || self.ascii & (1u128 << u) != 0,
+        }
+    }
+}
+
+/// Offsets from a match start that [`Prefilter`] describes at most.
 const MAX_PREFILTER: usize = 8;
+
+/// At most this many alternatives at the start of a pattern are described
+/// separately by [`Prefilter`] (one bit each).
+const MAX_LANES: usize = 8;
+
+/// States the analysis of [`Program::walk`] visits at most for the start
+/// filter, and for each guard or follow set.
+const WALK_BUDGET: usize = 20_000;
+const SMALL_WALK_BUDGET: usize = 512;
+
+/// The start filter: for each offset `k` from a match start (up to
+/// [`MAX_PREFILTER`]) and each of up to [`MAX_LANES`] alternatives at the
+/// start of the pattern ("lanes"), the ASCII code units the character at
+/// that offset can be. A position can begin a match only if some lane
+/// admits each of its first units.
+///
+/// It is a superset: every match of a lane consumes at least that lane's
+/// length in characters, and its `k`-th character, if ASCII, is in the
+/// lane's set for `k`. Non-ASCII units are never excluded. Without the
+/// Unicode flags each unit is a character; with them, units are counted
+/// as characters only up to the first surrogate (a pair is one character).
+#[derive(Debug, Clone, Default)]
+struct Prefilter {
+    /// `tabs[k][u]` for an ASCII unit `u` (index 128: any non-ASCII unit):
+    /// the lanes (bits) that admit `u` at offset `k`. Every lane admits
+    /// everything at offsets past its length.
+    tabs: Vec<[u8; 129]>,
+    /// `ends[k]`: the lanes whose length is at most `k` (they admit a
+    /// match start `k` units before the end of the input).
+    ends: Vec<u8>,
+    /// All lanes.
+    all: u8,
+    /// The shortest lane: no match starts fewer units than this before the
+    /// end of the input.
+    min_len: usize,
+    /// Up to three code units, one of which begins every match (repeated to
+    /// fill the array), if known: then a vectorizable search for them
+    /// finds the candidates.
+    units: Option<[u16; 3]>,
+}
+
+/// What [`Program::walk`] finds about the instructions from a start pc.
+struct Walk {
+    /// Per lane: the ASCII sets of the offsets below the lane's limit.
+    sets: Vec<[u128; MAX_PREFILTER]>,
+    /// Per lane: the first offset where a path of the lane may already have
+    /// ended, or where nothing is known.
+    limits: Vec<usize>,
+    /// The consuming instructions met at offset 0.
+    first_pcs: Vec<usize>,
+}
 
 struct Compiler<'a> {
     insts: Vec<Inst>,
@@ -203,12 +307,14 @@ struct Compiler<'a> {
     depth: u32,
 }
 
-/// Compiles a parsed pattern (§22.2.2.1 CompilePattern).
+/// Compiles a parsed pattern (§22.2.2.1 CompilePattern). `fast = false`
+/// leaves out the start filter, guards and follow sets.
 pub(crate) fn compile(
     node: &Node,
     group_count: usize,
     names: &[(Vec<u32>, usize)],
     unicode: bool,
+    fast: bool,
 ) -> Result<Program, RegExpError> {
     let mut c = Compiler {
         insts: Vec::new(),
@@ -220,121 +326,372 @@ pub(crate) fn compile(
     };
     c.node(node, false)?;
     c.insts.push(Inst::Match);
-    let (first_unit, anchored) = start_info(node, unicode);
+    let anchored = starts_anchored(node);
     let mut prog = Program {
         insts: c.insts,
         sets: c.sets,
         unicode,
         slots: 2 * (group_count + 1),
         regs: c.regs,
-        first_unit,
         anchored,
-        prefilter: Vec::new(),
+        pf: Prefilter::default(),
+        admits: Vec::new(),
+        fast,
     };
-    if !anchored {
-        prog.prefilter = prefilter(&prog);
+    if fast {
+        if !anchored {
+            prog.pf = prog.prefilter();
+        }
+        prog.add_admits();
     }
     Ok(prog)
 }
 
-/// For each offset `k` from a match start (up to [`MAX_PREFILTER`]), the
-/// set of ASCII code units the character at that offset can be, as a
-/// bitmap. The result stops at the first offset where a match may already
-/// have ended or where nothing is known (back references, unknown
-/// instructions). It is a superset: every successful match consumes at
-/// least `len` characters and its `k`-th character, if ASCII, is in
-/// `sets[k]`. Non-ASCII characters are never excluded, so as long as the
-/// characters before an offset are ASCII it also counts code units.
-///
-/// `find_from` uses it to skip start positions without running the
-/// matcher (scans such as regex-dna's try a pattern at every position).
-fn prefilter(prog: &Program) -> Vec<u128> {
-    let mut sets = [0u128; MAX_PREFILTER];
-    let mut limit = MAX_PREFILTER;
-    // The ASCII units each consuming instruction accepts (memoized).
-    let mut bits: Vec<Option<u128>> = vec![None; prog.insts.len()];
-    let mut ascii_bits = |pc: usize, test: Test| -> u128 {
-        bits.get_mut(pc).map_or(u128::MAX, |b| {
-            *b.get_or_insert_with(|| {
-                (0..128u32)
-                    .filter(|&c| prog.test_char(test, c))
-                    .fold(0u128, |acc, c| acc | 1 << c)
-            })
-        })
-    };
-    // States: (pc, offset, iterations of the `Repeat1` at `pc` so far).
-    let mut seen = std::collections::HashSet::new();
-    let mut stack = vec![(0usize, 0usize, 0u64)];
-    while let Some(state) = stack.pop() {
-        let (pc, d, n) = state;
-        if d >= limit || !seen.insert(state) {
-            continue;
-        }
-        match prog.insts.get(pc) {
-            Some(&Inst::One { test, back: false }) => {
-                sets[d] |= ascii_bits(pc, test);
-                stack.push((pc + 1, d + 1, 0));
-            }
-            Some(&Inst::Repeat1 {
-                test,
-                back: false,
-                min,
-                max,
-                ..
-            }) => {
-                if n >= min {
-                    stack.push((pc + 1, d, 0));
-                }
-                if max.is_none_or(|m| n < m) {
-                    sets[d] |= ascii_bits(pc, test);
-                    stack.push((pc, d + 1, n + 1));
-                }
-            }
-            Some(Inst::Switch {
-                table,
-                ic,
-                back: false,
-            }) => {
-                for &(key, target) in table {
-                    for c in 0..128u32 {
-                        let k = if *ic {
-                            canonicalize(c, prog.unicode)
-                        } else {
-                            c
-                        };
-                        if k == key {
-                            sets[d] |= 1 << c;
-                        }
-                    }
-                    stack.push((target, d + 1, 0));
-                }
-            }
-            Some(
-                Inst::Bol { .. }
-                | Inst::Eol { .. }
-                | Inst::WordBoundary { .. }
-                | Inst::GroupOpen { .. }
-                | Inst::GroupClose { back: false, .. }
-                | Inst::LoopInit { .. }
-                | Inst::LoopEnter { .. },
-            ) => stack.push((pc + 1, d, 0)),
-            Some(&Inst::Split { first, second }) => {
-                stack.push((first, d, 0));
-                stack.push((second, d, 0));
-            }
-            Some(&Inst::Jmp(t)) => stack.push((t, d, 0)),
-            // A lookaround consumes nothing: matching continues after it.
-            Some(&Inst::LookStart { end, .. }) => stack.push((end, d, 0)),
-            Some(&Inst::LoopHead { enter, exit, .. }) => {
-                stack.push((enter, d, 0));
-                stack.push((exit, d, 0));
-            }
-            Some(&Inst::LoopTail { head, .. }) => stack.push((head, d, 0)),
-            // A match may end here (or nothing is known from here on).
-            _ => limit = d,
+/// Whether every match must start at index 0 (a leading `^` without
+/// multiline).
+fn starts_anchored(mut node: &Node) -> bool {
+    loop {
+        match node {
+            Node::Seq(v) => match v.first() {
+                Some(n) => node = n,
+                None => return false,
+            },
+            Node::Group { body, .. } => node = body,
+            Node::Repeat { body, min, .. } if *min >= 1 => node = body,
+            Node::Bol { multiline: false } => return true,
+            _ => return false,
         }
     }
-    sets[..limit].to_vec()
+}
+
+/// The code units an input character passing `test` can begin with, if
+/// they are few and known (at most 3).
+fn test_units(prog: &Program, test: Test) -> Option<Vec<u16>> {
+    let unicode = prog.unicode;
+    let unit = |c: u32| -> Option<u16> {
+        match u16::try_from(c) {
+            // A trail surrogate may be the second half of a pair: never a
+            // place to start at in Unicode mode.
+            Ok(u) if unicode && (0xDC00..=0xDFFF).contains(&u) => None,
+            Ok(u) => Some(u),
+            // A supplementary character: its lead surrogate.
+            Err(_) => u16::try_from(0xD800 + ((c - 0x10000) >> 10)).ok(),
+        }
+    };
+    match test {
+        Test::Char(c) => unit(c).map(|u| vec![u]),
+        Test::CharIc(x) if x < 128 => {
+            // Canonicalize maps only ASCII characters to ASCII, except
+            // U+017F and U+212A under simple case folding (u / v flags).
+            let mut v: Vec<u16> = (0..128u16)
+                .filter(|&u| canonicalize(u32::from(u), unicode) == x)
+                .collect();
+            if unicode {
+                v.extend(
+                    [0x17Fu16, 0x212A]
+                        .into_iter()
+                        .filter(|&u| canonicalize(u32::from(u), true) == x),
+                );
+            }
+            Some(v)
+        }
+        Test::Set {
+            idx,
+            invert: false,
+            ic: false,
+        } => {
+            let set = prog.sets.get(idx)?;
+            let mut v = Vec::new();
+            for &(a, b) in &set.ranges {
+                if b.saturating_sub(a) >= 3 {
+                    return None;
+                }
+                for c in a..=b {
+                    v.push(unit(c)?);
+                }
+            }
+            Some(v)
+        }
+        _ => None,
+    }
+}
+
+impl Program {
+    /// The ASCII units passing `test` (memoized per instruction).
+    fn ascii_bits(&self, pc: usize, test: Test, memo: &mut [Option<u128>]) -> u128 {
+        let compute = || {
+            (0..128u32)
+                .filter(|&c| self.test_char(test, c))
+                .fold(0u128, |acc, c| acc | 1 << c)
+        };
+        match memo.get_mut(pc) {
+            Some(b) => *b.get_or_insert_with(compute),
+            None => compute(),
+        }
+    }
+
+    /// Follows the instructions from `start` over at most `max_off`
+    /// consumed characters: per lane (a new lane for each alternative met
+    /// before anything is consumed, up to `max_lanes`), the ASCII units each
+    /// offset can be. `None` when the analysis took more than `budget`
+    /// states.
+    fn walk(
+        &self,
+        start: usize,
+        max_off: usize,
+        max_lanes: usize,
+        budget: usize,
+        memo: &mut [Option<u128>],
+    ) -> Option<Walk> {
+        let max_off = max_off.min(MAX_PREFILTER);
+        let mut w = Walk {
+            sets: vec![[0; MAX_PREFILTER]],
+            limits: vec![max_off],
+            first_pcs: Vec::new(),
+        };
+        // States: (pc, offset, iterations of the `Repeat1` at `pc` so far, lane).
+        let mut seen = std::collections::HashSet::new();
+        let mut stack = vec![(start, 0usize, 0u64, 0usize)];
+        let mut left = budget;
+        while let Some(state) = stack.pop() {
+            let (pc, d, n, lane) = state;
+            if w.limits.get(lane).is_none_or(|&l| d >= l) || !seen.insert(state) {
+                continue;
+            }
+            left = left.checked_sub(1)?;
+            // A second branch met before anything is consumed gets a lane
+            // of its own while there are lanes left.
+            let fork = |w: &mut Walk| {
+                if d == 0 && w.limits.len() < max_lanes {
+                    w.sets.push([0; MAX_PREFILTER]);
+                    w.limits.push(max_off);
+                    w.limits.len() - 1
+                } else {
+                    lane
+                }
+            };
+            match self.insts.get(pc) {
+                Some(&Inst::One { test, back: false }) => {
+                    if d == 0 {
+                        w.first_pcs.push(pc);
+                    }
+                    let bits = self.ascii_bits(pc, test, memo);
+                    if let Some(s) = w.sets.get_mut(lane).and_then(|s| s.get_mut(d)) {
+                        *s |= bits;
+                    }
+                    stack.push((pc + 1, d + 1, 0, lane));
+                }
+                Some(&Inst::Repeat1 {
+                    test,
+                    back: false,
+                    min,
+                    max,
+                    ..
+                }) => {
+                    if n >= min {
+                        stack.push((pc + 1, d, 0, lane));
+                    }
+                    if max.is_none_or(|m| n < m) {
+                        if d == 0 {
+                            w.first_pcs.push(pc);
+                        }
+                        let bits = self.ascii_bits(pc, test, memo);
+                        if let Some(s) = w.sets.get_mut(lane).and_then(|s| s.get_mut(d)) {
+                            *s |= bits;
+                        }
+                        stack.push((pc, d + 1, n + 1, lane));
+                    }
+                }
+                Some(Inst::Switch {
+                    table,
+                    ic,
+                    back: false,
+                }) => {
+                    if d == 0 {
+                        w.first_pcs.push(pc);
+                    }
+                    let mut bits = 0u128;
+                    for &(key, target) in table {
+                        for c in 0..128u32 {
+                            let k = if *ic {
+                                canonicalize(c, self.unicode)
+                            } else {
+                                c
+                            };
+                            if k == key {
+                                bits |= 1 << c;
+                            }
+                        }
+                        stack.push((target, d + 1, 0, lane));
+                    }
+                    if let Some(s) = w.sets.get_mut(lane).and_then(|s| s.get_mut(d)) {
+                        *s |= bits;
+                    }
+                }
+                Some(
+                    Inst::Bol { .. }
+                    | Inst::Eol { .. }
+                    | Inst::WordBoundary { .. }
+                    | Inst::GroupOpen { .. }
+                    | Inst::GroupClose { back: false, .. }
+                    | Inst::LoopInit { .. }
+                    | Inst::LoopEnter { .. },
+                ) => stack.push((pc + 1, d, 0, lane)),
+                Some(&Inst::Split { first, second, .. }) => {
+                    let other = fork(&mut w);
+                    stack.push((second, d, 0, other));
+                    stack.push((first, d, 0, lane));
+                }
+                Some(&Inst::Jmp(t)) => stack.push((t, d, 0, lane)),
+                // A lookaround consumes nothing: matching continues after it.
+                Some(&Inst::LookStart { end, .. }) => stack.push((end, d, 0, lane)),
+                Some(&Inst::LoopHead { enter, exit, .. }) => {
+                    let other = fork(&mut w);
+                    stack.push((exit, d, 0, other));
+                    stack.push((enter, d, 0, lane));
+                }
+                Some(&Inst::LoopTail { head, .. }) => stack.push((head, d, 0, lane)),
+                // A match may end here (or nothing is known from here on).
+                _ => {
+                    if let Some(l) = w.limits.get_mut(lane) {
+                        *l = (*l).min(d);
+                    }
+                }
+            }
+        }
+        Some(w)
+    }
+
+    /// What the instructions at `pc` can start with (one offset, one lane).
+    fn admit_at(&self, pc: usize, memo: &mut [Option<u128>]) -> Admit {
+        match self.walk(pc, 1, 1, SMALL_WALK_BUDGET, memo) {
+            Some(w) if w.limits.first().is_some_and(|&l| l >= 1) => Admit {
+                ascii: w.sets.first().map_or(u128::MAX, |s| s[0]),
+                known: true,
+            },
+            _ => ANY,
+        }
+    }
+
+    /// Computes the guards of `Split` / `LoopHead` and the follow sets of
+    /// `Repeat1` (only where they can exclude something).
+    fn add_admits(&mut self) {
+        let mut memo = vec![None; self.insts.len()];
+        let mut admits = Vec::new();
+        let mut refs: Vec<(usize, u32)> = Vec::new();
+        for (pc, inst) in self.insts.iter().enumerate() {
+            let targets = match *inst {
+                Inst::Split { first, second, .. } => [Some(first), Some(second)],
+                Inst::LoopHead { enter, exit, .. } => [Some(enter), Some(exit)],
+                Inst::Repeat1 { back: false, .. } => [Some(pc + 1), None],
+                _ => continue,
+            };
+            let got: Vec<Admit> = targets
+                .iter()
+                .flatten()
+                .map(|&t| self.admit_at(t, &mut memo))
+                .collect();
+            if got.iter().all(|a| !a.known) {
+                continue;
+            }
+            let Ok(idx) = u32::try_from(admits.len()) else {
+                break;
+            };
+            refs.push((pc, idx));
+            admits.extend(got);
+        }
+        for (pc, idx) in refs {
+            match self.insts.get_mut(pc) {
+                Some(Inst::Split { guard, .. } | Inst::LoopHead { guard, .. }) => *guard = idx,
+                Some(Inst::Repeat1 { follow, .. }) => *follow = idx,
+                _ => {}
+            }
+        }
+        self.admits = admits;
+    }
+
+    /// The entry `i` of [`Program::admits`] ([`ANY`] for [`NO_ADMIT`]).
+    #[inline]
+    fn admit(&self, i: u32) -> Admit {
+        self.admits.get(i as usize).copied().unwrap_or(ANY)
+    }
+
+    /// Builds the start filter.
+    ///
+    /// `find_from` uses it to skip start positions without running the
+    /// matcher (scans such as regex-dna's try a pattern at every position).
+    fn prefilter(&self) -> Prefilter {
+        let mut memo = vec![None; self.insts.len()];
+        let Some(w) = self.walk(0, MAX_PREFILTER, MAX_LANES, WALK_BUDGET, &mut memo) else {
+            return Prefilter::default();
+        };
+        let min_len = w.limits.iter().copied().min().unwrap_or(0);
+        let len = w.limits.iter().copied().max().unwrap_or(0);
+        if min_len == 0 {
+            return Prefilter::default();
+        }
+        let mut tabs = vec![[0u8; 129]; len];
+        let mut ends = vec![0u8; len];
+        let mut all = 0u8;
+        for (lane, (sets, &limit)) in w.sets.iter().zip(&w.limits).enumerate() {
+            let bit = 1u8 << lane;
+            all |= bit;
+            for (k, tab) in tabs.iter_mut().enumerate() {
+                let set = match sets.get(k) {
+                    Some(&s) if k < limit => s,
+                    _ => u128::MAX,
+                };
+                for (u, t) in tab.iter_mut().enumerate().take(128) {
+                    if set & (1u128 << u) != 0 {
+                        *t |= bit;
+                    }
+                }
+                if let Some(t) = tab.get_mut(128) {
+                    *t |= bit;
+                }
+            }
+            for e in ends.iter_mut().skip(limit) {
+                *e |= bit;
+            }
+        }
+        // The units of the first character, when few: all consuming
+        // instructions at offset 0 are known since every lane consumes.
+        let mut units: Vec<u16> = Vec::new();
+        let mut known = true;
+        for &pc in &w.first_pcs {
+            let got = match self.insts.get(pc) {
+                Some(&Inst::One { test, .. } | &Inst::Repeat1 { test, .. }) => {
+                    test_units(self, test)
+                }
+                Some(Inst::Switch {
+                    table, ic: false, ..
+                }) => table
+                    .iter()
+                    .map(|&(k, _)| test_units(self, Test::Char(k)).and_then(|v| v.first().copied()))
+                    .collect(),
+                _ => None,
+            };
+            match got {
+                Some(v) => units.extend(v),
+                None => known = false,
+            }
+        }
+        units.sort_unstable();
+        units.dedup();
+        let units = match units.as_slice() {
+            [a] if known => Some([*a; 3]),
+            [a, b] if known => Some([*a, *b, *b]),
+            [a, b, c] if known => Some([*a, *b, *c]),
+            _ => None,
+        };
+        Prefilter {
+            tabs,
+            ends,
+            all,
+            min_len,
+            units,
+        }
+    }
 }
 
 /// What the prefilter says about a start position.
@@ -347,24 +704,20 @@ enum Start {
     End,
 }
 
-/// Finds a literal first code unit / a leading `^` for `find_from`.
-fn start_info(mut node: &Node, unicode: bool) -> (Option<u16>, bool) {
-    loop {
-        match node {
-            Node::Seq(v) => match v.first() {
-                Some(n) => node = n,
-                None => return (None, false),
-            },
-            Node::Group { body, .. } => node = body,
-            Node::Repeat { body, min, .. } if *min >= 1 => node = body,
-            Node::Char { c, ic: false } => {
-                let ok = !unicode || !(0xD800..=0xDFFF).contains(c);
-                return (u16::try_from(*c).ok().filter(|_| ok), false);
-            }
-            Node::Bol { multiline: false } => return (None, true),
-            _ => return (None, false),
+/// The first index in `hay` of one of the three `units`, 16 units at a time.
+#[inline]
+fn find_units(hay: &[u16], units: [u16; 3]) -> Option<usize> {
+    let [a, b, c] = units;
+    let hit = |u: u16| (u == a) | (u == b) | (u == c);
+    let (chunks, rest) = hay.as_chunks::<16>();
+    let mut base = 0;
+    for chunk in chunks {
+        if chunk.iter().fold(false, |acc, &u| acc | hit(u)) {
+            return chunk.iter().position(|&u| hit(u)).map(|i| base + i);
         }
+        base += 16;
     }
+    rest.iter().position(|&u| hit(u)).map(|i| base + i)
 }
 
 impl Compiler<'_> {
@@ -522,6 +875,7 @@ impl Compiler<'_> {
                         let split = self.emit(Inst::Split {
                             first: 0,
                             second: 0,
+                            guard: NO_ADMIT,
                         });
                         self.node(alt, back)?;
                         jumps.push(self.emit(Inst::Jmp(0)));
@@ -531,6 +885,7 @@ impl Compiler<'_> {
                             Inst::Split {
                                 first: split + 1,
                                 second: next,
+                                guard: NO_ADMIT,
                             },
                         );
                     } else {
@@ -617,6 +972,7 @@ impl Compiler<'_> {
                         self.emit(Inst::Split {
                             first: 0,
                             second: 0,
+                            guard: NO_ADMIT,
                         })
                     });
                     let switch_at = (!children.is_empty() || !terminal).then(|| {
@@ -663,6 +1019,7 @@ impl Compiler<'_> {
                                 Inst::Split {
                                     first: at + 1,
                                     second: t,
+                                    guard: NO_ADMIT,
                                 },
                             );
                         }
@@ -703,6 +1060,7 @@ impl Compiler<'_> {
                 min,
                 max,
                 greedy,
+                follow: NO_ADMIT,
             });
             return Ok(());
         }
@@ -727,6 +1085,7 @@ impl Compiler<'_> {
                 greedy,
                 enter,
                 exit,
+                guard: NO_ADMIT,
             },
         );
         Ok(())
@@ -748,13 +1107,13 @@ enum Frame {
         negate: bool,
         end: usize,
     },
-    /// Greedy single-character loop: give back one character (towards
-    /// `limit`) and resume at `pc`.
+    /// Greedy single-character loop at instruction `rep`, now at `pos`:
+    /// give back one character (towards `limit`, where its minimum was
+    /// reached) and resume after the loop.
     GreedyBack {
-        pc: usize,
+        rep: usize,
         pos: usize,
         limit: usize,
-        back: bool,
     },
     /// Lazy single-character loop at instruction `rep`: try one more.
     LazyMore { rep: usize, pos: usize, count: u64 },
@@ -769,6 +1128,30 @@ impl Frame {
 /// Capture spans: index 0 = whole match, `None` = did not participate.
 pub(crate) type Captures = Vec<Option<(usize, usize)>>;
 
+/// The matcher's buffers, kept per thread between matches so that a match
+/// does not allocate them again.
+#[derive(Default)]
+struct Scratch {
+    caps: Vec<usize>,
+    regs: Vec<usize>,
+    bt: Vec<Frame>,
+    looks: Vec<usize>,
+}
+
+/// A backtracking stack larger than this (in frames) is not kept.
+const KEEP_FRAMES: usize = 1 << 16;
+
+thread_local! {
+    static SCRATCH: std::cell::Cell<Scratch> = const {
+        std::cell::Cell::new(Scratch {
+            caps: Vec::new(),
+            regs: Vec::new(),
+            bt: Vec::new(),
+            looks: Vec::new(),
+        })
+    };
+}
+
 struct Exec<'a> {
     prog: &'a Program,
     input: &'a [u16],
@@ -782,6 +1165,22 @@ struct Exec<'a> {
     pc: usize,
     pos: usize,
     budget: &'a mut u64,
+}
+
+impl Drop for Exec<'_> {
+    fn drop(&mut self) {
+        let mut s = Scratch {
+            caps: std::mem::take(&mut self.caps),
+            regs: std::mem::take(&mut self.regs),
+            bt: std::mem::take(&mut self.bt),
+            looks: std::mem::take(&mut self.looks),
+        };
+        if s.bt.capacity() > KEEP_FRAMES {
+            s.bt = Vec::new();
+        }
+        // During thread teardown the buffers are simply dropped.
+        let _ = SCRATCH.try_with(|c| c.set(s));
+    }
 }
 
 fn is_lead(c: u32) -> bool {
@@ -801,6 +1200,32 @@ fn is_word_unit(c: u16, uic: bool) -> bool {
     // extraWordChars of WordCharacters (§22.2.2.9.4): the only non-ASCII
     // characters whose simple case folding is a basic word character.
     uic && (c == 0x17F || c == 0x212A)
+}
+
+/// Scans forward from `p` over at most `n` units passing `f`, stopping
+/// before a surrogate when `unicode` (a pair is one character, handled by
+/// the caller). Returns the new position and whether it stopped at a
+/// surrogate.
+#[inline(always)]
+fn scan_units<F: Fn(u32) -> bool>(
+    input: &[u16],
+    p: usize,
+    n: u64,
+    unicode: bool,
+    f: F,
+) -> (usize, bool) {
+    let rest = input.get(p..).unwrap_or(&[]);
+    let lim = usize::try_from(n).unwrap_or(usize::MAX).min(rest.len());
+    let rest = rest.get(..lim).unwrap_or(&[]);
+    for (i, &u) in rest.iter().enumerate() {
+        if unicode && (0xD800..=0xDFFF).contains(&u) {
+            return (p + i, true);
+        }
+        if !f(u32::from(u)) {
+            return (p + i, false);
+        }
+    }
+    (p + rest.len(), false)
 }
 
 impl Program {
@@ -834,27 +1259,12 @@ impl Program {
             }
             return self.exec_at(input, 0, budget);
         }
+        let Some(first) = self.next_start(input, start) else {
+            return Ok(None);
+        };
+        start = first;
         let mut ex = Exec::new(self, input, budget);
         loop {
-            if let Some(u) = self.first_unit {
-                match input
-                    .get(start..)
-                    .and_then(|s| s.iter().position(|&c| c == u))
-                {
-                    Some(off) => start += off,
-                    None => return Ok(None),
-                }
-            }
-            if !self.prefilter.is_empty() {
-                loop {
-                    match self.prefilter_at(input, start) {
-                        // Only ASCII units are skipped (never half a pair).
-                        Start::Skip => start += 1,
-                        Start::Try => break,
-                        Start::End => return Ok(None),
-                    }
-                }
-            }
             if let Some(m) = ex.run(start)? {
                 return Ok(Some(m));
             }
@@ -869,26 +1279,121 @@ impl Program {
             {
                 start += 1;
             }
+            match self.next_start(input, start) {
+                Some(p) => start = p,
+                None => return Ok(None),
+            }
         }
     }
-}
 
-impl Program {
-    /// What [`prefilter`] says about a match starting at `start`.
-    #[inline]
-    fn prefilter_at(&self, input: &[u16], start: usize) -> Start {
-        for (k, &set) in self.prefilter.iter().enumerate() {
-            let Some(&u) = input.get(start + k) else {
-                return Start::End;
-            };
-            if u >= 128 {
-                return Start::Try;
+    /// The first position at or after `p` where the start filter admits a
+    /// match (positions it skips are never inside a surrogate pair).
+    fn next_start(&self, input: &[u16], mut p: usize) -> Option<usize> {
+        let pf = &self.pf;
+        if pf.tabs.is_empty() {
+            return (p <= input.len()).then_some(p);
+        }
+        if let Some(units) = pf.units {
+            loop {
+                p += find_units(input.get(p..)?, units)?;
+                match self.lanes_at(input, p) {
+                    Start::Try => return Some(p),
+                    Start::Skip => p += 1,
+                    Start::End => return None,
+                }
             }
-            if set & (1 << u) == 0 {
+        }
+        // A few positions one at a time (a global regexp often matches
+        // right where the previous match ended), then blocks.
+        for _ in 0..16 {
+            match self.lanes_at(input, p) {
+                Start::Try => return Some(p),
+                Start::Skip => p += 1,
+                Start::End => return None,
+            }
+        }
+        match pf.tabs.len() {
+            _ if self.unicode => self.scan_blocks::<1>(input, p),
+            1 => self.scan_blocks::<1>(input, p),
+            2 => self.scan_blocks::<2>(input, p),
+            _ => self.scan_blocks::<3>(input, p),
+        }
+    }
+
+    /// What the start filter says about a match starting at `start`.
+    #[inline]
+    fn lanes_at(&self, input: &[u16], start: usize) -> Start {
+        let pf = &self.pf;
+        let Some(rest) = input.get(start..) else {
+            return Start::End;
+        };
+        if rest.len() < pf.min_len {
+            return Start::End;
+        }
+        let mut m = pf.all;
+        for (k, tab) in pf.tabs.iter().enumerate() {
+            let Some(&u) = rest.get(k) else {
+                m &= pf.ends.get(k).copied().unwrap_or(0);
+                break;
+            };
+            if self.unicode && (0xD800..=0xDFFF).contains(&u) {
+                // Offsets after a surrogate pair are not character offsets.
+                break;
+            }
+            m &= tab[usize::from(u.min(128))];
+            if m == 0 {
                 return Start::Skip;
             }
         }
-        Start::Try
+        if m == 0 { Start::Skip } else { Start::Try }
+    }
+
+    /// [`Program::next_start`] over blocks of 64 positions: a bit mask of
+    /// the positions whose first `K` units the filter admits, computed
+    /// without branches, then the full check of the candidates.
+    fn scan_blocks<const K: usize>(&self, input: &[u16], mut p: usize) -> Option<usize> {
+        let pf = &self.pf;
+        let tabs: &[[u8; 129]; K] = pf.tabs.get(..K)?.try_into().ok()?;
+        // Without Unicode mode the mask is the whole check when the filter
+        // has no more offsets.
+        let exact = !self.unicode && pf.tabs.len() <= K;
+        let need = K.max(pf.min_len);
+        loop {
+            let hi = (input.len() + 1).checked_sub(need)?;
+            if p >= hi {
+                break;
+            }
+            let n = (hi - p).min(64);
+            let w = input.get(p..p + n + K - 1)?;
+            let mut m: u64 = 0;
+            for (j, win) in w.windows(K).enumerate() {
+                let mut b = 0xFFu8;
+                for (tab, &u) in tabs.iter().zip(win) {
+                    b &= tab[usize::from(u.min(128))];
+                }
+                m |= u64::from(b != 0) << j;
+            }
+            while m != 0 {
+                let q = p + m.trailing_zeros() as usize;
+                m &= m - 1;
+                if exact {
+                    return Some(q);
+                }
+                match self.lanes_at(input, q) {
+                    Start::Try => return Some(q),
+                    Start::Skip => {}
+                    Start::End => return None,
+                }
+            }
+            p += n;
+        }
+        loop {
+            match self.lanes_at(input, p) {
+                Start::Try => return Some(p),
+                Start::Skip => p += 1,
+                Start::End => return None,
+            }
+        }
     }
 
     /// Whether character `c` passes `t`.
@@ -908,14 +1413,19 @@ impl Program {
 
 impl<'a> Exec<'a> {
     fn new(prog: &'a Program, input: &'a [u16], budget: &'a mut u64) -> Exec<'a> {
+        let mut s = SCRATCH.try_with(std::cell::Cell::take).unwrap_or_default();
+        s.caps.clear();
+        s.caps.resize(prog.slots, NONE);
+        s.regs.clear();
+        s.regs.resize(prog.regs, NONE);
         Exec {
             prog,
             input,
-            caps: vec![NONE; prog.slots],
-            regs: vec![NONE; prog.regs],
-            bt: Vec::new(),
+            caps: s.caps,
+            regs: s.regs,
+            bt: s.bt,
             resumable: 0,
-            looks: Vec::new(),
+            looks: s.looks,
             pc: 0,
             pos: 0,
             budget,
@@ -929,6 +1439,21 @@ impl<'a> Exec<'a> {
         }
         *self.budget -= 1;
         Ok(())
+    }
+
+    /// `n` steps at once.
+    #[inline]
+    fn charge(&mut self, n: u64) -> Result<(), MatchLimit> {
+        match self.budget.checked_sub(n) {
+            Some(b) => {
+                *self.budget = b;
+                Ok(())
+            }
+            None => {
+                *self.budget = 0;
+                Err(MatchLimit)
+            }
+        }
     }
 
     /// Reads the character after (`back = false`) or before `pos`.
@@ -972,6 +1497,148 @@ impl<'a> Exec<'a> {
         match self.read(pos, back) {
             Some((c, np)) if self.test(test, c) => Some(np),
             _ => None,
+        }
+    }
+
+    /// Reads up to `n` characters passing `test` from `p` (one step each):
+    /// the new position and the number read.
+    fn advance(
+        &mut self,
+        mut p: usize,
+        test: Test,
+        back: bool,
+        n: u64,
+    ) -> Result<(usize, u64), MatchLimit> {
+        let mut count = 0u64;
+        if !back && self.prog.fast {
+            let (input, unicode) = (self.input, self.prog.unicode);
+            loop {
+                let left = n - count;
+                let (np, at_surrogate) = match test {
+                    Test::Char(x) => scan_units(input, p, left, unicode, |c| c == x),
+                    Test::CharIc(x) => {
+                        scan_units(input, p, left, unicode, |c| canonicalize(c, unicode) == x)
+                    }
+                    Test::Set { idx, invert, ic } => {
+                        let Some(s) = self.prog.sets.get(idx) else {
+                            break;
+                        };
+                        if ic {
+                            scan_units(input, p, left, unicode, |c| {
+                                s.contains(canonicalize(c, unicode)) != invert
+                            })
+                        } else {
+                            scan_units(input, p, left, unicode, |c| s.contains(c) != invert)
+                        }
+                    }
+                    Test::Dot { all: true } => scan_units(input, p, left, unicode, |_| true),
+                    Test::Dot { all: false } => {
+                        scan_units(input, p, left, unicode, |c| !is_line_terminator(c))
+                    }
+                };
+                count += (np - p) as u64;
+                p = np;
+                if !at_surrogate || count >= n {
+                    break;
+                }
+                match self.read_test(p, test, false) {
+                    Some(np) => {
+                        p = np;
+                        count += 1;
+                    }
+                    None => break,
+                }
+            }
+        } else {
+            while count < n {
+                match self.read_test(p, test, back) {
+                    Some(np) => {
+                        p = np;
+                        count += 1;
+                    }
+                    None => break,
+                }
+            }
+        }
+        self.charge(count)?;
+        Ok((p, count))
+    }
+
+    /// One character from `pos` towards `limit` (backwards for a forward
+    /// loop), on character boundaries.
+    #[inline]
+    fn give_back_one(&self, pos: usize, limit: usize, back: bool) -> usize {
+        if back {
+            match self.read(pos, false) {
+                Some((_, p)) if p <= limit => p,
+                _ => pos + 1,
+            }
+        } else {
+            match self.read(pos, true) {
+                Some((_, p)) if p >= limit => p,
+                _ => pos - 1,
+            }
+        }
+    }
+
+    /// From `pos` towards `limit` (both included), the first position where
+    /// what follows the greedy loop at `rep` can start; `None` if there is
+    /// none.
+    fn give_back(
+        &mut self,
+        mut pos: usize,
+        limit: usize,
+        back: bool,
+        follow: u32,
+    ) -> Result<Option<usize>, MatchLimit> {
+        let follow = self.prog.admit(follow);
+        if back || !follow.known {
+            return Ok(Some(pos));
+        }
+        loop {
+            if follow.admits(self.input.get(pos)) {
+                return Ok(Some(pos));
+            }
+            if pos == limit {
+                return Ok(None);
+            }
+            self.step()?;
+            pos = self.give_back_one(pos, limit, false);
+        }
+    }
+
+    /// A lazy loop at `pos` after `count` characters: reads more characters
+    /// while what follows the loop cannot start (it would fail there).
+    /// `None` if the loop runs out first.
+    #[allow(clippy::too_many_arguments)]
+    fn lazy_extend(
+        &mut self,
+        mut pos: usize,
+        mut count: u64,
+        test: Test,
+        back: bool,
+        max: u64,
+        follow: u32,
+    ) -> Result<Option<(usize, u64)>, MatchLimit> {
+        let follow = self.prog.admit(follow);
+        if back || !follow.known {
+            return Ok(Some((pos, count)));
+        }
+        loop {
+            if follow.admits(self.input.get(pos)) {
+                return Ok(Some((pos, count)));
+            }
+            if count >= max {
+                return Ok(None);
+            }
+            match self.read_test(pos, test, false) {
+                Some(np) => {
+                    self.step()?;
+                    pos = np;
+                    count += 1;
+                }
+                None => return Ok(None),
+            }
         }
     }
 
@@ -1057,57 +1724,57 @@ impl<'a> Exec<'a> {
                         return Ok(true);
                     }
                 }
-                Frame::GreedyBack {
-                    pc,
-                    pos,
-                    limit,
-                    back,
-                } => {
+                Frame::GreedyBack { rep, pos, limit } => {
                     self.step()?;
-                    let np = if back {
-                        match self.read(pos, false) {
-                            Some((_, p)) if p <= limit => p,
-                            _ => pos + 1,
-                        }
-                    } else {
-                        match self.read(pos, true) {
-                            Some((_, p)) if p >= limit => p,
-                            _ => pos - 1,
-                        }
+                    let Some(&Inst::Repeat1 { back, follow, .. }) = self.prog.insts.get(rep) else {
+                        continue;
+                    };
+                    let np = self.give_back_one(pos, limit, back);
+                    let Some(np) = self.give_back(np, limit, back, follow)? else {
+                        continue;
                     };
                     if np != limit {
                         self.push(Frame::GreedyBack {
-                            pc,
+                            rep,
                             pos: np,
                             limit,
-                            back,
                         });
                     }
                     self.pos = np;
-                    self.pc = pc;
+                    self.pc = rep + 1;
                     return Ok(true);
                 }
                 Frame::LazyMore { rep, pos, count } => {
                     self.step()?;
                     let Some(&Inst::Repeat1 {
-                        test, back, max, ..
+                        test,
+                        back,
+                        max,
+                        follow,
+                        ..
                     }) = self.prog.insts.get(rep)
                     else {
                         continue;
                     };
-                    if let Some(np) = self.read_test(pos, test, back) {
-                        let count = count.saturating_add(1);
-                        if max.is_none_or(|m| count < m) {
-                            self.push(Frame::LazyMore {
-                                rep,
-                                pos: np,
-                                count,
-                            });
-                        }
-                        self.pos = np;
-                        self.pc = rep + 1;
-                        return Ok(true);
+                    let Some(np) = self.read_test(pos, test, back) else {
+                        continue;
+                    };
+                    let max = max.unwrap_or(u64::MAX);
+                    let Some((np, count)) =
+                        self.lazy_extend(np, count.saturating_add(1), test, back, max, follow)?
+                    else {
+                        continue;
+                    };
+                    if count < max {
+                        self.push(Frame::LazyMore {
+                            rep,
+                            pos: np,
+                            count,
+                        });
                     }
+                    self.pos = np;
+                    self.pc = rep + 1;
+                    return Ok(true);
                 }
             }
         }
@@ -1148,6 +1815,20 @@ impl<'a> Exec<'a> {
         }
     }
 
+    /// Which of the two branches of the guarded `Split` / `LoopHead` with
+    /// admit entries `guard`, `guard + 1` can match at the current position.
+    #[inline]
+    fn guarded(&self, guard: u32) -> (bool, bool) {
+        if guard == NO_ADMIT {
+            return (true, true);
+        }
+        let u = self.input.get(self.pos);
+        (
+            self.prog.admit(guard).admits(u),
+            self.prog.admit(guard.saturating_add(1)).admits(u),
+        )
+    }
+
     /// Executes one instruction. `Some(true)`: matched; `Some(false)`:
     /// continue; `None`: fail (backtrack).
     fn exec_one(&mut self) -> Result<Option<bool>, MatchLimit> {
@@ -1170,48 +1851,35 @@ impl<'a> Exec<'a> {
                 min,
                 max,
                 greedy,
+                follow,
             } => {
-                let mut count: u64 = 0;
-                let mut p = pos;
-                while count < min {
-                    match self.read_test(p, test, back) {
-                        Some(np) => {
-                            p = np;
-                            count += 1;
-                            self.step()?;
-                        }
-                        None => return Ok(None),
-                    }
+                let max = max.unwrap_or(u64::MAX);
+                let (limit, count) = self.advance(pos, test, back, min)?;
+                if count < min {
+                    return Ok(None);
                 }
-                let limit = p;
+                let rep = self.pc;
                 if greedy {
-                    while max.is_none_or(|m| count < m) {
-                        match self.read_test(p, test, back) {
-                            Some(np) => {
-                                p = np;
-                                count += 1;
-                                self.step()?;
-                            }
-                            None => break,
-                        }
-                    }
+                    let (p, _) = self.advance(limit, test, back, max.saturating_sub(min))?;
+                    let Some(p) = self.give_back(p, limit, back, follow)? else {
+                        return Ok(None);
+                    };
                     if p != limit {
-                        self.push(Frame::GreedyBack {
-                            pc: self.pc + 1,
-                            pos: p,
-                            limit,
-                            back,
-                        });
+                        self.push(Frame::GreedyBack { rep, pos: p, limit });
                     }
-                } else if max.is_none_or(|m| count < m) {
-                    self.push(Frame::LazyMore {
-                        rep: self.pc,
-                        pos: p,
-                        count,
-                    });
+                    self.pos = p;
+                } else {
+                    let Some((p, count)) =
+                        self.lazy_extend(limit, count, test, back, max, follow)?
+                    else {
+                        return Ok(None);
+                    };
+                    if count < max {
+                        self.push(Frame::LazyMore { rep, pos: p, count });
+                    }
+                    self.pos = p;
                 }
-                self.pos = p;
-                self.pc += 1;
+                self.pc = rep + 1;
             }
             Inst::Bol { multiline } => {
                 // §22.2.2.6 Assertion :: ^
@@ -1252,10 +1920,19 @@ impl<'a> Exec<'a> {
                 }
                 self.pc += 1;
             }
-            Inst::Split { first, second } => {
-                self.push(Frame::Choice { pc: second, pos });
-                self.pc = first;
-            }
+            Inst::Split {
+                first,
+                second,
+                guard,
+            } => match self.guarded(guard) {
+                (true, true) => {
+                    self.push(Frame::Choice { pc: second, pos });
+                    self.pc = first;
+                }
+                (true, false) => self.pc = first,
+                (false, true) => self.pc = second,
+                (false, false) => return Ok(None),
+            },
             Inst::Jmp(t) => self.pc = t,
             Inst::GroupOpen { reg } => {
                 self.set_reg(reg, pos);
@@ -1331,14 +2008,20 @@ impl<'a> Exec<'a> {
                     return Ok(None);
                 }
                 // Positive: keep the captures (undo entries) but drop the
-                // choice points inside the lookaround.
-                let removed = self
-                    .bt
-                    .get(i..)
-                    .map_or(0, |t| t.iter().filter(|f| !f.is_undo()).count());
-                self.resumable = self.resumable.saturating_sub(removed);
-                let tail: Vec<Frame> = self.bt.drain(i..).filter(Frame::is_undo).collect();
-                self.bt.extend(tail);
+                // choice points inside the lookaround (in place).
+                let mut kept = i;
+                for r in i..self.bt.len() {
+                    let Some(&f) = self.bt.get(r) else { break };
+                    if f.is_undo() {
+                        if let Some(slot) = self.bt.get_mut(kept) {
+                            *slot = f;
+                        }
+                        kept += 1;
+                    } else {
+                        self.resumable = self.resumable.saturating_sub(1);
+                    }
+                }
+                self.bt.truncate(kept);
                 self.pos = saved;
                 self.pc = end;
             }
@@ -1353,6 +2036,7 @@ impl<'a> Exec<'a> {
                 greedy,
                 enter,
                 exit,
+                guard,
             } => {
                 // §22.2.2.3.1 RepeatMatcher.
                 let count = self.reg(reg) as u64;
@@ -1360,12 +2044,22 @@ impl<'a> Exec<'a> {
                     self.pc = exit;
                 } else if count < min {
                     self.pc = enter;
-                } else if greedy {
-                    self.push(Frame::Choice { pc: exit, pos });
-                    self.pc = enter;
                 } else {
-                    self.push(Frame::Choice { pc: enter, pos });
-                    self.pc = exit;
+                    let (can_enter, can_exit) = self.guarded(guard);
+                    let (first, second, take_first, take_second) = if greedy {
+                        (enter, exit, can_enter, can_exit)
+                    } else {
+                        (exit, enter, can_exit, can_enter)
+                    };
+                    match (take_first, take_second) {
+                        (true, true) => {
+                            self.push(Frame::Choice { pc: second, pos });
+                            self.pc = first;
+                        }
+                        (true, false) => self.pc = first,
+                        (false, true) => self.pc = second,
+                        (false, false) => return Ok(None),
+                    }
                 }
             }
             Inst::LoopEnter {
