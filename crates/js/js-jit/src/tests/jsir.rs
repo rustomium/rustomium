@@ -857,3 +857,26 @@ fn dense_lengths_that_change_inside_loops() {
         assert!(totals[4] > 0 && totals[5] > 0, "{totals:?}");
     }
 }
+
+#[test]
+fn compound_keyed_assignment_on_nullish_throws() {
+    // `a[i] op= x` checks its base (`RequireObjectCoercible`) without a
+    // bridge: a deopt when `undefined` or `null` reaches the hot loop, and
+    // the VM's TypeError with its message. `inc` is inlined into `run`.
+    let (r, _) = check_jsir(
+        "function f(a, n) { for (var i = 0; i < n; i++) { a[i & 7] += i; a[i & 7] |= 1; } return a[3]; } \
+         function inc(o, k) { o[k] += 1; return o[k]; } \
+         function run(o, n) { var s = 0; for (var i = 0; i < n; i++) s += inc(o, 'x'); return s; } \
+         var out = []; \
+         for (var k = 0; k < 40; k++) out.push(f([0, 0, 0, 0, 0, 0, 0, 0], 50), run({x: 1}, 20)); \
+         for (var b of [null, undefined, null]) { \
+           try { f(b, 50); } catch (e) { out.push(e.constructor.name + ': ' + e.message); } \
+           try { run(b, 20); } catch (e) { out.push(e.constructor.name + ': ' + e.message); } } \
+         for (var k = 0; k < 40; k++) out.push(f([1, 2, 3, 4, 5, 6, 7, 8], 20)); \
+         out.join()",
+    );
+    assert!(
+        r.contains("TypeError: Cannot destructure 'undefined' or 'null'"),
+        "{r}"
+    );
+}

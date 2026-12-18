@@ -1090,6 +1090,15 @@ impl Lower<'_, '_, '_> {
                 self.tx.b.switch_to_block(cont);
                 None
             }
+            Op::CheckNotNullish => {
+                let fail = self.exit(d.state.expect("checks have a state"));
+                let w = a(self, 0);
+                let bad = self.tx.word_is_nullish(w);
+                let cont = self.tx.b.create_block();
+                self.tx.b.ins().brif(bad, fail, &[], cont, &[]);
+                self.tx.b.switch_to_block(cont);
+                None
+            }
             Op::Virtual(_) => panic!("a sunk allocation's placeholder lowered as a value"),
             Op::NoFields => {
                 let f = a(self, 0);

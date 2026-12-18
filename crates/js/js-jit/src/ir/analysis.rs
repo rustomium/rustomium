@@ -1085,6 +1085,7 @@ impl Plan {
                     | Insn::LdaInt(_)
                     | Insn::LdaConst(_)
                     | Insn::Return
+                    | Insn::RequireObjectCoercible
                     | Insn::Nop => 0,
                     _ => 1,
                 },
@@ -2039,6 +2040,7 @@ fn acc_out(
         | Insn::JumpIfObject(_)
         | Insn::JumpIfNotHole(_)
         | Insn::Nop
+        | Insn::RequireObjectCoercible
         | Insn::SetNamed { .. }
         | Insn::SetKeyed { .. }
         | Insn::StaGlobal { .. }

@@ -629,6 +629,7 @@ fn straight(insn: &Insn) -> bool {
             | Insn::BinaryInt { .. }
             | Insn::Unary(_)
             | Insn::ThrowIfHole(_)
+            | Insn::RequireObjectCoercible
     )
 }
 
@@ -760,6 +761,7 @@ pub(crate) fn light(insn: &Insn) -> bool {
             | Insn::LdaArg(_)
             | Insn::LdaThisArg
             | Insn::ThrowIfHole(_)
+            | Insn::RequireObjectCoercible
     )
 }
 
@@ -2337,6 +2339,17 @@ impl Tx<'_, '_> {
                 let slow = self.cold_block();
                 let next = self.next_block(pc);
                 self.b.ins().brif(hole, slow, &[], next, &[]);
+                self.b.switch_to_block(slow);
+                self.exec(pc);
+            }
+            Insn::RequireObjectCoercible => {
+                // The VM throws the TypeError.
+                let a = self.acc_addr();
+                let w = self.word(a);
+                let bad = self.w_is_nullish(w);
+                let slow = self.cold_block();
+                let next = self.next_block(pc);
+                self.b.ins().brif(bad, slow, &[], next, &[]);
                 self.b.switch_to_block(slow);
                 self.exec(pc);
             }
