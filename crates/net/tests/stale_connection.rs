@@ -3,7 +3,8 @@
 //! connection before any response bytes arrive is sent again once on a
 //! fresh connection when it is idempotent (as Chromium's
 //! `HttpNetworkTransaction::ShouldResendRequest` and Firefox do); a POST is
-//! not resent, nor is a request that fails on a fresh connection.
+//! not resent. A request lost on a fresh connection is sent again once
+//! when its method is safe (as Firefox's `nsHttpTransaction` does).
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -247,21 +248,53 @@ fn post_on_a_closed_reused_connection_is_not_resent() {
     assert_eq!(posts, 1, "{err:?} {:?}", s.seen());
 }
 
-#[test]
-fn failure_on_a_fresh_connection_is_not_retried() {
-    fn close_first(conn: usize, _req: usize) -> Action {
-        if conn == 0 {
-            Action::Close
-        } else {
-            Action::Respond
-        }
+fn reset_first(conn: usize, _req: usize) -> Action {
+    if conn == 0 {
+        Action::Reset
+    } else {
+        Action::Respond
     }
-    let s = server(close_first);
+}
+
+fn close_first(conn: usize, _req: usize) -> Action {
+    if conn == 0 {
+        Action::Close
+    } else {
+        Action::Respond
+    }
+}
+
+#[test]
+fn get_reset_on_a_fresh_connection_is_retried() {
+    // Speedometer's Perf-Dashboard hung when one of the fetches its page
+    // load waits for was reset (os error 10054) on a new connection.
+    let s = server(reset_first);
     let client = client();
-    let err = client
+    let r = client
         .fetch(FetchRequest::get(format!("http://{}/a", s.addr)))
-        .unwrap_err();
-    assert_eq!(s.seen().len(), 1, "{err:?} {:?}", s.seen());
+        .unwrap();
+    assert_eq!(r.text(), "conn 1 req 0 /a");
+    let s = server(close_first);
+    let r = client
+        .fetch(FetchRequest::get(format!("http://{}/b", s.addr)))
+        .unwrap();
+    assert_eq!(r.text(), "conn 1 req 0 /b");
+}
+
+#[test]
+fn unsafe_methods_lost_on_a_fresh_connection_are_not_resent() {
+    for method in ["POST", "PUT", "DELETE"] {
+        let s = server(close_first);
+        let client = client();
+        let err = client
+            .fetch(
+                FetchRequest::get(format!("http://{}/x", s.addr))
+                    .with_method(method)
+                    .with_body(b"x=1".to_vec()),
+            )
+            .unwrap_err();
+        assert_eq!(s.seen().len(), 1, "{method} {err:?} {:?}", s.seen());
+    }
 }
 
 #[test]
