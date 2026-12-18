@@ -455,6 +455,12 @@ pub struct Vm {
     /// the %Function.prototype% its functions inherit the default one from
     /// (non-writable, non-configurable), see `Vm::instance_of`.
     pub(crate) has_instance_default: Option<(ShapeId, ObjRef)>,
+    /// `instanceof`: function shapes whose own `@@hasInstance` is absent
+    /// (checked as for `has_instance_default`) with the slot of their
+    /// `prototype` data property, so that `Vm::instance_of_cached` reads
+    /// it in place; `ShapeId::MAX`: a free entry. Filled in turn.
+    pub(crate) instanceof_slots: [(ShapeId, u32); 4],
+    pub(crate) instanceof_next: u8,
     /// Shape of iterator result objects `{value, done}`.
     pub(crate) iter_result_shape: Option<ShapeId>,
     /// The megamorphic property cache (see `ic`; allocated on first use).
@@ -709,6 +715,8 @@ impl Vm {
             sloppy_shapes: (ShapeId::MAX, ShapeId::MAX, ShapeId::MAX),
             arguments_shapes: [None; 2],
             has_instance_default: None,
+            instanceof_slots: [(ShapeId::MAX, 0); 4],
+            instanceof_next: 0,
             iter_result_shape: None,
             mega: Vec::new(),
             keyed_mega: Vec::new(),

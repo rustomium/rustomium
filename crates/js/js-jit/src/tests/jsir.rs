@@ -880,3 +880,43 @@ fn compound_keyed_assignment_on_nullish_throws() {
         "{r}"
     );
 }
+
+#[test]
+fn instanceof_of_plain_functions_and_the_rest() {
+    // `instanceof` of a plain function reads its `prototype` by shape
+    // (`Vm::instance_of_cached`), in the interpreter and from compiled
+    // code. After the site got hot: an own `@@hasInstance`, a new
+    // `prototype`, a changed prototype chain, a function whose
+    // [[Prototype]] changed, bound functions, proxies on either side,
+    // primitives and the TypeErrors all take the general path. The
+    // expected text is spelled out (the interpreter uses the cache too).
+    let (r, _) = check_jsir(
+        "function A() {} function B() {} B.prototype = Object.create(A.prototype); \
+         function t(x, F) { var n = 0; for (var i = 0; i < 4; i++) if (x instanceof F) n++; return n; } \
+         function e(x, F) { try { return t(x, F); } catch (err) { return err.constructor.name + ':' + err.message; } } \
+         var a = new A(), b = new B(), out = []; \
+         for (var k = 0; k < 40; k++) out[0] = '' + t(a, A) + t(b, A) + t(a, B) + t(b, B) + t(1, A) + t(null, A); \
+         var c = new A(); Object.setPrototypeOf(c, B.prototype); out.push(t(c, B)); \
+         var BA = A.bind(null); out.push(t(b, BA), t(a, BA)); \
+         out.push(t(b, new Proxy(A, {})), t({}, new Proxy(A, {}))); \
+         var pl = Object.create(new Proxy(Object.create(A.prototype), {})); out.push(t(pl, A)); \
+         var tr = new Proxy({}, { getPrototypeOf: function () { return A.prototype; } }); out.push(t(tr, A), t(tr, B)); \
+         function C() {} var c1 = new C(); for (var k = 0; k < 40; k++) t(c1, C); \
+         Object.defineProperty(C, Symbol.hasInstance, { value: function (v) { return v === 7; } }); out.push(t(7, C), t(c1, C)); \
+         function D() {} var d1 = new D(); for (var k = 0; k < 40; k++) t(d1, D); \
+         D.prototype = {}; out.push(t(d1, D), t(new D(), D)); \
+         function E() {} var e1 = new E(); for (var k = 0; k < 40; k++) t(e1, E); \
+         var hp = {}; hp[Symbol.hasInstance] = function () { return true; }; Object.setPrototypeOf(E, hp); out.push(t(1, E)); \
+         function G() {} for (var k = 0; k < 40; k++) t(new G(), G); \
+         G.prototype = 5; out.push(e(new G(), G), e({}, G), e(1, G)); \
+         out.push(e(a, {}), e(a, 3), e(a, Math.max)); \
+         var fp = Object.getOwnPropertyDescriptor(Function.prototype, Symbol.hasInstance); \
+         out.push(fp.writable + ',' + fp.configurable); \
+         out.push(t([], Array), t([], Object), t(a, Function), t(A, Function)); \
+         out.join()",
+    );
+    assert_eq!(
+        r,
+        "string 440400,4,4,4,4,0,4,4,0,4,0,0,4,4,TypeError:Function has non-object prototype in instanceof check,TypeError:Function has non-object prototype in instanceof check,0,TypeError:Right-hand side of 'instanceof' is not callable,TypeError:Right-hand side of 'instanceof' is not an object,TypeError:Function has non-object prototype in instanceof check,false,false,4,4,0,4"
+    );
+}

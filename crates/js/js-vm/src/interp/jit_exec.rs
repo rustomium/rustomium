@@ -1945,8 +1945,9 @@ impl Vm {
 
     /// The binary operator instruction at `pc` of the top frame when no
     /// operand is an object or a symbol (so no JavaScript runs and it
-    /// cannot throw except for BigInt mixing): returns whether the result
-    /// is in the accumulator (false: [`Vm::jit_exec`] runs it).
+    /// cannot throw except for BigInt mixing), or an `instanceof` that
+    /// [`Vm::instance_of_cached`] answers: returns whether the result is in
+    /// the accumulator (false: [`Vm::jit_exec`] runs it).
     pub fn jit_binary_prim(&mut self, pc: u32) -> bool {
         let Some(f) = self.frames.last() else {
             return false;
@@ -1965,6 +1966,16 @@ impl Vm {
             f.code
                 .jit
                 .note(pc as usize, JitInfo::SEEN | JitInfo::SEEN_NON_NUMBER);
+        }
+        if op == BinOp::InstanceOf {
+            // A plain function's default `@@hasInstance`, its `prototype`
+            // cached by shape (`Vm::instance_of_cached`).
+            let (v, t) = (l.as_object(), r.as_object());
+            let Some(b) = t.and_then(|t| self.instance_of_cached(v, t)) else {
+                return false;
+            };
+            self.acc = RawValue::Bool(b);
+            return true;
         }
         let complex =
             |v: &RawValue| matches!(v.unpack(), Raw::Object(_) | Raw::Symbol(_) | Raw::Empty);
