@@ -36,13 +36,15 @@ pub(crate) struct HttpClient {
 }
 
 impl HttpClient {
-    /// Sends `req`. A request that fails on a reused connection before any
-    /// response arrives is sent once more on a new connection when that is
-    /// safe ([`should_resend`]): servers close idle keep-alive connections
-    /// whenever they like, and a request can cross the close on the wire.
-    /// Request bodies are always buffered here, so every body can be
-    /// replayed. Retries of requests that never left (an idle connection
-    /// found closed at dispatch) are hyper-util's own.
+    /// Sends `req`. A request whose connection is closed or reset under it
+    /// before any response arrives is sent once more on a new connection
+    /// when that is safe ([`should_resend`]): servers close idle keep-alive
+    /// connections whenever they like, a request can cross the close on the
+    /// wire, and a connection can also be reset by something between the
+    /// two ends (a filter, a stalled path whose TCP gives up). Request
+    /// bodies are always buffered here, so every body can be replayed.
+    /// Retries of requests that never left (an idle connection found closed
+    /// at dispatch) are hyper-util's own.
     pub(crate) async fn request(
         &self,
         mut req: http::Request<Full<Bytes>>,
@@ -70,9 +72,10 @@ impl HttpClient {
         }
         if crate::fetch::net_log() {
             eprintln!(
-                "rustomium: net: resending {} {} on a new connection: {}",
+                "rustomium: net: resending {} {} on a new connection (lost on a {} one): {}",
                 replay.method(),
                 replay.uri(),
+                if reused { "reused" } else { "fresh" },
                 classify(&error)
             );
         }
@@ -147,14 +150,22 @@ fn lost(e: &hyper_util::client::legacy::Error) -> Option<Lost> {
 
 /// Whether a request that failed with `e` (before any response head) is
 /// sent again, following Chromium's `HttpNetworkTransaction`
-/// (`ShouldResendRequest` and the HTTP/2 cases of `HandleIOError`), but
-/// stricter for non-idempotent methods, as RFC 9110 §9.2.2 asks:
+/// (`ShouldResendRequest` and the HTTP/2 cases of `HandleIOError`) and
+/// Firefox's `nsHttpTransaction` (restart on `NS_ERROR_NET_RESET` with no
+/// data received), but stricter for non-idempotent methods, as RFC 9110
+/// §9.2.2 asks:
 /// - connection closed/reset/aborted, or ended with no (complete) response
 ///   head (Chromium's `ERR_CONNECTION_RESET`/`CLOSED`/`ABORTED`,
-///   `ERR_EMPTY_RESPONSE`, `ERR_SOCKET_NOT_CONNECTED`): only on a reused
-///   connection (a new one failing means the server is broken, not idle),
-///   and only for idempotent methods (Chromium resends a POST too; we do
-///   not, since the server may have processed it);
+///   `ERR_EMPTY_RESPONSE`, `ERR_SOCKET_NOT_CONNECTED`): on a reused
+///   connection, idempotent methods (Chromium resends a POST too; we do
+///   not, since the server may have processed it); on a fresh connection,
+///   safe methods only (GET, HEAD, OPTIONS, TRACE), as Firefox does. A
+///   fresh connection is reset by something other than an idle timeout (a
+///   filter or a path that stalled until TCP gave up, as loopback on a
+///   busy Windows machine does now and then), and failing the GET fails
+///   the page: Perf-Dashboard in Speedometer waits forever for data that
+///   one lost fetch never delivers. A server that always resets costs one
+///   extra attempt;
 /// - HTTP/2 GOAWAY: idempotent methods;
 /// - HTTP/2 `REFUSED_STREAM`: any method (provably unprocessed).
 fn should_resend(
@@ -162,10 +173,16 @@ fn should_resend(
     method: &http::Method,
     reused: bool,
 ) -> bool {
-    match lost(e) {
+    resend_after(lost(e), method, reused)
+}
+
+/// [`should_resend`] for a request lost as `lost` says.
+fn resend_after(lost: Option<Lost>, method: &http::Method, reused: bool) -> bool {
+    match lost {
         Some(Lost::Refused) => true,
         Some(Lost::GoAway) => method.is_idempotent(),
-        Some(Lost::Closed) => reused && method.is_idempotent(),
+        Some(Lost::Closed) if reused => method.is_idempotent(),
+        Some(Lost::Closed) => method.is_safe(),
         None => false,
     }
 }
@@ -442,6 +459,28 @@ mod tests {
             request_uri(&u).unwrap().to_string(),
             "https://[::1]:8443/a%7Cb%7Bc%7D?q=%22x%22"
         );
+    }
+
+    #[test]
+    fn resend_rules() {
+        use http::Method;
+        let closed = Some(Lost::Closed);
+        // Reused connection: idempotent methods.
+        for m in [Method::GET, Method::HEAD, Method::PUT, Method::DELETE] {
+            assert!(resend_after(closed, &m, true), "{m}");
+        }
+        assert!(!resend_after(closed, &Method::POST, true));
+        // Fresh connection: safe methods only.
+        for m in [Method::GET, Method::HEAD, Method::OPTIONS] {
+            assert!(resend_after(closed, &m, false), "{m}");
+        }
+        for m in [Method::PUT, Method::DELETE, Method::POST] {
+            assert!(!resend_after(closed, &m, false), "{m}");
+        }
+        assert!(resend_after(Some(Lost::Refused), &Method::POST, false));
+        assert!(resend_after(Some(Lost::GoAway), &Method::GET, false));
+        assert!(!resend_after(Some(Lost::GoAway), &Method::POST, true));
+        assert!(!resend_after(None, &Method::GET, true));
     }
 
     #[test]
