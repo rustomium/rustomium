@@ -936,6 +936,7 @@ fn fast_paths_agree_with_reference_directed() {
         "k\u{212A}K s\u{17F}S 😀x😀y",
         "line1\nline2\r\nline3\u{2028}end",
         "a1b22c333d4444",
+        "12-34 \"ab\"cd\" ss\u{17F}S kk\u{212A}",
         "",
     ];
     let cases: &[(&str, &str)] = &[
@@ -956,6 +957,23 @@ fn fast_paths_agree_with_reference_directed() {
         ("[^\\n]*$", "m"),
         ("^\\w+$", "m"),
         ("^.*\\d$", "m"),
+        // Loops whose characters cannot start what follows (no frame).
+        ("\\d+-\\d+", ""),
+        ("(\\d+)-(\\d*)", "y"),
+        ("\"[^\"]*\"", ""),
+        ("[a-c]+?d", "i"),
+        ("s+\u{17F}", "iu"),
+        ("s+\u{17F}", "i"),
+        ("[s]+K", "iu"),
+        ("k+\u{212A}", "iu"),
+        ("[0-9]+[^0-9]", ""),
+        // Required literals after the start.
+        ("\\w+ foo", ""),
+        ("\\s*bar\\b", ""),
+        ("(?:x|\\d)+ab(c)", ""),
+        ("[^b]+(?=a)ab", ""),
+        (".😀x", "u"),
+        ("\\d\\uD83D\\uDE00", ""),
         // Captures in loops, empty iterations, backtracking into loops.
         ("(a|ab)*c", ""),
         ("(?:(a)|b)+", ""),
@@ -1045,6 +1063,33 @@ fn fast_path_results() {
         Some("\u{212A}kK\u{17F}")
     );
     assert_eq!(m0("k+s", "i", "x\u{212A}kK\u{17F}"), None);
+    // A literal every match contains.
+    assert_eq!(m0("\\d+abc", "", "12ab 3abc").as_deref(), Some("3abc"));
+    assert_eq!(m0("\\d+abc", "", "12ab 3abx"), None);
+    assert_eq!(m0("\\d+abc", "i", "12ab 3ABC").as_deref(), Some("3ABC"));
+    assert_eq!(m0("x(?:ab)+cd", "", "xababcd").as_deref(), Some("xababcd"));
+    assert_eq!(m0(".😀x", "u", "a😀x").as_deref(), Some("a😀x"));
+    let re = compile("\\d+abc", "g");
+    let input = u16s("1abc 2abc");
+    let mut budget = 10_000;
+    assert_eq!(
+        re.find_from(&input, 1, &mut budget).unwrap().unwrap()[0],
+        Some((5, 9))
+    );
+    assert_eq!(re.find_from(&input, 6, &mut budget).unwrap(), None);
+    // A loop that cannot give back, and one that can (case folding).
+    assert_eq!(m0("\\d+-", "", "12-").as_deref(), Some("12-"));
+    assert_eq!(m0("\\d+\\d", "", "123").as_deref(), Some("123"));
+    assert_eq!(
+        m0("s+\u{17F}", "iu", "ss\u{17F}").as_deref(),
+        Some("ss\u{17F}")
+    );
+    assert_eq!(
+        m0("s+\u{17F}", "i", "ss\u{17F}").as_deref(),
+        Some("ss\u{17F}")
+    );
+    assert_eq!(m0("s+S", "iu", "s\u{17F}").as_deref(), Some("s\u{17F}"));
+    assert_eq!(m0("s+S", "i", "s\u{17F}"), None);
     // Captures reset in each iteration.
     assert_eq!(caps("(?:(a)|b)+", "", "ab"), sv(&[Some("ab"), None]));
     assert_eq!(

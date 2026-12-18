@@ -103,6 +103,8 @@ enum Inst {
     /// the instructions after the loop can start with, so that positions
     /// where they cannot are skipped when giving back or extending a lazy
     /// loop.
+    /// `atomic`: no character the loop reads can start what follows, so it
+    /// never gives back or reads one more on backtracking (no frame).
     Repeat1 {
         test: Test,
         back: bool,
@@ -110,6 +112,7 @@ enum Inst {
         max: Option<u64>,
         greedy: bool,
         follow: u32,
+        atomic: bool,
     },
     Bol {
         multiline: bool,
@@ -201,6 +204,10 @@ pub(crate) struct Program {
     /// What the instructions at some targets can start with (see
     /// [`Admit`]), referenced by `Split`, `LoopHead` and `Repeat1`.
     admits: Vec<Admit>,
+    /// Code units every match contains (a literal of at least two units
+    /// after the start of the pattern), if any: when they do not occur
+    /// after the start position there is no match.
+    required: Vec<u16>,
     /// Use the fast paths (the start filter, guards, follow sets and the
     /// unit loops of `Repeat1`). Off only in [`Regex::new_reference`]
     /// (the plain matcher the tests compare against).
@@ -336,9 +343,11 @@ pub(crate) fn compile(
         anchored,
         pf: Prefilter::default(),
         admits: Vec::new(),
+        required: Vec::new(),
         fast,
     };
     if fast {
+        prog.required = required_literal(node);
         if !anchored {
             prog.pf = prog.prefilter();
         }
@@ -362,6 +371,103 @@ fn starts_anchored(mut node: &Node) -> bool {
             _ => return false,
         }
     }
+}
+
+/// The longest run of literal characters (case-sensitive) that every
+/// match contains, not counting a run at the very start of the pattern
+/// (the start filter covers that); empty if shorter than two units.
+fn required_literal(node: &Node) -> Vec<u16> {
+    struct Runs {
+        cur: Vec<u16>,
+        best: Vec<u16>,
+        /// Something may have been consumed before the current run.
+        after_start: bool,
+        cur_after_start: bool,
+    }
+    impl Runs {
+        fn push(&mut self, c: u32) {
+            if self.cur.is_empty() {
+                self.cur_after_start = self.after_start;
+            }
+            match u16::try_from(c) {
+                Ok(u) => self.cur.push(u),
+                Err(_) => {
+                    let v = c - 0x10000;
+                    self.cur.push(0xD800 + (v >> 10) as u16);
+                    self.cur.push(0xDC00 + (v & 0x3FF) as u16);
+                }
+            }
+        }
+        fn flush(&mut self) {
+            if self.cur_after_start && self.cur.len() > self.best.len() {
+                self.best = std::mem::take(&mut self.cur);
+            }
+            self.cur.clear();
+            self.after_start = true;
+        }
+        fn node(&mut self, node: &Node, depth: u32) {
+            match node {
+                Node::Char { c, ic: false } => self.push(*c),
+                Node::Class {
+                    set,
+                    invert: false,
+                    ic: false,
+                } if set.as_single().is_some() => {
+                    if let Some(c) = set.as_single() {
+                        self.push(c);
+                    }
+                }
+                // Assertions consume nothing: the run goes on.
+                Node::Empty
+                | Node::Bol { .. }
+                | Node::Eol { .. }
+                | Node::WordBoundary { .. }
+                | Node::Look { .. } => {}
+                Node::Seq(items) if depth < 64 => {
+                    for n in items {
+                        self.node(n, depth + 1);
+                    }
+                }
+                Node::Group { body, .. } if depth < 64 => self.node(body, depth + 1),
+                Node::Repeat { body, min, .. } if *min >= 1 && depth < 64 => {
+                    // The body occurs at least once, but not next to what
+                    // surrounds the loop.
+                    self.flush();
+                    self.node(body, depth + 1);
+                    self.flush();
+                }
+                _ => self.flush(),
+            }
+        }
+    }
+    let mut r = Runs {
+        cur: Vec::new(),
+        best: Vec::new(),
+        after_start: false,
+        cur_after_start: false,
+    };
+    r.node(node, 0);
+    r.flush();
+    if r.best.len() >= 2 {
+        r.best
+    } else {
+        Vec::new()
+    }
+}
+
+/// Whether `needle` (not empty) occurs in `hay`.
+fn contains_units(hay: &[u16], needle: &[u16]) -> bool {
+    let Some((&first, rest)) = needle.split_first() else {
+        return true;
+    };
+    let mut p = 0;
+    while let Some(off) = hay.get(p..).and_then(|h| find_units(h, [first; 3])) {
+        p += off + 1;
+        if hay.get(p..).is_some_and(|h| h.starts_with(rest)) {
+            return true;
+        }
+    }
+    false
 }
 
 /// The code units an input character passing `test` can begin with, if
@@ -601,13 +707,50 @@ impl Program {
             admits.extend(got);
         }
         for (pc, idx) in refs {
+            // A loop over characters that cannot start what follows it.
+            let atomic = match self.insts.get(pc) {
+                Some(&Inst::Repeat1 { test, .. }) => {
+                    let follow = admits.get(idx as usize).copied().unwrap_or(ANY);
+                    follow.known
+                        && self.ascii_only(test)
+                        && self.ascii_bits(pc, test, &mut memo) & follow.ascii == 0
+                }
+                _ => false,
+            };
             match self.insts.get_mut(pc) {
                 Some(Inst::Split { guard, .. } | Inst::LoopHead { guard, .. }) => *guard = idx,
-                Some(Inst::Repeat1 { follow, .. }) => *follow = idx,
+                Some(Inst::Repeat1 {
+                    follow, atomic: a, ..
+                }) => {
+                    *follow = idx;
+                    *a = atomic;
+                }
                 _ => {}
             }
         }
         self.admits = admits;
+    }
+
+    /// Whether only ASCII characters pass `test`.
+    fn ascii_only(&self, test: Test) -> bool {
+        // Under simple case folding U+017F and U+212A canonicalize to ASCII
+        // letters; otherwise non-ASCII characters never do.
+        let folds_into = |hit: &dyn Fn(u32) -> bool| {
+            self.unicode && [0x17F, 0x212A].iter().any(|&c| hit(canonicalize(c, true)))
+        };
+        match test {
+            Test::Char(x) => x < 128,
+            Test::CharIc(x) => x < 128 && !folds_into(&|k| k == x),
+            Test::Set {
+                idx,
+                invert: false,
+                ic,
+            } => self.sets.get(idx).is_some_and(|set| {
+                set.ranges.last().is_none_or(|&(_, b)| b < 128)
+                    && !(ic && folds_into(&|k| set.contains(k)))
+            }),
+            _ => false,
+        }
     }
 
     /// The entry `i` of [`Program::admits`] ([`ANY`] for [`NO_ADMIT`]).
@@ -1061,6 +1204,7 @@ impl Compiler<'_> {
                 max,
                 greedy,
                 follow: NO_ADMIT,
+                atomic: false,
             });
             return Ok(());
         }
@@ -1258,6 +1402,13 @@ impl Program {
                 return Ok(None);
             }
             return self.exec_at(input, 0, budget);
+        }
+        if !self.required.is_empty()
+            && !input
+                .get(start..)
+                .is_some_and(|h| contains_units(h, &self.required))
+        {
+            return Ok(None);
         }
         let Some(first) = self.next_start(input, start) else {
             return Ok(None);
@@ -1852,6 +2003,7 @@ impl<'a> Exec<'a> {
                 max,
                 greedy,
                 follow,
+                atomic,
             } => {
                 let max = max.unwrap_or(u64::MAX);
                 let (limit, count) = self.advance(pos, test, back, min)?;
@@ -1861,6 +2013,14 @@ impl<'a> Exec<'a> {
                 let rep = self.pc;
                 if greedy {
                     let (p, _) = self.advance(limit, test, back, max.saturating_sub(min))?;
+                    if atomic {
+                        if !self.prog.admit(follow).admits(self.input.get(p)) {
+                            return Ok(None);
+                        }
+                        self.pos = p;
+                        self.pc = rep + 1;
+                        return Ok(Some(false));
+                    }
                     let Some(p) = self.give_back(p, limit, back, follow)? else {
                         return Ok(None);
                     };
@@ -1874,7 +2034,7 @@ impl<'a> Exec<'a> {
                     else {
                         return Ok(None);
                     };
-                    if count < max {
+                    if count < max && !atomic {
                         self.push(Frame::LazyMore { rep, pos: p, count });
                     }
                     self.pos = p;
