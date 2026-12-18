@@ -1635,6 +1635,67 @@ proxy-null-trap: 9"###;
 }
 
 #[test]
+fn sort_comparators_keep_semantics() {
+    // `Array.prototype.sort` calls its comparator through the prepared
+    // callback path (compiled code entered directly) and reads and writes
+    // a plain Array's dense elements in place; the same sorts through a
+    // Proxy without traps take the general path. Both, interpreted and
+    // with every function compiled, must agree.
+    let src = r###"var out = [];
+function show(a) { var s = []; for (var i = 0; i < a.length; i++) s.push(i in a ? String(a[i]) : "_"); return s.join(" ") + " len" + a.length; }
+function both(name, make, cmp, side) {
+  var r = [];
+  [false, true].forEach(function (viaProxy) {
+    var a = make(), n = 0;
+    var c = cmp && function (x, y) { if (side && n++ == 2) side(a); return cmp(x, y); };
+    try { Array.prototype.sort.call(viaProxy ? new Proxy(a, {}) : a, c); r.push(show(a)); }
+    catch (e) { r.push(e.constructor.name + " " + show(a)); }
+  });
+  out.push(name + (r[0] === r[1] ? ": " + r[0] : " MISMATCH " + r[0] + " vs " + r[1]));
+}
+function nums() { return [5, 3, 9, 1, 7, 2, 8, 6, 4, 0, 11, 10]; }
+var asc = (x, y) => x - y;
+both("asc", nums, asc);
+both("desc", nums, function (x, y) { "use strict"; return y - x; });
+both("sloppy-this", nums, function (x, y) { return this === globalThis ? x - y : 0; });
+both("holes", () => [3, , undefined, 1, , 2], asc);
+both("throw", nums, (x, y) => { if (x == 7) throw new TypeError("t"); return x - y; });
+both("push", nums, asc, a => a.push(-1));
+both("truncate", nums, asc, a => { a.length = 3; });
+both("delete", nums, asc, a => { delete a[0]; });
+both("freeze", nums, asc, a => Object.freeze(a));
+both("bound", nums, function (x, y) { return this.k * (x - y); }.bind({ k: -1 }));
+both("generic-result", nums, (x, y) => ({ valueOf() { return x - y; } }));
+both("default", () => [10, 9, 1, "b", undefined, , true, null, -0], undefined);
+var hot = 0;
+for (var i = 0; i < 300; i++) { var a = nums(); a.sort(asc); hot += a[0] + a[11] * i; if (i == 200) Array.prototype[20] = 0; }
+delete Array.prototype[20];
+out.push("hot " + hot);
+print(out.join("\n"));
+"###;
+    let expected = "asc: 0 1 2 3 4 5 6 7 8 9 10 11 len12
+desc: 11 10 9 8 7 6 5 4 3 2 1 0 len12
+sloppy-this: 0 1 2 3 4 5 6 7 8 9 10 11 len12
+holes: 1 2 3 undefined _ _ len6
+throw: TypeError 5 3 9 1 7 2 8 6 4 0 11 10 len12
+push: 0 1 2 3 4 5 6 7 8 9 10 11 -1 len13
+truncate: 0 1 2 3 4 5 6 7 8 9 10 11 len12
+delete: 0 1 2 3 4 5 6 7 8 9 10 11 len12
+freeze: TypeError 5 3 9 1 7 2 8 6 4 0 11 10 len12
+bound: 11 10 9 8 7 6 5 4 3 2 1 0 len12
+generic-result: 0 1 2 3 4 5 6 7 8 9 10 11 len12
+default: 0 1 10 9 b null true undefined _ len9
+hot 493350";
+    for jit in [false, true] {
+        let mut rt = Runtime::new();
+        rt.set_jit(jit, 0);
+        rt.eval_script(src, "t.js")
+            .unwrap_or_else(|e| panic!("jit {jit}: {e}"));
+        assert_eq!(rt.take_printed().join("\n"), expected, "jit {jit}");
+    }
+}
+
+#[test]
 fn arguments_elision_keeps_semantics() {
     // Functions whose `arguments` is only read by `.length`, `[k]` or
     // passed to `apply` get no arguments object (`LdaArgc`, `GetArgKeyed`,

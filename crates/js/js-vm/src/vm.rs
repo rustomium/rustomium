@@ -2681,6 +2681,58 @@ impl Vm {
         Some(r)
     }
 
+    /// The last steps of `Array.prototype.sort` in place, for an Array `o`
+    /// with dense elements: Set(`o`, `j`, `items[j]`, true) for each `j`
+    /// below `items.len()`, then DeletePropertyOrThrow(`o`, `j`) for each
+    /// `j` from there up to `len`. Done only when every position below
+    /// `len` is a dense position (element or hole), so that no write grows
+    /// `length` and no position lies past the dense part: a dense element
+    /// is a writable, configurable data property (the Set replaces its
+    /// value, the delete removes it); deleting a hole does nothing; a Set
+    /// on a hole defines the element, which needs `o` extensible and, as
+    /// the Set first walks the prototype chain, `holes_ok` (the caller
+    /// checked that no prototype can have indexed properties). Returns
+    /// false (nothing done) otherwise.
+    pub fn sort_write_dense(
+        &mut self,
+        o: ObjRef,
+        items: &[Value],
+        len: u32,
+        holes_ok: bool,
+    ) -> bool {
+        let n = items.len();
+        if n > len as usize {
+            return false;
+        }
+        // Compact objects are ordinary, never Arrays.
+        let Some(h) = self.fat_of(o) else {
+            return false;
+        };
+        let Vm { heap, shapes, .. } = self;
+        // `get_mut`: the write barrier.
+        let Cell::Object(ob) = heap.get_mut(h) else {
+            return false;
+        };
+        if !matches!(ob.kind, ObjectKind::Array { .. }) {
+            return false;
+        }
+        let extensible = ob.extensible;
+        let Some(d) = ob.props.dense_mut() else {
+            return false;
+        };
+        if d.len() < len as usize {
+            return false;
+        }
+        if d[..n].iter().any(|r| matches!(r, &RawValue::Empty)) && !(holes_ok && extensible) {
+            return false;
+        }
+        for (slot, v) in d.iter_mut().zip(items) {
+            *slot = shapes.prims.raw_heap(v);
+        }
+        d[n..len as usize].fill(RawValue::Empty);
+        true
+    }
+
     /// CreateDataProperty(`o`, `i`, `v`) in place for an extensible Array
     /// `o` with dense elements when `i` is an existing dense position
     /// (element or hole) or the first position past them: dense elements

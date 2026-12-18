@@ -1742,41 +1742,55 @@ fn slice(vm: &mut Vm, c: &CallCtx<'_>) -> R {
     Ok(Value::Object(a))
 }
 
-/// SortCompare ([§23.1.3.30.2](https://tc39.es/ecma262/#sec-sortcompare)).
-fn sort_compare(vm: &mut Vm, cmp: &Value, x: &Value, y: &Value) -> JsResult<f64> {
+/// SortCompare ([§23.1.3.30.2](https://tc39.es/ecma262/#sec-sortcompare))
+/// with `cmp` prepared by [`Vm::callback`] (`None`: no comparator).
+fn sort_compare(
+    vm: &mut Vm,
+    cmp: Option<&mut oxide_js_vm::interp::Callback>,
+    x: &Value,
+    y: &Value,
+) -> JsResult<f64> {
     match (x.is_undefined(), y.is_undefined()) {
         (true, true) => return Ok(0.0),
         (true, false) => return Ok(1.0),
         (false, true) => return Ok(-1.0),
         _ => {}
     }
-    if !cmp.is_undefined() {
-        let r = vm.call(cmp, Value::Undefined, &[x.clone(), y.clone()])?;
-        let v = vm.to_number(&r)?;
+    if let Some(cmp) = cmp {
+        let r = vm.call_callback(cmp, &Value::Undefined, &[x.clone(), y.clone()])?;
+        let v = match r {
+            Value::Number(n) => n,
+            r => vm.to_number(&r)?,
+        };
         return Ok(if v.is_nan() { 0.0 } else { v });
+    }
+    if let (Value::String(a), Value::String(b)) = (x, y) {
+        return Ok(units_order(a, b));
     }
     let xs = vm.to_string(x)?;
     let ys = vm.to_string(y)?;
-    Ok(match xs.units().cmp(ys.units()) {
+    Ok(units_order(&xs, &ys))
+}
+
+fn units_order(a: &JsStr, b: &JsStr) -> f64 {
+    match a.units().cmp(b.units()) {
         std::cmp::Ordering::Less => -1.0,
         std::cmp::Ordering::Equal => 0.0,
         std::cmp::Ordering::Greater => 1.0,
-    })
+    }
 }
 
 /// Stable merge sort with a fallible comparator returning a number
 /// (`> 0` means the first argument sorts after the second).
-pub(crate) fn merge_sort(
+pub(crate) fn merge_sort<T: Clone>(
     vm: &mut Vm,
-    mut items: Vec<Value>,
-    cmp: &mut dyn FnMut(&mut Vm, &Value, &Value) -> JsResult<f64>,
-) -> JsResult<Vec<Value>> {
+    mut items: Vec<T>,
+    cmp: &mut dyn FnMut(&mut Vm, &T, &T) -> JsResult<f64>,
+) -> JsResult<Vec<T>> {
     let n = items.len();
     if n < 2 {
         return Ok(items);
     }
-    let mut buf: Vec<Value> = items.clone();
-    let mut width = 1;
     // Insertion sort small runs first.
     const RUN: usize = 8;
     let mut s = 0;
@@ -1796,7 +1810,11 @@ pub(crate) fn merge_sort(
         }
         s = e;
     }
-    width = width.max(RUN);
+    if n <= RUN {
+        return Ok(items);
+    }
+    let mut buf: Vec<T> = items.clone();
+    let mut width = RUN;
     while width < n {
         let mut lo = 0;
         while lo < n {
@@ -1832,6 +1850,53 @@ pub(crate) fn merge_sort(
     Ok(items)
 }
 
+/// The values SortIndexedProperties(`o`, `len`, …, skip-holes) collects
+/// ([§23.1.3.30.1](https://tc39.es/ecma262/#sec-sortindexedproperties)
+/// steps 1–3), read straight from the dense elements of Array `o` when
+/// that is unobservable: every position below `len` is a dense element,
+/// or no prototype can have indexed properties (so a hole, or a position
+/// past the dense part, is absent on the whole chain and HasProperty is
+/// false without running anything). The values are rooted. `None`
+/// (nothing done) otherwise.
+fn sort_dense_items(vm: &mut Vm, o: ObjRef, len: f64) -> JsResult<Option<Vec<Value>>> {
+    let packed = {
+        let ob = vm.obj(o);
+        if !matches!(ob.kind, ObjectKind::Array { .. }) {
+            return Ok(None);
+        }
+        let Some(d) = ob.props.dense() else {
+            return Ok(None);
+        };
+        len <= d.len() as f64
+            && !d[..len as usize]
+                .iter()
+                .any(|r| matches!(r, &oxide_js_vm::RawValue::Empty))
+    };
+    if !packed && !no_proto_elements(vm, o) {
+        return Ok(None);
+    }
+    let items: Vec<Value> = {
+        let ob = vm.obj(o);
+        let Some(d) = ob.props.dense() else {
+            return Ok(None);
+        };
+        let end = (len as usize).min(d.len());
+        d[..end]
+            .iter()
+            .filter(|r| !matches!(r, &&oxide_js_vm::RawValue::Empty))
+            .map(|r| vm.val(r))
+            .collect()
+    };
+    if items.len() >= 1 << 27 {
+        return Err(vm.range_error("Array is too large to sort"));
+    }
+    vm.tick(len as u64)?;
+    for v in &items {
+        vm.root(v);
+    }
+    Ok(Some(items))
+}
+
 /// SortIndexedProperties ([§23.1.3.30.1](https://tc39.es/ecma262/#sec-sortindexedproperties)).
 fn sort_indexed_properties(
     vm: &mut Vm,
@@ -1857,19 +1922,43 @@ fn sort_indexed_properties(
         items.push(v);
         k += 1.0;
     }
-    let cmp = cmp.clone();
-    // Cache string conversions of primitives (unobservable).
-    let has_cmp = !cmp.is_undefined();
-    merge_sort(vm, items, &mut |vm, x, y| {
-        if !has_cmp && let (Value::String(a), Value::String(b)) = (x, y) {
-            return Ok(match a.units().cmp(b.units()) {
-                std::cmp::Ordering::Less => -1.0,
-                std::cmp::Ordering::Equal => 0.0,
-                std::cmp::Ordering::Greater => 1.0,
-            });
+    sort_items(vm, items, cmp)
+}
+
+/// Step 4 of SortIndexedProperties: `items` sorted with SortCompare. The
+/// comparator is prepared once ([`Vm::callback`]). Without one, a list of
+/// primitives other than symbols is sorted by their strings computed once
+/// each (ToString of such a value runs nothing and cannot fail) with a
+/// stable sort, `undefined` last: the order SortCompare gives.
+fn sort_items(vm: &mut Vm, items: Vec<Value>, cmp: &Value) -> JsResult<Vec<Value>> {
+    if !cmp.is_undefined() {
+        let mut cb = vm.callback(cmp);
+        return merge_sort(vm, items, &mut |vm, x, y| {
+            sort_compare(vm, Some(&mut cb), x, y)
+        });
+    }
+    if items.len() >= 2
+        && items
+            .iter()
+            .all(|v| !matches!(v, Value::Object(_) | Value::Symbol(_) | Value::Empty))
+    {
+        vm.tick(items.len() as u64)?;
+        let mut keyed: Vec<(JsStr, Value)> = Vec::with_capacity(items.len());
+        let mut undefined = 0;
+        for v in items {
+            match v {
+                Value::Undefined => undefined += 1,
+                Value::String(s) => keyed.push((s.clone(), Value::String(s))),
+                v => keyed.push((vm.to_string(&v)?, v)),
+            }
         }
-        sort_compare(vm, &cmp, x, y)
-    })
+        // A consistent total order: any stable sort gives the same list.
+        keyed.sort_by(|a, b| a.0.units().cmp(b.0.units()));
+        let mut out: Vec<Value> = keyed.into_iter().map(|(_, v)| v).collect();
+        out.resize(out.len() + undefined, Value::Undefined);
+        return Ok(out);
+    }
+    merge_sort(vm, items, &mut |vm, x, y| sort_compare(vm, None, x, y))
 }
 
 fn check_comparator(vm: &mut Vm, cmp: &Value, method: &str) -> JsResult<()> {
@@ -1887,7 +1976,19 @@ fn sort(vm: &mut Vm, c: &CallCtx<'_>) -> R {
     check_comparator(vm, &cmp, "Array.prototype.sort")?;
     let o = vm.to_object(&c.this)?;
     let len = len_of(vm, o)?;
-    let sorted = sort_indexed_properties(vm, o, len, &cmp, true)?;
+    let sorted = match sort_dense_items(vm, o, len)? {
+        Some(items) => sort_items(vm, items, &cmp)?,
+        None => sort_indexed_properties(vm, o, len, &cmp, true)?,
+    };
+    // The writes in place when nothing can observe them (the comparator
+    // may have changed the array or its prototypes since the read).
+    if len <= MAX_ARRAY_LEN {
+        let holes_ok = no_proto_elements(vm, o);
+        if vm.sort_write_dense(o, &sorted, len as u32, holes_ok) {
+            vm.tick(len as u64)?;
+            return Ok(Value::Object(o));
+        }
+    }
     let n = sorted.len() as f64;
     for (j, v) in sorted.into_iter().enumerate() {
         set_i(vm, o, j as f64, v)?;

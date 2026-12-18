@@ -436,3 +436,211 @@ check("ownCtor", Array.isArray(named.slice(0)), true);
         ],
     );
 }
+
+/// `sort` on a plain Array (dense read, prepared comparator, write in
+/// place) against the same sort through a Proxy without traps, which takes
+/// the general path for every read and write, on the same scenario: the
+/// results, the arrays afterwards and the errors must agree.
+const SORT_PRELUDE: &str = r#"
+function outcome(f) {
+    try { return show(f()); } catch (e) { return "threw " + e.constructor.name; }
+}
+// `scen(t)` gets the array to change from the comparator; `run(a)` sorts.
+function both(name, make, scen) {
+    var a = make(), b = make();
+    var fa = outcome(function () { return scen(a, function (cmp) { return a.sort(cmp); }); });
+    var pb = new Proxy(b, {});
+    var fb = outcome(function () { return scen(b, function (cmp) { Array.prototype.sort.call(pb, cmp); return b; }); });
+    var r = fa + " " + show(a) + " len" + a.length;
+    var s = fb + " " + show(b) + " len" + b.length;
+    out.push(r === s ? name + "=" + r : name + " MISMATCH " + r + " vs " + s);
+}
+"#;
+
+fn assert_sort_lines(body: &str, expected: &[&str]) {
+    assert_lines(&format!("{SORT_PRELUDE}{body}"), expected);
+}
+
+#[test]
+fn sort_holes_undefined_stability() {
+    assert_sort_lines(
+        r#"
+both("num", function () { return [3, 1, 2, 10, -1, 0.5]; }, function (t, run) { return run(function (x, y) { return x - y; }); });
+both("holes", function () { var a = [3, undefined, , 1, , undefined, 2]; a.length = 9; return a; },
+     function (t, run) { return run(function (x, y) { return x - y; }); });
+both("holes-default", function () { return [3, undefined, , 1, , "b", "a", 2]; }, function (t, run) { return run(); });
+both("stable", function () { var a = []; for (var i = 0; i < 40; i++) a.push({ k: i % 3, i: i }); return a; },
+     function (t, run) { return run(function (x, y) { return x.k - y.k; }).map(function (o) { return o.i; }).join(","); });
+both("stable-undefined-result", function () { return [5, 4, 3, 2, 1]; }, function (t, run) { return run(function () { return undefined; }); });
+both("nan-result", function () { return [5, 4, 3, 2, 1, 0, 9, 8, 7, 6]; }, function (t, run) { return run(function () { return NaN; }); });
+both("string-result", function () { return [3, 1, 2]; }, function (t, run) { return run(function (x, y) { return String(x - y); }); });
+both("object-result", function () { return [3, 1, 2]; }, function (t, run) {
+    return run(function (x, y) { return { valueOf: function () { return x - y; } }; });
+});
+both("empty", function () { return []; }, function (t, run) { return run(function () { throw 1; }); });
+both("one", function () { return [7]; }, function (t, run) { return run(function () { throw 1; }); });
+both("all-holes", function () { return [, , ,]; }, function (t, run) { return run(); });
+var proto = [1, , 3];
+Array.prototype[1] = "p";
+both("proto-element", function () { return [3, , 1]; }, function (t, run) { return run(); });
+delete Array.prototype[1];
+both("past-dense", function () { var a = [2, 1]; a.length = 5; return a; }, function (t, run) { return run(); });
+"#,
+        &[
+            "num=[-1 0.5 1 2 3 10] [-1 0.5 1 2 3 10] len6",
+            "holes=[1 2 3 undefined undefined _ _ _ _] [1 2 3 undefined undefined _ _ _ _] len9",
+            "holes-default=[1 2 3 \"a\" \"b\" undefined _ _] [1 2 3 \"a\" \"b\" undefined _ _] len8",
+            "stable=\"0,3,6,9,12,15,18,21,24,27,30,33,36,39,1,4,7,10,13,16,19,22,25,28,31,34,37,2,5,8,11,14,17,20,23,26,29,32,35,38\" [[object Object] [object Object] [object Object] [object Object] [object Object] [object Object] [object Object] [object Object] [object Object] [object Object] [object Object] [object Object] [object Object] [object Object] [object Object] [object Object] [object Object] [object Object] [object Object] [object Object] [object Object] [object Object] [object Object] [object Object] [object Object] [object Object] [object Object] [object Object] [object Object] [object Object] [object Object] [object Object] [object Object] [object Object] [object Object] [object Object] [object Object] [object Object] [object Object] [object Object]] len40",
+            "stable-undefined-result=[5 4 3 2 1] [5 4 3 2 1] len5",
+            "nan-result=[5 4 3 2 1 0 9 8 7 6] [5 4 3 2 1 0 9 8 7 6] len10",
+            "string-result=[1 2 3] [1 2 3] len3",
+            "object-result=[1 2 3] [1 2 3] len3",
+            "empty=[] [] len0",
+            "one=[7] [7] len1",
+            "all-holes=[_ _ _] [_ _ _] len3",
+            "proto-element=[1 3 \"p\"] [1 3 \"p\"] len3",
+            "past-dense=[1 2 _ _ _] [1 2 _ _ _] len5",
+        ],
+    );
+}
+
+#[test]
+fn sort_default_order() {
+    assert_sort_lines(
+        r#"
+both("numbers", function () { return [10, 9, 1, 100, -1, 0.5, -0, 0, 25, 1e21, NaN, Infinity, -Infinity]; },
+     function (t, run) { return run(); });
+both("mixed", function () { return [true, null, "null", false, 1n, 10n, 2, "", undefined, "a", "B", "é", "😀", "￿"]; },
+     function (t, run) { return run(); });
+both("objects", function () {
+    var n = 0;
+    return [{ toString: function () { n++; return "b"; } }, "a", { toString: function () { return "a"; } }, 3];
+}, function (t, run) { return run().map(String).join(","); });
+both("symbol", function () { return [Symbol("x"), 1]; }, function (t, run) { return run(); });
+both("tostring-throws", function () {
+    var armed = true;
+    return [1, { toString: function () { if (armed) { armed = false; throw new RangeError(); } return "o"; } }];
+}, function (t, run) { return run(); });
+// ToString of objects is called again on every comparison.
+var calls = 0;
+var objs = [];
+for (var i = 0; i < 12; i++) objs.push({ v: i % 4, toString: function () { calls++; return String(this.v); } });
+objs.sort();
+check("tostring-calls", calls > 12, true);
+check("tostring-order", objs.map(function (o) { return o.v; }), [0, 0, 0, 1, 1, 1, 2, 2, 2, 3, 3, 3]);
+"#,
+        &[
+            "numbers=[-1 -Infinity -0 0 0.5 1 10 100 1e+21 25 9 Infinity NaN] [-1 -Infinity -0 0 0.5 1 10 100 1e+21 25 9 Infinity NaN] len13",
+            "mixed=[\"\" 1 10 2 \"B\" \"a\" false null \"null\" true \"\u{e9}\" \"\u{1f600}\" \"\u{ffff}\" undefined] [\"\" 1 10 2 \"B\" \"a\" false null \"null\" true \"\u{e9}\" \"\u{1f600}\" \"\u{ffff}\" undefined] len14",
+            "objects=\"3,a,a,b\" [3 \"a\" a b] len4",
+            "symbol=threw TypeError [Symbol(x) 1] len2",
+            "tostring-throws=threw RangeError [1 o] len2",
+            "tostring-calls=true",
+            "tostring-order=[0 0 0 1 1 1 2 2 2 3 3 3]",
+        ],
+    );
+}
+
+#[test]
+fn sort_comparator_side_effects() {
+    assert_sort_lines(
+        r#"
+function nums() { return [5, 3, 9, 1, 7, 2, 8]; }
+function once(f) { var done = false; return function (x, y) { if (!done) { done = true; f(); } return x - y; }; }
+var T;
+both("throws", nums, function (t, run) {
+    var n = 0; return run(function (x, y) { if (++n == 4) throw new EvalError(); return x - y; });
+});
+both("push", nums, function (t, run) { return run(once(function () { t.push(100, 0); })); });
+both("truncate", nums, function (t, run) { return run(once(function () { t.length = 2; })); });
+both("truncate-zero", nums, function (t, run) { return run(once(function () { t.length = 0; })); });
+both("grow-length", nums, function (t, run) { return run(once(function () { t.length = 20; })); });
+both("delete", nums, function (t, run) { return run(once(function () { delete t[0]; delete t[6]; })); });
+both("overwrite", nums, function (t, run) { return run(once(function () { t[1] = "x"; t[3] = {}; })); });
+both("prevent-ext", nums, function (t, run) { return run(once(function () { Object.preventExtensions(t); })); });
+both("prevent-ext-delete", nums, function (t, run) { return run(once(function () { delete t[2]; Object.preventExtensions(t); })); });
+both("seal", nums, function (t, run) { return run(once(function () { Object.seal(t); })); });
+both("freeze", nums, function (t, run) { return run(once(function () { Object.freeze(t); })); });
+both("length-readonly", nums, function (t, run) {
+    return run(once(function () { t.length = 3; Object.defineProperty(t, "length", { writable: false }); }));
+});
+both("accessor", nums, function (t, run) {
+    var log = [];
+    run(once(function () { Object.defineProperty(t, 2, { get: function () { return "g"; }, set: function (v) { log.push(v); }, configurable: true }); }));
+    return log;
+});
+both("proto-setter", nums, function (t, run) {
+    var log = [];
+    run(once(function () {
+        delete t[4];
+        Object.defineProperty(Array.prototype, 4, { set: function (v) { log.push(v); }, get: function () { return "pg"; }, configurable: true });
+    }));
+    delete Array.prototype[4];
+    return log;
+});
+both("proto-swap", nums, function (t, run) {
+    return run(once(function () { delete t[1]; Object.setPrototypeOf(t, { 1: "q" }); }));
+});
+both("non-config", nums, function (t, run) {
+    return run(once(function () { t.length = 9; Object.defineProperty(t, 8, { value: 0, configurable: false }); }));
+});
+both("nested-sort", nums, function (t, run) { return run(once(function () { t.sort(function (x, y) { return y - x; }); })); });
+"#,
+        &[
+            "throws=threw EvalError [5 3 9 1 7 2 8] len7",
+            "push=[1 2 3 5 7 8 9 100 0] [1 2 3 5 7 8 9 100 0] len9",
+            "truncate=[1 2 3 5 7 8 9] [1 2 3 5 7 8 9] len7",
+            "truncate-zero=[1 2 3 5 7 8 9] [1 2 3 5 7 8 9] len7",
+            "grow-length=[1 2 3 5 7 8 9 _ _ _ _ _ _ _ _ _ _ _ _ _] [1 2 3 5 7 8 9 _ _ _ _ _ _ _ _ _ _ _ _ _] len20",
+            "delete=[1 2 3 5 7 8 9] [1 2 3 5 7 8 9] len7",
+            "overwrite=[1 2 3 5 7 8 9] [1 2 3 5 7 8 9] len7",
+            "prevent-ext=[1 2 3 5 7 8 9] [1 2 3 5 7 8 9] len7",
+            "prevent-ext-delete=threw TypeError [1 2 _ 1 7 2 8] len7",
+            "seal=[1 2 3 5 7 8 9] [1 2 3 5 7 8 9] len7",
+            "freeze=threw TypeError [5 3 9 1 7 2 8] len7",
+            "length-readonly=threw TypeError [1 2 3] len3",
+            "accessor=[3] [1 2 \"g\" 5 7 8 9] len7",
+            "proto-setter=[7] [1 2 3 5 _ 8 9] len7",
+            "proto-swap=[1 2 3 5 7 8 9] [1 2 3 5 7 8 9] len7",
+            "non-config=[1 2 3 5 7 8 9 _ 0] [1 2 3 5 7 8 9 _ 0] len9",
+            "nested-sort=[1 2 3 5 7 8 9] [1 2 3 5 7 8 9] len7",
+        ],
+    );
+}
+
+#[test]
+fn sort_inconsistent_comparators_and_typed_arrays() {
+    assert_sort_lines(
+        r#"
+function many() { var a = []; for (var i = 0; i < 50; i++) a.push((i * 37) % 50); return a; }
+function perm(x) { return x.slice().sort(function (a, b) { return a - b; }).join(); }
+var base = perm(many());
+both("always-1", many, function (t, run) { var r = run(function () { return 1; }); return perm(r) === base; });
+both("always-neg", many, function (t, run) { var r = run(function () { return -1; }); return perm(r) === base; });
+var seed = 7;
+both("random", many, function (t, run) {
+    seed = 7;
+    var r = run(function () { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return (seed % 3) - 1; });
+    return perm(r) === base;
+});
+both("asymmetric", many, function (t, run) { var r = run(function (a, b) { return a < 10 ? -1 : b - a; }); return perm(r) === base; });
+var ta = new Int16Array([5, -3, 9, 0, -0, 1]);
+check("typed-default", Array.from(ta.sort()), [-3, 0, 0, 1, 5, 9]);
+check("typed-cmp", Array.from(new Float64Array([1.5, -0, -2, 3, 0]).sort(function (a, b) { return b - a; })), [3, 1.5, -0, 0, -2]);
+check("typed-big", Array.from(new Uint8Array(many()).sort()).join(), perm(many()));
+check("to-sorted", [3, , 1, undefined, 2].toSorted(), [1, 2, 3, undefined, undefined]);
+check("to-sorted-cmp", [3, 1, 2].toSorted(function (x, y) { return y - x; }), [3, 2, 1]);
+"#,
+        &[
+            "always-1=true [13 26 39 2 15 28 41 4 17 30 43 6 19 32 45 8 21 34 47 10 23 36 49 12 25 38 1 14 27 40 3 16 29 42 5 18 31 44 7 20 33 46 9 22 35 48 11 24 37 0] len50",
+            "always-neg=true [0 37 24 11 48 35 22 9 46 33 20 7 44 31 18 5 42 29 16 3 40 27 14 1 38 25 12 49 36 23 10 47 34 21 8 45 32 19 6 43 30 17 4 41 28 15 2 39 26 13] len50",
+            "random=true [21 0 29 26 46 34 38 8 35 37 45 13 33 32 20 43 30 42 6 24 7 16 22 44 31 17 11 18 19 48 5 25 9 40 3 4 41 27 14 12 1 28 15 10 2 36 23 49 47 39] len50",
+            "asymmetric=true [0 49 48 47 46 42 38 37 36 35 34 33 30 29 26 25 24 23 22 21 20 16 11 9 7 44 31 18 5 3 40 27 14 1 12 10 8 45 32 19 6 43 17 4 41 28 15 2 39 13] len50",
+            "typed-default=[-3 0 0 1 5 9]",
+            "typed-cmp=[3 1.5 -0 0 -2]",
+            "typed-big=\"0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49\"",
+            "to-sorted=[1 2 3 undefined undefined]",
+            "to-sorted-cmp=[3 2 1]",
+        ],
+    );
+}
