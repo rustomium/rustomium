@@ -256,6 +256,12 @@ pub(crate) fn array_create(vm: &mut Vm, len: f64, proto: Option<ObjRef>) -> JsRe
 
 /// ArraySpeciesCreate ([§10.4.2.3](https://tc39.es/ecma262/#sec-arrayspeciescreate)).
 fn array_species_create(vm: &mut Vm, original: ObjRef, len: f64) -> JsResult<ObjRef> {
+    // The constructor and @@species lookups would find %Array% of the
+    // current realm without running JavaScript: Construct(%Array%, [len])
+    // is ArrayCreate(len) with the same RangeError.
+    if species_is_array(vm, original) {
+        return array_create(vm, len, None);
+    }
     if !crate::object::is_array(vm, &Value::Object(original))? {
         return array_create(vm, len, None);
     }
@@ -326,6 +332,25 @@ fn close_on_err<T>(vm: &mut Vm, it: &Value, r: JsResult<T>) -> JsResult<T> {
 /// Array ( ...values ) ([§23.1.1.1](https://tc39.es/ecma262/#sec-array)).
 fn array_ctor(vm: &mut Vm, c: &CallCtx<'_>) -> R {
     let nt = c.new_target.unwrap_or(c.callee);
+    // NewTarget is %Array% of the current realm: its `prototype` is a
+    // non-writable, non-configurable data property, so
+    // GetPrototypeFromConstructor is %Array.prototype% without a lookup,
+    // and the new Array's `length` and elements can be made directly (an
+    // ArrayCreate'd Array is extensible with a writable `length`, so the
+    // spec's Set and CreateDataProperty calls cannot fail or run code).
+    if nt == vm.intrinsics().array {
+        return match c.args {
+            [Value::Number(n)] => {
+                let n = *n;
+                let l = oxide_js_vm::conv::f64_to_uint32(n);
+                if f64::from(l) != n {
+                    return Err(vm.range_error("Invalid array length"));
+                }
+                Ok(Value::Object(array_create(vm, f64::from(l), None)?))
+            }
+            args => Ok(Value::Object(vm.new_array_from_slice(args))),
+        };
+    }
     let proto = vm.get_prototype_from_constructor(nt, |i| i.array_prototype)?;
     if c.args.len() == 1 {
         let a = array_create(vm, 0.0, Some(proto))?;
@@ -451,9 +476,18 @@ fn is_concat_spreadable(vm: &mut Vm, v: &Value) -> JsResult<bool> {
 /// then has no observable effect.
 fn species_is_array(vm: &mut Vm, o: ObjRef) -> bool {
     let ob = vm.obj_for_kind(o);
-    if !matches!(ob.kind, ObjectKind::Array { .. })
-        || vm.obj(o).proto() != Some(vm.intrinsics().array_prototype)
-        || vm
+    if !matches!(ob.kind, ObjectKind::Array { .. }) {
+        return false;
+    }
+    let ob = vm.obj(o);
+    if ob.proto() != Some(vm.intrinsics().array_prototype) {
+        return false;
+    }
+    // An Array without named properties (layout 0, the empty one) has no
+    // own `constructor`; others are looked up.
+    let no_named = ob.props.shape().is_some_and(|s| vm.shapes.layout(s) == 0);
+    if !no_named
+        && vm
             .ordinary_get_own(o, &PropertyKey::from_static("constructor"))
             .is_some()
     {
@@ -466,12 +500,18 @@ fn species_is_array(vm: &mut Vm, o: ObjRef) -> bool {
 /// Whether no object on the prototype chain of `o`, `o` included, has an
 /// own @@isConcatSpreadable property, and all of them are ordinary objects
 /// or Arrays (so that looking the property up is unobservable and finds
-/// nothing). `false` when unsure.
-fn no_spreadable_key(vm: &Vm, o: ObjRef) -> bool {
+/// nothing). `false` when unsure. `checked` holds objects already found
+/// so (with their chains): the walk stops at one of them, and the objects
+/// walked are added.
+fn no_spreadable_key(vm: &Vm, o: ObjRef, checked: &mut Vec<ObjRef>) -> bool {
     let sk = PropertyKey::Symbol(vm.symbols.is_concat_spreadable.clone());
+    let mark = checked.len();
     let mut cur = Some(o);
     let mut depth = 0;
     while let Some(c) = cur {
+        if checked[..mark].contains(&c) {
+            break;
+        }
         depth += 1;
         if depth > 100
             || !matches!(
@@ -480,60 +520,104 @@ fn no_spreadable_key(vm: &Vm, o: ObjRef) -> bool {
             )
             || vm.ordinary_get_own(c, &sk).is_some()
         {
+            checked.truncate(mark);
             return false;
         }
+        checked.push(c);
         cur = vm.obj(c).proto();
     }
     true
 }
 
+/// Most holes [`concat_fast`] writes between two parts.
+const CONCAT_MAX_GAP: usize = 1 << 16;
+
 /// Array.prototype.concat when none of its steps can be observed: the
 /// result is an ordinary Array of the current realm ([`species_is_array`]),
 /// every argument (and `this`) is a primitive, an ordinary object or an
 /// Array with no @@isConcatSpreadable anywhere on its chain, and every
-/// Array has packed dense elements (no holes). The spec's Get and
-/// CreateDataProperty steps are then plain copies. `None` (nothing done)
-/// otherwise.
+/// Array has dense elements whose holes (and the positions up to its
+/// `length` past them) are absent on its whole chain
+/// ([`no_proto_elements`]), so the spec's HasProperty skips them. The
+/// spec's Get and CreateDataProperty steps are then copies of the dense
+/// elements, holes included. `None` (nothing done) otherwise.
 fn concat_fast(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Option<Value>> {
+    use oxide_js_vm::ArrayPart;
     let Value::Object(o) = c.this else {
         return Ok(None);
     };
     if !species_is_array(vm, o) {
         return Ok(None);
     }
-    let mut values: Vec<Value> = Vec::new();
+    let mut parts: Vec<ArrayPart<'_>> = Vec::with_capacity(c.args.len() + 1);
+    let mut checked: Vec<ObjRef> = Vec::new();
+    // Total length so far, and holes past the last part's dense elements.
+    let mut n: u64 = 0;
+    let mut gap: usize = 0;
     for e in std::iter::once(&c.this).chain(c.args.iter()) {
-        let Value::Object(eo) = e else {
-            values.push(e.clone());
+        let spread = match e {
+            Value::Object(eo) => {
+                if !no_spreadable_key(vm, *eo, &mut checked) {
+                    return Ok(None);
+                }
+                matches!(vm.obj_for_kind(*eo).kind, ObjectKind::Array { .. }).then_some(*eo)
+            }
+            _ => None,
+        };
+        let Some(eo) = spread else {
+            if gap > CONCAT_MAX_GAP {
+                return Ok(None);
+            }
+            if gap > 0 {
+                parts.push(ArrayPart::Holes(gap));
+                gap = 0;
+            }
+            parts.push(ArrayPart::Value(e));
+            n += 1;
             continue;
         };
-        if !no_spreadable_key(vm, *eo) {
+        let (length, dl, holes) = {
+            let ob = vm.obj(eo);
+            let ObjectKind::Array { length, .. } = ob.kind else {
+                return Ok(None);
+            };
+            let Some(d) = ob.props.dense() else {
+                return Ok(None);
+            };
+            let dl = d.len().min(length as usize);
+            let holes = dl < length as usize
+                || d[..dl]
+                    .iter()
+                    .any(|r| matches!(r, &oxide_js_vm::RawValue::Empty));
+            (length, dl, holes)
+        };
+        if holes && !no_proto_elements(vm, eo) {
             return Ok(None);
         }
-        if !matches!(vm.obj_for_kind(*eo).kind, ObjectKind::Array { .. }) {
-            values.push(e.clone());
+        if length == 0 {
             continue;
         }
-        let ob = vm.obj(*eo);
-        let ObjectKind::Array { length, .. } = ob.kind else {
-            return Ok(None);
-        };
-        let Some(d) = ob.props.dense() else {
-            return Ok(None);
-        };
-        if d.len() != length as usize
-            || d.iter()
-                .any(|r| matches!(r, &oxide_js_vm::value::RawValue::Empty))
-        {
+        if gap > CONCAT_MAX_GAP {
             return Ok(None);
         }
-        values.extend(d.iter().map(|r| vm.val(r)));
-        if values.len() as f64 >= MAX_ARRAY_LEN {
+        if gap > 0 {
+            parts.push(ArrayPart::Holes(gap));
+        }
+        parts.push(ArrayPart::Dense(eo, 0..dl));
+        gap = length as usize - dl;
+        n += u64::from(length);
+        if n as f64 >= MAX_ARRAY_LEN {
             return Ok(None);
         }
     }
-    vm.tick(values.len() as u64)?;
-    Ok(Some(Value::Object(vm.new_array_from_slice(&values))))
+    if n as f64 >= MAX_ARRAY_LEN {
+        return Ok(None);
+    }
+    let Some(a) = vm.new_array_from_parts(&parts, n as u32) else {
+        return Ok(None);
+    };
+    vm.tick(n)?;
+    Ok(Some(Value::Object(a)))
 }
 
 /// §23.1.3.2 Array.prototype.concat
@@ -993,6 +1077,158 @@ fn flat_map(vm: &mut Vm, c: &CallCtx<'_>) -> R {
 }
 
 /// §23.1.3.16 Array.prototype.includes
+/// Result of a scan of dense elements ([`find_dense`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Scan {
+    /// The first matching index in scan order.
+    Found(usize),
+    /// No index of the range matches.
+    NotFound,
+    /// The scan cannot answer without running the general path (nothing
+    /// observable was done).
+    Unsure,
+}
+
+/// Scans the positions `lo..hi` of `d` (the dense elements of `o`; the
+/// positions past them are absent), upwards or (`rev`) downwards, for the
+/// first element for which `hit` holds. A hole or absent position counts
+/// as a match when `hole_hit`; meeting one needs [`no_proto_elements`]
+/// (the position is then absent on the whole chain), else the answer is
+/// [`Scan::Unsure`].
+fn scan_dense(
+    vm: &Vm,
+    o: ObjRef,
+    d: &[oxide_js_vm::RawValue],
+    (lo, hi): (usize, usize),
+    rev: bool,
+    hole_hit: bool,
+    hit: impl Fn(&oxide_js_vm::RawValue) -> bool,
+) -> Scan {
+    let end = hi.min(d.len());
+    let start = lo.min(end);
+    // Positions `tail..hi` are past the dense elements.
+    let tail = lo.max(end);
+    let mut clean: Option<bool> = None;
+    let hole = |clean: &mut Option<bool>| *clean.get_or_insert_with(|| no_proto_elements(vm, o));
+    if rev && tail < hi {
+        if !hole(&mut clean) {
+            return Scan::Unsure;
+        }
+        if hole_hit {
+            return Scan::Found(hi - 1);
+        }
+    }
+    let mut check = |i: usize, r: &oxide_js_vm::RawValue| -> Option<Scan> {
+        if r.is_empty() {
+            if !hole(&mut clean) {
+                return Some(Scan::Unsure);
+            }
+            return hole_hit.then_some(Scan::Found(i));
+        }
+        hit(r).then_some(Scan::Found(i))
+    };
+    if rev {
+        for i in (start..end).rev() {
+            if let Some(r) = check(i, &d[i]) {
+                return r;
+            }
+        }
+    } else {
+        for (j, r) in d[start..end].iter().enumerate() {
+            if let Some(r) = check(start + j, r) {
+                return r;
+            }
+        }
+        if tail < hi {
+            if !hole(&mut clean) {
+                return Scan::Unsure;
+            }
+            if hole_hit {
+                return Scan::Found(tail);
+            }
+        }
+    }
+    Scan::NotFound
+}
+
+/// The loop of `indexOf` / `lastIndexOf` (`zero` false: HasProperty, Get,
+/// IsStrictlyEqual) or `includes` (`zero` true: Get, SameValueZero) over
+/// the indices `lo..hi` of `o`, upwards or (`rev`) downwards, answered
+/// from the dense elements when that is unobservable: `o` is an Array
+/// with dense elements (plain data properties, so Get runs no getter),
+/// and holes only matter when no prototype has elements (then HasProperty
+/// is false and Get is undefined there). Numbers, objects (by identity),
+/// strings (by contents), `undefined`, `null` and Booleans are compared on
+/// the raw words; other targets (Symbols, BigInts) take the general path.
+fn find_dense(
+    vm: &Vm,
+    o: ObjRef,
+    target: &Value,
+    range: (f64, f64),
+    rev: bool,
+    zero: bool,
+) -> Scan {
+    use oxide_js_vm::RawValue;
+    if !matches!(vm.obj_for_kind(o).kind, ObjectKind::Array { .. }) {
+        return Scan::Unsure;
+    }
+    let ob = vm.obj(o);
+    let Some(d) = ob.props.dense() else {
+        return Scan::Unsure;
+    };
+    // Array indices are below 2^32, so these are exact.
+    let range = (range.0 as usize, range.1 as usize);
+    let hole_hit = zero && target.is_undefined();
+    // A macro rather than a closure so that each predicate is inlined.
+    macro_rules! scan {
+        ($hit:expr) => {
+            scan_dense(vm, o, d, range, rev, hole_hit, $hit)
+        };
+    }
+    match target {
+        Value::Number(t) if t.is_nan() => {
+            if zero {
+                scan!(|r: &RawValue| r.as_number().is_some_and(f64::is_nan))
+            } else {
+                scan!(|_: &RawValue| false)
+            }
+        }
+        // +0 and -0 are equal under both comparisons.
+        Value::Number(t) => scan!(|r: &RawValue| r.as_number() == Some(*t)),
+        Value::Object(x) => scan!(|r: &RawValue| r.as_object() == Some(*x)),
+        Value::String(s) => scan!(|r: &RawValue| vm.raw_str(r).is_some_and(|e| e == s)),
+        Value::Undefined => scan!(|r: &RawValue| r.is_undefined()),
+        Value::Null => scan!(|r: &RawValue| *r == RawValue::Null),
+        Value::Bool(b) => scan!(|r: &RawValue| *r == RawValue::Bool(*b)),
+        _ => Scan::Unsure,
+    }
+}
+
+/// [`find_dense`] with the budget charged for the positions visited:
+/// `Some(index or -1)`, or `None` for the general path.
+fn find_dense_ticked(
+    vm: &mut Vm,
+    o: ObjRef,
+    target: &Value,
+    (lo, hi): (f64, f64),
+    rev: bool,
+    zero: bool,
+) -> JsResult<Option<f64>> {
+    if lo >= hi {
+        return Ok(None);
+    }
+    let (visited, r) = match find_dense(vm, o, target, (lo, hi), rev, zero) {
+        Scan::Unsure => return Ok(None),
+        Scan::NotFound => (hi - lo, -1.0),
+        Scan::Found(i) => {
+            let i = i as f64;
+            (if rev { hi - i } else { i - lo + 1.0 }, i)
+        }
+    };
+    vm.tick(visited as u64)?;
+    Ok(Some(r))
+}
+
 fn includes(vm: &mut Vm, c: &CallCtx<'_>) -> R {
     let o = vm.to_object(&c.this)?;
     let len = len_of(vm, o)?;
@@ -1006,6 +1242,9 @@ fn includes(vm: &mut Vm, c: &CallCtx<'_>) -> R {
     let n = if n == f64::NEG_INFINITY { 0.0 } else { n };
     let mut k = if n >= 0.0 { n } else { (len + n).max(0.0) };
     let target = c.arg(0);
+    if let Some(r) = find_dense_ticked(vm, o, &target, (k, len), false, true)? {
+        return Ok(Value::Bool(r >= 0.0));
+    }
     while k < len {
         vm.tick(1)?;
         let v = get_i(vm, o, k)?;
@@ -1031,6 +1270,9 @@ fn index_of(vm: &mut Vm, c: &CallCtx<'_>) -> R {
     let n = if n == f64::NEG_INFINITY { 0.0 } else { n };
     let mut k = if n >= 0.0 { n } else { (len + n).max(0.0) };
     let target = c.arg(0);
+    if let Some(r) = find_dense_ticked(vm, o, &target, (k, len), false, false)? {
+        return Ok(num(r));
+    }
     while k < len {
         vm.tick(1)?;
         let Some(nk) = next_present(vm, o, k, len)? else {
@@ -1063,6 +1305,11 @@ fn last_index_of(vm: &mut Vm, c: &CallCtx<'_>) -> R {
     }
     let mut k = if n >= 0.0 { n.min(len - 1.0) } else { len + n };
     let target = c.arg(0);
+    if k >= 0.0
+        && let Some(r) = find_dense_ticked(vm, o, &target, (0.0, k + 1.0), true, false)?
+    {
+        return Ok(num(r));
+    }
     while k >= 0.0 {
         vm.tick(1)?;
         let Some(pk) = prev_present(vm, o, k)? else {
@@ -1093,6 +1340,9 @@ fn join(vm: &mut Vm, c: &CallCtx<'_>) -> R {
 fn join_with(vm: &mut Vm, o: ObjRef, len: f64, sep: &JsStr, locale: Option<&[Value]>) -> R {
     let mut out: Vec<u16> = Vec::new();
     let mut k = 0.0;
+    if locale.is_none() {
+        k = join_dense(vm, o, len, sep, &mut out)?;
+    }
     while k < len {
         vm.tick(1)?;
         if k > 0.0 {
@@ -1117,6 +1367,73 @@ fn join_with(vm: &mut Vm, o: ObjRef, len: f64, sep: &JsStr, locale: Option<&[Val
         k += 1.0;
     }
     Ok(Value::String(JsStr::from_vec(out)))
+}
+
+/// Elements [`join_dense`] converts between two checks of the budget.
+const JOIN_CHUNK: usize = 4096;
+
+/// The first steps of [`join_with`] (without a locale) done on the dense
+/// elements of Array `o`: while the element is a String, Number, Boolean,
+/// `undefined` or `null` (ToString runs no code), or a hole or a position
+/// past the dense elements that is absent on the whole chain
+/// ([`no_proto_elements`]; Get is then undefined), its string is appended
+/// to `out` with the separator before it. Returns the index where the
+/// general loop continues (`len` when done, 0 when `o` does not qualify).
+fn join_dense(vm: &mut Vm, o: ObjRef, len: f64, sep: &JsStr, out: &mut Vec<u16>) -> JsResult<f64> {
+    use oxide_js_vm::value::Raw;
+    if !matches!(vm.obj_for_kind(o).kind, ObjectKind::Array { .. }) {
+        return Ok(0.0);
+    }
+    // `o` is an Array: `len` is below 2^32.
+    let len = len as usize;
+    let mut k = 0usize;
+    let mut clean: Option<bool> = None;
+    while k < len {
+        let stop = (k + JOIN_CHUNK).min(len);
+        let start = k;
+        let mut too_long = false;
+        {
+            let ob = vm.obj(o);
+            let Some(d) = ob.props.dense() else {
+                return Ok(k as f64);
+            };
+            while k < stop {
+                let r = d.get(k).copied().unwrap_or(oxide_js_vm::RawValue::Empty);
+                let piece: Option<JsStr> = match r.unpack() {
+                    Raw::Undefined | Raw::Null => None,
+                    Raw::Empty => {
+                        if !*clean.get_or_insert_with(|| no_proto_elements(vm, o)) {
+                            break;
+                        }
+                        None
+                    }
+                    Raw::Bool(b) => Some(JsStr::from(if b { "true" } else { "false" })),
+                    Raw::Number(n) => Some(oxide_js_vm::conv::number_to_jsstr(n)),
+                    Raw::String(_) => vm.raw_str(&r).cloned(),
+                    _ => break,
+                };
+                if k > 0 {
+                    out.extend_from_slice(sep.units());
+                }
+                if let Some(p) = piece {
+                    out.extend_from_slice(p.units());
+                }
+                k += 1;
+                if out.len() > (1 << 30) {
+                    too_long = true;
+                    break;
+                }
+            }
+        }
+        vm.tick((k - start) as u64)?;
+        if too_long {
+            return Err(vm.range_error("Invalid string length"));
+        }
+        if k < stop {
+            break;
+        }
+    }
+    Ok(k as f64)
 }
 
 /// §23.1.3.32 Array.prototype.toLocaleString
@@ -1362,6 +1679,43 @@ fn shift(vm: &mut Vm, c: &CallCtx<'_>) -> R {
     Ok(first)
 }
 
+/// The steps of Array.prototype.slice after the indices are known, when
+/// they cannot be observed: ArraySpeciesCreate makes an ordinary Array
+/// ([`species_is_array`]) and `o` has dense elements over `k..fin` whose
+/// holes (and the positions past them) are absent on its whole chain
+/// ([`no_proto_elements`], needed only if there are any). The result is a
+/// copy of those elements, holes included, with length `count`. `None`
+/// (nothing done) otherwise.
+fn slice_fast(vm: &mut Vm, o: ObjRef, k: f64, fin: f64, count: f64) -> JsResult<Option<Value>> {
+    if !species_is_array(vm, o) {
+        return Ok(None);
+    }
+    // `o` is an Array: the indices are below 2^32.
+    let (lo, hi) = (k as usize, fin.max(k) as usize);
+    let (range, packed) = {
+        let ob = vm.obj(o);
+        let Some(d) = ob.props.dense() else {
+            return Ok(None);
+        };
+        let end = hi.min(d.len());
+        let start = lo.min(end);
+        let packed = hi <= d.len()
+            && !d[start..end]
+                .iter()
+                .any(|r| matches!(r, &oxide_js_vm::RawValue::Empty));
+        (start..end, packed)
+    };
+    if !packed && !no_proto_elements(vm, o) {
+        return Ok(None);
+    }
+    let Some(a) = vm.new_array_from_parts(&[oxide_js_vm::ArrayPart::Dense(o, range)], count as u32)
+    else {
+        return Ok(None);
+    };
+    vm.tick(count as u64)?;
+    Ok(Some(Value::Object(a)))
+}
+
 /// §23.1.3.28 Array.prototype.slice
 fn slice(vm: &mut Vm, c: &CallCtx<'_>) -> R {
     let o = vm.to_object(&c.this)?;
@@ -1369,6 +1723,9 @@ fn slice(vm: &mut Vm, c: &CallCtx<'_>) -> R {
     let mut k = relative_index(vm, &c.arg(0), len, 0.0)?;
     let fin = relative_index(vm, &c.arg(1), len, len)?;
     let count = (fin - k).max(0.0);
+    if let Some(a) = slice_fast(vm, o, k, fin, count)? {
+        return Ok(a);
+    }
     let a = array_species_create(vm, o, count)?;
     let start = k;
     while k < fin {
@@ -1725,6 +2082,17 @@ fn unshift(vm: &mut Vm, c: &CallCtx<'_>) -> R {
         if len + n > MAX_SAFE {
             return Err(vm.type_error("Array.prototype.unshift: length exceeds 2^53 - 1"));
         }
+        // Packed arrays: insert in place (see `with_packed`; moving a hole
+        // is deleting the target, as the spec's loop does).
+        if len + n < 4294967295.0
+            && let Some(l) = with_packed(vm, o, |d| {
+                d.splice(0..0, c.args);
+                d.len()
+            })
+        {
+            vm.tick(len as u64 + 1)?;
+            return Ok(num(l as f64));
+        }
         let mut k = len;
         while k > 0.0 {
             vm.tick(1)?;
@@ -1960,3 +2328,7 @@ pub(crate) fn init_from_async(vm: &mut Vm) {
         n.slots = vec![Value::Object(f)];
     }
 }
+
+#[cfg(test)]
+#[path = "array_tests.rs"]
+mod tests;

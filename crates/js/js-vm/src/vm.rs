@@ -76,6 +76,18 @@ impl DenseElems<'_> {
     }
 }
 
+/// A piece of a new Array (see [`Vm::new_array_from_parts`]).
+#[derive(Debug, Clone)]
+pub enum ArrayPart<'a> {
+    /// The dense elements `range` of an object with dense elements (holes
+    /// stay holes).
+    Dense(ObjRef, std::ops::Range<usize>),
+    /// This many holes.
+    Holes(usize),
+    /// One value.
+    Value(&'a Value),
+}
+
 /// An abrupt completion propagating through Rust code.
 #[derive(Debug, Clone)]
 pub enum Throw {
@@ -2738,6 +2750,72 @@ impl Vm {
             },
             crate::shape::Elements::Dense(raws),
         )
+    }
+
+    /// A new Array of the current realm (prototype %Array.prototype%)
+    /// whose elements are those of `parts` in order, with `length`
+    /// (positions past the parts are holes): what a sequence of
+    /// CreateDataProperty calls on a fresh ArrayCreate(`length`) makes,
+    /// with dense elements copied as raw words. `None` (nothing allocated)
+    /// when a [`ArrayPart::Dense`] source has no dense elements (or is a
+    /// compact object) or its range is past them, or when the parts are
+    /// longer than `length`.
+    ///
+    /// Only reads `parts` and allocates the result: no JavaScript runs,
+    /// and the sources stay reachable from the caller while their words
+    /// are copied.
+    pub fn new_array_from_parts(&mut self, parts: &[ArrayPart<'_>], length: u32) -> Option<ObjRef> {
+        let n: usize = parts
+            .iter()
+            .map(|p| match p {
+                ArrayPart::Dense(_, r) => r.len(),
+                ArrayPart::Holes(k) => *k,
+                ArrayPart::Value(_) => 1,
+            })
+            .sum();
+        if n > length as usize {
+            return None;
+        }
+        // Check the sources before taking a buffer.
+        for p in parts {
+            if let ArrayPart::Dense(src, r) = p {
+                let h = self.fat_of(*src)?;
+                let Cell::Object(ob) = self.heap.get(h) else {
+                    return None;
+                };
+                if r.start > r.end || ob.props.dense()?.len() < r.end {
+                    return None;
+                }
+            }
+        }
+        let mut raws = self.shapes.bufs.raws.take(n);
+        for p in parts {
+            match p {
+                ArrayPart::Dense(src, r) => {
+                    let h = self.fat_of(*src)?;
+                    let Vm { heap, shapes, .. } = self;
+                    let Cell::Object(ob) = heap.get(h) else {
+                        return None;
+                    };
+                    let s = ob.props.dense()?.get(r.clone())?;
+                    for x in s {
+                        shapes.prims.escape_raw(x);
+                    }
+                    raws.extend_from_slice(s);
+                }
+                ArrayPart::Holes(k) => raws.resize(raws.len() + k, RawValue::Empty),
+                ArrayPart::Value(v) => raws.push(self.shapes.prims.raw_heap(v)),
+            }
+        }
+        let p = self.intrinsics().array_prototype;
+        Some(self.alloc_fresh(
+            p,
+            ObjectKind::Array {
+                length,
+                length_writable: true,
+            },
+            crate::shape::Elements::Dense(raws),
+        ))
     }
 
     pub fn dense_elements(&mut self, values: Vec<Value>) -> crate::shape::Elements {
