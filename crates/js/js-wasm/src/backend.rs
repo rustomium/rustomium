@@ -72,4 +72,17 @@ pub trait CompiledInstance {
         index: u32,
         slots: &mut [u64],
     ) -> Result<(), Exit>;
+
+    /// [`CompiledInstance::call`] by a caller that has just checked the
+    /// VM's stack (`Vm::check_stack`): compiled JavaScript calling an
+    /// export directly. The default checks it again.
+    fn call_checked(
+        &self,
+        vm: &mut Vm,
+        inst: &Rc<InstanceRt>,
+        index: u32,
+        slots: &mut [u64],
+    ) -> Result<(), Exit> {
+        self.call(vm, inst, index, slots)
+    }
 }
