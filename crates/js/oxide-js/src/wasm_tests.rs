@@ -997,6 +997,53 @@ fn compiled_js_call_site_with_changing_callee() {
     );
 }
 
+/// `call_indirect` from compiled code after warm-up: a swapped table entry,
+/// a null entry, an index out of bounds and a signature mismatch trap with
+/// the messages of the first, cold calls; a grown table.
+#[test]
+fn call_indirect_after_warm_up() {
+    check_calls(
+        CALLS,
+        "const e = new WebAssembly.Instance(new WebAssembly.Module(BYTES),
+           { env: { cb: x => x } }).exports;
+        const other = new WebAssembly.Instance(new WebAssembly.Module(BYTES),
+           { env: { cb: x => x } }).exports;
+        const cold = {
+          nul: message(() => e.ind(3, 1)),
+          oob: message(() => e.ind(4, 1)),
+          sig: message(() => e.ind(2, 1)),
+        };
+        ok(cold.nul.startsWith('RuntimeError') && cold.oob.startsWith('RuntimeError')
+          && cold.sig.startsWith('RuntimeError'), 'cold traps ' + JSON.stringify(cold));
+        let s = 0;
+        for (let i = 0; i < 4000; i++) s += e.ind(i & 1, i);
+        let s2 = 0;
+        for (let i = 0; i < 4000; i++) s2 += (i & 1) ? i * 2 : i + 1;
+        ok(s === s2, 'polymorphic');
+        e.tab.set(0, e.dbl);
+        ok(e.ind(0, 5) === 10, 'swapped entry');
+        e.tab.set(0, other.inc);
+        ok(e.ind(0, 5) === 6, 'function of another instance');
+        e.tab.set(0, e.inc);
+        ok(e.ind(0, 5) === 6, 'swapped back');
+        let n = 0;
+        for (let i = 0; i < 1000; i++) {
+          if (message(() => e.ind(3, 1)) === cold.nul) n++;
+          if (message(() => e.ind(4, 1)) === cold.oob) n++;
+          if (message(() => e.ind(-1, 1)) === cold.oob) n++;
+          if (message(() => e.ind(2, 1)) === cold.sig) n++;
+        }
+        ok(n === 4000, 'hot traps ' + n);
+        e.tab.set(1, null);
+        ok(message(() => e.ind(1, 1)) === cold.nul, 'entry set to null');
+        e.tab.grow(4, e.dbl);
+        ok(e.ind(6, 4) === 8, 'grown table');
+        ok(message(() => e.ind(8, 1)) === cold.oob, 'past the grown table');
+        e.tab.set(6, e.fsq);
+        ok(message(() => e.ind(6, 1)) === cold.sig, 'mismatch after set');",
+    );
+}
+
 /// An import calling back into the instance (re-entrancy), deep
 /// recursion across the boundary (stack overflow as a RangeError), and
 /// `memory.grow` during a call (by the instance and from JS).

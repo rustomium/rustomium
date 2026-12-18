@@ -852,27 +852,7 @@ impl Tx<'_, '_> {
                 self.return_call_indirect(site, i, base);
                 self.terminated = true;
             }
-            Op::CallIndirect { site, i, base } => {
-                let s = self.code.indirect[site as usize];
-                let ft = self.info.module.types[s.ty as usize].clone();
-                let idx = self.table_index(i, s.wide);
-                let buf = self.spill_args(&ft, base);
-                let hs = self.helper_sig(
-                    "call_indirect",
-                    &[PTR, types::I32, types::I32, types::I32, PTR],
-                    Some(types::I32),
-                );
-                let table = self.b.ins().iconst(types::I32, i64::from(s.table));
-                let ty = self.b.ins().iconst(types::I32, i64::from(s.ty));
-                let addr = self.info.helpers.call_indirect;
-                let ctx = self.ctx;
-                let st = self
-                    .call_helper(hs, addr, &[ctx, table, ty, idx, buf.1])
-                    .expect("status");
-                self.check(st);
-                self.reload_mem();
-                self.unspill_results(&ft, base, buf.0);
-            }
+            Op::CallIndirect { site, i, base } => self.call_indirect(site, i, base),
             Op::ConstV128 { d, idx } => {
                 let v = self.code.v128[idx as usize];
                 let c = self.vconst(types::I8X16, v);
@@ -1206,6 +1186,126 @@ impl Tx<'_, '_> {
                 slot += t.slots();
             }
         }
+    }
+
+    /// `call_indirect`: a call through the instance's dispatch cache when
+    /// the table entry is a compiled function of this instance the cache
+    /// holds for the site's type (see `rt::IndirectCache`), through the
+    /// helper (which traps exactly as the spec says, and fills the cache)
+    /// otherwise.
+    fn call_indirect(&mut self, site: u32, i: u32, base: u32) {
+        let s = self.code.indirect[site as usize];
+        if s.table == 0 && !s.wide {
+            let slow = self.b.create_block();
+            let done = self.b.create_block();
+            self.b.set_cold_block(slow);
+            self.indirect_fast(s.ty, i, base, slow, done);
+            self.b.switch_to_block(slow);
+            self.indirect_slow(site, i, base);
+            self.b.ins().jump(done, &[]);
+            self.b.switch_to_block(done);
+        } else {
+            self.indirect_slow(site, i, base);
+        }
+    }
+
+    /// The cached path of `call_indirect` through table 0 with type `ty`
+    /// (index in slot `i`, arguments at `base`): jumps to `slow` unless the
+    /// entry is in bounds and the dispatch cache holds its reference for
+    /// `ty`; calls the function and jumps to `done` otherwise.
+    fn indirect_fast(&mut self, ty: u32, i: u32, base: u32, slow: Block, done: Block) {
+        let ft = self.info.module.types[ty as usize].clone();
+        let ctx = self.ctx;
+        let idx = self.get(i, ValType::I32);
+        let idx = self.b.ins().uextend(types::I64, idx);
+        let len = self
+            .b
+            .ins()
+            .load(types::I64, flags(), ctx, rt::OFF_TAB0_LEN);
+        let inb = self.b.ins().icmp(IntCC::UnsignedLessThan, idx, len);
+        let in_bounds = self.b.create_block();
+        self.b.ins().brif(inb, in_bounds, &[], slow, &[]);
+        self.b.switch_to_block(in_bounds);
+        let tb = self.b.ins().load(PTR, flags(), ctx, rt::OFF_TAB0_BASE);
+        let off = self.b.ins().ishl_imm_u(idx, 3);
+        let at = self.b.ins().iadd(tb, off);
+        let bits = self.b.ins().load(types::I64, flags(), at, 0);
+        let cache = self.b.ins().load(PTR, flags(), ctx, rt::OFF_ICACHE);
+        let h = self
+            .b
+            .ins()
+            .band_imm_u(bits, (rt::ICACHE_ENTRIES - 1) as i64);
+        let h = self.b.ins().ishl_imm_u(h, 4);
+        let e = self.b.ins().iadd(cache, h);
+        let key = self.b.ins().load(types::I64, flags(), e, 0);
+        let same = self.b.ins().icmp(IntCC::Equal, key, bits);
+        let hit_ref = self.b.create_block();
+        self.b.ins().brif(same, hit_ref, &[], slow, &[]);
+        self.b.switch_to_block(hit_ref);
+        let tf = self.b.ins().load(types::I64, flags(), e, 8);
+        let ety = self.b.ins().ushr_imm_u(tf, 32);
+        let ok = self.b.ins().icmp_imm_u(IntCC::Equal, ety, i64::from(ty));
+        let hit = self.b.create_block();
+        self.b.ins().brif(ok, hit, &[], slow, &[]);
+        self.b.switch_to_block(hit);
+        // The function index (low half) and its entry in the table of
+        // defined functions.
+        let f = self.b.ins().ireduce(types::I32, tf);
+        let d = self
+            .b
+            .ins()
+            .iadd_imm_s(tf, -i64::from(self.info.imported()));
+        let d = self.b.ins().band_imm_u(d, 0xffff_ffff);
+        let d = self.b.ins().ishl_imm_u(d, 3);
+        let funcs = self.b.use_var(self.funcs);
+        let at = self.b.ins().iadd(funcs, d);
+        let callee = self.b.ins().load(PTR, flags(), at, 0);
+        if self.info.lazy {
+            // For the thunk the entry may still be (see `lazy_thunk`).
+            self.b.ins().store(flags(), f, ctx, rt::OFF_CALLEE);
+        }
+        let sig = self.func_sig(u32::MAX - ty, &ft);
+        let args = self.call_args(base, &ft);
+        let call = self.b.ins().call_indirect(sig, callee, &args);
+        let results = self.b.inst_results(call).to_vec();
+        self.check_ctx_trap();
+        self.reload_mem();
+        if ft.results.len() == 1 {
+            self.set(base, ft.results[0], results[0]);
+        } else {
+            let mut slot = base;
+            for &t in ft.results.iter() {
+                let rty = ty_of(t);
+                let off = rt::OFF_RET + 8 * (slot - base) as i32;
+                let v = self.b.ins().load(rty, flags_for(rty), self.ctx, off);
+                self.set(slot, t, v);
+                slot += t.slots();
+            }
+        }
+        self.b.ins().jump(done, &[]);
+    }
+
+    /// `call_indirect` through the helper.
+    fn indirect_slow(&mut self, site: u32, i: u32, base: u32) {
+        let s = self.code.indirect[site as usize];
+        let ft = self.info.module.types[s.ty as usize].clone();
+        let idx = self.table_index(i, s.wide);
+        let buf = self.spill_args(&ft, base);
+        let hs = self.helper_sig(
+            "call_indirect",
+            &[PTR, types::I32, types::I32, types::I32, PTR],
+            Some(types::I32),
+        );
+        let table = self.b.ins().iconst(types::I32, i64::from(s.table));
+        let ty = self.b.ins().iconst(types::I32, i64::from(s.ty));
+        let addr = self.info.helpers.call_indirect;
+        let ctx = self.ctx;
+        let st = self
+            .call_helper(hs, addr, &[ctx, table, ty, idx, buf.1])
+            .expect("status");
+        self.check(st);
+        self.reload_mem();
+        self.unspill_results(&ft, base, buf.0);
     }
 
     /// The callee and arguments of a direct call of compiled function `f`
