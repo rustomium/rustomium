@@ -548,6 +548,9 @@ pub struct Stylist {
     /// Whether a sheet owner changed between two DOM versions (see
     /// [`sheet_owners_changed`]).
     owner_changes: Option<(u64, u64, bool)>,
+    /// Whether a sheet owner was removed between two DOM versions, when
+    /// known (see [`list_still_current`]).
+    owner_removals: Option<(u64, u64, bool)>,
 }
 
 /// The invalidation features and references of a document's rule maps and
@@ -1861,6 +1864,7 @@ impl Stylist {
             sheet_lists: HashMap::new(),
             merged: None,
             owner_changes: None,
+            owner_removals: None,
             compiled: HashMap::new(),
             owner_sheets: HashMap::new(),
             owner_sheets_floor: 0,
@@ -1995,9 +1999,9 @@ impl Stylist {
             },
             None => None,
         };
-        if let Some((_, list)) = self.sheet_lists.get(&document)
+        if let Some((version, list)) = self.sheet_lists.get(&document)
             && owners_changed == Some(false)
-            && sheet_list_current(dom, document, list)
+            && list_still_current(dom, document, list, *version, &mut self.owner_removals)
         {
             let list = list.clone();
             self.sheet_lists
@@ -2690,7 +2694,10 @@ impl Stylist {
             out.has_matches = Arc::new(data.features.has.all_matches(&mctx, document));
         }
         if let Some(t) = options.timeline {
-            t.borrow_mut().end_resolve();
+            let mut t = t.borrow_mut();
+            t.end_resolve();
+            // (It keeps only the elements styled: connected.)
+            t.set_connected_at(Some(dom.version()));
         }
         out
     }
@@ -2751,6 +2758,60 @@ fn sheet_list_current(dom: &Dom, root: NodeId, list: &[DocumentStylesheet]) -> b
     // without logging it as inserted).
     list.iter()
         .all(|s| dom.contains(s.owner) && dom.ancestors(s.owner).any(|a| a == root))
+}
+
+/// [`sheet_list_current`] for the list of `root` made at DOM version
+/// `version`. A long list (whose check walks up from each owner) is first
+/// answered by what the nodes removed since hold, within a budget like the
+/// list's own check (the answer kept in `cache` for the lists of other
+/// roots made at the same version).
+fn list_still_current(
+    dom: &Dom,
+    root: NodeId,
+    list: &[DocumentStylesheet],
+    version: u64,
+    cache: &mut Option<(u64, u64, bool)>,
+) -> bool {
+    /// Lists this long or shorter are checked directly.
+    const SHORT: usize = 16;
+    if list.len() > SHORT {
+        let removed = match *cache {
+            Some((v, now, removed)) if v == version && now == dom.version() => Some(removed),
+            _ => owners_removed(dom, version, list.len() * 8).inspect(|&removed| {
+                *cache = Some((version, dom.version(), removed));
+            }),
+        };
+        if removed == Some(false) {
+            return true;
+        }
+    }
+    sheet_list_current(dom, root, list)
+}
+
+/// Whether a node removed since DOM version `version` was or holds a sheet
+/// owner (what each holds now: an owner that left one since was removed
+/// from it in turn), looking at up to `budget` nodes (`None` beyond).
+fn owners_removed(dom: &Dom, version: u64, budget: usize) -> Option<bool> {
+    let changes = dom.changes_since(version)?;
+    let mut left = budget;
+    for &(_, change) in changes {
+        let DomChange::Removed { node, .. } = change else {
+            continue;
+        };
+        if !dom.contains(node) {
+            return Some(true);
+        }
+        for d in dom.descendants(node) {
+            if left == 0 {
+                return None;
+            }
+            left -= 1;
+            if is_sheet_owner(dom, d) {
+                return Some(true);
+            }
+        }
+    }
+    Some(false)
 }
 
 /// Whether `n` is an HTML or SVG `<style>` or `<link>` element.
@@ -5327,10 +5388,22 @@ impl Stylist {
         }
         if let Some(t) = options.timeline {
             // Elements outside the restyled subtrees keep their animations.
-            let connected = ConnectedNodes::new(dom);
-            t.borrow_mut().end_partial_resolve(&|n: NodeId| {
-                out.element_styles(n).is_some() && dom.contains(n) && connected.is_connected(n)
+            // (Those it kept last time are still connected while no node
+            // was removed since.)
+            let mut t = t.borrow_mut();
+            let removed = t.connected_at().is_none_or(|v| {
+                dom.changes_since(v).is_none_or(|changes| {
+                    changes
+                        .iter()
+                        .any(|(_, c)| matches!(c, DomChange::Removed { .. }))
+                })
             });
+            let connected = ConnectedNodes::new(dom);
+            t.end_partial_resolve(&|n: NodeId| {
+                out.element_styles(n).is_some()
+                    && (!removed || (dom.contains(n) && connected.is_connected(n)))
+            });
+            t.set_connected_at(Some(dom.version()));
         }
         Some(out)
     }
