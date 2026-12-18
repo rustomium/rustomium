@@ -266,3 +266,166 @@ fn frozen_records() {
         ),
     ]);
 }
+
+/// Repeated strings come from the parser's cache; keys follow the text of
+/// the previous object's keys. What script sees is the same either way.
+#[test]
+fn parse_reuses_strings_and_key_texts() {
+    check(&[
+        (DUMP, "1"),
+        // Equal values, values equal to keys, escaped and unescaped forms,
+        // one-unit, empty, long and very long strings.
+        (
+            r#"var long = "u".repeat(127) + "v", longer = "w".repeat(129), huge = "x".repeat(5000);
+               var t = JSON.stringify([{a:"x",b:"ab",c:long,d:longer,e:huge,f:""},{a:"x",b:"ab",c:long,d:longer,e:huge,f:""}]);
+               var l = JSON.parse(t.replace('"ab"', '"\\u0061b"'));
+               [l[0].b === l[1].b, l[0].c === long, l[1].d === longer, l[1].e === huge, l[0].a + l[1].f + l[1].b, JSON.stringify(l) === t].join()"#,
+            "true,true,true,true,xab,true",
+        ),
+        // Many distinct strings of the same length and ends (one cache
+        // entry for many of them).
+        (
+            r#"var vals = Array.from({length: 3000}, (_, i) => "a" + String(i).padStart(6, "0") + "z");
+               var l = JSON.parse(JSON.stringify(vals.map((v) => ({[v]: v}))));
+               l.every((o, i) => Object.keys(o)[0] === vals[i] && o[vals[i]] === vals[i]) + "," + l.length"#,
+            "true,3000",
+        ),
+        // Keys that match the previous object's up to a point; white
+        // space around keys and colons; a key that is the previous key
+        // plus a quote.
+        (
+            r#"dump(JSON.parse('[{"a":1,"b":2},{"a":1,"bb":2},{"a":1, "b":2},{"a" :1,"b" : 2},{ "a":1,"b":2 },{"a":1,"b":2,"b":3},{"a\\"":1},{"a":{"a":1,"b":2},"b":{"a":3,"b":4}},{"a":{"a":5,"c":6},"b":{"a":7}}]'))"#,
+            "[{a:1,b:2},{a:1,bb:2},{a:1,b:2},{a:1,b:2},{a:1,b:2},{a:1,b:3},{a\":1},{a:{a:1,b:2},b:{a:3,b:4}},{a:{a:5,c:6},b:{a:7}}]",
+        ),
+        // `__proto__` read through the template is still an own property.
+        (
+            r#"var l = JSON.parse('[{"__proto__":1,"x":2},{"__proto__":{"y":3},"x":4}]');
+               [Object.getPrototypeOf(l[1]) === Object.prototype, l[1].y, Object.keys(l[1]).join(), l[1].__proto__.y, l[0].__proto__].join()"#,
+            "true,,__proto__,x,3,1",
+        ),
+    ]);
+}
+
+#[test]
+fn parse_numbers_exactly() {
+    check(&[
+        (
+            r#"JSON.parse('[1e400,-1e400,-0,0,0.1,1E2,1e+2,1e-2,-1.5E-7,5e-324,2e-324,1.7976931348623157e308,2.2250738585072011e-308,9007199254740993,123456789012345678901234567890,0.1000000000000000055511151231257827,100000000000000000000000000000000000000000000000000000000000000000000.5]')
+                   .map((x) => Object.is(x, -0) ? "-0" : String(x)).join()"#,
+            "Infinity,-Infinity,-0,0,0.1,100,100,0.01,-1.5e-7,5e-324,0,1.7976931348623157e+308,2.225073858507201e-308,9007199254740992,1.2345678901234568e+29,0.1,1e+68",
+        ),
+        // Every digit count up to and past the integer fast path.
+        (
+            r#"var ok = true; for (var i = 1; i < 25; i++) { var t = "9".repeat(i); if (JSON.parse(t) !== Number(t) || JSON.parse("-" + t + ".5") !== Number("-" + t + ".5")) ok = false; } ok"#,
+            "true",
+        ),
+    ]);
+}
+
+#[test]
+fn parse_strings_with_escapes_and_surrogates() {
+    check(&[
+        (
+            r#"var s = JSON.parse('["\\ud800","\\udc00\\ud800","\\ud83d\\ude00","a\\u0000b","\\b\\f\\n\\r\\t\\/\\\\\\"","é "]');
+               s.map((x) => Array.from(x, (c) => c.codePointAt(0).toString(16)).join(".")).join()"#,
+            "d800,dc00.d800,1f600,61.0.62,8.c.a.d.9.2f.5c.22,e9.2028",
+        ),
+        // A raw control character is an error, also after a long plain run.
+        (
+            r#"["\u0001", "a".repeat(40) + "\u001f", "a".repeat(40) + "\\x"].filter((t) => { try { JSON.parse('"' + t + '"'); return true; } catch (e) { return false; } }).length"#,
+            "0",
+        ),
+    ]);
+}
+
+#[test]
+fn parse_large_input_round_trips() {
+    check(&[(
+        r#"var l = Array.from({length: 20000}, (_, i) => ({id: i, name: "n" + (i % 50), tags: ["a", i % 3 ? "b" : "c"], v: i / 7, ok: i % 2 === 0, nil: null}));
+           var t = JSON.stringify(l); var back = JSON.parse(t);
+           [JSON.stringify(back) === t, back[19999].v === 19999 / 7, back[7].name, back.length].join()"#,
+        "true,true,n7,20000",
+    )]);
+}
+
+#[test]
+fn stringify_numbers_as_number_to_string() {
+    check(&[
+        (
+            r#"var f = new Float64Array(1), u = new Uint32Array(f.buffer), seed = 12345, bad = [];
+               function next() { seed = (Math.imul(seed, 1103515245) + 12345) >>> 0; return seed; }
+               for (var i = 0; i < 20000 && bad.length < 3; i++) {
+                   u[0] = next(); u[1] = next(); var x = f[0];
+                   if (Number.isFinite(x) && JSON.stringify(x) !== String(x) && !Object.is(x, -0)) bad.push(String(x));
+                   var y = (next() % 100000) / Math.pow(10, next() % 30) * (i % 2 ? 1 : -1);
+                   if (JSON.stringify(y) !== String(y) && y !== 0) bad.push(String(y));
+               }
+               bad.join() || "ok""#,
+            "ok",
+        ),
+        (
+            r#"JSON.stringify([-0, 0, NaN, Infinity, -Infinity, 1e21, 1e-7, 1.5e-7, 123e-20, 2**53, 2**70, 0.000001, -1e-6, 4294967295, 4294967296, 1e9, -999999999.5, 5e-324, 1.7976931348623157e308])"#,
+            "[0,0,null,null,null,1e+21,1e-7,1.5e-7,1.23e-18,9007199254740992,1.1805916207174113e+21,0.000001,-0.000001,4294967295,4294967296,1000000000,-999999999.5,5e-324,1.7976931348623157e+308]",
+        ),
+    ]);
+}
+
+#[test]
+fn stringify_escapes_around_blocks() {
+    check(&[(
+        r#"var ok = true;
+           for (var n = 1; n < 40; n++) for (var at = 0; at < n; at++) for (var c of ["\n", "\"", "\\", "\ud800", "\udc00", "😀", "\u001f", "é"]) {
+               var s = "a".repeat(at) + c + "b".repeat(n - at);
+               var j = JSON.stringify(s);
+               var want = '"' + "a".repeat(at) + ({"\n": "\\n", "\"": '\\"', "\\": "\\\\", "\ud800": "\\ud800", "\udc00": "\\udc00", "\u001f": "\\u001f"}[c] ?? c) + "b".repeat(n - at) + '"';
+               if (j !== want || JSON.parse(j) !== s) ok = false;
+           }
+           ok"#,
+        "true",
+    )]);
+}
+
+#[test]
+fn stringify_fast_paths_fall_back() {
+    check(&[
+        // `toJSON` added to the prototype after the shape was seen without
+        // one, then removed again.
+        (
+            r#"var mk = () => [{a:1,b:[1,2]},{a:2,b:[3]}]; var w = JSON.stringify(mk()) + JSON.stringify(mk());
+               Object.prototype.toJSON = function (k) { return "o" + k; }; var x = JSON.stringify(mk());
+               Array.prototype.toJSON = function () { return "arr"; }; delete Object.prototype.toJSON; var y = JSON.stringify(mk());
+               delete Array.prototype.toJSON; w + x + y + JSON.stringify(mk())"#,
+            r#"[{"a":1,"b":[1,2]},{"a":2,"b":[3]}][{"a":1,"b":[1,2]},{"a":2,"b":[3]}]"o""arr"[{"a":1,"b":[1,2]},{"a":2,"b":[3]}]"#,
+        ),
+        // A getter changes a later sibling, and a sibling's value object.
+        (
+            r#"var o = {a:1, get b() { o.c = "changed"; o.d.x = 2; return 0; }, c:"first", d:{x:1}}; JSON.stringify(o)"#,
+            r#"{"a":1,"b":0,"c":"changed","d":{"x":2}}"#,
+        ),
+        // Replacer function and array, gaps as strings and numbers.
+        (
+            r#"var v = {a:1,b:[1,"x",{c:true}],d:null};
+               [JSON.stringify(v, (k, x) => typeof x === "number" ? x * 10 : x), JSON.stringify(v, ["b", "a", 0]), JSON.stringify(v, null, "--"), JSON.stringify(v, null, 20).length, JSON.stringify(v, null, new Number(1)), JSON.stringify([], null, 2), JSON.stringify({}, null, 2)].join("|")"#,
+            "{\"a\":10,\"b\":[10,\"x\",{\"c\":true}],\"d\":null}|{\"b\":[1,\"x\",{}],\"a\":1}|{\n--\"a\": 1,\n--\"b\": [\n----1,\n----\"x\",\n----{\n------\"c\": true\n----}\n--],\n--\"d\": null\n}|203|{\n \"a\": 1,\n \"b\": [\n  1,\n  \"x\",\n  {\n   \"c\": true\n  }\n ],\n \"d\": null\n}|[]|{}",
+        ),
+        // BigInt, symbols, proxies, sparse arrays, cycles through arrays.
+        (
+            r#"var r = [];
+               try { JSON.stringify({a:[1n]}); } catch (e) { r.push(e.name); }
+               BigInt.prototype.toJSON = function () { return this.toString() + "n"; }; r.push(JSON.stringify([1n, {b: 2n}])); delete BigInt.prototype.toJSON;
+               r.push(JSON.stringify({[Symbol("s")]: 1, a: Symbol("t"), b: [Symbol("u")]}));
+               r.push(JSON.stringify(new Proxy([1, {a: 2}], { get(t, k) { return k === "length" ? 3 : t[k]; } })));
+               var sp = [1, , 3]; sp[6] = 7; r.push(JSON.stringify(sp));
+               var cy = [{}]; cy[0].x = [cy]; try { JSON.stringify(cy); } catch (e) { r.push(e.name); }
+               r.join("|")"#,
+            r#"TypeError|["1n",{"b":"2n"}]|{"b":[null]}|[1,{"a":2},null]|[1,null,3,null,null,null,7]|TypeError"#,
+        ),
+        // A long result, then a short one, then a long one again (the
+        // buffer hint).
+        (
+            r#"var big = Array.from({length: 5000}, (_, i) => ({i})); var a = JSON.stringify(big), b = JSON.stringify(1), c = JSON.stringify(big);
+               [a === c, a.length, b].join()"#,
+            "true,53891,1",
+        ),
+    ]);
+}
