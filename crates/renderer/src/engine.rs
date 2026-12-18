@@ -241,6 +241,10 @@ pub(crate) struct Engine {
     style_generation: u64,
     rules_generation: u64,
     layout_generation: u64,
+    /// Bumped with `layout_generation` except when only the natural sizes
+    /// of replaced elements changed (see
+    /// [`Engine::invalidate_replaced_sizes`]): a change rebuilds all boxes.
+    structure_generation: u64,
     anim_generation: u64,
     /// Elements the next restyle visits as if their attributes changed
     /// (their animations started or stopped applying; see
@@ -549,6 +553,7 @@ impl Engine {
             style_generation: 0,
             rules_generation: 0,
             layout_generation: 0,
+            structure_generation: 0,
             anim_generation: 0,
             anim_restyle: Vec::new(),
             styles: None,
@@ -635,6 +640,17 @@ impl Engine {
     /// Something layout depends on but styles do not changed (image sizes
     /// arrived): the next layout relays out with the current styles.
     pub(crate) fn invalidate_layout(&mut self) {
+        self.layout_generation += 1;
+        self.structure_generation += 1;
+    }
+
+    /// Only the natural sizes of replaced elements changed (an image
+    /// decoded, failed, or was found already decoded): the next layout
+    /// relays out with the current styles, and an incremental one keeps
+    /// the box tree, asking the replaced boxes for their sizes again (the
+    /// hook's epochs change; which elements are replaced does not depend
+    /// on these sizes).
+    pub(crate) fn invalidate_replaced_sizes(&mut self) {
         self.layout_generation += 1;
     }
 
@@ -1470,7 +1486,7 @@ impl Engine {
             cache.set_verify(verify_layouts());
             cache.set_partial_builds(self.partial_box_trees);
             if self.box_tree_inputs.borrow_mut().update(
-                self.layout_generation,
+                self.structure_generation,
                 self.viewport,
                 &self.frame_docs,
             ) {
@@ -1551,6 +1567,7 @@ impl Engine {
                     document_size: (0.0, 0.0),
                     parent_generation: u64::MAX,
                     parent_layout_generation: u64::MAX,
+                    parent_structure_generation: u64::MAX,
                     parent_rules_generation: u64::MAX,
                 });
             let docs = nested_frame_documents(dom, doc, &self.frame_docs);
@@ -1583,6 +1600,7 @@ impl Engine {
             if child.parent_generation != self.style_generation {
                 child.parent_generation = self.style_generation;
                 child.parent_layout_generation = self.layout_generation;
+                child.parent_structure_generation = self.structure_generation;
                 child.parent_rules_generation = self.rules_generation;
                 copy_link_sheets(&mut self.stylist, &mut child.engine.stylist, dom, &docs);
                 child.engine.images.clone_from(&self.images);
@@ -1602,7 +1620,12 @@ impl Engine {
                 child.engine.images.clone_from(&self.images);
                 child.engine.ratio_only.clone_from(&self.ratio_only);
                 child.engine.css_images.clone_from(&self.css_images);
-                child.engine.invalidate_layout();
+                if child.parent_structure_generation == self.structure_generation {
+                    child.engine.invalidate_replaced_sizes();
+                } else {
+                    child.parent_structure_generation = self.structure_generation;
+                    child.engine.invalidate_layout();
+                }
             }
             out.push((frame, doc));
         }

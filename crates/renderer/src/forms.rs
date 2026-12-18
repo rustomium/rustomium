@@ -521,7 +521,8 @@ impl IntrinsicSizes for LayoutHooks<'_> {
 
 /// The [`IntrinsicSizes::epoch`] of the layout hooks, and the
 /// [`IntrinsicSizes::epoch_without_widgets`]: image sizes change
-/// only with the engine's layout generation (`Engine::invalidate_layout`),
+/// only with the engine's layout generation (`Engine::invalidate_layout`,
+/// `Engine::invalidate_replaced_sizes`),
 /// widget sizes with the cache's version, videos' with their control
 /// state (a logged DOM change of the element).
 pub(crate) fn hooks_epochs(

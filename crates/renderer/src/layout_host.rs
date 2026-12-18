@@ -89,7 +89,7 @@ impl LayoutHost {
             Some(r) => e.ratio_only.insert(node, r),
             None => e.ratio_only.remove(&node),
         };
-        e.invalidate_layout();
+        e.invalidate_replaced_sizes();
     }
 
     /// The image of an `<img>` element failed to load, or it has none.
@@ -98,7 +98,7 @@ impl LayoutHost {
         e.images.remove(&node);
         e.ratio_only.remove(&node);
         e.broken_images.insert(node);
-        e.invalidate_layout();
+        e.invalidate_replaced_sizes();
     }
 
     /// Fonts were registered: text is measured again at the next layout.
