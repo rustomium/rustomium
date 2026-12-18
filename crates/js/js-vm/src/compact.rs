@@ -573,8 +573,9 @@ impl Vm {
     }
 
     /// Slot word `i` of shaped object `r` (see `PropertyMap::slot_raw`).
+    /// Like any raw word, valid until the next safepoint.
     #[inline]
-    pub(crate) fn slot_of(&self, r: ObjRef, i: u32) -> Option<RawValue> {
+    pub fn slot_of(&self, r: ObjRef, i: u32) -> Option<RawValue> {
         if let Some((w, h)) = self.c_unforwarded(r) {
             return self.c_slot(w, h, i);
         }
