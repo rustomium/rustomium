@@ -1087,3 +1087,234 @@ fn reentrancy_recursion_and_memory_growth_across_calls() {
         }",
     );
 }
+
+const DIRECT: &str = r#"(module
+  (import "env" "cb" (func $cb (param i32) (result i32)))
+  (memory (export "mem") 1 200)
+  (func (export "inc") (param i32) (result i32) (i32.add (local.get 0) (i32.const 1)))
+  (func (export "dbl") (param i32) (result i32) (i32.shl (local.get 0) (i32.const 1)))
+  (func (export "mix") (param i32 f64 f32) (result f64)
+    (f64.add (f64.add (f64.convert_i32_s (local.get 0)) (local.get 1)) (f64.promote_f32 (local.get 2))))
+  (func (export "fl") (param f32) (result f32) (f32.mul (local.get 0) (f32.const 2)))
+  (func (export "div") (param i32 i32) (result i32) (i32.div_s (local.get 0) (local.get 1)))
+  (func (export "trap") (param i32) (result i32)
+    (if (local.get 0) (then unreachable)) (local.get 0))
+  (func (export "i64id") (param i64) (result i64) (local.get 0))
+  (func (export "none") (param f64))
+  (func (export "viacb") (param i32) (result i32) (call $cb (local.get 0)))
+  (func (export "store") (param i32 i32) (i32.store (local.get 0) (local.get 1)))
+  ;; calls the import (which may grow the memory), then reads address $a
+  (func (export "cbload") (param $a i32) (param $x i32) (result i32)
+    (drop (call $cb (local.get $x))) (i32.load (local.get $a))))"#;
+
+/// The calls of the next tests: Emscripten-style wrappers (`apply` with
+/// the wrapper's `arguments`) and plain calls, both inlined into a hot
+/// loop, so that optimized code calls the export directly.
+const DIRECT_WRAPPERS: &str = "
+  const asm = {};
+  function f() { return asm['f'].apply(null, arguments); }
+  function g(x) { return asm.f(x); }
+  function run(n) { let s = 0; for (let i = 0; i < n; i++) s += f(i) + g(i); return s; }
+  function runArgs(n, mk) { let s = 0; for (let i = 0; i < n; i++) s += f(...mk(i)); return s; }";
+
+/// Optimized code calling an export directly whose callee changes after it
+/// was compiled: another export, an export of another instance, another
+/// signature, a JavaScript function, a value that is not callable, also in
+/// the middle of a hot loop. Each change leaves the code (a deopt) with the
+/// right results; the code calls directly again after it is warm again.
+#[test]
+fn direct_wasm_calls_guard_failures() {
+    check_calls(
+        DIRECT,
+        &(DIRECT_WRAPPERS.to_string()
+            + "
+        const mk = () => new WebAssembly.Instance(new WebAssembly.Module(BYTES),
+          { env: { cb: x => x } }).exports;
+        const e = mk(), e2 = mk();
+        const want = n => 2 * (n * (n - 1) / 2 + n);
+        asm.f = e.inc;
+        for (let k = 0; k < 6; k++) ok(run(3000) === want(3000), 'warm ' + k);
+        asm.f = e.dbl;
+        ok(run(100) === 2 * 100 * 99, 'other export');
+        asm.f = e2.inc;
+        ok(run(100) === want(100), 'other instance');
+        asm.f = e.fl;
+        ok(run(3) === 2 * (0 + 2 + 4), 'other signature');
+        asm.f = e.i64id;
+        throws(() => run(3), TypeError, 'i64 export with a Number');
+        ok(f(5n) === 5n && g(-7n) === -7n, 'i64 export with BigInts');
+        asm.f = x => x + 1;
+        ok(run(100) === want(100), 'JS function');
+        asm.f = 5;
+        throws(() => run(10), TypeError, 'not callable');
+        asm.f = undefined;
+        throws(() => run(10), TypeError, 'undefined callee');
+        asm.f = e.inc;
+        for (let k = 0; k < 6; k++) ok(run(3000) === want(3000), 'warm again ' + k);
+        // Swapped in the middle of a hot loop, by code the loop calls.
+        function swapping(n, at, to) {
+          let s = 0;
+          for (let i = 0; i < n; i++) { if (i === at) asm.f = to; s += f(i); }
+          return s;
+        }
+        asm.f = e.inc;
+        ok(swapping(3000, 1500, e.dbl) === 1500 * 1499 / 2 + 1500 + 2 * (2999 * 3000 / 2 - 1499 * 1500 / 2),
+          'swap to another export mid-loop');
+        asm.f = e.inc;
+        ok(swapping(3000, 2000, x => -x) === 2000 * 1999 / 2 + 2000 - (2999 * 3000 / 2 - 1999 * 2000 / 2),
+          'swap to a JS function mid-loop');
+        asm.f = e.inc;
+        let te = 0;
+        try { swapping(3000, 10, null); } catch (x) { if (x instanceof TypeError) te++; }
+        ok(te === 1, 'swap to null mid-loop');
+        asm.f = e.inc;
+        ok(run(3000) === want(3000), 'after everything');"),
+    );
+}
+
+/// Arguments that are not Numbers after optimized code started calling an
+/// export directly: objects with `valueOf` (converted in order, each once),
+/// strings, Booleans, `null`, `undefined`, too few and too many arguments,
+/// BigInts (a TypeError for a Number parameter), Symbols; then Numbers
+/// again.
+#[test]
+fn direct_wasm_calls_argument_conversions() {
+    check_calls(
+        DIRECT,
+        &(DIRECT_WRAPPERS.to_string()
+            + "
+        const e = new WebAssembly.Instance(new WebAssembly.Module(BYTES),
+          { env: { cb: x => x } }).exports;
+        asm.f = e.mix;
+        const num = i => [i, 0.5, 0.25];
+        const want = n => n * (n - 1) / 2 + 0.75 * n;
+        for (let k = 0; k < 6; k++) ok(runArgs(3000, num) === want(3000), 'warm ' + k);
+        const order = [];
+        const v = (t, x) => ({ valueOf() { order.push(t); return x; } });
+        ok(f(v('a', 2), v('b', 0.5), v('c', 0.25)) === 2.75, 'valueOf');
+        ok(order.join('') === 'abc', 'valueOf order ' + order.join(''));
+        order.length = 0;
+        ok(runArgs(4, i => [v('a', i), v('b', 0), v('c', 0)]) === 6 && order.join('') === 'abcabcabcabc',
+          'valueOf in a hot loop ' + order.join(''));
+        ok(f('7', '0.5', '0.25') === 7.75, 'strings');
+        ok(f(true, false, null) === 1, 'Booleans and null');
+        ok(Number.isNaN(f(undefined, 1, 1)) === false && f(undefined, 1, 1) === 2, 'undefined i32');
+        ok(Number.isNaN(f(1, undefined, 1)), 'undefined f64');
+        ok(Number.isNaN(f(1)), 'too few');
+        ok(f(1, 2, 3, 4, 5) === 6, 'too many');
+        ok(f(2 ** 32 + 5, 0, 0) === 5 && f(-0.5, 0, 0) === 0 && f(2 ** 31, 0, 0) === -(2 ** 31), 'ToInt32');
+        ok(f(0, 0, 16777217) === 16777216, 'f32 rounding');
+        throws(() => f(1n, 0, 0), TypeError, 'BigInt');
+        throws(() => f(Symbol(), 0, 0), TypeError, 'Symbol');
+        order.length = 0;
+        throws(() => f(v('a', 1), 1n, v('c', 1)), TypeError, 'BigInt after valueOf');
+        ok(order.join('') === 'a', 'conversions stop at the error ' + order.join(''));
+        let te = 0;
+        for (let i = 0; i < 3000; i++) {
+          try { f(i, i % 7 === 0 ? 1n : 1, 0); } catch (x) { if (x instanceof TypeError) te++; }
+        }
+        ok(te === 429, 'BigInts in a hot loop ' + te);
+        ok(runArgs(3000, i => i % 2 ? [String(i), 0.5, 0.25] : [i, 0.5, 0.25]) === want(3000),
+          'strings in a hot loop');
+        for (let k = 0; k < 6; k++) ok(runArgs(3000, num) === want(3000), 'Numbers again ' + k);
+        // f32 and no result.
+        asm.f = e.fl;
+        for (let k = 0; k < 4; k++) ok(runArgs(3000, i => [i + 0.1]) > 0, 'f32 warm');
+        ok(f(0.1) === Math.fround(Math.fround(0.1) * 2), 'f32 result');
+        ok(Number.isNaN(f(NaN)) && Object.is(f(-0), -0), 'f32 NaN and -0');
+        asm.f = e.none;
+        let u = 0;
+        for (let i = 0; i < 6000; i++) if (f(i) === undefined) u++;
+        ok(u === 6000, 'no result');"),
+    );
+}
+
+/// Traps inside an export optimized code calls directly: RuntimeErrors
+/// with the messages of cold calls, caught in the loop or outside it; the
+/// code goes on calling directly afterwards.
+#[test]
+fn direct_wasm_calls_traps() {
+    check_calls(
+        DIRECT,
+        &(DIRECT_WRAPPERS.to_string()
+            + "
+        const e = new WebAssembly.Instance(new WebAssembly.Module(BYTES),
+          { env: { cb: x => x } }).exports;
+        const cold = { div: message(() => e.div(1, 0)), ovf: message(() => e.div(-(2 ** 31), -1)),
+          unr: message(() => e.trap(1)) };
+        ok(cold.div.startsWith('RuntimeError') && cold.unr.startsWith('RuntimeError'),
+          'cold ' + JSON.stringify(cold));
+        asm.f = e.div;
+        for (let k = 0; k < 6; k++) ok(runArgs(3000, i => [i, 1]) === 3000 * 2999 / 2, 'warm ' + k);
+        ok(message(() => f(1, 0)) === cold.div, 'divide by zero');
+        ok(message(() => runArgs(3000, i => [i, i === 2500 ? 0 : 1])) === cold.div, 'in a hot loop');
+        ok(message(() => runArgs(10, i => [-(2 ** 31), -1])) === cold.ovf, 'overflow');
+        let caught = 0, s = 0;
+        for (let i = 0; i < 3000; i++) {
+          try { s += f(i, i % 3); } catch (x) {
+            if (x instanceof WebAssembly.RuntimeError && x.message === cold.div.slice(14)) caught++;
+          }
+        }
+        ok(caught === 1000, 'caught in the loop ' + caught);
+        asm.f = e.trap;
+        for (let k = 0; k < 6; k++) ok(runArgs(3000, i => [0]) === 0, 'warm trap ' + k);
+        ok(message(() => runArgs(3000, i => [i === 1234 ? 1 : 0])) === cold.unr, 'unreachable');
+        asm.f = e.div;
+        ok(runArgs(3000, i => [i, 1]) === 3000 * 2999 / 2, 'after the traps');"),
+    );
+}
+
+/// Exports optimized code calls directly whose imports call back into
+/// JavaScript: re-entrancy through the same optimized code, deep recursion
+/// ending in a RangeError (and calls working afterwards), and
+/// `memory.grow` inside the import (by the instance and from JS: the old
+/// buffer is detached, the new pages are visible to the export).
+#[test]
+fn direct_wasm_calls_reentrancy_recursion_and_growth() {
+    check_calls(
+        DIRECT,
+        &(DIRECT_WRAPPERS.to_string()
+            + "
+        let e, mode = 0;
+        const cb = x => {
+          if (mode === 0) return x > 0 ? f(x - 1) + 1 : 0;
+          if (mode === 1) return f(x + 1);
+          if (mode === 2) { e.mem.grow(1); return 0; }
+          return x;
+        };
+        e = new WebAssembly.Instance(new WebAssembly.Module(BYTES), { env: { cb } }).exports;
+        asm.f = e.viacb;
+        for (let k = 0; k < 6; k++) {
+          let s = 0;
+          for (let i = 0; i < 2000; i++) s += f(i % 20) + g(i % 20);
+          ok(s === 2 * 100 * (19 * 20 / 2), 're-entrant ' + k);
+        }
+        mode = 1;
+        throws(() => f(0), RangeError, 'stack overflow');
+        throws(() => run(10), RangeError, 'stack overflow from the loop');
+        mode = 0;
+        ok(f(10) === 10 && g(10) === 10, 'after the overflow');
+        let s = 0;
+        for (let i = 0; i < 2000; i++) s += f(i % 20);
+        ok(s === 100 * (19 * 20 / 2), 're-entrant after the overflow');
+        // Growth inside the import of a direct call.
+        asm.f = e.cbload;
+        mode = 3;
+        for (let k = 0; k < 6; k++) ok(runArgs(3000, i => [16, i]) === 0, 'warm load ' + k);
+        for (let k = 0; k < 3; k++) {
+          const pages = e.mem.buffer.byteLength >> 16;
+          const old = e.mem.buffer;
+          const a = pages * 65536 + 8;
+          throws(() => f(a, 0), WebAssembly.RuntimeError, 'out of bounds before ' + k);
+          mode = 2;
+          ok(f(a, 0) === 0, 'new page after growth in the import ' + k);
+          ok(old.byteLength === 0, 'old buffer detached ' + k);
+          ok(e.mem.buffer.byteLength === (pages + 1) * 65536, 'grown ' + k);
+          mode = 3;
+          e.store(a, 77);
+          ok(runArgs(3000, i => [a, i]) === 77 * 3000, 'stored in the grown page ' + k);
+          new Uint32Array(e.mem.buffer)[a >> 2] = 5;
+          ok(runArgs(3000, i => [a, i]) === 5 * 3000, 'written through the new buffer ' + k);
+        }"),
+    );
+}

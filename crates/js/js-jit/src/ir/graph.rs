@@ -445,6 +445,23 @@ pub(crate) enum Op {
         name: i64,
         ways: u8,
     },
+    /// The `Call` at callee instruction `pc` of the innermost inlined callee
+    /// of the operation's state as a direct call of a WebAssembly function
+    /// (`rt::h_call_wasm`), after a guard on the callee's word: the inlined
+    /// frames described as for [`Op::CallLazy`] (descriptor `desc`) while
+    /// it runs; `site` is the `wasm::jscall::WasmDirect` of the function,
+    /// `sig` its signature (`wasm::jscall::sig_code`). Operands: per inlined
+    /// frame (outermost first) its function and arguments (tagged), then
+    /// the converted arguments (`Int32` for `i32` parameters, `Float64`
+    /// for the others). Result: an `i32` result as `Int32`, an `f32` or
+    /// `f64` one as `Float64` (canonical NaN), else an unused `Int32`. The
+    /// state (`After`) is where an exception leaves (as for `CallLazy`).
+    CallWasm {
+        pc: u32,
+        site: i64,
+        desc: u32,
+        sig: u32,
+    },
     /// [`Op::MathCall`] in an inlined callee: operands the callee word
     /// (which must be the built-in with behaviour `f`), then the arguments
     /// as `f64`s; a deopt otherwise.
@@ -624,6 +641,27 @@ pub(crate) const QUIET_ELEMENTS: u8 = 1;
 /// elements (it may allocate, and throw).
 pub(crate) const QUIET_ALL: u8 = 2;
 
+/// The type of a parameter or result in a signature of [`Op::CallWasm`]
+/// (`wasm::jscall::sig_code`).
+pub(crate) const SIG_I32: u32 = 1;
+pub(crate) const SIG_F32: u32 = 2;
+pub(crate) const SIG_F64: u32 = 3;
+
+/// The number of parameters of signature `sig` (`wasm::jscall::sig_code`).
+pub(crate) fn sig_params(sig: u32) -> usize {
+    ((sig >> 16) & 0xf) as usize
+}
+
+/// The type of parameter `i` of signature `sig` (`wasm::jscall::sig_code`).
+pub(crate) fn sig_param(sig: u32, i: usize) -> u32 {
+    (sig >> (2 * i)) & 3
+}
+
+/// The result type of signature `sig` (`wasm::jscall::sig_code`; 0: none).
+pub(crate) fn sig_result(sig: u32) -> u32 {
+    (sig >> 20) & 3
+}
+
 /// [`Op::CallLazy`] kinds.
 pub(crate) const LAZY_CALL: u8 = 0;
 pub(crate) const LAZY_GET: u8 = 1;
@@ -706,7 +744,11 @@ impl Op {
         self.deopts()
             || matches!(
                 self,
-                Op::Safepoint(_) | Op::Insn(_) | Op::ExecInlined { .. } | Op::CallLazy { .. }
+                Op::Safepoint(_)
+                    | Op::Insn(_)
+                    | Op::ExecInlined { .. }
+                    | Op::CallLazy { .. }
+                    | Op::CallWasm { .. }
             )
     }
 
@@ -716,7 +758,11 @@ impl Op {
     pub(crate) fn is_safepoint(self) -> bool {
         matches!(
             self,
-            Op::Safepoint(_) | Op::Insn(_) | Op::ExecInlined { .. } | Op::CallLazy { .. }
+            Op::Safepoint(_)
+                | Op::Insn(_)
+                | Op::ExecInlined { .. }
+                | Op::CallLazy { .. }
+                | Op::CallWasm { .. }
         )
     }
 
@@ -809,7 +855,10 @@ impl Op {
             | Op::PoolWord(_)
             | Op::Virtual(_)
             | Op::LoadGlobalSite { .. } => 0,
-            Op::MathCall { .. } | Op::MathCallV { .. } | Op::CallLazy { .. } => return None,
+            Op::MathCall { .. }
+            | Op::MathCallV { .. }
+            | Op::CallLazy { .. }
+            | Op::CallWasm { .. } => return None,
             Op::TypedLoadAt { .. } => 5,
             Op::TypedStoreAt { .. } => 6,
             Op::CheckIvBounds { .. } => 5,
@@ -1170,7 +1219,7 @@ impl Graph {
             return Vec::new();
         };
         let st = self.state(s);
-        if matches!(d.op, Op::CallLazy { .. }) && !self.lazy_states {
+        if matches!(d.op, Op::CallLazy { .. } | Op::CallWasm { .. }) && !self.lazy_states {
             return st
                 .acc
                 .iter()

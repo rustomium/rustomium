@@ -1001,6 +1001,37 @@ impl Lower<'_, '_, '_> {
                 }
                 None
             }
+            Op::CallWasm {
+                site, desc, sig, ..
+            } => {
+                let st = d.state.expect("inlined instructions have a state");
+                if let Some(r) = g.roots.at.get(&v) {
+                    self.store_roots(r);
+                }
+                let r = self.call_wasm(st, site, desc, sig, &d.args);
+                self.vals[v.index()] = Some(r);
+                // Code that leaves through the state after the call finds
+                // the result in the VM's accumulator, as after a `CallLazy`.
+                let after_calls = matches!(self.deopt, Some((super::DeoptMode::AfterCalls, _)));
+                if after_calls {
+                    self.wasm_result_to_acc(v, sig);
+                }
+                if self.deps != 0 {
+                    let out = self.tx.check_deps(self.deps);
+                    let cont = self.tx.b.current_block().expect("in a block");
+                    self.tx.b.switch_to_block(out);
+                    if !after_calls {
+                        self.wasm_result_to_acc(v, sig);
+                    }
+                    self.inlined_exit(st, crate::rt::FORCED_EXIT);
+                    self.tx.b.switch_to_block(cont);
+                }
+                self.check_roots(v, d.pc);
+                if after_calls {
+                    self.tick(st);
+                }
+                Some(r)
+            }
             Op::CallLazy {
                 pc,
                 site,
@@ -2388,6 +2419,81 @@ impl Lower<'_, '_, '_> {
         self.tx.b.switch_to_block(done);
     }
 
+    /// The direct call of a WebAssembly function (`Op::CallWasm`, the
+    /// `wasm::jscall::WasmDirect` at `site`, signature `sig`) at state `s`
+    /// with operands `args`: the inlined frames' values go to the slots
+    /// above the root slots (descriptor `desc`, as for
+    /// [`Lower::call_lazy`]), the converted arguments to the argument
+    /// slots, then `rt::h_call_wasm`; an exception leaves the function from
+    /// the compiled frame. The result as the operation's representation.
+    fn call_wasm(&mut self, s: StateId, site: i64, desc: u32, sig: u32, args: &[ValueId]) -> V {
+        use super::graph::{SIG_F32, SIG_F64, SIG_I32, sig_param, sig_params, sig_result};
+        let np = sig_params(sig);
+        let nchain = args.len() - np;
+        let base = self.tx.code.num_regs + self.g.roots.slots;
+        for (k, &x) in args[..nchain].iter().enumerate() {
+            let w = self.val(x);
+            self.tx.store_reg_word(base + k as u32, w);
+        }
+        let slots = self.tx.wasm_slots();
+        for i in 0..np {
+            let x = self.val(args[nchain + i]);
+            let b = &mut self.tx.b;
+            let w = match sig_param(sig, i) {
+                SIG_I32 => b.ins().uextend(types::I64, x),
+                SIG_F32 => {
+                    let f = b.ins().fdemote(types::F32, x);
+                    let bits = b.ins().bitcast(types::I32, MemFlagsData::new(), f);
+                    b.ins().uextend(types::I64, bits)
+                }
+                _ => b.ins().bitcast(types::I64, MemFlagsData::new(), x),
+            };
+            b.ins().store(mem(), w, slots, (8 * i) as i32);
+        }
+        let st = self.g.state(s);
+        let outer = st.pc;
+        let levels = st.inlined.len() as u32;
+        let virt = (i64::from(base) << 32) | i64::from(desc);
+        let r = self.tx.call_call_wasm(site, slots, outer, levels, virt);
+        let ok = self.tx.b.ins().icmp_imm_s(IntCC::Equal, r, 0);
+        let done = self.tx.b.create_block();
+        let thrown = self.tx.cold_block();
+        self.tx.b.ins().brif(ok, done, &[], thrown, &[]);
+        // An exception (a trap included): the compiled frame's values, for
+        // its handler (the inlined callees have none).
+        self.tx.b.switch_to_block(thrown);
+        self.write_state(s);
+        self.tx.b.ins().return_(&[r]);
+        self.tx.b.switch_to_block(done);
+        let b = &mut self.tx.b;
+        match sig_result(sig) {
+            SIG_I32 => b.ins().load(types::I32, mem(), slots, 0),
+            SIG_F32 => {
+                let f = b.ins().load(types::F32, mem(), slots, 0);
+                let d = b.ins().fpromote(types::F64, f);
+                self.tx.canonical_nan(d)
+            }
+            SIG_F64 => {
+                let d = b.ins().load(types::F64, mem(), slots, 0);
+                self.tx.canonical_nan(d)
+            }
+            _ => b.ins().iconst(types::I32, 0),
+        }
+    }
+
+    /// Stores the result of `Op::CallWasm` `v` (signature `sig`) boxed into
+    /// the VM's accumulator, where a `CallLazy`'s result is (for an exit
+    /// through its state after the call).
+    fn wasm_result_to_acc(&mut self, v: ValueId, sig: u32) {
+        if super::graph::sig_result(sig) == 0 {
+            let u = self.tx.b.ins().iconst(types::I64, L::UNDEFINED as i64);
+            let a = self.slot_addr(Slot::Acc);
+            self.tx.store_word(a, u);
+        } else {
+            self.store_slot(Slot::Acc, v);
+        }
+    }
+
     /// The `GetNamed` / `SetNamed` (`set`) at callee pc `pc` of state `s`'s
     /// innermost inlined frame through inline-cache site `site` with lazy
     /// inlined frames (`Op::CallLazy` of kind `LAZY_GET` / `LAZY_SET`,
@@ -2670,8 +2776,13 @@ fn live_after_safepoints(g: &Graph) -> HashMap<ValueId, Vec<ValueId>> {
 fn lazy_slots(g: &Graph) -> u32 {
     g.insts
         .iter()
-        .filter(|d| matches!(d.op, Op::CallLazy { .. }))
-        .map(|d| d.args.len() as u32 - 1)
+        .filter_map(|d| match d.op {
+            Op::CallLazy { .. } => Some(d.args.len() as u32 - 1),
+            // The inlined frames' values (the converted arguments go to a
+            // buffer of the machine frame).
+            Op::CallWasm { sig, .. } => Some((d.args.len() - super::graph::sig_params(sig)) as u32),
+            _ => None,
+        })
         .max()
         .unwrap_or(0)
 }

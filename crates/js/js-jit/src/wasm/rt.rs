@@ -92,6 +92,9 @@ pub(crate) struct WasmCtx {
     exit: Option<Exit>,
     panic: Option<Box<dyn Any + Send>>,
     root_mark: usize,
+    /// The `MemoryInst::epoch` of memory 0 that `mem_base` / `mem_len`
+    /// were read in (`u64::MAX`: none yet).
+    mem_epoch: u64,
     /// Always 1: what `poll` points at while the VM counts steps.
     poll_always: u8,
 }
@@ -237,6 +240,7 @@ impl Instance {
             exit: None,
             panic: None,
             root_mark: 0,
+            mem_epoch: u64::MAX,
             poll_always: 1,
         };
         Instance {
@@ -250,7 +254,9 @@ impl Instance {
 }
 
 /// Points `ctx` at the bytes of the instance's memory 0 and the elements
-/// of its table 0.
+/// of its table 0. The bytes are looked up in the memory's buffer only
+/// when they may have changed since the context last did
+/// (`MemoryInst::epoch`).
 ///
 /// # Safety
 ///
@@ -258,9 +264,14 @@ impl Instance {
 unsafe fn refresh_mem(ctx: *mut WasmCtx) {
     // SAFETY: see the function's contract; the VM borrow ends here.
     let (vm, inst) = unsafe { (&mut *(*ctx).vm, &*(*ctx).inst) };
-    let (p, n) = match inst.mems.first() {
-        Some(m) => memory_ptr(vm, m),
-        None => (null_mut(), 0),
+    let mem = match inst.mems.first() {
+        // SAFETY: `ctx` is valid (contract); only plain fields are read.
+        Some(m) if m.epoch.get() == unsafe { (*ctx).mem_epoch } => None,
+        Some(m) => {
+            let (p, n) = memory_ptr(vm, m);
+            Some((p, n, m.epoch.get()))
+        }
+        None => Some((null_mut(), 0, u64::MAX)),
     };
     let (tb, tl) = match inst.tables.first() {
         Some(t) => {
@@ -271,8 +282,11 @@ unsafe fn refresh_mem(ctx: *mut WasmCtx) {
     };
     // SAFETY: `ctx` is valid (contract).
     unsafe {
-        (*ctx).mem_base = p;
-        (*ctx).mem_len = n as u64;
+        if let Some((p, n, epoch)) = mem {
+            (*ctx).mem_base = p;
+            (*ctx).mem_len = n as u64;
+            (*ctx).mem_epoch = epoch;
+        }
         (*ctx).tab0_base = tb;
         (*ctx).tab0_len = tl;
     }
@@ -286,6 +300,31 @@ impl oxide_js_wasm::CompiledInstance for Instance {
         index: u32,
         slots: &mut [u64],
     ) -> Result<(), Exit> {
+        self.enter(vm, inst, index, slots, true)
+    }
+
+    fn call_checked(
+        &self,
+        vm: &mut Vm,
+        inst: &Rc<InstanceRt>,
+        index: u32,
+        slots: &mut [u64],
+    ) -> Result<(), Exit> {
+        self.enter(vm, inst, index, slots, false)
+    }
+}
+
+impl Instance {
+    /// Runs defined function `index` ([`oxide_js_wasm::CompiledInstance::call`]);
+    /// `check`: the VM's stack is checked first (the caller has not).
+    fn enter(
+        &self,
+        vm: &mut Vm,
+        inst: &Rc<InstanceRt>,
+        index: u32,
+        slots: &mut [u64],
+        check: bool,
+    ) -> Result<(), Exit> {
         if index as usize >= self.module.trampolines.len() {
             return Err(Exit::Trap(Trap::Unreachable));
         }
@@ -296,7 +335,9 @@ impl oxide_js_wasm::CompiledInstance for Instance {
             // bounds, see `Shared::instantiate`, or lazily).
             return run_interpreted(vm, inst, index, slots);
         }
-        vm.check_stack()?;
+        if check {
+            vm.check_stack()?;
+        }
         let ctx = self.ctx.get();
         let outer = STACK_LIMIT.with(Cell::get) == 0;
         if outer {

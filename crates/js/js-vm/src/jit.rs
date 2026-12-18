@@ -357,6 +357,26 @@ impl Vm {
         }
     }
 
+    /// [`Vm::jit_callee_native_info`] of the value with raw word `word`
+    /// (recorded feedback, [`oxide_js_bytecode::code::JitInfo::apply_native`]:
+    /// it may be stale, then `None`).
+    pub fn jit_native_of_word(
+        &self,
+        word: u64,
+    ) -> Option<(crate::value::ObjRef, usize, crate::object::RealmId)> {
+        use crate::object::{NativeSpecial, ObjectKind};
+        let o = RawValue::from_word(word).as_object()?;
+        if !self.is_live_object(o) {
+            return None;
+        }
+        match &self.obj_for_kind(o).kind {
+            ObjectKind::Native(n) if n.special == NativeSpecial::None => {
+                Some((o, n.f as usize, n.realm))
+            }
+            _ => None,
+        }
+    }
+
     /// A `Call` of compiled code (through `op`) whose callee the backend
     /// identified as a built-in of realm `realm` (see
     /// [`Vm::jit_callee_native_info`]) and runs itself: `run` is the
@@ -387,6 +407,48 @@ impl Vm {
             }
             Err(e) => self.jit_throw(e),
         }
+    }
+
+    /// A call of a WebAssembly function that optimized code makes itself
+    /// from inlined code with lazy inlined frames (design-jsir.md §14.25):
+    /// the top frame's pc goes past its instruction `pc` (the call the
+    /// inlined frames hang from), its virtual-frames word is `virt` and the
+    /// frame limit is lowered by `levels` while `run` runs, with the native
+    /// stack checked and realm `realm` current, as for
+    /// [`Vm::jit_lazy_begin`] and [`Vm::jit_call_native_direct`]. The
+    /// accumulator is left alone (`run` returns the result its own way).
+    /// Returns 0, or an exception's exit code.
+    pub fn jit_call_wasm(
+        &mut self,
+        pc: u32,
+        virt: u64,
+        levels: usize,
+        realm: crate::object::RealmId,
+        run: impl FnOnce(&mut Vm) -> JsResult<()>,
+    ) -> i64 {
+        let fi = self.frames.len() - 1;
+        self.frames[fi].pc = pc as usize + 1;
+        self.frames[fi].virt = virt;
+        self.max_frames = self.max_frames.saturating_sub(levels);
+        let r = match self.check_stack() {
+            Ok(()) => {
+                let saved = self.realm;
+                self.realm = realm;
+                let r = run(self);
+                self.realm = saved;
+                r
+            }
+            Err(e) => Err(e),
+        };
+        let code = match r {
+            Ok(()) => 0,
+            Err(e) => self.jit_throw(e),
+        };
+        if let Some(f) = self.frames.get_mut(fi) {
+            f.virt = 0;
+        }
+        self.max_frames += levels;
+        code
     }
 
     /// `GetNamed` (`set`: `SetNamed` of `value`) of an inlined callee

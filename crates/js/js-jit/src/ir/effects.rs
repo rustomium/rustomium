@@ -128,7 +128,7 @@ pub(crate) fn of(op: Op, insn: Option<&Insn>) -> Effects {
             flags: flag::DEOPT,
             ..Effects::PURE
         },
-        Op::ExecInlined { .. } | Op::CallLazy { .. } => Effects::ALL,
+        Op::ExecInlined { .. } | Op::CallLazy { .. } | Op::CallWasm { .. } => Effects::ALL,
         Op::InlineGuard { .. }
         | Op::InlineGuardV { .. }
         | Op::IsBuiltin { .. }

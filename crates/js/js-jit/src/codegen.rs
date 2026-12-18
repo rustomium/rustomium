@@ -554,6 +554,8 @@ pub(crate) struct Tx<'a, 'b> {
     /// The materialization buffer of JSIR code (`Tx::mat_buf_addr`).
     mat_buf: Option<cranelift_codegen::ir::StackSlot>,
     sig_check_root: Option<SigRef>,
+    /// The argument slots of direct WebAssembly calls (`Tx::wasm_slots`).
+    wasm_slots: Option<cranelift_codegen::ir::StackSlot>,
 }
 
 pub(crate) fn mem() -> MemFlagsData {
@@ -1090,6 +1092,7 @@ impl<'a, 'b> Tx<'a, 'b> {
             sig_push_virtual: None,
             mat_buf: None,
             sig_check_root: None,
+            wasm_slots: None,
         };
         (tx, entry_pc)
     }
@@ -3416,6 +3419,57 @@ impl Tx<'_, '_> {
             }
         };
         self.b.ins().stack_addr(PTR, ss, (k * 8) as i32)
+    }
+
+    /// The address of the argument slots of a direct WebAssembly call
+    /// (`wasm::jscall::MAX_ARGS` words, a stack slot of the machine frame
+    /// made on first use).
+    pub(crate) fn wasm_slots(&mut self) -> V {
+        let ss = match self.wasm_slots {
+            Some(s) => s,
+            None => {
+                let s = self
+                    .b
+                    .create_sized_stack_slot(cranelift_codegen::ir::StackSlotData::new(
+                        cranelift_codegen::ir::StackSlotKind::ExplicitSlot,
+                        8 * 8,
+                        3,
+                    ));
+                self.wasm_slots = Some(s);
+                s
+            }
+        };
+        self.b.ins().stack_addr(PTR, ss, 0)
+    }
+
+    /// `rt::h_call_wasm` of the function `func` (a `wasm::jscall::WasmDirect`)
+    /// with the arguments in `slots` ([`Tx::wasm_slots`]), from the
+    /// compiled function's call at `pc` with `levels` virtual frames
+    /// described by `virt`: 0 (the result in the first slot), or an exit
+    /// code.
+    pub(crate) fn call_call_wasm(
+        &mut self,
+        func: i64,
+        slots: V,
+        pc: u32,
+        levels: u32,
+        virt: i64,
+    ) -> V {
+        let cc = self.b.func.signature.call_conv;
+        let sg = self.b.import_signature(sig(
+            cc,
+            &[PTR, PTR, PTR, types::I64, types::I64],
+            Some(types::I64),
+        ));
+        let f = self.b.ins().iconst(PTR, func);
+        let pl = self
+            .b
+            .ins()
+            .iconst(types::I64, (i64::from(levels) << 32) | i64::from(pc));
+        let w = self.b.ins().iconst(types::I64, virt);
+        let ctx = self.ctx();
+        self.call(sg, self.helpers.call_wasm, &[ctx, f, slots, pl, w])
+            .expect("call_wasm returns a value")
     }
 
     /// `h_exec_inlined` of instruction `pc` of the innermost of `levels`

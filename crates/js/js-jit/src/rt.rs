@@ -198,6 +198,9 @@ pub(crate) struct Helpers {
     pub(crate) finish_lazy: i64,
     /// [`h_call_lazy`]: `(ctx, site, regs, pc and levels, virt) -> 0 or exit code`.
     pub(crate) call_lazy: i64,
+    /// [`h_call_wasm`]: `(ctx, function, slots, pc and levels, virt) -> 0
+    /// or exit code` (0 without the `wasm` feature).
+    pub(crate) call_wasm: i64,
     /// [`h_accessor_lazy`]: `(ctx, site, receiver ptr, value ptr, name ptr, virt, levels, store and pc) -> 0 or exit code`.
     pub(crate) accessor_lazy: i64,
     /// [`h_push_virtual`]: `(ctx, site, slot, reason, callee slot, receiver ptr) -> frames or exit
@@ -282,6 +285,10 @@ impl Helpers {
             exec_inlined: h_exec_inlined as *const () as i64,
             finish_lazy: h_finish_lazy as *const () as i64,
             call_lazy: h_call_lazy as *const () as i64,
+            #[cfg(feature = "wasm")]
+            call_wasm: h_call_wasm as *const () as i64,
+            #[cfg(not(feature = "wasm"))]
+            call_wasm: 0,
             accessor_lazy: h_accessor_lazy as *const () as i64,
             field_barrier: h_field_barrier as *const () as i64,
             check_root: h_check_root as *const () as i64,
@@ -580,7 +587,7 @@ pub(crate) struct CallSite {
     /// The WebAssembly function the site calls directly
     /// ([`call_wasm_direct`]).
     #[cfg(feature = "wasm")]
-    wasm: crate::wasm::jscall::WasmSite,
+    pub(crate) wasm: crate::wasm::jscall::WasmSite,
 }
 
 /// [`CallSite::native`] of a site that called several native functions.
@@ -1544,6 +1551,58 @@ extern "C" fn h_call_lazy(
             "lazy call ended with exit code {r}"
         );
         r
+    }
+}
+
+/// A call of WebAssembly function `func` from inlined code with lazy
+/// inlined frames, made by optimized code itself (`ir::Op::CallWasm`, after
+/// its guard on the callee's word held and it converted the arguments into
+/// `slots`, [`crate::wasm::jscall::MAX_ARGS`] words): the call `h_call_lazy`
+/// makes through [`wasm_direct`], without looking at the callee or the
+/// arguments again. The compiled function's call at `pc_levels &
+/// 0xffff_ffff` is where `pc_levels >> 32` virtual frames described by
+/// `virt` hang. The result (if any) replaces `slots[0]`. Returns 0, or an
+/// exception's exit code (a trap included, as `call_exported` throws it).
+#[cfg(feature = "wasm")]
+extern "C" fn h_call_wasm(
+    ctx: *mut Ctx,
+    func: *const crate::wasm::jscall::WasmDirect,
+    slots: *mut u64,
+    pc_levels: u64,
+    virt: u64,
+) -> i64 {
+    if crate::stats_enabled() {
+        rt_count(|| "call wasm export from optimized code".to_string());
+    }
+    // SAFETY: only called by JSIR code with its context block, a
+    // `WasmDirect` the backend keeps as long as any code, and a buffer of
+    // `MAX_ARGS` words in its machine frame.
+    unsafe {
+        let d = &*func;
+        // The guard compared the callee's word with the word `d` was made
+        // for (a handle with its generation: one object for its whole
+        // life), so that object is alive and holds the function. Held here
+        // for the call (the object may die while JavaScript runs inside it).
+        let Some(f) = d.func.upgrade() else {
+            debug_assert!(false, "a WebAssembly function behind a guard is gone");
+            return with_vm(ctx, |vm| {
+                let e = vm.type_error("not a WebAssembly function");
+                vm.jit_call_wasm(pc_levels as u32, virt, 0, d.realm, |_| Err(e))
+            });
+        };
+        let slots = std::slice::from_raw_parts_mut(slots, crate::wasm::jscall::MAX_ARGS);
+        with_vm(ctx, |vm| {
+            vm.jit_call_wasm(
+                pc_levels as u32,
+                virt,
+                (pc_levels >> 32) as usize,
+                d.realm,
+                |vm| {
+                    oxide_js_wasm::runtime::call_func_checked(vm, &f, slots)
+                        .map_err(|e| oxide_js_wasm::runtime::exit_to_throw(vm, e))
+                },
+            )
+        })
     }
 }
 

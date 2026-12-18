@@ -77,19 +77,83 @@ impl WasmSite {
             // The object in the register holds the function instance.
             return f.upgrade().map(|f| (f, *realm));
         }
-        let func = vm
-            .jit_callee_native_info(reg)
-            .filter(|&(_, f, _)| f == oxide_js_wasm::jsapi::exported_behaviour())
-            .and_then(|(o, _, realm)| {
-                let fi = oxide_js_wasm::jsapi::exported_func(vm, o)?;
-                direct_signature(&fi.ty).then_some((fi, realm))
-            });
+        let func = direct_func(vm, vm.jit_callee_native_info(reg));
         *self.0.borrow_mut() = Some(Callee {
             word,
             func: func.as_ref().map(|(f, r)| (Rc::downgrade(f), *r)),
         });
         func
     }
+}
+
+/// The WebAssembly function of built-in `native` (its object, behaviour
+/// and realm, `Vm::jit_callee_native_info`), with its realm, if the direct
+/// path handles it.
+fn direct_func(
+    vm: &Vm,
+    native: Option<(oxide_js_vm::value::ObjRef, usize, RealmId)>,
+) -> Option<(Rc<FuncInst>, RealmId)> {
+    let (o, f, realm) = native?;
+    if f != oxide_js_wasm::jsapi::exported_behaviour() {
+        return None;
+    }
+    let fi = oxide_js_wasm::jsapi::exported_func(vm, o)?;
+    direct_signature(&fi.ty).then_some((fi, realm))
+}
+
+/// The WebAssembly function the value with raw word `word` is (recorded
+/// feedback that may be stale), with its realm, if the direct path handles
+/// it.
+pub(crate) fn direct_of_word(vm: &Vm, word: u64) -> Option<(Rc<FuncInst>, RealmId)> {
+    direct_func(vm, vm.jit_native_of_word(word))
+}
+
+impl WasmSite {
+    /// The WebAssembly function this site last called, if the direct path
+    /// handles it: the callee's word, the function and its realm (what
+    /// optimized code calls directly behind a guard on the word,
+    /// [`WasmDirect`]).
+    pub(crate) fn target(&self) -> Option<(u64, Rc<FuncInst>, RealmId)> {
+        let c = self.0.borrow();
+        let c = c.as_ref()?;
+        let (f, realm) = c.func.as_ref()?;
+        Some((c.word, f.upgrade()?, *realm))
+    }
+}
+
+/// A WebAssembly function optimized code calls directly (`ir::Op::CallWasm`,
+/// `rt::h_call_wasm`) once it has compared the callee's word with the
+/// word of the Exported Function object the site saw. The backend keeps it
+/// as long as any code (compiled code embeds its address). It does not
+/// keep the function alive: while the word names that object, the object
+/// holds the function.
+#[derive(Debug)]
+pub(crate) struct WasmDirect {
+    pub(crate) func: Weak<FuncInst>,
+    pub(crate) realm: RealmId,
+    /// The signature ([`sig_code`]).
+    pub(crate) sig: u32,
+}
+
+/// A numeric signature (see [`direct_signature`]) as a word: two bits per
+/// parameter (`ir::graph::SIG_I32`, `SIG_F32`, `SIG_F64`) from bit 0, the
+/// number of parameters at bit 16, the result's type at bit 20 (0: none)
+/// (`ir::graph::sig_params` and the others read it).
+pub(crate) fn sig_code(ty: &FuncType) -> u32 {
+    use crate::ir::graph::{SIG_F32, SIG_F64, SIG_I32};
+    let code = |t: ValType| match t {
+        ValType::I32 => SIG_I32,
+        ValType::F32 => SIG_F32,
+        _ => SIG_F64,
+    };
+    let mut s = (ty.params.len() as u32) << 16;
+    for (i, &t) in ty.params.iter().enumerate() {
+        s |= code(t) << (2 * i);
+    }
+    if let Some(&t) = ty.results.first() {
+        s |= code(t) << 20;
+    }
+    s
 }
 
 /// The argument slots of a call of `fi` with arguments `args` (missing

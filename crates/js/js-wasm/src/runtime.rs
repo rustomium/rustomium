@@ -471,6 +471,10 @@ pub struct MemoryInst {
     /// ([`crate::Backend::new_memory`]) for the memory's whole life:
     /// compiled code may access them without bounds checks.
     pub guarded: bool,
+    /// Changes whenever the bytes in the buffer may have moved, grown or
+    /// left it (taken by the interpreter, put back, a new buffer): a view
+    /// of the bytes read with the same epoch is still valid.
+    pub epoch: Cell<u64>,
 }
 
 /// `[[ArrayBufferDetachKey]]` of memory buffers (scripts may not detach
@@ -505,6 +509,7 @@ impl MemoryInst {
             is64: ty.limits.is64,
             obj: Cell::new(None),
             guarded,
+            epoch: Cell::new(0),
         })
     }
 
@@ -534,8 +539,14 @@ impl MemoryInst {
         }
     }
 
+    /// Starts a new [`MemoryInst::epoch`].
+    fn bump_epoch(&self) {
+        self.epoch.set(self.epoch.get().wrapping_add(1));
+    }
+
     /// Takes the bytes out of the buffer (the interpreter's view).
     pub fn take_bytes(&self, vm: &mut Vm) -> Bytes {
+        self.bump_epoch();
         match &mut vm.obj_mut(self.buffer.get()).kind {
             ObjectKind::ArrayBuffer(d) => d.bytes.take(),
             _ => Bytes::none(),
@@ -544,6 +555,7 @@ impl MemoryInst {
 
     /// Puts bytes taken with [`MemoryInst::take_bytes`] back.
     pub fn put_bytes(&self, vm: &mut Vm, bytes: Bytes) {
+        self.bump_epoch();
         if let ObjectKind::ArrayBuffer(d) = &mut vm.obj_mut(self.buffer.get()).kind {
             d.bytes = bytes;
         }
@@ -567,6 +579,7 @@ impl MemoryInst {
     /// Replaces the buffer by a new `ArrayBuffer` holding `bytes`; the old
     /// one is left detached.
     pub fn replace_buffer(&self, vm: &mut Vm, bytes: Bytes) {
+        self.bump_epoch();
         let old = self.buffer.get();
         if let ObjectKind::ArrayBuffer(d) = &mut vm.obj_mut(old).kind {
             d.bytes = Bytes::none();
@@ -1345,6 +1358,21 @@ pub fn call_func(vm: &mut Vm, f: &Rc<FuncInst>, slots: &mut [u64]) -> Result<(),
             crate::interp::run(vm, inst, defined, slots)
         }
     }
+}
+
+/// [`call_func`] by a caller that has just checked the VM's stack
+/// (`Vm::check_stack`): compiled JavaScript calling an export directly.
+pub fn call_func_checked(vm: &mut Vm, f: &Rc<FuncInst>, slots: &mut [u64]) -> Result<(), Exit> {
+    if let FuncKind::Wasm { inst, index } = &f.kind {
+        let defined = index - inst.num_imported_funcs();
+        if inst.module.compiled_mask[defined as usize] {
+            let c = inst.compiled.borrow().clone();
+            if let Some(c) = c {
+                return c.call_checked(vm, inst, defined, slots);
+            }
+        }
+    }
+    call_func(vm, f, slots)
 }
 
 /// Calls a JS function with WebAssembly arguments of type `ty` in `slots`,
