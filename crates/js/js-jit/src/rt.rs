@@ -569,7 +569,18 @@ pub(crate) struct CallSite {
     pub(crate) wanted: std::cell::Cell<*const OptSlot>,
     /// Whether `waiting` was ever set (statistics: "no template: waited").
     pub(crate) waited: std::cell::Cell<bool>,
+    /// The behaviour (`NativeData::f`) of the native callees called
+    /// through the site ([`h_call`]): 0 none yet, [`NATIVE_MANY`] several.
+    /// The optimizing tier runs `Math` built-ins inline by this identity
+    /// (`var sin = Math.sin; sin(x)`), guarded at run time.
+    pub(crate) native: std::cell::Cell<usize>,
+    /// The callee register's word at the last native call (the callee is
+    /// looked at again only when it changes).
+    native_word: std::cell::Cell<u64>,
 }
+
+/// [`CallSite::native`] of a site that called several native functions.
+pub(crate) const NATIVE_MANY: usize = usize::MAX;
 
 /// Callees a call site records for polymorphic inlining.
 pub(crate) const POLY_TARGETS: usize = 4;
@@ -732,7 +743,25 @@ impl CallSite {
             waiting: std::cell::Cell::new(0),
             wanted: std::cell::Cell::new(std::ptr::null()),
             waited: std::cell::Cell::new(false),
+            native: std::cell::Cell::new(0),
+            native_word: std::cell::Cell::new(0),
         }
+    }
+
+    /// Records a call of the native function with behaviour `f`
+    /// ([`CallSite::native`]).
+    fn note_native(&self, f: usize) {
+        match self.native.get() {
+            0 => self.native.set(f),
+            g if g == f => {}
+            _ => self.native.set(NATIVE_MANY),
+        }
+    }
+
+    /// The native behaviour the site called, if it called one only.
+    pub(crate) fn native_callee(&self) -> Option<usize> {
+        let f = self.native.get();
+        (f != 0 && f != NATIVE_MANY).then_some(f)
     }
 
     /// Records the top frame (just pushed for this site's call of a callee
@@ -844,6 +873,21 @@ extern "C" fn h_call(ctx: *mut Ctx, site: *const CallSite) -> i64 {
         match with_vm_light(ctx, |vm| vm.jit_call_pure(&site.op)) {
             CALL_NOT_NATIVE => {}
             CALL_NATIVE => {
+                // SAFETY: as above: `regs` is the running frame's register
+                // file (the light call before resized no stack) and the
+                // callee register is in it; the shared reference to the VM
+                // lives for the read only.
+                let w = (*ctx)
+                    .regs
+                    .add(site.op.callee as usize)
+                    .cast::<u64>()
+                    .read();
+                if w != site.native_word.get() {
+                    site.native_word.set(w);
+                    if let Some(f) = (*(*ctx).vm).jit_callee_native(site.op.callee) {
+                        site.note_native(f);
+                    }
+                }
                 let r = with_vm(ctx, |vm| vm.jit_call_native(&site.op));
                 if r != CALL_NOT_NATIVE {
                     return r;

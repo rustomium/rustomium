@@ -519,10 +519,12 @@ pub(crate) enum MathOp {
     Log,
     Atan,
     Atan2,
+    /// `Math.pow`: `oxide_js_vm::conv::js_pow`, the built-in's own code.
+    Pow,
 }
 
 impl MathOp {
-    const ALL: [MathOp; 14] = [
+    pub(crate) const ALL: [MathOp; 15] = [
         MathOp::Sqrt,
         MathOp::Abs,
         MathOp::Floor,
@@ -537,6 +539,7 @@ impl MathOp {
         MathOp::Log,
         MathOp::Atan,
         MathOp::Atan2,
+        MathOp::Pow,
     ];
 
     pub(crate) fn from_u32(i: u32) -> Option<MathOp> {
@@ -560,6 +563,7 @@ impl MathOp {
             MathOp::Log => "log",
             MathOp::Atan => "atan",
             MathOp::Atan2 => "atan2",
+            MathOp::Pow => "pow",
         }
     }
 
@@ -570,7 +574,7 @@ impl MathOp {
     /// Arguments.
     pub(crate) fn arity(self) -> u32 {
         match self {
-            MathOp::Min | MathOp::Max | MathOp::Atan2 => 2,
+            MathOp::Min | MathOp::Max | MathOp::Atan2 | MathOp::Pow => 2,
             _ => 1,
         }
     }
@@ -609,6 +613,7 @@ impl MathOp {
                 }
             }
             MathOp::Atan2 => x.atan2(y),
+            MathOp::Pow => oxide_js_vm::conv::js_pow(x, y),
         }
     }
 }

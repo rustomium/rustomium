@@ -1635,6 +1635,49 @@ impl Inner {
         Some(index)
     }
 
+    /// The `Math` calls of function `func` (code `src`) the optimizing tier
+    /// runs inline: those whose baseline call site called one `Math`
+    /// built-in only, recognized by identity (`var sin = Math.sin;
+    /// sin(x)`), then those whose callee was loaded by a `Math` method's
+    /// name. Compiled code checks the callee's identity either way.
+    fn math_calls(
+        &self,
+        func: usize,
+        src: &codegen::Source,
+        vm: &Vm,
+    ) -> Vec<(usize, opt::MathCall)> {
+        let builtins: Vec<opt::MathCall> = opt::MathOp::ALL
+            .iter()
+            .filter_map(|&op| {
+                vm.jit_builtin("Math", op.name())
+                    .map(|(f, off)| (op, f, off))
+            })
+            .collect();
+        let mut out: Vec<(usize, opt::MathCall)> = Vec::new();
+        for s in self.calls.get(func).map_or(&[][..], |c| &c[..]) {
+            let Some(f) = s.native_callee() else {
+                continue;
+            };
+            let pc = s.op.pc as usize;
+            let Some(&oxide_js_bytecode::code::Insn::Call { argc, .. }) = src.insns.get(pc) else {
+                continue;
+            };
+            if let Some(&c) = builtins.iter().find(|c| c.1 == f && c.0.arity() == argc) {
+                out.push((pc, c));
+            }
+        }
+        for (pc, op) in opt::math_candidates(src) {
+            if out.iter().any(|&(p, _)| p == pc) {
+                continue;
+            }
+            if let Some(&c) = builtins.iter().find(|c| c.0 == op) {
+                out.push((pc, c));
+            }
+        }
+        out.sort_by_key(|&(pc, _)| pc);
+        out
+    }
+
     /// Compiles the optimized code of `slot`'s function from `code` (its
     /// code block) and installs it in the slot.
     /// `osr`: the loop header whose back-edge asked (0: the function entry);
@@ -1659,13 +1702,7 @@ impl Inner {
         src.compact = vm.jit_compact_objects();
         let failed = slot.failed.borrow().clone();
         let inline = self.layout.as_deref().is_some_and(|o| o.ic.is_some());
-        let math: Vec<(usize, opt::MathCall)> = opt::math_candidates(&src)
-            .into_iter()
-            .filter_map(|(pc, op)| {
-                vm.jit_builtin("Math", op.name())
-                    .map(|(f, off)| (pc, (op, f, off)))
-            })
-            .collect();
+        let math = self.math_calls(i, &src, vm);
         // Recompiling without any speculation on unknown types was tried
         // and lost the numeric kernels' gains; deopts turn off their kind
         // of speculation instead (see `opt::analyze`).
@@ -3011,13 +3048,10 @@ impl Inner {
                 });
             }
         }
-        let math: Vec<(usize, opt::MathCall)> = opt::math_candidates(&src)
+        let math: Vec<(usize, opt::MathCall)> = self
+            .math_calls(func, &src, vm)
             .into_iter()
             .filter(|&(p, _)| !nested.iter().any(|n| n.0 == p))
-            .filter_map(|(p, op)| {
-                vm.jit_builtin("Math", op.name())
-                    .map(|(f, off)| (p, (op, f, off)))
-            })
             .collect();
         let ic = inline::InlineCall {
             src,

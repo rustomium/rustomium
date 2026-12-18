@@ -920,3 +920,25 @@ fn instanceof_of_plain_functions_and_the_rest() {
         "string 440400,4,4,4,4,0,4,4,0,4,0,0,4,4,TypeError:Function has non-object prototype in instanceof check,TypeError:Function has non-object prototype in instanceof check,0,TypeError:Right-hand side of 'instanceof' is not callable,TypeError:Right-hand side of 'instanceof' is not an object,TypeError:Function has non-object prototype in instanceof check,false,false,4,4,0,4"
     );
 }
+
+#[test]
+fn math_built_ins_by_identity() {
+    // `Math` built-ins called through other names (call-site feedback)
+    // and `Math.pow` run inline, bit for bit as the built-ins; a replaced
+    // `Math.sin` and an aliased function swapped for another (built-in or
+    // not) fail the identity check.
+    check_jsir(
+        "function f(n) { var sin = Math.sin, pw = Math.pow, s = 0; \
+             for (var i = 0; i < n; i++) s += sin(i * 0.37) + pw(1.0001 + i, 0.5 + i % 3) + Math.pow(2 / 3, i - 1) + Math.pow(i, -0.5); \
+             return s; } \
+         function g(h, n) { var s = 0; for (var i = 0; i < n; i++) s += h(i * 0.25); return s; } \
+         function p(x, y) { return Math.pow(x, y); } \
+         var out = []; \
+         for (var k = 0; k < 30; k++) out.push(f(k), g(Math.sin, k), p(1.5, k - 9)); \
+         out.push(g(Math.cos, 9), g(Math.sqrt, 9), g(function (x) { return x * 2; }, 9), g(Math.sin, 9)); \
+         out.push(p(NaN, 0), p(1, Infinity), p(-0, -3), p(-8, 1 / 3), p(2, 1023), p(10, -5), p(-2, 0.5), p(0.1, 3)); \
+         Math.sin = function (x) { return -x; }; out.push(f(10)); \
+         Math.pow = Math.max; out.push(f(10), p(3, 4)); \
+         out.join()",
+    );
+}
