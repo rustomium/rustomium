@@ -780,6 +780,10 @@ fn prepare(ctx: &mut LayoutContext<'_>, id: BoxId) -> Prepared {
         src,
         ..
     } = c;
+    if let Some(p) = &mut ctx.incremental {
+        p.stats.prepared += 1;
+        p.stats.prepared_bytes += text.len();
+    }
 
     let base_rtl = container.direction == Direction::Rtl;
     let needs_bidi = base_rtl || text.chars().any(is_rtl_char);
