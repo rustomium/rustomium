@@ -737,6 +737,19 @@ fn attach(r: &mut Rng, dom: &mut Dom, host: NodeId) {
         data.slot_assignment = SlotAssignmentMode::Manual;
     }
     let root = dom.attach_shadow_root(host, data);
+    // Often one of a few components: trees with the same adopted sheet
+    // and markup (their elements share styles across trees).
+    if r.chance(40) {
+        let mut c = Rng(0x5eed_0000 + r.below(3) as u64);
+        let (sheet, markup) = (shadow_stylesheet(&mut c), shadow_markup(&mut c));
+        let frag = rustomium_dom::parse_fragment(dom, host, &markup);
+        let kids: Vec<NodeId> = dom.children(frag).collect();
+        for k in kids {
+            let _ = dom.append_child(root, k);
+        }
+        dom.set_adopted_style_sheets(root, vec![sheet]);
+        return;
+    }
     let markup = format!(
         "<style>{}</style>{}",
         shadow_stylesheet(r),

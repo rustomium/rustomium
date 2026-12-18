@@ -151,6 +151,68 @@ fn bucket_key(compound: &[Component], quirks: bool) -> Option<(u8, u64)> {
     key
 }
 
+/// The local names a compound with no better bucket key can match, when a
+/// pseudo-class in it limits them (`:heading()`: `h1`–`h6`; `:link`,
+/// `:visited`, `:any-link`: `a` and `area`): its rule goes into each of
+/// their type buckets instead of the universal one, so other elements
+/// never consider it. (An element has one local name: it finds the rule
+/// in one bucket at most.)
+fn tag_keys(compound: &[Component]) -> Option<Vec<u64>> {
+    for c in compound {
+        let names: Vec<&str> = match c {
+            Component::Heading(levels) => ["h1", "h2", "h3", "h4", "h5", "h6"]
+                .into_iter()
+                .zip(1..)
+                .filter(|(_, l)| levels.is_empty() || levels.contains(l))
+                .map(|(n, _)| n)
+                .collect(),
+            Component::Link | Component::Visited | Component::AnyLink => vec!["a", "area"],
+            _ => continue,
+        };
+        return Some(names.into_iter().map(|n| key_hash(n, false)).collect());
+    }
+    None
+}
+
+/// The key of an ID for [`RuleMap::mentions_id`] (ASCII-lowercased: it
+/// only widens the set, whatever the quirks mode).
+pub(crate) fn id_key(id: &str) -> u64 {
+    key_hash(id, true)
+}
+
+/// Adds the [`id_key`]s of the IDs `selector` mentions (in its arguments
+/// too) to `out`.
+fn selector_ids(selector: &Selector, out: &mut crate::fxhash::FxHashSet<u64>) {
+    for c in &selector.components {
+        match c {
+            Component::Id(id) => {
+                out.insert(id_key(id));
+            }
+            Component::Is(l)
+            | Component::Where(l)
+            | Component::Not(l)
+            | Component::HostContext(l)
+            | Component::Slotted(l)
+            | Component::Host(Some(l)) => {
+                for s in l.iter() {
+                    selector_ids(s, out);
+                }
+            }
+            Component::Has(l) => {
+                for r in l.iter() {
+                    selector_ids(&r.selector, out);
+                }
+            }
+            Component::Nth(n) => {
+                for s in n.of.iter().flatten() {
+                    selector_ids(s, out);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 /// Whether whether `selector` matches an element depends on more than the
 /// local names, namespaces, IDs and classes of the element and its
 /// ancestors (and how deep they are): attribute selectors, pseudo-classes
@@ -165,7 +227,9 @@ pub(crate) fn needs_revalidation(selector: &Selector) -> bool {
         | Component::Id(_)
         | Component::Class(_, _)
         | Component::Never
-        | Component::Always => true,
+        | Component::Always
+        // (Reads the local name and namespace only.)
+        | Component::Heading(_) => true,
         Component::Is(list) | Component::Where(list) | Component::Not(list) => {
             list.iter().all(|s| !needs_revalidation(s))
         }
@@ -213,6 +277,19 @@ pub(crate) struct Buckets {
 }
 
 impl Buckets {
+    /// Adds `c` under `key`, or under each of `tags` (see [`tag_keys`])
+    /// when the key is not better than a type.
+    fn push_rule(&mut self, key: Option<(u8, u64)>, tags: Option<&[u64]>, c: Candidate) {
+        match (key, tags) {
+            (None | Some((BY_ROOT, _)), Some(tags)) => {
+                for &t in tags {
+                    self.by_tag.entry(t).or_default().push(c);
+                }
+            }
+            _ => self.push(key, c),
+        }
+    }
+
     fn push(&mut self, key: Option<(u8, u64)>, c: Candidate) {
         match key {
             Some((BY_ID, k)) => self.by_id.entry(k).or_default().push(c),
@@ -350,6 +427,8 @@ pub(crate) struct RuleMap {
     reval: Buckets,
     /// The rules with [`RuleEntry::revalidate_siblings`].
     reval_siblings: Buckets,
+    /// The IDs its selectors mention anywhere ([`id_key`] hashes).
+    ids: crate::fxhash::FxHashSet<u64>,
 }
 
 impl RuleMap {
@@ -431,14 +510,18 @@ impl RuleMap {
         entry.revalidate_siblings =
             entry.revalidate && needs_sibling_revalidation(entry.selector());
         entry.ancestor_memo = crate::matching::ancestor_memo(entry.selector());
-        let key = bucket_key(entry.selector().rightmost_compound(), quirks);
+        selector_ids(entry.selector(), &mut self.ids);
+        let compound = entry.selector().rightmost_compound();
+        let key = bucket_key(compound, quirks);
+        let tags = tag_keys(compound);
+        let tags = tags.as_deref();
         let c = Candidate::new(self.entries.len(), &ancestor_hashes(entry.selector()));
-        self.all.push(key, c);
+        self.all.push_rule(key, tags, c);
         if entry.revalidate {
-            self.reval.push(key, c);
+            self.reval.push_rule(key, tags, c);
         }
         if entry.revalidate_siblings {
-            self.reval_siblings.push(key, c);
+            self.reval_siblings.push_rule(key, tags, c);
         }
         self.entries.push(entry);
     }
@@ -456,6 +539,14 @@ impl RuleMap {
         self.all.append(&o.all, base);
         self.reval.append(&o.reval, base);
         self.reval_siblings.append(&o.reval_siblings, base);
+        self.ids.extend(o.ids.iter().copied());
+    }
+
+    /// Whether a selector of the map mentions the ID whose [`id_key`] is
+    /// `id` (if none does, the elements' IDs do not change what they
+    /// match: `[id]` and `:target` are revalidated).
+    pub(crate) fn mentions_id(&self, id: u64) -> bool {
+        !self.ids.is_empty() && self.ids.contains(&id)
     }
 
     /// Candidate rule indices for an element: the rules of its buckets
@@ -536,6 +627,8 @@ mod tests {
             ":is(.a, .b) span",
             ":not(.a)",
             ":where(.a .b) > i",
+            ":heading",
+            ":heading(2, 3) b",
         ] {
             assert!(!reval(s), "{s}");
         }
@@ -581,6 +674,36 @@ mod tests {
         ] {
             assert!(sib(s), "{s}");
         }
+    }
+
+    #[test]
+    fn pseudo_classes_of_some_types_go_to_their_type_buckets() {
+        let tags = |s: &str| {
+            let list = crate::selectors::parse_selector_str(s).expect("parses");
+            tag_keys(list[0].rightmost_compound())
+        };
+        let keys = |names: &[&str]| Some(names.iter().map(|n| key_hash(n, false)).collect());
+        assert_eq!(tags(":link"), keys(&["a", "area"]));
+        assert_eq!(tags(":visited:active"), keys(&["a", "area"]));
+        assert_eq!(tags(".x :any-link"), keys(&["a", "area"]));
+        assert_eq!(
+            tags(":heading"),
+            keys(&["h1", "h2", "h3", "h4", "h5", "h6"])
+        );
+        assert_eq!(tags(":heading(1, 4)"), keys(&["h1", "h4"]));
+        assert_eq!(tags(":heading(7)"), keys(&[]));
+        assert_eq!(tags(":link .x"), None);
+        assert_eq!(tags(":hover"), None);
+        // A better key wins.
+        let mut b = Buckets::default();
+        let list = crate::selectors::parse_selector_str(".c:link").expect("parses");
+        let compound = list[0].rightmost_compound();
+        b.push_rule(
+            bucket_key(compound, false),
+            tag_keys(compound).as_deref(),
+            Candidate::new(0, &[]),
+        );
+        assert!(b.by_tag.is_empty() && b.by_class.len() == 1);
     }
 
     #[test]

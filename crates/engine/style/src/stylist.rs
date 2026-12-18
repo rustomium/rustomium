@@ -1379,6 +1379,23 @@ impl HasSubjects {
 }
 
 impl CascadeData {
+    /// Whether a selector of its maps mentions the ID whose
+    /// [`crate::rule_map::id_key`] is `id`.
+    fn mentions_id(&self, id: u64) -> bool {
+        [
+            &self.primary,
+            &self.host,
+            &self.slotted,
+            &self.before,
+            &self.after,
+            &self.marker,
+            &self.selection,
+            &self.backdrop,
+        ]
+        .iter()
+        .any(|m| m.mentions_id(id))
+    }
+
     fn maps_mut(&mut self) -> [&mut RuleMap; 8] {
         [
             &mut self.primary,
@@ -6285,8 +6302,14 @@ const SHARING_CACHE_SIZE: usize = 32;
 struct StyleSharing {
     /// Recently styled elements, most recent last.
     entries: Vec<ShareEntry>,
-    /// The sharing identities of the elements styled in this pass.
+    /// The sharing identities of the elements styled in this pass (and
+    /// of the ancestors of those that were not, see
+    /// [`Resolver::share_ident_of`]).
     idents: crate::fxhash::FxHashMap<NodeId, u64>,
+    /// The identities of elements not styled in this pass, by what the
+    /// selectors that are not revalidated read of them (see
+    /// [`StructuralKey`]).
+    structural: crate::fxhash::FxHashMap<StructuralKey, u64>,
     next_ident: u64,
     /// While an element is matched: the revalidation rules it matched
     /// (by map address and rule index).
@@ -6303,7 +6326,7 @@ struct ShareEntry {
     parent_style: Arc<ComputedValues>,
     parent_custom: Arc<CustomProperties>,
     container: usize,
-    scope: Option<NodeId>,
+    scope: ShareScope,
     hints: Option<Arc<DeclarationBlock>>,
     /// Its flat tree parent.
     parent: NodeId,
@@ -6320,14 +6343,32 @@ struct ShareEntry {
     matched: Option<Arc<MatchedBlocks>>,
 }
 
-impl StyleSharing {
-    /// The sharing identity of `parent` (an element not styled in this
-    /// pass has one of its own).
-    fn ident_of(&self, parent: NodeId) -> u64 {
-        self.idents.get(&parent).copied().unwrap_or(
-            (1 << 63) | (u64::from(parent.generation()) << 32) | u64::from(parent.index()),
-        )
-    }
+/// The shadow trees whose rules an element matches, as the style sharing
+/// cache compares them (see [`Resolver::share_lookup`]).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct ShareScope {
+    /// The cascade data of its own tree (0: the document; 1: a shadow
+    /// tree without rules).
+    rules: usize,
+    /// The tree of its tree's host (`None` in the document).
+    host_tree: Option<Option<NodeId>>,
+    /// The cascade data of its own shadow root, as a host (0: not one).
+    shadow_rules: usize,
+}
+
+/// What the selectors that are not revalidated (see
+/// [`crate::rule_map::needs_revalidation`]) read of an element as an
+/// ancestor, compared exactly: its parent's identity, its tree's rules,
+/// namespace, local name, classes and an ID a selector mentions. Elements
+/// with the same key are alike to their descendants' such selectors.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct StructuralKey {
+    parent: u64,
+    rules: usize,
+    namespace: Option<Namespace>,
+    local_name: Box<str>,
+    class: Option<Box<str>>,
+    id: Option<Box<str>>,
 }
 
 /// Per-element traversal frame.
@@ -7344,32 +7385,146 @@ impl<'a> Resolver<'a, '_> {
         parent_style: &Arc<ComputedValues>,
         parent_custom: &Arc<CustomProperties>,
     ) -> Result<(Arc<MatchedBlocks>, u64), Option<Box<ShareEntry>>> {
+        self.share_lookup_in(element, e, parent, parent_style, parent_custom, false)
+    }
+
+    /// The sharing identity of `node` (a parent): that of the element it
+    /// shared with or a new one if it was styled in this pass, else (with
+    /// its ancestors that were not) by what the selectors that are not
+    /// revalidated read of it and its ancestors (see [`StructuralKey`]).
+    fn share_ident_of(&mut self, node: NodeId) -> u64 {
+        // (Above the root: none.)
+        const TOP: u64 = u64::MAX;
         let dom = self.mctx.dom;
-        if dom.shadow_root(element).is_some()
-            || dom.assigned_slot(element).is_some()
-            || dom.in_top_layer(element)
-        {
+        let data: &CascadeData = self.data;
+        let shadow: &ShadowCascades = self.shadow;
+        let Some(sh) = self.sharing.as_mut() else {
+            return TOP;
+        };
+        // The ancestors without an identity, nearest first.
+        let mut chain = Vec::new();
+        let mut base = TOP;
+        let mut cur = Some(node);
+        while let Some(n) = cur {
+            if let Some(&i) = sh.idents.get(&n) {
+                base = i;
+                break;
+            }
+            if dom.element(n).is_none() {
+                break;
+            }
+            if chain.len() == 256 {
+                // (Deeper: one of its own.)
+                base = sh.next_ident;
+                sh.next_ident += 1;
+                break;
+            }
+            chain.push(n);
+            cur = dom.flat_tree_parent(n);
+        }
+        for &n in chain.iter().rev() {
+            let Some(e) = dom.element(n) else {
+                break;
+            };
+            let own = if shadow.is_empty() {
+                None
+            } else {
+                dom.containing_shadow_root(n)
+            };
+            let tree = own.and_then(|r| shadow.get(&r));
+            let key = StructuralKey {
+                parent: base,
+                rules: own.map_or(0, |_| tree.map_or(1, |d| Arc::as_ptr(d) as usize)),
+                namespace: e.namespace.clone(),
+                local_name: (*e.local_name).into(),
+                class: e.attribute_ns(None, "class").map(Into::into),
+                id: e
+                    .attribute_ns(None, "id")
+                    .filter(|id| {
+                        let k = crate::rule_map::id_key(id);
+                        data.mentions_id(k) || tree.is_some_and(|d| d.mentions_id(k))
+                    })
+                    .map(Into::into),
+            };
+            let next = &mut sh.next_ident;
+            base = *sh.structural.entry(key).or_insert_with(|| {
+                *next += 1;
+                *next - 1
+            });
+            sh.idents.insert(n, base);
+        }
+        base
+    }
+
+    /// Gives `element`, which keeps the blocks it matched before, the
+    /// sharing identity of a similar element in the cache (a new one if
+    /// there is none, which later similar elements take): children of
+    /// elements alike share with each other.
+    fn share_ident(
+        &mut self,
+        element: NodeId,
+        e: &ElementData,
+        parent: NodeId,
+        parent_style: &Arc<ComputedValues>,
+        parent_custom: &Arc<CustomProperties>,
+    ) {
+        let _ = self.share_lookup_in(element, e, parent, parent_style, parent_custom, true);
+    }
+
+    /// [`Resolver::share_lookup`], or [`Resolver::share_ident`] with
+    /// `ident_only`.
+    fn share_lookup_in(
+        &mut self,
+        element: NodeId,
+        e: &ElementData,
+        parent: NodeId,
+        parent_style: &Arc<ComputedValues>,
+        parent_custom: &Arc<CustomProperties>,
+        ident_only: bool,
+    ) -> Result<(Arc<MatchedBlocks>, u64), Option<Box<ShareEntry>>> {
+        let dom = self.mctx.dom;
+        if dom.assigned_slot(element).is_some() || dom.in_top_layer(element) {
             return Err(None);
         }
-        let Some(sh) = self.sharing.as_ref() else {
+        if self.sharing.is_none() {
             return Err(None);
+        }
+        if !ident_only {
+            rustomium_base::stats::count("style.share_lookups");
+        }
+        let parent_ident = self.share_ident_of(parent);
+        // The rules of a shadow tree are those of its cascade data, which
+        // trees with the same sheets share: elements of different trees
+        // of one component match alike (what depends on their hosts,
+        // `:host()` selectors, is revalidated). Its host's tree is the
+        // same too (what it inherits is compared by pointer).
+        let shadow = self.shadow;
+        let tree_rules = |root: Option<NodeId>| -> usize {
+            root.map_or(0, |r| shadow.get(&r).map_or(1, |d| Arc::as_ptr(d) as usize))
         };
-        rustomium_base::stats::count("style.share_lookups");
+        let scope = if shadow.is_empty() {
+            ShareScope::default()
+        } else {
+            let own = dom.containing_shadow_root(element);
+            ShareScope {
+                rules: tree_rules(own),
+                host_tree: own
+                    .and_then(|r| dom.shadow_host(r))
+                    .map(|h| dom.containing_shadow_root(h)),
+                shadow_rules: tree_rules(dom.shadow_root(element)),
+            }
+        };
         let mut entry = Box::new(ShareEntry {
             element,
             ident: 0,
-            parent_ident: sh.ident_of(parent),
+            parent_ident,
             parent_style: parent_style.clone(),
             parent_custom: parent_custom.clone(),
             container: self
                 .containers
                 .last()
                 .map_or(0, |c| c.element.index() as usize + 1),
-            scope: if self.shadow.is_empty() {
-                None
-            } else {
-                dom.containing_shadow_root(element)
-            },
+            scope,
             hints: None,
             parent,
             sig: 0,
@@ -7382,9 +7537,24 @@ impl<'a> Resolver<'a, '_> {
         let Some(sh) = self.sharing.as_ref() else {
             return Err(None);
         };
+        // (An ID no selector of its trees mentions does not change what
+        // it matches: elements with unique IDs share too.)
+        let data: &CascadeData = self.data;
+        let id_matters = |id: &str| {
+            let k = crate::rule_map::id_key(id);
+            data.mentions_id(k)
+                || [
+                    dom.containing_shadow_root(element),
+                    dom.shadow_root(element),
+                ]
+                .into_iter()
+                .flatten()
+                .filter_map(|r| shadow.get(&r))
+                .any(|d| d.mentions_id(k))
+        };
         let (class, id, style) = (
             e.attribute_ns(None, "class"),
-            e.attribute_ns(None, "id"),
+            e.attribute_ns(None, "id").filter(|id| id_matters(id)),
             e.attribute_ns(None, "style"),
         );
         entry.sig = {
@@ -7408,7 +7578,7 @@ impl<'a> Resolver<'a, '_> {
                     x.local_name == e.local_name
                         && x.namespace == e.namespace
                         && x.attribute_ns(None, "class") == class
-                        && x.attribute_ns(None, "id") == id
+                        && x.attribute_ns(None, "id").filter(|id| id_matters(id)) == id
                         && x.attribute_ns(None, "style") == style
                 })
         };
@@ -7423,6 +7593,27 @@ impl<'a> Resolver<'a, '_> {
                 siblings[n] = sh.entries[i].parent == parent;
                 n += 1;
             }
+        }
+        if ident_only {
+            // (Similar elements are alike for their children's selectors:
+            // what differs between them is revalidated by the children.)
+            let Some(sh) = self.sharing.as_mut() else {
+                return Err(None);
+            };
+            if n > 0 {
+                let ident = sh.entries[found[0]].ident;
+                sh.idents.insert(element, ident);
+            } else {
+                // (Matched nothing new: never shared from, only similar.)
+                entry.ident = sh.next_ident;
+                sh.next_ident += 1;
+                sh.idents.insert(element, entry.ident);
+                if sh.entries.len() >= SHARING_CACHE_SIZE {
+                    sh.entries.remove(0);
+                }
+                sh.entries.push(*entry);
+            }
+            return Err(None);
         }
         if n == 0 {
             return Err(Some(entry));
@@ -7479,7 +7670,7 @@ impl<'a> Resolver<'a, '_> {
     }
 
     /// The revalidation rules (see [`crate::rule_map::needs_revalidation`])
-    /// that apply to `element` (not a shadow host, slotted or the root),
+    /// that apply to `element` (not slotted or the root),
     /// in the maps [`Resolver::style_element`] matches it against, sorted.
     fn revalidation_matches(
         &mut self,
@@ -7505,6 +7696,19 @@ impl<'a> Resolver<'a, '_> {
         {
             let saved = self.mctx.set_scope(Some(root));
             for map in maps(sd) {
+                self.revalidate_scoped(map, element, e, false, siblings, &mut out);
+            }
+            self.mctx.set_scope(saved);
+        }
+        // A shadow host: the `:host` rules of its shadow tree (as
+        // [`Resolver::collect_tree_blocks`] and
+        // [`Resolver::collect_pseudo_blocks`] match them).
+        if !shadow.is_empty()
+            && let Some(root) = dom.shadow_root(element)
+            && let Some(sd) = shadow.get(&root)
+        {
+            let saved = self.mctx.set_scope(Some(root));
+            for map in [&sd.host, &sd.before, &sd.after, &sd.marker, &sd.selection] {
                 self.revalidate_scoped(map, element, e, false, siblings, &mut out);
             }
             self.mctx.set_scope(saved);
@@ -7608,7 +7812,14 @@ impl<'a> Resolver<'a, '_> {
         let mut new_entry = None;
         let mut shared_ident = None;
         let reuse = match reuse {
-            Some(m) => Some(m),
+            Some(m) => {
+                // (Its sharing identity, for its children: that of a
+                // similar element.)
+                if let Some(p) = share_parent.filter(|_| !is_root && self.sharing.is_some()) {
+                    self.share_ident(element, e, p, parent, parent_custom);
+                }
+                Some(m)
+            }
             None => match share_parent.filter(|_| !is_root && self.sharing.is_some()) {
                 Some(p) => match self.timed_share_lookup(
                     timed.is_some(),
