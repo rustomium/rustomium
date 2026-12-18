@@ -11,6 +11,8 @@
 //!   [`LocalBackend`] (in-process, conformance runs).
 //! - [`cookie_store`]: the encrypted persistent cookie database.
 //! - [`credential_store`]: saved passwords, encrypted (FEA-007).
+//! - [`safe_storage`]: the profile's keys wrapped under a secret in the OS
+//!   store (Secret Service, Keychain), with the user-only file fallback.
 //! - [`download_store`]: the download history (FEA-004).
 //! - [`http_cache_store`]: the HTTP cache's persistent tier (for the network service).
 //!
@@ -34,6 +36,7 @@ pub mod download_store;
 pub mod http_cache_store;
 pub mod idb;
 pub mod protocol;
+pub mod safe_storage;
 pub mod service;
 pub mod service_workers;
 mod site;

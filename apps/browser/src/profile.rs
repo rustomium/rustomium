@@ -19,15 +19,17 @@ use rustomium_features::profile::{LockError, Profile, ProfileLock};
 use rustomium_features::search;
 use rustomium_features::session::{Previous, SessionLog};
 use rustomium_net::NetClient;
-use rustomium_storage::cookie_store::{CookieStore, FileProtector, KeyProtector};
+use rustomium_storage::cookie_store::{CookieStore, KeyError, KeyProtector};
 use rustomium_storage::credential_store::CredentialStore;
+use rustomium_storage::db::DbError;
 use rustomium_storage::http_cache_store::{HttpCacheDb, SharedHttpCache};
 use rustomium_storage::protocol::Call;
+use rustomium_storage::safe_storage::SafeStorage;
 use rustomium_storage::{Config, StorageHandle};
 
 use crate::partition::Partition;
 
-/// DPAPI (Windows) protection of the cookie key.
+/// DPAPI (Windows) protection of the profile's keys.
 struct OsProtector;
 
 impl KeyProtector for OsProtector {
@@ -37,8 +39,149 @@ impl KeyProtector for OsProtector {
     fn protect(&self, key: &[u8]) -> Result<Vec<u8>, String> {
         rustomium_sandbox::keystore::protect(key).map_err(|e| e.to_string())
     }
-    fn unprotect(&self, data: &[u8]) -> Result<Vec<u8>, String> {
-        rustomium_sandbox::keystore::unprotect(data).map_err(|e| e.to_string())
+    fn unprotect(&self, data: &[u8]) -> Result<Vec<u8>, KeyError> {
+        // As before: a key DPAPI cannot open belongs to another user or
+        // machine, and the data sealed with it is dropped.
+        rustomium_sandbox::keystore::unprotect(data).map_err(|e| KeyError::Lost(e.to_string()))
+    }
+}
+
+/// The OS secret store (Secret Service, Keychain) as the backend of
+/// [`SafeStorage`].
+#[cfg(not(windows))]
+struct OsSecrets(rustomium_sandbox::keystore::SecretStore);
+
+#[cfg(not(windows))]
+impl rustomium_storage::safe_storage::SecretBackend for OsSecrets {
+    fn name(&self) -> &'static str {
+        self.0.name()
+    }
+    fn get(&self, account: &str) -> Result<Option<Vec<u8>>, String> {
+        self.0.get(account).map_err(|e| e.to_string())
+    }
+    fn put(&self, account: &str, secret: &[u8]) -> Result<(), String> {
+        self.0.put(account, secret).map_err(|e| e.to_string())
+    }
+}
+
+/// `--password-store`: what protects the profile's keys at rest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum PasswordStore {
+    /// The OS store of the platform, else user-only files.
+    #[default]
+    Auto,
+    /// User-only files, never the OS store (Linux, macOS).
+    Basic,
+    /// The platform's OS store named explicitly (`dpapi`, `secret-service`,
+    /// `keychain`, Chrome's `gnome-libsecret`/`kwallet*`): as `Auto`.
+    Os,
+}
+
+/// The values `--password-store` accepts here.
+pub(crate) const PASSWORD_STORES: &str = if cfg!(windows) {
+    "auto, dpapi"
+} else if cfg!(target_os = "macos") {
+    "auto, basic, keychain"
+} else {
+    "auto, basic, secret-service (also gnome-libsecret, kwallet, kwallet5, kwallet6)"
+};
+
+/// Parses `--password-store` (Chrome's spellings are accepted on Linux:
+/// KWallet ≥ 5.97 and KeePassXC serve the Secret Service too).
+pub(crate) fn parse_password_store(v: &str) -> Result<PasswordStore, String> {
+    let store = match v {
+        "auto" | "" => Some(PasswordStore::Auto),
+        "basic" if !cfg!(windows) => Some(PasswordStore::Basic),
+        "dpapi" if cfg!(windows) => Some(PasswordStore::Os),
+        "keychain" if cfg!(target_os = "macos") => Some(PasswordStore::Os),
+        "secret-service" | "gnome-libsecret" | "gnome-keyring" | "gnome" | "kwallet"
+        | "kwallet5" | "kwallet6"
+            if !cfg!(windows) && !cfg!(target_os = "macos") =>
+        {
+            Some(PasswordStore::Os)
+        }
+        _ => None,
+    };
+    store.ok_or_else(|| {
+        format!("--password-store: {v:?} is not available here (use {PASSWORD_STORES})")
+    })
+}
+
+/// The protector of the profile's keys (one per run).
+enum Keys {
+    Dpapi(OsProtector),
+    Safe(SafeStorage),
+}
+
+impl Keys {
+    fn new(dir: Option<&std::path::Path>, store: PasswordStore) -> Keys {
+        if rustomium_sandbox::keystore::available() {
+            return Keys::Dpapi(OsProtector);
+        }
+        let basic = || Keys::Safe(SafeStorage::basic());
+        #[cfg(not(windows))]
+        {
+            use rustomium_storage::safe_storage::DEFAULT_TIMEOUT;
+            let Some(os) = rustomium_sandbox::keystore::SecretStore::os() else {
+                return basic();
+            };
+            if store == PasswordStore::Basic {
+                return basic();
+            }
+            let timeout = std::env::var("RUSTOMIUM_KEYSTORE_TIMEOUT_MS")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .map_or(DEFAULT_TIMEOUT, std::time::Duration::from_millis);
+            let s = SafeStorage::new(std::sync::Arc::new(OsSecrets(os)), timeout);
+            Keys::Safe(match dir {
+                Some(d) => {
+                    s.with_profile_id_from(&[&d.join("Login Data.key"), &d.join("Cookies.key")])
+                }
+                None => s,
+            })
+        }
+        #[cfg(windows)]
+        {
+            let _ = (dir, store);
+            basic()
+        }
+    }
+
+    fn protector(&self) -> &dyn KeyProtector {
+        match self {
+            Keys::Dpapi(p) => p,
+            Keys::Safe(s) => s,
+        }
+    }
+
+    /// One line for `--enable-logging`.
+    fn describe(&self) -> String {
+        match self {
+            Keys::Dpapi(_) => "dpapi".to_owned(),
+            Keys::Safe(s) => s.describe(),
+        }
+    }
+}
+
+/// How the profile's keys are protected, chosen at startup.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct KeyOptions {
+    /// `--password-store`.
+    pub(crate) store: PasswordStore,
+    /// `--enable-logging`: say which store is in use.
+    pub(crate) logging: bool,
+}
+
+/// The note `rustomium://passwords` shows when the password store did not
+/// open.
+fn passwords_unavailable_note(e: &DbError) -> String {
+    match e {
+        DbError::KeyUnavailable(why) => format!(
+            "Saved passwords are not available in this session: the system keyring \
+             could not be used ({why}). Nothing was deleted; unlock the keyring and \
+             restart rustOmium."
+        ),
+        e => format!("Saved passwords are not available: {e}"),
     }
 }
 
@@ -56,6 +199,8 @@ pub(crate) struct Data {
     http_cache: Option<Arc<SharedHttpCache>>,
     /// Saved passwords (none for private sessions: they never save).
     credentials: Option<Mutex<CredentialStore>>,
+    /// Why the password store did not open (shown on its page).
+    credentials_note: Option<String>,
     /// One-time tokens of `rustomium://passwords` confirmations.
     tokens: Mutex<Vec<String>>,
     /// `--search-url` / `RUSTOMIUM_SEARCH_URL`: overrides the preference.
@@ -291,6 +436,7 @@ pub(crate) fn init(
     profile: Profile,
     search_engine: Option<&str>,
     search_override: Option<String>,
+    key_options: KeyOptions,
 ) -> Result<(), String> {
     let lock = match &profile.dir {
         Some(dir) => Some(ProfileLock::acquire(dir).map_err(|e| match e {
@@ -324,13 +470,12 @@ pub(crate) fn init(
             .map_err(|e| e.to_string())
             .inspect_err(|e| eprintln!("rustomium: no storage service: {e}"))
             .ok();
-    let protector: &dyn KeyProtector = if rustomium_sandbox::keystore::available() {
-        &OsProtector
-    } else {
-        // Linux/macOS: the key sits in a user-only file (0600) until a
-        // Secret Service / Keychain protector is plugged in.
-        &FileProtector
-    };
+    // DPAPI on Windows; a per-profile secret in the Secret Service or the
+    // Keychain on Linux and macOS (user-only files without one). This runs
+    // once, at profile open, before any window: calls to the OS store run
+    // on their own thread with a timeout (docs/design-keystore.md).
+    let keys = Keys::new(dir, key_options.store);
+    let protector = keys.protector();
     let http_cache = dir.and_then(|d| {
         match HttpCacheDb::open(Some(&d.join("Cache")), prefs.values.cache_bytes()) {
             Ok(db) => Some(Arc::new(SharedHttpCache::new(db))),
@@ -340,10 +485,12 @@ pub(crate) fn init(
             }
         }
     });
+    let mut credentials_note = None;
     let credentials = dir.and_then(|d| match CredentialStore::open(d, protector) {
         Ok(s) => Some(Mutex::new(s)),
         Err(e) => {
             eprintln!("rustomium: passwords will not be saved: {e}");
+            credentials_note = Some(passwords_unavailable_note(&e));
             None
         }
     });
@@ -354,6 +501,9 @@ pub(crate) fn init(
             None
         }
     });
+    if key_options.logging && dir.is_some() {
+        eprintln!("rustomium: key storage: {}", keys.describe());
+    }
     let _ = DATA.set(Data {
         profile,
         prefs: Mutex::new(prefs),
@@ -365,6 +515,7 @@ pub(crate) fn init(
         cookies,
         http_cache,
         credentials,
+        credentials_note,
         tokens: Mutex::new(Vec::new()),
         search_override,
         networks: Mutex::new(Vec::new()),
@@ -993,7 +1144,7 @@ fn passwords_page(d: &Data, path: &str, url: &str, msg: Option<&str>) -> Interna
         return Internal::Html(pw::passwords_page(
             &[],
             &pw::PageState {
-                message: msg,
+                message: msg.or(d.credentials_note.as_deref()),
                 private: d.profile.is_private(),
                 ..pw::PageState::default()
             },

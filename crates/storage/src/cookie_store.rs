@@ -8,13 +8,18 @@
 //! - Windows: DPAPI (`CryptProtectData`, user scope), supplied by the
 //!   browser (`rustomium_sandbox::keystore`): the key file is useless to
 //!   other users and on other machines.
-//! - Elsewhere today: [`FileProtector`], the key stored as is in a file
-//!   readable only by the user (mode 0600 on Unix). Secret Service (Linux)
-//!   and the Keychain (macOS) can plug in through the same trait.
+//! - Linux and macOS: [`crate::safe_storage::SafeStorage`], the key
+//!   wrapped under a per-profile secret kept in the Secret Service or the
+//!   Keychain; without one, the key stored as is in a file readable only by
+//!   the user (mode 0600), as [`FileProtector`] does.
 //!
-//! If the key cannot be unprotected (profile copied to another account or
-//! machine), stored cookies are unreadable: they are dropped and a new key
-//! is made, so the user is signed out rather than locked out.
+//! If the key is gone ([`KeyError::Lost`]: profile copied to another
+//! account or machine, the keyring item deleted), stored cookies are
+//! unreadable: they are dropped and a new key is made, so the user is
+//! signed out rather than locked out. If the OS store is only unreachable
+//! now ([`KeyError::Unavailable`]: locked keyring, no session bus, a
+//! timeout), the store does not open and nothing is dropped
+//! (docs/design-keystore.md).
 
 use std::path::{Path, PathBuf};
 
@@ -25,6 +30,26 @@ use rustomium_net::cookies::PersistentCookie;
 
 use crate::db::{self, DbError};
 
+/// Why a stored key could not be unwrapped.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KeyError {
+    /// The key is gone for good (another user or machine, the OS store
+    /// item deleted, a corrupt file): the data sealed with it is dropped.
+    Lost(String),
+    /// The OS store cannot be asked now (locked keyring, prompt dismissed,
+    /// no session bus, timeout): keep everything and try again later.
+    Unavailable(String),
+}
+
+impl std::fmt::Display for KeyError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            KeyError::Lost(e) => write!(f, "key lost: {e}"),
+            KeyError::Unavailable(e) => write!(f, "key store unavailable: {e}"),
+        }
+    }
+}
+
 /// Protects the cookie key at rest.
 pub trait KeyProtector: Send + Sync {
     /// A short name for diagnostics (`dpapi`, `file`).
@@ -32,7 +57,14 @@ pub trait KeyProtector: Send + Sync {
     /// Wraps `key` for storage.
     fn protect(&self, key: &[u8]) -> Result<Vec<u8>, String>;
     /// Unwraps a stored key.
-    fn unprotect(&self, data: &[u8]) -> Result<Vec<u8>, String>;
+    fn unprotect(&self, data: &[u8]) -> Result<Vec<u8>, KeyError>;
+    /// Whether a key stored as `data` (and unwrapped fine) should be
+    /// wrapped again with [`KeyProtector::protect`] (moving a file-stored key
+    /// into the OS store). The new form replaces the file only once it
+    /// unwraps to the same key.
+    fn wants_rewrap(&self, _data: &[u8]) -> bool {
+        false
+    }
 }
 
 /// Stores the key unwrapped in a user-only file (the fallback).
@@ -46,7 +78,7 @@ impl KeyProtector for FileProtector {
     fn protect(&self, key: &[u8]) -> Result<Vec<u8>, String> {
         Ok(key.to_vec())
     }
-    fn unprotect(&self, data: &[u8]) -> Result<Vec<u8>, String> {
+    fn unprotect(&self, data: &[u8]) -> Result<Vec<u8>, KeyError> {
         Ok(data.to_vec())
     }
 }
@@ -129,19 +161,32 @@ pub(crate) fn write_private(path: &Path, data: &[u8]) -> std::io::Result<()> {
     std::fs::rename(&tmp, path)
 }
 
-/// Loads (or creates) the key in `key_path`; `Ok((key, fresh))`.
+/// Loads (or creates) the key in `key_path`; `Ok((key, fresh))`. A fresh
+/// key means the data sealed with the old one (if any) is unreadable.
+///
+/// Only a missing file or a key that is gone ([`KeyError::Lost`]) makes a
+/// new key; an OS store that cannot be asked now, or a file that cannot be
+/// read, is an error, so nothing is dropped because of a passing failure.
 pub(crate) fn load_key(
     key_path: &Path,
     protector: &dyn KeyProtector,
     rng: &SystemRandom,
 ) -> Result<([u8; 32], bool), DbError> {
-    if let Ok(data) = std::fs::read(key_path)
-        && let Ok(raw) = protector.unprotect(&data)
-        && raw.len() == 32
-    {
-        let mut k = [0u8; 32];
-        k.copy_from_slice(&raw);
-        return Ok((k, false));
+    match std::fs::read(key_path) {
+        Ok(data) => match protector.unprotect(&data) {
+            Ok(raw) if raw.len() == 32 => {
+                let mut k = [0u8; 32];
+                k.copy_from_slice(&raw);
+                if protector.wants_rewrap(&data) {
+                    rewrap(key_path, protector, &data, &k);
+                }
+                return Ok((k, false));
+            }
+            Ok(_) | Err(KeyError::Lost(_)) => {}
+            Err(KeyError::Unavailable(e)) => return Err(DbError::KeyUnavailable(e)),
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(DbError::Io(e)),
     }
     let mut k = [0u8; 32];
     rng.fill(&mut k)
@@ -151,6 +196,24 @@ pub(crate) fn load_key(
         .map_err(|e| DbError::Io(std::io::Error::other(e)))?;
     write_private(key_path, &wrapped)?;
     Ok((k, true))
+}
+
+/// Stores `key` (read from `old`) again in its new protected form, once
+/// that form is checked to unwrap to the same key; on any failure the old
+/// file stays as it is (and the move is tried again next time).
+fn rewrap(key_path: &Path, protector: &dyn KeyProtector, old: &[u8], key: &[u8; 32]) {
+    let Ok(wrapped) = protector.protect(key) else {
+        return;
+    };
+    if wrapped == old {
+        return;
+    }
+    match protector.unprotect(&wrapped) {
+        Ok(back) if back == key => {
+            let _ = write_private(key_path, &wrapped);
+        }
+        _ => {}
+    }
 }
 
 impl CookieStore {
@@ -366,8 +429,8 @@ mod tests {
         fn protect(&self, key: &[u8]) -> Result<Vec<u8>, String> {
             Ok(key.iter().map(|b| b ^ 0x5A).collect())
         }
-        fn unprotect(&self, data: &[u8]) -> Result<Vec<u8>, String> {
-            self.protect(data)
+        fn unprotect(&self, data: &[u8]) -> Result<Vec<u8>, KeyError> {
+            Ok(data.iter().map(|b| b ^ 0x5A).collect())
         }
     }
 
@@ -434,11 +497,41 @@ mod tests {
             fn protect(&self, key: &[u8]) -> Result<Vec<u8>, String> {
                 Ok(key.to_vec())
             }
-            fn unprotect(&self, _: &[u8]) -> Result<Vec<u8>, String> {
-                Err("nope".into())
+            fn unprotect(&self, _: &[u8]) -> Result<Vec<u8>, KeyError> {
+                Err(KeyError::Lost("nope".into()))
             }
         }
         let store = CookieStore::open(&dir, &Broken).unwrap();
         assert!(store.load(0).unwrap().is_empty());
+    }
+
+    #[test]
+    fn unavailable_key_store_keeps_cookies() {
+        let dir = crate::test_dir("cookies-key-unavailable");
+        {
+            let mut store = CookieStore::open(&dir, &Xor).unwrap();
+            store.replace_all(&[cookie("sid", "v", 10_000)]).unwrap();
+        }
+        // A locked keyring: the store does not open, nothing is dropped.
+        struct Locked;
+        impl KeyProtector for Locked {
+            fn name(&self) -> &'static str {
+                "locked"
+            }
+            fn protect(&self, _: &[u8]) -> Result<Vec<u8>, String> {
+                Err("locked".into())
+            }
+            fn unprotect(&self, _: &[u8]) -> Result<Vec<u8>, KeyError> {
+                Err(KeyError::Unavailable("locked".into()))
+            }
+        }
+        let key_before = std::fs::read(dir.join("Cookies.key")).unwrap();
+        assert!(matches!(
+            CookieStore::open(&dir, &Locked),
+            Err(DbError::KeyUnavailable(_))
+        ));
+        assert_eq!(std::fs::read(dir.join("Cookies.key")).unwrap(), key_before);
+        let store = CookieStore::open(&dir, &Xor).unwrap();
+        assert_eq!(store.load(0).unwrap(), vec![cookie("sid", "v", 10_000)]);
     }
 }

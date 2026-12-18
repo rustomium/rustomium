@@ -5,6 +5,19 @@ libraries have their own changelogs and versions.
 
 ## [Unreleased]
 
+### Security
+
+- **Saved passwords and cookies protected by the system keyring on Linux
+  and macOS.** The keys that encrypt them are now locked with a secret kept
+  in the Secret Service (GNOME Keyring, KWallet 5.97 or later, KeePassXC)
+  on Linux and in the login Keychain ("rustOmium Safe Storage") on macOS,
+  so copying the profile folder no longer gives them away. Existing profiles
+  move over the first time the keyring is available. Without a keyring the
+  keys stay in files only you can read, as before. If the keyring is locked
+  or cannot be reached, saved passwords are unavailable for that session
+  and nothing is deleted. `--password-store=basic` keeps the files only;
+  `--enable-logging` says which store is in use.
+
 ### Changed
 
 - **Faster JSON, selectors and frozen objects:** `JSON.parse` and

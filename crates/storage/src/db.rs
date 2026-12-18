@@ -29,6 +29,9 @@ pub enum DbError {
     Sqlite(rusqlite::Error),
     /// The file system failed.
     Io(std::io::Error),
+    /// The OS store protecting the database's key cannot be asked now
+    /// (locked keyring, no session bus, timeout); the data is kept.
+    KeyUnavailable(String),
 }
 
 impl std::fmt::Display for DbError {
@@ -36,6 +39,7 @@ impl std::fmt::Display for DbError {
         match self {
             DbError::Sqlite(e) => write!(f, "database error: {e}"),
             DbError::Io(e) => write!(f, "file error: {e}"),
+            DbError::KeyUnavailable(e) => write!(f, "key store unavailable: {e}"),
         }
     }
 }
