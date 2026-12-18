@@ -3,8 +3,9 @@
 //!
 //! Passwords are sealed with AES-256-GCM (ring) under a random 256-bit key
 //! of their own (`Login Data.key`), protected like the cookie key by a
-//! [`KeyProtector`]: DPAPI on Windows,
-//! a user-only file elsewhere. The origin and username are the AEAD's
+//! [`KeyProtector`]: DPAPI on Windows, a per-profile secret in the Secret
+//! Service (Linux) or the Keychain (macOS) through
+//! [`crate::safe_storage::SafeStorage`], a user-only file without one. The origin and username are the AEAD's
 //! associated data, so a sealed password copied to another row does not
 //! open. Usernames and origins are stored in the clear (they are shown in
 //! lists and used for lookups, as in other browsers).
@@ -14,8 +15,12 @@
 //! used for "other site" suggestions within the same site. Origins the
 //! user chose "Never" for are kept in `never_save`.
 //!
-//! If the key cannot be unprotected (profile copied to another account or
-//! machine), the stored passwords are unreadable and are dropped.
+//! If the key is gone ([`KeyError::Lost`]: profile copied to another
+//! account or machine, the keyring item deleted), the stored passwords are
+//! unreadable and are dropped. If the OS store cannot be asked now
+//! ([`KeyError::Unavailable`]: locked keyring, no session bus, timeout),
+//! [`CredentialStore::open`] fails with [`DbError::KeyUnavailable`] and
+//! nothing is dropped (docs/design-keystore.md).
 
 use std::path::Path;
 
@@ -23,6 +28,8 @@ use ring::aead::{AES_256_GCM, Aad, LessSafeKey, NONCE_LEN, Nonce, UnboundKey};
 use ring::rand::{SecureRandom, SystemRandom};
 use rusqlite::{Connection, OptionalExtension, params};
 
+#[cfg(doc)]
+use crate::cookie_store::KeyError;
 use crate::cookie_store::{KeyProtector, load_key};
 use crate::db::{self, DbError};
 
@@ -437,8 +444,8 @@ mod tests {
             fn protect(&self, key: &[u8]) -> Result<Vec<u8>, String> {
                 Ok(key.to_vec())
             }
-            fn unprotect(&self, _: &[u8]) -> Result<Vec<u8>, String> {
-                Err("no".into())
+            fn unprotect(&self, _: &[u8]) -> Result<Vec<u8>, crate::cookie_store::KeyError> {
+                Err(crate::cookie_store::KeyError::Lost("no".into()))
             }
         }
         let dir = crate::test_dir("logins-lost-key");

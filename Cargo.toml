@@ -186,6 +186,13 @@ rustix = { version = "1.1.6", default-features = false, features = ["std", "fs",
 libc = "0.2.191"
 landlock = "0.4.8"
 seccompiler = "0.5.0"
+# OS protection of the profile's at-rest keys (sandbox::keystore, browser process only;
+# docs/design-keystore.md). Linux: the freedesktop Secret Service over zbus (pure Rust, no
+# libsecret; zbus 5 is already in the tree through AccessKit), with the encrypted (DH) session
+# on RustCrypto. macOS: the login Keychain through security-framework (already in the tree
+# through rustls-platform-verifier). Both MIT OR Apache-2.0.
+secret-service = { version = "5.2.0", default-features = false, features = ["rt-async-io-crypto-rust"] }
+security-framework = { version = "3.7.0", default-features = false }
 
 # Internal
 rustomium-base = { path = "crates/base", version = "0.1.0-alpha.17" }

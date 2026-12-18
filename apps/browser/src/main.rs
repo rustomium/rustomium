@@ -99,6 +99,11 @@ options:
                          keeps the profile in <exe dir>/Data; env RUSTOMIUM_DATA_DIR=<dir>
                          moves the default profile, logs and GPU status to <dir>)
   --incognito           private session: nothing is written to disk
+  --password-store <s>   what protects saved passwords and cookies at rest: auto (default:
+                         DPAPI on Windows, the Secret Service on Linux, the Keychain on
+                         macOS, else a user-only file), basic (the file; Linux, macOS),
+                         secret-service (also gnome-libsecret, kwallet; Linux), keychain
+                         (macOS). --enable-logging prints the one in use
   --disk-cache-dir <dir> with --screenshot <url>: use (and fill) an HTTP disk cache in <dir>
                          (windows use the profile's cache)
   --disable-javascript   do not run page scripts (<noscript> content shows)
@@ -175,6 +180,7 @@ struct Args {
     bench_hold_ms: Option<u64>,
     profile: Option<String>,
     incognito: bool,
+    password_store: profile::PasswordStore,
     search_engine: Option<String>,
     script_timeout_ms: Option<u64>,
     disk_cache_dir: Option<String>,
@@ -228,6 +234,9 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
             "--search-engine" => out.search_engine = Some(value(arg)?),
             "--profile" => out.profile = Some(value(arg)?),
             "--incognito" | "--private" => out.incognito = true,
+            "--password-store" => {
+                out.password_store = profile::parse_password_store(&value(arg)?)?;
+            }
             "--disk-cache-dir" => out.disk_cache_dir = Some(value(arg)?),
             "--disable-javascript" => out.disable_javascript = true,
             "--no-jit" => out.jit = Some(false),
@@ -411,6 +420,10 @@ fn browser_main(start: Instant, parsed: Result<Args, String>) -> ExitCode {
             chosen,
             args.search_engine.as_deref(),
             search_override.clone(),
+            profile::KeyOptions {
+                store: args.password_store,
+                logging: args.enable_logging,
+            },
         ) {
             eprintln!("rustomium: {e}");
             crash::notify(&format!("rustomium: {e}"), true);
@@ -598,6 +611,41 @@ mod tests {
         assert_eq!(a.timeout_ms, 5000);
         assert_eq!(a.search_url.as_deref(), Some("https://s.example/?q=%s"));
         assert_eq!(a.url.as_deref(), Some("example.com"));
+    }
+
+    #[test]
+    fn password_store_option() {
+        use crate::profile::PasswordStore;
+        assert_eq!(
+            args(&[]).expect("valid").password_store,
+            PasswordStore::Auto
+        );
+        let a = args(&["--password-store=auto"]).expect("valid");
+        assert_eq!(a.password_store, PasswordStore::Auto);
+        assert!(args(&["--password-store=nonsense"]).is_err());
+        if cfg!(windows) {
+            assert_eq!(
+                args(&["--password-store=dpapi"]).unwrap().password_store,
+                PasswordStore::Os
+            );
+            assert!(
+                args(&["--password-store=basic"]).is_err(),
+                "would drop DPAPI keys"
+            );
+        } else {
+            assert_eq!(
+                args(&["--password-store", "basic"]).unwrap().password_store,
+                PasswordStore::Basic
+            );
+        }
+        if cfg!(target_os = "linux") {
+            for v in ["secret-service", "gnome-libsecret", "kwallet5"] {
+                assert_eq!(
+                    args(&["--password-store", v]).unwrap().password_store,
+                    PasswordStore::Os
+                );
+            }
+        }
     }
 
     #[test]
