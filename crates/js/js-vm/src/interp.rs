@@ -1367,6 +1367,16 @@ impl Vm {
                         )?;
                         return Ok(Flow::Call);
                     }
+                    if let Value::Object(t) = target
+                        && matches!(self.obj(t).kind, ObjectKind::Native(_))
+                    {
+                        // The optimizing tier calls a WebAssembly function
+                        // an `apply` forwards to directly.
+                        self.frames[fi].code.jit.note_apply_native(
+                            self.frames[fi].pc.saturating_sub(1),
+                            RawValue::Object(t).bits(),
+                        );
+                    }
                     let a = self.regs_to_vec(base, argc);
                     let r = self.call_value(target, new_this, &a);
                     self.give_arg_vec(a);

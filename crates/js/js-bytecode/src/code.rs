@@ -852,6 +852,10 @@ pub struct JitInfo {
     /// up to [`JitInfo::MAX_TARGETS`], and whether more were seen
     /// (design-jsir.md §14.26: the optimizing tier inlines them).
     apply_targets: std::cell::RefCell<Vec<ApplyTargets>>,
+    /// Per `CallApplyArgs` pc: the built-in it forwarded to (its value's
+    /// raw word), [`JitInfo::NEW_POLY`] after two different ones (the
+    /// optimizing tier calls a WebAssembly function directly).
+    apply_natives: std::cell::RefCell<Vec<(u32, u64)>>,
 }
 
 impl JitInfo {
@@ -938,6 +942,28 @@ impl JitInfo {
         } else {
             e.2 = true;
         }
+    }
+
+    /// Records that the `CallApplyArgs` at `pc` forwarded to a built-in
+    /// whose value has raw word `word`.
+    pub fn note_apply_native(&self, pc: usize, word: u64) {
+        let mut t = self.apply_natives.borrow_mut();
+        match t.iter_mut().find(|e| e.0 as usize == pc) {
+            Some(e) if e.1 != word => e.1 = Self::NEW_POLY,
+            Some(_) => {}
+            None => t.push((pc as u32, word)),
+        }
+    }
+
+    /// The built-in the `CallApplyArgs` at `pc` forwarded to (its raw
+    /// word), if it always was the same one ([`JitInfo::note_apply_native`]).
+    pub fn apply_native(&self, pc: usize) -> Option<u64> {
+        self.apply_natives
+            .borrow()
+            .iter()
+            .find(|e| e.0 as usize == pc)
+            .map(|e| e.1)
+            .filter(|&w| w != Self::NEW_POLY)
     }
 
     /// The functions the `CallApplyArgs` at `pc` forwarded to (handle
