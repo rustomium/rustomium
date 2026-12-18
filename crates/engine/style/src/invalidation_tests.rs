@@ -129,7 +129,7 @@ fn declarations(r: &mut Rng, i: usize) -> String {
         19 => "direction: var(--d, ltr); --d: rtl".to_owned(),
         20 => "--v: initial; border-inline-end: var(--w) solid".to_owned(),
         12 => "opacity: 0.75 !important".to_owned(),
-        13 => format!("margin-inline-start: {i}px; left: {i}em"),
+        13 => format!("margin-inline-start: {i}px; left: {i}em; x: {i}px"),
         9 => format!("--w: {i}px"),
         10 => "margin-top: var(--w, 3px)".to_owned(),
         11 => "--u: var(--v, 2)".to_owned(),
@@ -187,8 +187,16 @@ fn tree(r: &mut Rng, depth: u32, budget: &mut usize, out: &mut String) {
         *budget -= 1;
         // Sometimes SVG (styled even under `display: none`).
         if r.chance(4) {
+            // (Geometry attributes, applied to the styles shapes share.)
+            let geometry = if r.chance(60) {
+                format!(" x='{}' width='{}'", r.below(4), 1 + r.below(2))
+            } else {
+                String::new()
+            };
             out.push_str(&format!(
-                "<svg{}><g{}><rect></rect></g></svg>",
+                "<svg{}><g{}><rect{geometry}{}></rect><rect{geometry}{}></rect></g></svg>",
+                attrs(r),
+                attrs(r),
                 attrs(r),
                 attrs(r)
             ));
@@ -376,6 +384,23 @@ fn mutate(r: &mut Rng, dom: &mut Dom, d: NodeId) -> String {
             }
         }
         6 => {
+            // (Or a geometry attribute of a shape.)
+            let rects: Vec<NodeId> = dom
+                .descendants(d)
+                .filter(|&n| dom.element(n).is_some_and(|x| &*x.local_name == "rect"))
+                .collect();
+            if !rects.is_empty() && r.chance(50) {
+                let rect = rects[r.below(rects.len())];
+                let (name, v) = (r.pick(&["x", "width", "fill"]), r.below(4));
+                if v == 0 {
+                    dom.remove_attribute(rect, name);
+                } else if name == "fill" {
+                    dom.set_attribute(rect, name, r.pick(&["red", "blue"]));
+                } else {
+                    dom.set_attribute(rect, name, &v.to_string());
+                }
+                return format!("{name} of {rect:?}");
+            }
             if r.chance(50) {
                 dom.set_attribute(e, "hidden", "");
             } else {

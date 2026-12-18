@@ -5770,6 +5770,17 @@ const POSITION_TRY_KEY: CascadeKey = CascadeKey {
     order: u32::MAX,
 };
 
+/// The cascade key of presentational hints (author level, below all
+/// author rules).
+const HINTS_KEY: CascadeKey = CascadeKey {
+    level: 2,
+    context: 255,
+    attached: false,
+    layer: 0,
+    specificity: 0,
+    order: 0,
+};
+
 const STYLE_ATTRIBUTE: CascadeKey = CascadeKey {
     level: 2,
     context: 255,
@@ -7856,6 +7867,11 @@ impl<'a> Resolver<'a, '_> {
             (None, Some(entry)) => entry.hints.clone(),
             (None, None) => self.presentational_hints(element, e),
         };
+        let geometry = if e.namespace == Some(Namespace::Svg) {
+            self.svg_geometry(element, e)
+        } else {
+            None
+        };
         // The style attribute (and whether the block is the element's own
         // CSSOM block, which no other element has).
         let mut own_block = false;
@@ -7972,14 +7988,7 @@ impl<'a> Resolver<'a, '_> {
             self.collect_tree_blocks(element, e, &mut blocks);
             if let Some(h) = &hints {
                 blocks.push(ApplicableBlock {
-                    key: CascadeKey {
-                        level: 2,
-                        context: 255,
-                        attached: false,
-                        layer: 0,
-                        specificity: 0,
-                        order: 0,
-                    },
+                    key: HINTS_KEY,
                     block: h,
                     important: false,
                 });
@@ -8139,6 +8148,31 @@ impl<'a> Resolver<'a, '_> {
             }
             v
         };
+        // The geometry attributes of SVG shapes (kept out of the hints that
+        // elements share and of the memo: their values are mostly unique),
+        // in the blocks from here on.
+        if let Some(g) = &geometry {
+            blocks.push(ApplicableBlock {
+                key: HINTS_KEY,
+                block: g,
+                important: false,
+            });
+            blocks.sort_by_key(|b| b.key);
+            let changed: Vec<LonghandId> = g
+                .iter()
+                .filter_map(|d| match &d.decl {
+                    crate::properties::PropertyDeclaration::Longhand(id, _) => Some(*id),
+                    _ => None,
+                })
+                .collect();
+            crate::cascade::patch(
+                &blocks,
+                &inputs,
+                Arc::make_mut(&mut primary),
+                &custom,
+                &changed,
+            );
+        }
         // The styles of the element's `@position-try` options.
         if crate::anchor::wants_try_styles(&primary) {
             let rules: Vec<Option<Arc<crate::stylesheet::PositionTryRule>>> = primary
@@ -8440,6 +8474,18 @@ impl<'a> Resolver<'a, '_> {
             },
             custom,
         )
+    }
+
+    /// The block of the geometry attributes of SVG element `e` (see
+    /// [`crate::svg::geometry_hints`]).
+    fn svg_geometry(&mut self, element: NodeId, e: &ElementData) -> Option<Arc<DeclarationBlock>> {
+        let dom = self.mctx.dom;
+        let outermost = &*e.local_name == "svg"
+            && dom.parent_element(element).is_none_or(|p| {
+                dom.element(p).map(|pe| &pe.namespace) != Some(&Some(Namespace::Svg))
+            });
+        let css = crate::svg::geometry_hints(e, outermost);
+        (!css.is_empty()).then(|| self.stylist.hint_block(css))
     }
 
     /// Presentational hints for common legacy attributes.

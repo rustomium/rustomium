@@ -1492,7 +1492,7 @@ pub fn hint_inputs<'e>(
         }
         let an = &*attr.local_name;
         if is_presentation_attribute(an)
-            || geometry_attribute(name, an, outermost)
+            || (outermost && geometry_attribute(name, an, outermost))
             || (outermost && an == "transform")
             || (document_root && name == "svg" && matches!(an, "width" | "height"))
         {
@@ -1587,24 +1587,50 @@ pub fn presentation_hints(e: &ElementData, outermost: bool, document_root: bool)
             }
             continue;
         }
-        if geometry_attribute(name, an, outermost)
-            && let Some(v) = geometry_value(&attr.value)
-        {
-            if matches!(an, "width" | "height")
-                && (v.trim_start().starts_with('-') || (document_root && v == "auto"))
-            {
-                continue;
-            }
-            css.push_str(an);
-            css.push(':');
-            css.push_str(&v);
-            css.push(';');
+        if outermost && geometry_attribute(name, an, outermost) {
+            push_geometry(&mut css, an, &attr.value, document_root);
         }
         // `d` is not mapped: path data can be long and would make every
         // path's hint block unique; the renderer reads the attribute when
         // the `d` property is `none`.
     }
     css
+}
+
+/// The geometry attributes of `e` as declarations (`x:3px;width:2px;`):
+/// those of all but the outermost `<svg>`, whose geometry is in
+/// [`presentation_hints`]. They are kept apart from the other hints because
+/// their values are mostly unique (shapes at their own positions): elements
+/// whose other hints are alike share those, and the geometry is applied to
+/// the styles they share.
+pub fn geometry_hints(e: &ElementData, outermost: bool) -> String {
+    let mut css = String::new();
+    if outermost || e.namespace != Some(Namespace::Svg) {
+        return css;
+    }
+    let name = &*e.local_name;
+    for attr in &e.attributes {
+        if attr.namespace.is_none() && geometry_attribute(name, &attr.local_name, false) {
+            push_geometry(&mut css, &attr.local_name, &attr.value, false);
+        }
+    }
+    css
+}
+
+/// Appends the declaration of geometry attribute `an` (if valid).
+fn push_geometry(css: &mut String, an: &str, value: &str, document_root: bool) {
+    let Some(v) = geometry_value(value) else {
+        return;
+    };
+    if matches!(an, "width" | "height")
+        && (v.trim_start().starts_with('-') || (document_root && v == "auto"))
+    {
+        return;
+    }
+    css.push_str(an);
+    css.push(':');
+    css.push_str(&v);
+    css.push(';');
 }
 
 #[cfg(test)]

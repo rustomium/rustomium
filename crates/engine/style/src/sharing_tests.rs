@@ -407,3 +407,35 @@ fn sheets_inserted_and_removed_mid_list() {
         );
     }
 }
+
+/// SVG shapes at their own positions share the rest of their styles; their
+/// geometry attributes still give their values, below author rules.
+#[test]
+fn svg_shapes_with_their_own_geometry_share() {
+    let shapes: String = (0..20)
+        .map(|i| format!("<rect x='{i}' y='{}' width='3' height='{i}.5' fill='red'/><circle cx='{i}' cy='2' r='1'/>", 2 * i))
+        .collect();
+    let html = format!(
+        "<style>.k {{ x: 9px; r: 4px }}</style><svg>{shapes}\
+         <rect id=a x='3' width='2' height='1em'/><rect id=b style='x:3px;width:2px;height:1em'/>\
+         <rect id=c class=k x='1'/><rect id=d style='x:9px;r:4px'/>\
+         <circle id=e class=k r='1' cx='5%'/><circle id=f style='x:9px;r:4px;cx:5%'/></svg>"
+    );
+    let hits = check_with(&html, &crate::matching::NoElementState);
+    assert!(hits >= 30, "{hits} shared");
+    let mut dom = Dom::new();
+    let d = parse_document(&mut dom, &html, ParseOptions::default());
+    let styles = Stylist::new().resolve(&dom, d, &DEVICE);
+    let by_id = |id: &str| {
+        let n = dom
+            .descendants(d)
+            .find(|&n| dom.get_attribute(n, "id") == Some(id))
+            .expect("element");
+        styles.element_styles(n).expect("styled").primary.clone()
+    };
+    for (a, b) in [("a", "b"), ("c", "d"), ("e", "f")] {
+        let (x, y) = (by_id(a), by_id(b));
+        let (diffs, _) = crate::verify::value_differences(&x, &y);
+        assert!(diffs.is_empty(), "#{a} and #{b}: {diffs:?}");
+    }
+}
