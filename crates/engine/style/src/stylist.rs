@@ -2642,6 +2642,7 @@ impl Stylist {
             device,
             filter: AncestorFilter::new(),
             share: Default::default(),
+            geometry_patched: Default::default(),
             candidates: Vec::new(),
             keys: (None, ElementKeys::default()),
             timeline: options.timeline,
@@ -5144,6 +5145,7 @@ impl Stylist {
             device,
             filter: AncestorFilter::new(),
             share: Default::default(),
+            geometry_patched: Default::default(),
             candidates: Vec::new(),
             keys: (None, ElementKeys::default()),
             timeline: options.timeline,
@@ -6215,6 +6217,18 @@ fn check_patch(
     eprintln!("rustomium-verify: {line}");
 }
 
+/// What a shared style with SVG geometry applied depends on: the style
+/// before, the geometry block, the parent style, the container units, the
+/// root's font size and line height, and whether the element is the root.
+type GeometryKey = (usize, usize, usize, [u32; 2], [u32; 2], bool);
+
+/// The style before, the geometry block and the result.
+type GeometryPatched = (
+    Arc<ComputedValues>,
+    Arc<DeclarationBlock>,
+    Arc<ComputedValues>,
+);
+
 struct Resolver<'a, 'd> {
     stylist: &'a mut Stylist,
     data: &'a CascadeData,
@@ -6226,6 +6240,9 @@ struct Resolver<'a, 'd> {
     device: &'a Device,
     filter: AncestorFilter,
     share: crate::fxhash::FxHashMap<ShareKey, (Arc<ComputedValues>, Arc<CustomProperties>)>,
+    /// Shared styles with SVG geometry applied, by what the result depends
+    /// on (the Arcs held so their addresses stay theirs).
+    geometry_patched: crate::fxhash::FxHashMap<GeometryKey, GeometryPatched>,
     candidates: Vec<usize>,
     /// The bucket keys of the element last matched (the DOM does not
     /// change during a resolve).
@@ -8165,13 +8182,35 @@ impl<'a> Resolver<'a, '_> {
                     _ => None,
                 })
                 .collect();
-            crate::cascade::patch(
-                &blocks,
-                &inputs,
-                Arc::make_mut(&mut primary),
-                &custom,
-                &changed,
-            );
+            // (Elements alike, such as the icons of many buttons, share the
+            // style before and the geometry: the result is shared too.)
+            let gkey: Option<GeometryKey> = (Arc::strong_count(&primary) > 1).then(|| {
+                let (w, h) = inputs.container;
+                (
+                    Arc::as_ptr(&primary) as usize,
+                    Arc::as_ptr(g) as usize,
+                    inputs.parent as *const ComputedValues as usize,
+                    [w, h].map(|v| v.map_or(u32::MAX, f32::to_bits)),
+                    [inputs.root_font_size, inputs.root_line_height].map(f32::to_bits),
+                    inputs.is_root,
+                )
+            });
+            if let Some(hit) = gkey.as_ref().and_then(|k| self.geometry_patched.get(k)) {
+                primary = hit.2.clone();
+            } else {
+                let before = gkey.is_some().then(|| primary.clone());
+                crate::cascade::patch(
+                    &blocks,
+                    &inputs,
+                    Arc::make_mut(&mut primary),
+                    &custom,
+                    &changed,
+                );
+                if let (Some(k), Some(before)) = (gkey, before) {
+                    self.geometry_patched
+                        .insert(k, (before, g.clone(), primary.clone()));
+                }
+            }
         }
         // The styles of the element's `@position-try` options.
         if crate::anchor::wants_try_styles(&primary) {
