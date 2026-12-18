@@ -2646,6 +2646,7 @@ impl Stylist {
             device,
             filter: AncestorFilter::new(),
             share: Default::default(),
+            geometry_patched: Default::default(),
             candidates: Vec::new(),
             keys: (None, ElementKeys::default()),
             timeline: options.timeline,
@@ -5205,6 +5206,7 @@ impl Stylist {
             device,
             filter: AncestorFilter::new(),
             share: Default::default(),
+            geometry_patched: Default::default(),
             candidates: Vec::new(),
             keys: (None, ElementKeys::default()),
             timeline: options.timeline,
@@ -5843,6 +5845,17 @@ const POSITION_TRY_KEY: CascadeKey = CascadeKey {
     order: u32::MAX,
 };
 
+/// The cascade key of presentational hints (author level, below all
+/// author rules).
+const HINTS_KEY: CascadeKey = CascadeKey {
+    level: 2,
+    context: 255,
+    attached: false,
+    layer: 0,
+    specificity: 0,
+    order: 0,
+};
+
 const STYLE_ATTRIBUTE: CascadeKey = CascadeKey {
     level: 2,
     context: 255,
@@ -6277,6 +6290,18 @@ fn check_patch(
     eprintln!("rustomium-verify: {line}");
 }
 
+/// What a shared style with SVG geometry applied depends on: the style
+/// before, the geometry block, the parent style, the container units, the
+/// root's font size and line height, and whether the element is the root.
+type GeometryKey = (usize, usize, usize, [u32; 2], [u32; 2], bool);
+
+/// The style before, the geometry block and the result.
+type GeometryPatched = (
+    Arc<ComputedValues>,
+    Arc<DeclarationBlock>,
+    Arc<ComputedValues>,
+);
+
 struct Resolver<'a, 'd> {
     stylist: &'a mut Stylist,
     data: &'a CascadeData,
@@ -6288,6 +6313,9 @@ struct Resolver<'a, 'd> {
     device: &'a Device,
     filter: AncestorFilter,
     share: crate::fxhash::FxHashMap<ShareKey, (Arc<ComputedValues>, Arc<CustomProperties>)>,
+    /// Shared styles with SVG geometry applied, by what the result depends
+    /// on (the Arcs held so their addresses stay theirs).
+    geometry_patched: crate::fxhash::FxHashMap<GeometryKey, GeometryPatched>,
     candidates: Vec<usize>,
     /// The bucket keys of the element last matched (the DOM does not
     /// change during a resolve).
@@ -7929,6 +7957,11 @@ impl<'a> Resolver<'a, '_> {
             (None, Some(entry)) => entry.hints.clone(),
             (None, None) => self.presentational_hints(element, e),
         };
+        let geometry = if e.namespace == Some(Namespace::Svg) {
+            self.svg_geometry(element, e)
+        } else {
+            None
+        };
         // The style attribute (and whether the block is the element's own
         // CSSOM block, which no other element has).
         let mut own_block = false;
@@ -8045,14 +8078,7 @@ impl<'a> Resolver<'a, '_> {
             self.collect_tree_blocks(element, e, &mut blocks);
             if let Some(h) = &hints {
                 blocks.push(ApplicableBlock {
-                    key: CascadeKey {
-                        level: 2,
-                        context: 255,
-                        attached: false,
-                        layer: 0,
-                        specificity: 0,
-                        order: 0,
-                    },
+                    key: HINTS_KEY,
                     block: h,
                     important: false,
                 });
@@ -8212,6 +8238,53 @@ impl<'a> Resolver<'a, '_> {
             }
             v
         };
+        // The geometry attributes of SVG shapes (kept out of the hints that
+        // elements share and of the memo: their values are mostly unique),
+        // in the blocks from here on.
+        if let Some(g) = &geometry {
+            blocks.push(ApplicableBlock {
+                key: HINTS_KEY,
+                block: g,
+                important: false,
+            });
+            blocks.sort_by_key(|b| b.key);
+            let changed: Vec<LonghandId> = g
+                .iter()
+                .filter_map(|d| match &d.decl {
+                    crate::properties::PropertyDeclaration::Longhand(id, _) => Some(*id),
+                    _ => None,
+                })
+                .collect();
+            // (Elements alike, such as the icons of many buttons, share the
+            // style before and the geometry: the result is shared too.)
+            let gkey: Option<GeometryKey> = (Arc::strong_count(&primary) > 1).then(|| {
+                let (w, h) = inputs.container;
+                (
+                    Arc::as_ptr(&primary) as usize,
+                    Arc::as_ptr(g) as usize,
+                    inputs.parent as *const ComputedValues as usize,
+                    [w, h].map(|v| v.map_or(u32::MAX, f32::to_bits)),
+                    [inputs.root_font_size, inputs.root_line_height].map(f32::to_bits),
+                    inputs.is_root,
+                )
+            });
+            if let Some(hit) = gkey.as_ref().and_then(|k| self.geometry_patched.get(k)) {
+                primary = hit.2.clone();
+            } else {
+                let before = gkey.is_some().then(|| primary.clone());
+                crate::cascade::patch(
+                    &blocks,
+                    &inputs,
+                    Arc::make_mut(&mut primary),
+                    &custom,
+                    &changed,
+                );
+                if let (Some(k), Some(before)) = (gkey, before) {
+                    self.geometry_patched
+                        .insert(k, (before, g.clone(), primary.clone()));
+                }
+            }
+        }
         // The styles of the element's `@position-try` options.
         if crate::anchor::wants_try_styles(&primary) {
             let rules: Vec<Option<Arc<crate::stylesheet::PositionTryRule>>> = primary
@@ -8513,6 +8586,18 @@ impl<'a> Resolver<'a, '_> {
             },
             custom,
         )
+    }
+
+    /// The block of the geometry attributes of SVG element `e` (see
+    /// [`crate::svg::geometry_hints`]).
+    fn svg_geometry(&mut self, element: NodeId, e: &ElementData) -> Option<Arc<DeclarationBlock>> {
+        let dom = self.mctx.dom;
+        let outermost = &*e.local_name == "svg"
+            && dom.parent_element(element).is_none_or(|p| {
+                dom.element(p).map(|pe| &pe.namespace) != Some(&Some(Namespace::Svg))
+            });
+        let css = crate::svg::geometry_hints(e, outermost);
+        (!css.is_empty()).then(|| self.stylist.hint_block(css))
     }
 
     /// Presentational hints for common legacy attributes.

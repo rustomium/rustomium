@@ -2457,6 +2457,13 @@ pub(crate) fn patchable(id: LonghandId) -> bool {
             | L::Rotate
             | L::Scale
             | L::TransformOrigin
+            | L::X
+            | L::Y
+            | L::Cx
+            | L::Cy
+            | L::R
+            | L::Rx
+            | L::Ry
     )
 }
 
