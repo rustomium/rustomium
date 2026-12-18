@@ -888,8 +888,26 @@ impl Timeline {
             && (base.animations.has_transitions() || !entry.transitions.is_empty())
         {
             let anims = &base.animations;
-            let candidates: Vec<LonghandId> = if anims.transitions_all() {
-                all_transitionable().to_vec()
+            // With `all`: the transitionable properties whose values
+            // differ (kept for the pair), in the order of
+            // `all_transitionable`.
+            let all_diffs = anims
+                .transitions_all()
+                .then(|| self.all_diffs.get(&prev, base));
+            let candidates: Vec<LonghandId> = if let Some(diffs) = &all_diffs {
+                // Only those that changed or run: for the others nothing
+                // starts (their values are the same) and nothing stops.
+                if diffs.is_empty() && entry.transitions.is_empty() {
+                    Vec::new()
+                } else {
+                    all_transitionable()
+                        .iter()
+                        .copied()
+                        .filter(|p| {
+                            diffs.contains(p) || entry.transitions.iter().any(|t| t.prop == *p)
+                        })
+                        .collect()
+                }
             } else {
                 let mut v: Vec<LonghandId> = anims
                     .transition_longhands()
@@ -919,11 +937,9 @@ impl Timeline {
                             .is_some_and(|(duration, delay, ..)| duration + delay > 0.0)
                 })
                 .collect();
-            let changed: Vec<LonghandId> = if anims.transitions_all() {
-                // (Of every transitionable property, kept for the pair:
-                // `startable` is a part of them.)
-                let all = self.all_diffs.get(&prev, base);
-                all.iter()
+            let changed: Vec<LonghandId> = if let Some(diffs) = &all_diffs {
+                diffs
+                    .iter()
                     .copied()
                     .filter(|p| startable.contains(p))
                     .collect()
