@@ -27,12 +27,16 @@
 //! * `OXJS_IR_TAGGED_PHIS=0`, `OXJS_IR_PHI_REPS=0`, `OXJS_IR_HOMES=0`,
 //!   `OXJS_IR_RANGES=0`: see [`tagged_phis`], [`phi_reps`],
 //!   [`home_elision`], [`ranges`];
+//! * measurement: `OXJS_IR_SRCLOC=op` (Cranelift source locations name
+//!   the JSIR operation, `lower::op_class`), `OXJS_IR_COUNT=1|values`
+//!   (executed instructions per operation class, [`count`]);
 //! * test modes: `OXJS_IR_ROOT_CHECK=1` ([`root_check`]),
 //!   `OXJS_IR_DEOPT=all|after-calls` with `OXJS_IR_DEOPT_AT=<n>`
 //!   ([`deopt_mode`]).
 
 pub(crate) mod analysis;
 pub(crate) mod build;
+pub(crate) mod count;
 pub(crate) mod effects;
 pub(crate) mod graph;
 pub(crate) mod lower;
@@ -207,7 +211,7 @@ pub(crate) fn mid_profile() -> bool {
     })
 }
 
-fn env_flag(name: &str) -> Option<bool> {
+pub(crate) fn env_flag(name: &str) -> Option<bool> {
     std::env::var(name).ok().map(|v| {
         !matches!(
             v.trim().to_ascii_lowercase().as_str(),

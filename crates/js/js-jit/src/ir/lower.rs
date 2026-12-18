@@ -154,6 +154,119 @@ pub(crate) fn lower(
     lo.tx.b.finalize(config);
 }
 
+/// `OXJS_IR_SRCLOC=op` (measurement): the Cranelift source location of
+/// each instruction is its JSIR operation's class ([`op_class`]) in the top
+/// byte and its value id below, instead of its bytecode pc, so a CLIF dump
+/// (`OXJS_IR_DUMP`) says which JSIR operation each Cranelift instruction
+/// comes from; block starts and terminators get [`LOC_CONTROL`], deopt exits
+/// [`LOC_EXIT`]. `OXJS_IR_COUNT=1` implies it ([`super::count`]).
+fn srcloc_by_op() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        std::env::var("OXJS_IR_SRCLOC").is_ok_and(|v| v.trim() == "op") || super::count::enabled()
+    })
+}
+
+/// See [`srcloc_by_op`].
+const LOC_CONTROL: u32 = 30;
+const LOC_EXIT: u32 = 31;
+
+/// The source location of a block start or exit at `pc`.
+fn loc(pc: u32, class: u32) -> SourceLoc {
+    if srcloc_by_op() {
+        SourceLoc::new(class << 24)
+    } else {
+        SourceLoc::new(pc)
+    }
+}
+
+/// The class of a JSIR operation for [`srcloc_by_op`].
+pub(crate) fn op_class(op: Op) -> u32 {
+    match op {
+        Op::BoxInt32 | Op::BoxFloat64 | Op::BoxBool => 1,
+        Op::CheckedUnboxNumber | Op::CheckedFloat64ToInt32 => 2,
+        Op::UnboxInt32 | Op::UnboxNumber => 3,
+        Op::Int32ToFloat64 | Op::Uint32ToFloat64 | Op::TruncateFloat64ToInt32 => 4,
+        Op::CheckedInt32Arith(_)
+        | Op::CheckedInt32Rem
+        | Op::CheckedInt32Step(_)
+        | Op::CheckedInt32Neg => 5,
+        Op::Int32Arith(_)
+        | Op::Int32Step(_)
+        | Op::Int32Bits(_)
+        | Op::Int32Not
+        | Op::Float64Arith(_)
+        | Op::Float64Neg
+        | Op::Int32Compare(_)
+        | Op::Float64Compare(_)
+        | Op::BoolNot
+        | Op::Int32Truth
+        | Op::Float64Truth
+        | Op::BoolWordTruth
+        | Op::TruthyAcc
+        | Op::IsNotHole
+        | Op::IsObject
+        | Op::IsNullish
+        | Op::IsUndefined
+        | Op::EqWords { .. } => 6,
+        Op::ConstInt32(_)
+        | Op::ConstFloat64(_)
+        | Op::ConstBool(_)
+        | Op::ConstWord(_)
+        | Op::PoolWord(_) => 7,
+        Op::LoadField { .. }
+        | Op::LoadFieldPoly { .. }
+        | Op::TypedLoad { .. }
+        | Op::TypedLoadAt { .. }
+        | Op::DenseLoadAt { .. }
+        | Op::LoadDenseElement { .. }
+        | Op::LoadElementV { .. }
+        | Op::LoadNamedSiteOrHole { .. }
+        | Op::LoadNamedSoft { .. }
+        | Op::LoadGlobalSite { .. }
+        | Op::NamedGetV { .. }
+        | Op::EnvLoad { .. } => 8,
+        Op::StoreField { .. }
+        | Op::StoreFieldNum { .. }
+        | Op::TypedStore { .. }
+        | Op::TypedStoreAt { .. }
+        | Op::DenseStoreAt { .. }
+        | Op::StoreDenseElement { .. }
+        | Op::StoreElementV
+        | Op::StoreNamedOwnNum { .. }
+        | Op::NamedSetV { .. }
+        | Op::EnvStore { .. } => 9,
+        Op::CheckShape { .. }
+        | Op::TypedView
+        | Op::TypedLength
+        | Op::TypedKind
+        | Op::DenseView { .. }
+        | Op::DenseLength
+        | Op::CheckPacked
+        | Op::CheckBounds
+        | Op::CheckIvBounds { .. }
+        | Op::LoadArrayLength
+        | Op::ArrayLength(_)
+        | Op::StrLength(_)
+        | Op::CheckWord(_)
+        | Op::CheckNotNullish => 10,
+        Op::FrameStore(_) => 11,
+        Op::FrameLoad(_) => 12,
+        Op::Charge(_) => 13,
+        Op::Safepoint(_) => 14,
+        Op::Insn(_)
+        | Op::ExecInlined { .. }
+        | Op::CallLazy { .. }
+        | Op::CallWasm { .. }
+        | Op::MathCall { .. }
+        | Op::MathCallV { .. }
+        | Op::CharCodeAt { .. }
+        | Op::FromCharCode { .. }
+        | Op::ArrayPush { .. } => 15,
+        _ => 16,
+    }
+}
+
 /// The inlined callee a deopt of state `st` is recorded against: none for
 /// a slow path escape analysis replaced (`REASON_SINK`: the next
 /// compilation keeps the slow path rather than stop inlining).
@@ -293,7 +406,7 @@ impl Lower<'_, '_, '_> {
         let bd = self.g.block(b);
         let blk = self.blocks[b.index()];
         self.tx.b.switch_to_block(blk);
-        self.tx.b.set_srcloc(SourceLoc::new(bd.pc));
+        self.tx.b.set_srcloc(loc(bd.pc, LOC_CONTROL));
         for (i, &p) in bd.params.iter().enumerate() {
             self.vals[p.index()] = Some(self.tx.b.block_params(blk)[i]);
         }
@@ -416,7 +529,11 @@ impl Lower<'_, '_, '_> {
     fn inst(&mut self, v: ValueId) {
         let g = self.g;
         let d = g.inst(v);
-        self.tx.b.set_srcloc(SourceLoc::new(d.pc));
+        self.tx.b.set_srcloc(if srcloc_by_op() {
+            SourceLoc::new(op_class(d.op) << 24 | (v.0 & 0xff_ffff))
+        } else {
+            SourceLoc::new(d.pc)
+        });
         if let (Some((super::DeoptMode::All, _)), true, Some(s)) =
             (self.deopt, d.op.deopts(), d.state)
         {
@@ -2083,6 +2200,7 @@ impl Lower<'_, '_, '_> {
 
     fn term(&mut self, b: BlockId) {
         let g = self.g;
+        self.tx.b.set_srcloc(loc(g.block(b).pc, LOC_CONTROL));
         match &g.block(b).term {
             Term::Unset => panic!("block {b:?} has no terminator"),
             Term::Jump(e) => self.jump(e),
@@ -2638,7 +2756,7 @@ impl Lower<'_, '_, '_> {
     /// [`Lower::fill_exit`] once the sunk allocations are bound.
     fn fill_exit_in(&mut self, s: StateId, forced: bool) {
         let st = self.g.state(s);
-        self.tx.b.set_srcloc(SourceLoc::new(st.pc));
+        self.tx.b.set_srcloc(loc(st.pc, LOC_EXIT));
         // `Before`: the interpreter runs the instruction again; `After` (a
         // check of a bridge's result, the exit after a bridge): it continues
         // after it.

@@ -2043,6 +2043,8 @@ impl Inner {
         r.ok()?;
         let clif = worker::ir_size(&func);
         self.ctx.func = func;
+        let counters =
+            (ir_dump && ir::count::enabled()).then(|| ir::count::instrument(&mut self.ctx.func));
         if dump || ir_dump {
             eprintln!(
                 "; oxide-js-{tier}: {name} (CLIF)\n{}",
@@ -2079,6 +2081,9 @@ impl Inner {
             eprintln!("; oxide-js-{tier}: {name} (machine code)\n{v}");
         }
         self.ctx.set_disasm(false);
+        if let Some(c) = counters {
+            ir::count::register(&name, c);
+        }
         let bytes = self
             .ctx
             .compiled_code()
@@ -3517,6 +3522,9 @@ impl Drop for Jit {
         };
         inner.alive.store(false, Ordering::Relaxed);
         jitmap::line(format_args!("free\t{}", self.id));
+        if ir::count::enabled() {
+            ir::count::report();
+        }
         if let Some(st) = &inner.stats {
             print_stats(st, &inner.failed);
             inner.phases.print(&inner.mem);
