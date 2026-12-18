@@ -273,6 +273,17 @@ fn regexp_alloc(vm: &mut Vm, new_target: ObjRef) -> JsResult<ObjRef> {
 
 /// Compiles `pattern` with `flags`, throwing a SyntaxError for early errors.
 fn compile_pattern(vm: &mut Vm, pattern: &JsStr, flags: &JsStr) -> JsResult<Compiled> {
+    // Only valid patterns and flags are cached.
+    let cacheable = pattern.len() <= PATTERN_CACHE_MAX_LEN;
+    if cacheable
+        && let Some(pat) =
+            PATTERN_CACHE.with(|c| c.borrow().get(&(pattern.clone(), flags.clone())).cloned())
+    {
+        return Ok(Compiled {
+            pat,
+            realm: vm.realm,
+        });
+    }
     let fl = match Flags::parse(&flags.to_rust_string()) {
         Ok(f)
             if !flags
@@ -290,16 +301,6 @@ fn compile_pattern(vm: &mut Vm, pattern: &JsStr, flags: &JsStr) -> JsResult<Comp
             ));
         }
     };
-    let cacheable = pattern.len() <= PATTERN_CACHE_MAX_LEN;
-    if cacheable
-        && let Some(pat) =
-            PATTERN_CACHE.with(|c| c.borrow().get(&(pattern.clone(), flags.clone())).cloned())
-    {
-        return Ok(Compiled {
-            pat,
-            realm: vm.realm,
-        });
-    }
     vm.tick(pattern.len() as u64 / 8)?;
     let re = match Regex::new(pattern.units(), fl) {
         Ok(r) => r,
@@ -365,7 +366,11 @@ fn regexp_initialize(vm: &mut Vm, o: ObjRef, pattern: &Value, flags: &Value) -> 
         d.flags = f;
         d.matcher = Some(Rc::new(compiled));
     }
-    vm.set_prop(o, "lastIndex", Value::Number(0.0), true)?;
+    if initial_shape(vm, o) {
+        fast_set_last_index(vm, o, Value::Number(0.0));
+    } else {
+        vm.set_prop(o, "lastIndex", Value::Number(0.0), true)?;
+    }
     Ok(Value::Object(o))
 }
 
@@ -454,6 +459,15 @@ fn pristine(vm: &mut Vm, rx: ObjRef) -> Option<Fast> {
         unicode: contains_flag(&d.flags, b'u') || contains_flag(&d.flags, b'v'),
     };
     vm.guard_intact(guard::REGEXP_PROTO).then_some(f)
+}
+
+/// Whether `rx` has the shape RegExp objects are created with: its only own
+/// property is `lastIndex`, a writable data property in slot 0 (reading
+/// and writing the slot is then what Get and Set of `lastIndex` do).
+fn initial_shape(vm: &Vm, rx: ObjRef) -> bool {
+    vm.obj(rx).props.shape().is_some_and(|shape| {
+        vm.guard(guard::REGEXP_PROTO).aux_shapes.first() == Some(&vm.shapes.layout(shape))
+    })
 }
 
 /// `lastIndex` of a pristine RegExp after ToLength, if it is a number
@@ -915,8 +929,23 @@ fn builtin_exec(vm: &mut Vm, r: ObjRef, s: &JsStr) -> JsResult<Value> {
         return Err(vm.type_error("RegExp.prototype.exec called on incompatible receiver"));
     };
     let length = s.len();
-    let li = vm.get(r, &key("lastIndex"), &Value::Object(r))?;
+    // `lastIndex` in its slot when the object has its initial shape.
+    let plain = initial_shape(vm, r);
+    let li = match plain.then(|| vm.named_slot_value(r, 0)).flatten() {
+        Some(v) => v,
+        None => vm.get(r, &key("lastIndex"), &Value::Object(r))?,
+    };
     let mut last_index = vm.to_length(&li)?;
+    // ToLength may have run user code that changed the object.
+    let plain = plain && initial_shape(vm, r);
+    let set_last_index = |vm: &mut Vm, v: f64| -> JsResult<()> {
+        if plain {
+            fast_set_last_index(vm, r, Value::Number(v));
+            Ok(())
+        } else {
+            vm.set_prop(r, "lastIndex", Value::Number(v), true)
+        }
+    };
     let global = contains_flag(&flags, b'g');
     let sticky = contains_flag(&flags, b'y');
     let has_indices = contains_flag(&flags, b'd');
@@ -925,7 +954,7 @@ fn builtin_exec(vm: &mut Vm, r: ObjRef, s: &JsStr) -> JsResult<Value> {
     }
     if last_index > length as f64 {
         if global || sticky {
-            vm.set_prop(r, "lastIndex", Value::Number(0.0), true)?;
+            set_last_index(vm, 0.0)?;
         }
         return Ok(Value::Null);
     }
@@ -944,7 +973,7 @@ fn builtin_exec(vm: &mut Vm, r: ObjRef, s: &JsStr) -> JsResult<Value> {
         Ok(Some(c)) => c,
         Ok(None) => {
             if global || sticky {
-                vm.set_prop(r, "lastIndex", Value::Number(0.0), true)?;
+                set_last_index(vm, 0.0)?;
             }
             return Ok(Value::Null);
         }
@@ -956,7 +985,7 @@ fn builtin_exec(vm: &mut Vm, r: ObjRef, s: &JsStr) -> JsResult<Value> {
         return Ok(Value::Null);
     };
     if global || sticky {
-        vm.set_prop(r, "lastIndex", Value::Number(end as f64), true)?;
+        set_last_index(vm, end as f64)?;
     }
     let n = comp.pat.re.capture_count();
     let mut values = Vec::with_capacity(n + 1);
@@ -1235,31 +1264,55 @@ fn update_legacy(vm: &mut Vm, m: Option<(&JsStr, &[CapSpan])>) {
     let ObjectKind::Slots(_, sl) = &mut vm.obj_mut(store).kind else {
         return;
     };
-    sl.clear();
     let Some((s, caps)) = m else {
+        sl.clear();
         sl.resize(LEGACY_SLOTS, Value::Empty);
         return;
     };
+    // Written in place (a global replace or a loop of `exec` updates them
+    // on every match), only where they change.
+    if sl.len() != LEGACY_SLOTS {
+        sl.clear();
+        sl.resize(LEGACY_SLOTS, Value::Null);
+    }
+    let Some(slots) = sl.get_mut(..LEGACY_SLOTS) else {
+        return;
+    };
     let (start, end) = caps.first().copied().flatten().unwrap_or((0, 0));
-    sl.push(Value::String(s.clone()));
-    sl.resize(LEGACY_SUBJECT, Value::Null);
-    sl.push(Value::String(s.clone()));
-    sl.push(Value::Number(start as f64));
-    sl.push(Value::Number(end as f64));
     let n = caps.len().saturating_sub(1);
-    let mut span = |i: usize| match (i > 0).then(|| caps.get(i).copied().flatten()).flatten() {
-        Some((a, b)) => {
-            sl.push(Value::Number(a as f64));
-            sl.push(Value::Number(b as f64));
-        }
-        None => {
-            sl.push(Value::Number(-1.0));
-            sl.push(Value::Number(-1.0));
+    let set_str = |slot: &mut Value| {
+        if !matches!(slot, Value::String(t) if t.ptr_eq(s)) {
+            *slot = Value::String(s.clone());
         }
     };
-    span(n);
-    for i in 1..=9 {
-        span(i);
+    let (head, data) = slots.split_at_mut(LEGACY_SUBJECT);
+    let [input, lazy @ ..] = head else {
+        return;
+    };
+    set_str(input);
+    for v in lazy {
+        if !matches!(v, Value::Null) {
+            *v = Value::Null;
+        }
+    }
+    let [subject, s0, e0, spans @ ..] = data else {
+        return;
+    };
+    set_str(subject);
+    *s0 = Value::Number(start as f64);
+    *e0 = Value::Number(end as f64);
+    // lastParen, then $1..$9: (-1, -1) when the group did not participate.
+    for (i, [x, y]) in spans.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+        let group = if i == 0 { n } else { i };
+        let (a, b) = match (group > 0)
+            .then(|| caps.get(group).copied().flatten())
+            .flatten()
+        {
+            Some((a, b)) => (a as f64, b as f64),
+            None => (-1.0, -1.0),
+        };
+        *x = Value::Number(a);
+        *y = Value::Number(b);
     }
 }
 

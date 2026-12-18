@@ -208,6 +208,101 @@ fn last_index_and_legacy_statics() {
 }
 
 #[test]
+fn legacy_statics_written_in_place() {
+    check(&[
+        // Fewer groups than the previous match: the later ones are reset.
+        (
+            r"/(a)(b)(c)/.exec('abc'); /(x)/.exec('x'); [RegExp.$1, RegExp.$2, RegExp.$3, RegExp.lastParen].join()",
+            "x,,,x",
+        ),
+        // A new subject after a match on another string.
+        (
+            r"/b/.exec('abc'); /d/.exec('xdy'); [RegExp.input, RegExp.leftContext, RegExp.rightContext].join()",
+            "xdy,x,y",
+        ),
+        // Values read before the next match are not kept.
+        (
+            r"/(b)/.exec('ab'); var a = RegExp.lastMatch + RegExp.$1; /(c)d/.exec('cd'); a + RegExp.lastMatch + RegExp.$1",
+            "bbcdc",
+        ),
+        // Invalidated by a subclass, then valid again.
+        (
+            r"class R extends RegExp {} /a/.exec('a'); new R('b').exec('b'); /(c)/.exec('c'); RegExp.$1 + RegExp.lastMatch",
+            "cc",
+        ),
+        // RegExp.input set by the script, then replaced by a match.
+        (r"RegExp.input = 'q'; /z/.exec('z'); RegExp.input", "z"),
+        (r"RegExp.input = 'q'; /z/.exec('y'); RegExp.input", "q"),
+        // Nine and more groups.
+        (
+            r"/(1)(2)(3)(4)(5)(6)(7)(8)(9)(0)/.exec('1234567890'); RegExp.$9 + RegExp.lastParen",
+            "90",
+        ),
+    ]);
+}
+
+#[test]
+fn exec_last_index() {
+    check(&[
+        // lastIndex read from and written to its slot.
+        (
+            r"var r = /a/g; r.exec('aa'); var a = r.lastIndex; r.exec('aa'); [a, r.lastIndex, r.exec('aa'), r.lastIndex].join()",
+            "1,2,,0",
+        ),
+        (
+            r"var r = /b/y; r.lastIndex = 1; [r.exec('ab').index, r.lastIndex].join()",
+            "1,2",
+        ),
+        // lastIndex an object: valueOf runs once and may change the RegExp.
+        (
+            r"var r = /a/g, n = 0; r.lastIndex = { valueOf() { n++; return 1; } }; [r.exec('aa').index, r.lastIndex, n].join()",
+            "1,2,1",
+        ),
+        (
+            r"var r = /a/g; r.lastIndex = { valueOf() { Object.defineProperty(r, 'lastIndex', { writable: false }); return 0; } }; try { r.exec('a'); 'no' } catch (e) { e.name }",
+            "TypeError",
+        ),
+        // A non-writable lastIndex: exec on a global RegExp throws, after matching.
+        (
+            r"var r = /a/g; Object.defineProperty(r, 'lastIndex', { value: 0, writable: false }); try { r.exec('a'); 'no' } catch (e) { e.name + r.lastIndex }",
+            "TypeError0",
+        ),
+        (
+            r"var r = /a/; Object.defineProperty(r, 'lastIndex', { value: 5, writable: false }); r.exec('a').index + ''",
+            "0",
+        ),
+        // An own property besides lastIndex (other shape): same results.
+        (
+            r"var r = /a/g; r.x = 1; r.exec('ba'); r.lastIndex + ''",
+            "2",
+        ),
+    ]);
+}
+
+#[test]
+fn construction() {
+    check(&[
+        (
+            r"var r = new RegExp('a', 'g'); r.lastIndex = 5; r.compile('b'); [new RegExp('a', 'g').lastIndex, r.lastIndex].join()",
+            "0,0",
+        ),
+        (
+            r"class R extends RegExp {} var r = new R('a', 'y'); [r.lastIndex, r.exec('a').index].join()",
+            "0,0",
+        ),
+        // Bad flags throw every time (only valid patterns are cached).
+        (
+            r"var n = 0; for (var i = 0; i < 2; i++) { new RegExp('a', 'g'); try { new RegExp('a', 'gg'); } catch (e) { n++; } } n + ''",
+            "2",
+        ),
+        (
+            r"var r = /a/g; Object.defineProperty(r, 'lastIndex', { writable: false }); try { r.compile('b'); 'no' } catch (e) { e.name }",
+            "TypeError",
+        ),
+    ]);
+}
+
+#[test]
 fn match_search_split_results() {
     check(&[
         (r"'a1b22c333'.match(/\d+/g).join()", "1,22,333"),

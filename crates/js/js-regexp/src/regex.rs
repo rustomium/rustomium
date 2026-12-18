@@ -40,6 +40,20 @@ impl Regex {
     /// [`validate`](crate::validate) (early errors) for invalid patterns;
     /// error offsets are code-unit indices into `pattern`.
     pub fn new(pattern: &[u16], flags: Flags) -> Result<Regex, RegExpError> {
+        Regex::build(pattern, flags, true)
+    }
+
+    /// Compiles `pattern` for the plain matcher, without the start filter,
+    /// the branch guards and the character loops that skip ahead: the
+    /// reference the tests compare the fast paths against. Matches are the
+    /// same as with [`Regex::new`]; only the work (and so the budget used)
+    /// differs.
+    #[doc(hidden)]
+    pub fn new_reference(pattern: &[u16], flags: Flags) -> Result<Regex, RegExpError> {
+        Regex::build(pattern, flags, false)
+    }
+
+    fn build(pattern: &[u16], flags: Flags, fast: bool) -> Result<Regex, RegExpError> {
         let unicode = flags.unicode || flags.unicode_sets;
         // §22.2.3.4 ParsePattern: Unicode patterns are code points
         // (surrogate pairs combined), others code units.
@@ -62,7 +76,13 @@ impl Regex {
         validator::validate_units(units.clone(), offs, pattern.len(), flags)?;
         let (groups, has_named) = validator::prescan(&units, flags.unicode_sets);
         let parsed = parser::parse(&units, flags, groups as usize, has_named)?;
-        let prog = matcher::compile(&parsed.node, parsed.group_count, &parsed.names, unicode)?;
+        let prog = matcher::compile(
+            &parsed.node,
+            parsed.group_count,
+            &parsed.names,
+            unicode,
+            fast,
+        )?;
         let mut names: Vec<(Vec<u16>, Vec<usize>)> = Vec::new();
         for (name, idx) in &parsed.names {
             let name = encode_utf16(name);

@@ -813,3 +813,327 @@ fn prefilter_cases() {
         Some((4, 6))
     );
 }
+
+/// Runs `p` with flags `f` on `s` from every start position with both the
+/// fast matcher and the plain reference ([`Regex::new_reference`]):
+/// `find_from` and `match_at` must agree on the captures.
+fn agree(p: &[u16], f: &str, s: &str) -> bool {
+    agree_units(p, f, &u16s(s))
+}
+
+fn agree_units(p: &[u16], f: &str, input: &[u16]) -> bool {
+    let flags = Flags::parse(f).unwrap();
+    let (Ok(fast), Ok(slow)) = (Regex::new(p, flags), Regex::new_reference(p, flags)) else {
+        return false;
+    };
+    let s = String::from_utf16_lossy(input);
+    let input = input.to_vec();
+    for pos in 0..=input.len() + 1 {
+        let (mut b1, mut b2) = (2_000_000, 2_000_000);
+        let (x, y) = (
+            fast.find_from(&input, pos, &mut b1),
+            slow.find_from(&input, pos, &mut b2),
+        );
+        if x.is_ok() && y.is_ok() {
+            assert_eq!(
+                x,
+                y,
+                "find_from /{}/{f} on {s:?} at {pos}",
+                String::from_utf16_lossy(p)
+            );
+        }
+        let (mut b1, mut b2) = (2_000_000, 2_000_000);
+        let (x, y) = (
+            fast.match_at(&input, pos, &mut b1),
+            slow.match_at(&input, pos, &mut b2),
+        );
+        if x.is_ok() && y.is_ok() {
+            assert_eq!(
+                x,
+                y,
+                "match_at /{}/{f} on {s:?} at {pos}",
+                String::from_utf16_lossy(p)
+            );
+        }
+    }
+    true
+}
+
+/// The fast paths (start filter with lanes, unit search, branch guards,
+/// follow sets of character loops, unit loops) match exactly what the
+/// plain matcher matches, on random patterns.
+#[test]
+fn fast_paths_agree_with_reference_random() {
+    const MORE: &[&str] = &[
+        "a*",
+        "b+",
+        "[ab]*?",
+        ".*",
+        ".+?",
+        "\\s*",
+        "\\w+",
+        "x{2,3}",
+        "a{0,2}?",
+        "c",
+        "x",
+        "(a|b)*",
+        "(?:ab|a)+",
+        "\n",
+        "\\d",
+        "[^a]",
+        "\u{17F}",
+        "\u{212A}",
+    ];
+    const FLAGS: &[&str] = &["", "i", "u", "v", "iu", "m", "s", "im", "ms", "imsu", "y"];
+    const INPUTS: &[&str] = &[
+        "",
+        "aab",
+        "xxaabbx ab\nba",
+        "AbAb😀a\u{212A}k\u{17F}s",
+        "ab\nba\r\nxcx",
+        "  x1 xx22 ab_c",
+        "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbabxbc",
+    ];
+    let mut state: u64 = 0x1234_5678_9ABC_DEF1;
+    let mut next = || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    let mut compiled = 0;
+    for _ in 0..12_000 {
+        let len = 1 + (next() % 7) as usize;
+        let mut p = String::new();
+        for _ in 0..len {
+            if next() % 3 == 0 {
+                p.push_str(MORE[(next() % MORE.len() as u64) as usize]);
+            } else {
+                p.push_str(TOKENS[(next() % TOKENS.len() as u64) as usize]);
+            }
+        }
+        let f = FLAGS[(next() % FLAGS.len() as u64) as usize];
+        let i = (next() % (INPUTS.len() as u64 + 1)) as usize;
+        let input = match INPUTS.get(i) {
+            Some(s) => u16s(s),
+            // Lone surrogates around a pair.
+            None => [0xD83D, 0x61, 0xDE00, 0x62, 0xD83D, 0xDE00, 0xDE00, 0x63].to_vec(),
+        };
+        if agree_units(&u16s(&p), f, &input) {
+            compiled += 1;
+        }
+    }
+    assert!(compiled > 1_000, "only {compiled} patterns compiled");
+}
+
+/// Directed cases for each fast path, against the reference.
+#[test]
+fn fast_paths_agree_with_reference_directed() {
+    let inputs = [
+        "xxabcabc foo foobar\nbar baz",
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaab",
+        "AGGGTAAAcgtagggtaaacgTTTACCCAgggtaaatttaccct",
+        "k\u{212A}K s\u{17F}S 😀x😀y",
+        "line1\nline2\r\nline3\u{2028}end",
+        "a1b22c333d4444",
+        "12-34 \"ab\"cd\" ss\u{17F}S kk\u{212A}",
+        "",
+    ];
+    let cases: &[(&str, &str)] = &[
+        // Greedy / lazy loops over a class or a character, then a literal.
+        (".*bar", ""),
+        (".*bar", "m"),
+        (".*?bar", ""),
+        ("[a-z]*o", ""),
+        ("[a-z]+?r", "i"),
+        ("a*b", ""),
+        ("a*?b", ""),
+        ("a{2,5}ab", ""),
+        ("a{2,5}?ab", ""),
+        ("a{3}", ""),
+        ("\\d+\\D", ""),
+        ("\\d{2,3}?\\D", ""),
+        ("x*$", ""),
+        ("[^\\n]*$", "m"),
+        ("^\\w+$", "m"),
+        ("^.*\\d$", "m"),
+        // Loops whose characters cannot start what follows (no frame).
+        ("\\d+-\\d+", ""),
+        ("(\\d+)-(\\d*)", "y"),
+        ("\"[^\"]*\"", ""),
+        ("[a-c]+?d", "i"),
+        ("s+\u{17F}", "iu"),
+        ("s+\u{17F}", "i"),
+        ("[s]+K", "iu"),
+        ("k+\u{212A}", "iu"),
+        ("[0-9]+[^0-9]", ""),
+        // Required literals after the start.
+        ("\\w+ foo", ""),
+        ("\\s*bar\\b", ""),
+        ("(?:x|\\d)+ab(c)", ""),
+        ("[^b]+(?=a)ab", ""),
+        (".😀x", "u"),
+        ("\\d\\uD83D\\uDE00", ""),
+        // Captures in loops, empty iterations, backtracking into loops.
+        ("(a|ab)*c", ""),
+        ("(?:(a)|b)+", ""),
+        ("(a*)*b", ""),
+        ("(a*)+?$", ""),
+        ("(?:a?)*?b", ""),
+        ("((a)|(b))*", ""),
+        ("(\\w)(\\w)?\\2", ""),
+        ("(o+)\\1", ""),
+        ("(\\d)\\d*\\1", ""),
+        ("(?<x>[a-z]+)\\s\\k<x>", ""),
+        // Alternations (guards) and literal-prefix / multi-literal starts.
+        ("agggtaaa|tttaccct", "i"),
+        ("[cgt]gggtaaa|tttaccc[acg]", "i"),
+        ("foo|bar|baz", ""),
+        ("foo|bar|baz", "i"),
+        ("(?:foo|fo)o?bar", ""),
+        ("a(?:b|c|d)", ""),
+        ("k", "iu"),
+        ("s+", "iu"),
+        ("[ks]", "i"),
+        ("[ks]", "iu"),
+        ("\u{212A}", "i"),
+        ("😀.", "u"),
+        (".y", "u"),
+        ("[^x]y", "u"),
+        ("\\uD83D", "u"),
+        ("\\uD83D", ""),
+        ("\\uDE00", "u"),
+        // Lookarounds.
+        ("(?=a)a+b", ""),
+        ("(?!foo)\\w+", ""),
+        ("(?<=a)b", ""),
+        ("(?<=\\d+)\\D", ""),
+        ("(?<!\\d)\\d+", ""),
+        ("(?<=(a+))b", ""),
+        ("(?<=^|\\s)\\w+", "m"),
+        // Anchors and boundaries.
+        ("^line", "m"),
+        ("\\d$", "m"),
+        ("\\bfoo\\b", ""),
+        ("\\Bo+", ""),
+        // Unicode sets.
+        ("[\\q{abc|ab}a]+c", "v"),
+        ("\\p{L}+\\d", "u"),
+    ];
+    for (p, f) in cases {
+        for s in inputs {
+            assert!(agree(&u16s(p), f, s), "/{p}/{f} did not compile");
+            let g = format!("{f}g");
+            assert!(agree(&u16s(p), &g, s));
+        }
+    }
+}
+
+#[test]
+fn fast_path_results() {
+    // Greedy loop giving back to a literal; lazy loop extended to it.
+    assert_eq!(
+        m0(".*o", "", "foo bar boz x").as_deref(),
+        Some("foo bar bo")
+    );
+    assert_eq!(m0(".*?o", "", "foo bar boz x").as_deref(), Some("fo"));
+    assert_eq!(m0("a{2,4}ab", "", "aaaaab").as_deref(), Some("aaaaab"));
+    assert_eq!(m0("a{2,4}?ab", "", "aaaaab").as_deref(), Some("aaaaab"));
+    assert_eq!(m0("a{2,4}?ab", "", "xaaab").as_deref(), Some("aaab"));
+    assert_eq!(m0(".*\n", "", "ab\ncd\n").as_deref(), Some("ab\n"));
+    // The end of the input is not a character.
+    assert_eq!(m0("a*b", "", "aaaa"), None);
+    assert_eq!(m0("a*$", "", "aaaa").as_deref(), Some("aaaa"));
+    // Surrogate pairs inside a loop (Unicode) and halves of pairs (not).
+    assert_eq!(m0(".+x", "u", "😀😀x").as_deref(), Some("😀😀x"));
+    assert_eq!(m0("^.x", "", "😀x"), None);
+    assert_eq!(m0("^..x", "", "😀x").as_deref(), Some("😀x"));
+    assert_eq!(m0("[^a]+", "u", "😀b😀a").as_deref(), Some("😀b😀"));
+    let re = compile("\\uDE00", "u");
+    let mut budget = 1000;
+    let m = re
+        .find_from(&[0xD83D, 0xDE00, 0xDE00], 0, &mut budget)
+        .unwrap()
+        .unwrap();
+    assert_eq!(m[0], Some((2, 3)));
+    // Case folding through loops and guards.
+    assert_eq!(m0("[a-z]+", "i", "12ABCd3").as_deref(), Some("ABCd"));
+    assert_eq!(
+        m0("k+s", "iu", "x\u{212A}kK\u{17F}").as_deref(),
+        Some("\u{212A}kK\u{17F}")
+    );
+    assert_eq!(m0("k+s", "i", "x\u{212A}kK\u{17F}"), None);
+    // A literal every match contains.
+    assert_eq!(m0("\\d+abc", "", "12ab 3abc").as_deref(), Some("3abc"));
+    assert_eq!(m0("\\d+abc", "", "12ab 3abx"), None);
+    assert_eq!(m0("\\d+abc", "i", "12ab 3ABC").as_deref(), Some("3ABC"));
+    assert_eq!(m0("x(?:ab)+cd", "", "xababcd").as_deref(), Some("xababcd"));
+    assert_eq!(m0(".😀x", "u", "a😀x").as_deref(), Some("a😀x"));
+    let re = compile("\\d+abc", "g");
+    let input = u16s("1abc 2abc");
+    let mut budget = 10_000;
+    assert_eq!(
+        re.find_from(&input, 1, &mut budget).unwrap().unwrap()[0],
+        Some((5, 9))
+    );
+    assert_eq!(re.find_from(&input, 6, &mut budget).unwrap(), None);
+    // A loop that cannot give back, and one that can (case folding).
+    assert_eq!(m0("\\d+-", "", "12-").as_deref(), Some("12-"));
+    assert_eq!(m0("\\d+\\d", "", "123").as_deref(), Some("123"));
+    assert_eq!(
+        m0("s+\u{17F}", "iu", "ss\u{17F}").as_deref(),
+        Some("ss\u{17F}")
+    );
+    assert_eq!(
+        m0("s+\u{17F}", "i", "ss\u{17F}").as_deref(),
+        Some("ss\u{17F}")
+    );
+    assert_eq!(m0("s+S", "iu", "s\u{17F}").as_deref(), Some("s\u{17F}"));
+    assert_eq!(m0("s+S", "i", "s\u{17F}"), None);
+    // Captures reset in each iteration.
+    assert_eq!(caps("(?:(a)|b)+", "", "ab"), sv(&[Some("ab"), None]));
+    assert_eq!(
+        caps("(a|(b))+", "", "ba"),
+        sv(&[Some("ba"), Some("a"), None])
+    );
+    // Empty check.
+    assert_eq!(caps("(a*)*b", "", "b"), sv(&[Some("b"), None]));
+    assert_eq!(caps("(?:a*?)*?$", "", "aa"), sv(&[Some("aa")]));
+    // Multiline anchors.
+    let re = compile("^\\w+$", "m");
+    let input = u16s("ab\ncd\r\nef");
+    let mut budget = 100_000;
+    assert_eq!(
+        re.find_from(&input, 1, &mut budget).unwrap().unwrap()[0],
+        Some((3, 5))
+    );
+    assert_eq!(
+        re.find_from(&input, 4, &mut budget).unwrap().unwrap()[0],
+        Some((7, 9))
+    );
+}
+
+#[test]
+fn long_scans() {
+    // Start filter blocks: candidates near block edges and the end.
+    for n in [0usize, 1, 2, 62, 63, 64, 65, 127, 128, 129, 200] {
+        let s = format!("{}tttaccct{}", "g".repeat(n), "c".repeat(n % 7));
+        assert_eq!(
+            m0("agggtaaa|tttaccct", "i", &s).as_deref(),
+            Some("tttaccct"),
+            "{n}"
+        );
+        let s = format!("{}ab", "x".repeat(n));
+        assert_eq!(m0("ab", "", &s).as_deref(), Some("ab"), "{n}");
+        assert_eq!(m0("[ab]b", "", &s).as_deref(), Some("ab"), "{n}");
+        assert_eq!(m0("abc", "", &s), None, "{n}");
+        assert_eq!(m0("x[ab]$", "", &s), None, "{n}");
+        let s = format!("{}😀a", "x".repeat(n));
+        assert_eq!(m0(".a", "u", &s).as_deref(), Some("😀a"), "{n}");
+        let re = compile("\\uDE00a", "");
+        let input = u16s(&s);
+        let mut budget = 100_000;
+        let m = re.find_from(&input, 0, &mut budget).unwrap().unwrap();
+        assert_eq!(m[0], Some((n + 1, n + 3)), "{n}");
+    }
+}
