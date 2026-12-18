@@ -1286,8 +1286,8 @@ struct Scratch {
 const KEEP_FRAMES: usize = 1 << 16;
 
 thread_local! {
-    static SCRATCH: std::cell::Cell<Scratch> = const {
-        std::cell::Cell::new(Scratch {
+    static SCRATCH: std::cell::RefCell<Scratch> = const {
+        std::cell::RefCell::new(Scratch {
             caps: Vec::new(),
             regs: Vec::new(),
             bt: Vec::new(),
@@ -1296,35 +1296,34 @@ thread_local! {
     };
 }
 
+/// Runs `f` with this thread's [`Scratch`] (fresh buffers if it is in use
+/// or gone).
+fn with_scratch<R>(mut f: impl FnMut(&mut Scratch) -> R) -> R {
+    let done = SCRATCH.try_with(|c| {
+        c.try_borrow_mut().ok().map(|mut s| {
+            let r = f(&mut s);
+            if s.bt.capacity() > KEEP_FRAMES {
+                s.bt = Vec::new();
+            }
+            r
+        })
+    });
+    match done {
+        Ok(Some(r)) => r,
+        _ => f(&mut Scratch::default()),
+    }
+}
+
 struct Exec<'a> {
     prog: &'a Program,
     input: &'a [u16],
-    caps: Vec<usize>,
-    regs: Vec<usize>,
-    bt: Vec<Frame>,
+    s: &'a mut Scratch,
     /// Number of resumable (non-undo) frames on `bt`. While it is zero no
     /// undo entries are needed: nothing could ever restore them.
     resumable: usize,
-    looks: Vec<usize>,
     pc: usize,
     pos: usize,
     budget: &'a mut u64,
-}
-
-impl Drop for Exec<'_> {
-    fn drop(&mut self) {
-        let mut s = Scratch {
-            caps: std::mem::take(&mut self.caps),
-            regs: std::mem::take(&mut self.regs),
-            bt: std::mem::take(&mut self.bt),
-            looks: std::mem::take(&mut self.looks),
-        };
-        if s.bt.capacity() > KEEP_FRAMES {
-            s.bt = Vec::new();
-        }
-        // During thread teardown the buffers are simply dropped.
-        let _ = SCRATCH.try_with(|c| c.set(s));
-    }
 }
 
 fn is_lead(c: u32) -> bool {
@@ -1383,15 +1382,14 @@ impl Program {
         if start > input.len() {
             return Ok(None);
         }
-        let mut ex = Exec::new(self, input, budget);
-        ex.run(start)
+        with_scratch(|s| Exec::new(self, input, &mut *budget, s).run(start))
     }
 
     /// Scans forward from `start` (§22.2.7.2 RegExpBuiltinExec step 13).
     pub(crate) fn find_from(
         &self,
         input: &[u16],
-        mut start: usize,
+        start: usize,
         budget: &mut u64,
     ) -> Result<Option<Captures>, MatchLimit> {
         if start > input.len() {
@@ -1413,8 +1411,19 @@ impl Program {
         let Some(first) = self.next_start(input, start) else {
             return Ok(None);
         };
-        start = first;
-        let mut ex = Exec::new(self, input, budget);
+        with_scratch(|s| self.search(input, first, &mut *budget, s))
+    }
+
+    /// The loop of [`Program::find_from`] from a first candidate `start`.
+    fn search(
+        &self,
+        input: &[u16],
+        start: usize,
+        budget: &mut u64,
+        s: &mut Scratch,
+    ) -> Result<Option<Captures>, MatchLimit> {
+        let mut ex = Exec::new(self, input, budget, s);
+        let mut start = start;
         loop {
             if let Some(m) = ex.run(start)? {
                 return Ok(Some(m));
@@ -1563,20 +1572,22 @@ impl Program {
 }
 
 impl<'a> Exec<'a> {
-    fn new(prog: &'a Program, input: &'a [u16], budget: &'a mut u64) -> Exec<'a> {
-        let mut s = SCRATCH.try_with(std::cell::Cell::take).unwrap_or_default();
-        s.caps.clear();
+    fn new(
+        prog: &'a Program,
+        input: &'a [u16],
+        budget: &'a mut u64,
+        s: &'a mut Scratch,
+    ) -> Exec<'a> {
+        // `run` fills them.
         s.caps.resize(prog.slots, NONE);
-        s.regs.clear();
+        s.caps.truncate(prog.slots);
         s.regs.resize(prog.regs, NONE);
+        s.regs.truncate(prog.regs);
         Exec {
             prog,
             input,
-            caps: s.caps,
-            regs: s.regs,
-            bt: s.bt,
+            s,
             resumable: 0,
-            looks: s.looks,
             pc: 0,
             pos: 0,
             budget,
@@ -1797,11 +1808,11 @@ impl<'a> Exec<'a> {
         if !f.is_undo() {
             self.resumable += 1;
         }
-        self.bt.push(f);
+        self.s.bt.push(f);
     }
 
     fn pop(&mut self) -> Option<Frame> {
-        let f = self.bt.pop()?;
+        let f = self.s.bt.pop()?;
         if !f.is_undo() {
             self.resumable = self.resumable.saturating_sub(1);
         }
@@ -1809,40 +1820,40 @@ impl<'a> Exec<'a> {
     }
 
     fn set_slot(&mut self, idx: usize, v: usize) {
-        if let Some(s) = self.caps.get_mut(idx)
+        if let Some(s) = self.s.caps.get_mut(idx)
             && *s != v
         {
             if self.resumable > 0 {
-                self.bt.push(Frame::Slot { idx, old: *s });
+                self.s.bt.push(Frame::Slot { idx, old: *s });
             }
             *s = v;
         }
     }
 
     fn set_reg(&mut self, idx: usize, v: usize) {
-        if let Some(s) = self.regs.get_mut(idx)
+        if let Some(s) = self.s.regs.get_mut(idx)
             && *s != v
         {
             if self.resumable > 0 {
-                self.bt.push(Frame::Reg { idx, old: *s });
+                self.s.bt.push(Frame::Reg { idx, old: *s });
             }
             *s = v;
         }
     }
 
     fn reg(&self, idx: usize) -> usize {
-        self.regs.get(idx).copied().unwrap_or(NONE)
+        self.s.regs.get(idx).copied().unwrap_or(NONE)
     }
 
     fn undo(&mut self, f: Frame) {
         match f {
             Frame::Slot { idx, old } => {
-                if let Some(s) = self.caps.get_mut(idx) {
+                if let Some(s) = self.s.caps.get_mut(idx) {
                     *s = old;
                 }
             }
             Frame::Reg { idx, old } => {
-                if let Some(s) = self.regs.get_mut(idx) {
+                if let Some(s) = self.s.regs.get_mut(idx) {
                     *s = old;
                 }
             }
@@ -1866,7 +1877,7 @@ impl<'a> Exec<'a> {
                     return Ok(true);
                 }
                 Frame::Look { pos, negate, end } => {
-                    self.looks.pop();
+                    self.s.looks.pop();
                     if negate {
                         // The body failed: the negative lookaround succeeds
                         // with the state from before it (§22.2.2.4 step 2.c).
@@ -1932,11 +1943,11 @@ impl<'a> Exec<'a> {
     }
 
     fn run(&mut self, start: usize) -> Result<Option<Captures>, MatchLimit> {
-        self.caps.fill(NONE);
-        self.regs.fill(NONE);
-        self.bt.clear();
+        self.s.caps.fill(NONE);
+        self.s.regs.fill(NONE);
+        self.s.bt.clear();
         self.resumable = 0;
-        self.looks.clear();
+        self.s.looks.clear();
         self.pc = 0;
         self.pos = start;
         loop {
@@ -1944,13 +1955,14 @@ impl<'a> Exec<'a> {
             let ok = self.exec_one()?;
             if let Some(done) = ok {
                 if done {
-                    if let Some(s) = self.caps.get_mut(0) {
+                    if let Some(s) = self.s.caps.get_mut(0) {
                         *s = start;
                     }
-                    if let Some(s) = self.caps.get_mut(1) {
+                    if let Some(s) = self.s.caps.get_mut(1) {
                         *s = self.pos;
                     }
                     let caps = self
+                        .s
                         .caps
                         .chunks(2)
                         .map(|c| match c {
@@ -2141,26 +2153,26 @@ impl<'a> Exec<'a> {
                 }
             }
             Inst::LookStart { negate, end } => {
-                self.looks.push(self.bt.len());
+                self.s.looks.push(self.s.bt.len());
                 self.push(Frame::Look { pos, negate, end });
                 self.pc += 1;
             }
             Inst::LookEnd => {
-                let Some(i) = self.looks.pop() else {
+                let Some(i) = self.s.looks.pop() else {
                     return Ok(None);
                 };
                 let Some(&Frame::Look {
                     pos: saved,
                     negate,
                     end,
-                }) = self.bt.get(i)
+                }) = self.s.bt.get(i)
                 else {
                     return Ok(None);
                 };
                 if negate {
                     // The body matched: the negative lookaround fails.
                     // Undo everything done since it started.
-                    while self.bt.len() > i {
+                    while self.s.bt.len() > i {
                         if let Some(f) = self.pop() {
                             self.undo(f);
                         }
@@ -2170,10 +2182,10 @@ impl<'a> Exec<'a> {
                 // Positive: keep the captures (undo entries) but drop the
                 // choice points inside the lookaround (in place).
                 let mut kept = i;
-                for r in i..self.bt.len() {
-                    let Some(&f) = self.bt.get(r) else { break };
+                for r in i..self.s.bt.len() {
+                    let Some(&f) = self.s.bt.get(r) else { break };
                     if f.is_undo() {
-                        if let Some(slot) = self.bt.get_mut(kept) {
+                        if let Some(slot) = self.s.bt.get_mut(kept) {
                             *slot = f;
                         }
                         kept += 1;
@@ -2181,7 +2193,7 @@ impl<'a> Exec<'a> {
                         self.resumable = self.resumable.saturating_sub(1);
                     }
                 }
-                self.bt.truncate(kept);
+                self.s.bt.truncate(kept);
                 self.pos = saved;
                 self.pc = end;
             }
@@ -2254,8 +2266,8 @@ impl<'a> Exec<'a> {
     fn backref(&mut self, groups: &[usize], ic: bool, back: bool) -> Option<usize> {
         let pos = self.pos;
         let span = groups.iter().find_map(|&g| {
-            let s = *self.caps.get(2 * g)?;
-            let e = *self.caps.get(2 * g + 1)?;
+            let s = *self.s.caps.get(2 * g)?;
+            let e = *self.s.caps.get(2 * g + 1)?;
             (s != NONE && e != NONE && s <= e).then_some((s, e))
         });
         let Some((s, e)) = span else {
