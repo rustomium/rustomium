@@ -7,8 +7,10 @@
 use std::rc::Rc;
 
 use oxide_js_vm::shape::{ShapeId, attrs};
+use oxide_js_vm::value::Raw;
 use oxide_js_vm::{
-    CallCtx, ErrorType, JsResult, JsStr, ObjRef, ObjectKind, PropertyKey, Throw, Value, Vm,
+    CallCtx, ErrorType, JsResult, JsStr, ObjRef, ObjectKind, PropertyKey, RawValue, Throw, Value,
+    Vm,
 };
 
 use crate::object::{is_array, plain_shape};
@@ -53,22 +55,95 @@ struct Record {
 struct Parser<'a> {
     s: &'a [u16],
     i: usize,
-    /// Recently seen object keys (objects in JSON documents tend to repeat
-    /// the same keys): reusing the string saves an allocation and makes
-    /// shape lookups compare by identity.
-    keys: Vec<Option<JsStr>>,
+    /// Recently seen keys and short string values, by
+    /// [`string_slot`]: JSON documents repeat the same keys, and often the
+    /// same values (names, URLs, enumerations). Reusing the string saves
+    /// its allocation and its entry in the VM's table of primitives, and
+    /// makes shape lookups compare keys by identity. (Strings are
+    /// immutable: which of two equal strings a value is cannot be seen.)
+    strs: Vec<Option<JsStr>>,
     /// The values of the objects and arrays being read, outermost first
     /// (each is made, with all its values at once, when it ends).
     values: Vec<Value>,
-    /// By nesting depth, the shape of the last object read there (0: none
-    /// yet): the next one most likely has the same keys in the same order,
-    /// which are then compared with the text in place. Only shapes whose
-    /// keys have no character that JSON escapes.
-    templates: Vec<ShapeId>,
+    /// By nesting depth, the last object read there: the next one most
+    /// likely has the same keys in the same order, which are then compared
+    /// with the text in place. Only shapes whose keys have no character
+    /// that JSON escapes.
+    templates: Vec<Template>,
     depth: usize,
 }
 
-const KEY_CACHE: usize = 256;
+/// The keys of an object shape as they are written in JSON text without
+/// white space: `"key":` for each.
+#[derive(Default)]
+struct Template {
+    /// 0: none.
+    shape: ShapeId,
+    /// The texts of all the keys, one after the other.
+    text: Vec<u16>,
+    /// Where each key's text ends in `text`.
+    ends: Vec<usize>,
+}
+
+impl Template {
+    /// The text of the key at position `n`, if the shape has one.
+    #[inline]
+    fn key(&self, n: usize) -> Option<&[u16]> {
+        let end = *self.ends.get(n)?;
+        let start = if n == 0 { 0 } else { self.ends[n - 1] };
+        Some(&self.text[start..end])
+    }
+
+    /// Becomes the template of `shape` (keys without escapes).
+    fn set(&mut self, vm: &Vm, shape: ShapeId) {
+        if self.shape == shape {
+            return;
+        }
+        self.shape = shape;
+        self.text.clear();
+        self.ends.clear();
+        for (k, _) in vm.shapes.shape_props(shape) {
+            self.text.push(0x22);
+            self.text.extend_from_slice(k.to_js_string().units());
+            self.text.extend_from_slice(&[0x22, 0x3a]);
+            self.ends.push(self.text.len());
+        }
+    }
+}
+
+/// The powers of ten that are exact doubles.
+const POW10: [f64; 23] = [
+    1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15, 1e16,
+    1e17, 1e18, 1e19, 1e20, 1e21, 1e22,
+];
+
+thread_local! {
+    /// [`Parser::strs`] between calls: made once, and the strings of one
+    /// text are found again in the next (the same kind of data is often
+    /// parsed again). It keeps at most [`STR_CACHE`] strings of up to
+    /// [`MAX_CACHED_LEN`] units alive. (A nested call, from a reviver,
+    /// starts with an empty one.)
+    static STRINGS: std::cell::Cell<Vec<Option<JsStr>>> = const { std::cell::Cell::new(Vec::new()) };
+}
+
+/// Entries of [`Parser::strs`] (a power of two).
+const STR_CACHE: usize = 512;
+/// Longer strings are not looked up in [`Parser::strs`].
+const MAX_CACHED_LEN: usize = 128;
+
+/// The entry of [`Parser::strs`] for a string with code units `u` (not
+/// empty): a hash of its length and of a few of its units, so that it
+/// costs the same for any length.
+#[inline]
+fn string_slot(u: &[u16]) -> usize {
+    let n = u.len();
+    let h = (n as u64)
+        ^ (u64::from(u[0]) << 8)
+        ^ (u64::from(u[n / 2]) << 24)
+        ^ (u64::from(u[n - 1]) << 40)
+        ^ (u64::from(u[n / 4]) << 52);
+    (h.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> (64 - STR_CACHE.trailing_zeros())) as usize
+}
 
 /// Whether `c` ends the plain run of a string literal's text: a quote, a
 /// backslash or a control character.
@@ -79,6 +154,30 @@ fn is_special(c: u16) -> bool {
 
 fn is_ws(c: u16) -> bool {
     matches!(c, 0x09 | 0x0a | 0x0d | 0x20)
+}
+
+/// The length of the plain run at the start of `s`: the units before the
+/// first one for which `stop` holds (all of them if none does). Blocks of
+/// units are tested without a branch per unit, which compiles to vector
+/// compares.
+#[inline]
+fn run_until(s: &[u16], stop: impl Fn(u16) -> bool) -> usize {
+    const BLOCK: usize = 16;
+    let mut i = 0;
+    while i + BLOCK <= s.len() {
+        let block = &s[i..i + BLOCK];
+        if block.iter().fold(false, |any, &c| any | stop(c)) {
+            break;
+        }
+        i += BLOCK;
+    }
+    i + s[i..].iter().position(|&c| stop(c)).unwrap_or(s.len() - i)
+}
+
+/// The plain run of a string literal's text (see [`is_special`]).
+#[inline]
+fn plain_run(s: &[u16]) -> usize {
+    run_until(s, is_special)
 }
 
 impl Parser<'_> {
@@ -185,9 +284,15 @@ impl Parser<'_> {
         }
     }
 
-    fn digits(&mut self) -> usize {
+    /// Digits from the cursor, accumulated into `m` (exactly while there
+    /// are at most 19 of them); returns how many there were.
+    #[inline]
+    fn digits_into(&mut self, m: &mut u64) -> usize {
         let st = self.i;
-        while self.peek().is_some_and(|c| (0x30..=0x39).contains(&c)) {
+        while let Some(&c) = self.s.get(self.i)
+            && (0x30..=0x39).contains(&c)
+        {
+            *m = m.wrapping_mul(10).wrapping_add(u64::from(c - 0x30));
             self.i += 1;
         }
         self.i - st
@@ -195,47 +300,84 @@ impl Parser<'_> {
 
     fn number(&mut self, vm: &mut Vm) -> JsResult<f64> {
         let start = self.i;
-        if self.peek() == Some(u16::from(b'-')) {
+        let neg = self.peek() == Some(u16::from(b'-'));
+        if neg {
             self.i += 1;
         }
-        match self.peek() {
-            Some(0x30) => self.i += 1,
-            Some(c) if (0x31..=0x39).contains(&c) => {
-                self.digits();
+        // The digits of the integer and fraction parts, as one integer.
+        let mut m: u64 = 0;
+        let mut n = match self.peek() {
+            Some(0x30) => {
+                self.i += 1;
+                1
             }
+            Some(c) if (0x31..=0x39).contains(&c) => self.digits_into(&mut m),
             _ => return Err(self.err(vm)),
-        }
+        };
+        // Decimal places.
+        let mut places = 0;
         if self.peek() == Some(u16::from(b'.')) {
             self.i += 1;
-            if self.digits() == 0 {
+            places = self.digits_into(&mut m);
+            if places == 0 {
                 return Err(self.err(vm));
             }
+            n += places;
         }
+        let mut exp: i64 = 0;
         if matches!(self.peek(), Some(0x65 | 0x45)) {
             self.i += 1;
-            if matches!(self.peek(), Some(0x2b | 0x2d)) {
+            let minus = match self.peek() {
+                Some(0x2d) => {
+                    self.i += 1;
+                    true
+                }
+                Some(0x2b) => {
+                    self.i += 1;
+                    false
+                }
+                _ => false,
+            };
+            let st = self.i;
+            while let Some(&c) = self.s.get(self.i)
+                && (0x30..=0x39).contains(&c)
+            {
+                exp = (exp * 10 + i64::from(c - 0x30)).min(1 << 20);
                 self.i += 1;
             }
-            if self.digits() == 0 {
+            if self.i == st {
                 return Err(self.err(vm));
             }
-        }
-        let digits = &self.s[start..self.i];
-        // Integers of up to 15 digits are exact in f64: no text round trip.
-        let (neg, mag) = match digits.split_first() {
-            Some((&0x2d, rest)) => (true, rest),
-            _ => (false, digits),
-        };
-        if mag.len() <= 15 && mag.iter().all(|c| (0x30..=0x39).contains(c)) {
-            let mut v: u64 = 0;
-            for &c in mag {
-                v = v * 10 + u64::from(c - 0x30);
+            if minus {
+                exp = -exp;
             }
-            let f = v as f64;
+        }
+        // Up to 15 digits are exact in a double, and so are the powers of
+        // ten up to 1e22: one multiplication or division, correctly
+        // rounded, gives the correctly rounded value (Clinger's fast path).
+        let scale = exp - places as i64;
+        if n <= 15 && scale.unsigned_abs() <= 22 {
+            let f = m as f64;
+            let p = POW10[scale.unsigned_abs() as usize];
+            let f = if scale < 0 { f / p } else { f * p };
             return Ok(if neg { -f } else { f });
         }
-        let text: String = digits.iter().map(|&c| c as u8 as char).collect();
-        Ok(text.parse::<f64>().unwrap_or(f64::NAN))
+        let digits = &self.s[start..self.i];
+        // The text is ASCII (checked above): the exact conversion of the
+        // standard library, from a copy on the stack when it fits.
+        let mut buf = [0u8; 64];
+        let text: std::borrow::Cow<'_, [u8]> = if digits.len() <= buf.len() {
+            for (b, &c) in buf.iter_mut().zip(digits) {
+                *b = c as u8;
+            }
+            std::borrow::Cow::Borrowed(&buf[..digits.len()])
+        } else {
+            digits.iter().map(|&c| c as u8).collect()
+        };
+        Ok(std::str::from_utf8(&text)
+            .ok()
+            .and_then(|t| t.parse::<f64>().ok())
+            .unwrap_or(f64::NAN))
     }
 
     fn hex4(&mut self, vm: &mut Vm) -> JsResult<u16> {
@@ -254,50 +396,38 @@ impl Parser<'_> {
         Ok(v)
     }
 
-    /// An object key: like [`Parser::string`], through the key cache.
-    fn key(&mut self, vm: &mut Vm) -> JsResult<JsStr> {
-        let start = self.i + 1;
-        let mut j = start;
-        while let Some(&c) = self.s.get(j) {
-            if c == 0x22 {
-                let units = &self.s[start..j];
-                let mut h: usize = units.len();
-                for &u in units {
-                    h = h.wrapping_mul(31).wrapping_add(usize::from(u));
-                }
-                let slot = h % KEY_CACHE;
-                if let Some(k) = &self.keys[slot]
-                    && k.units() == units
-                {
-                    self.i = j + 1;
-                    return Ok(k.clone());
-                }
-                let k = JsStr::from_units(units);
-                self.keys[slot] = Some(k.clone());
-                self.i = j + 1;
-                return Ok(k);
-            }
-            if is_special(c) {
-                break;
-            }
-            j += 1;
+    /// The string with code units `self.s[start..end]` (no escape in
+    /// them), through [`Parser::strs`].
+    #[inline]
+    fn plain_string(&mut self, start: usize, end: usize) -> JsStr {
+        let u = &self.s[start..end];
+        if u.len() < 2 || u.len() > MAX_CACHED_LEN {
+            // (The empty string and those of one unit below 256 are shared.)
+            return JsStr::from_units(u);
         }
-        self.string(vm)
+        let slot = string_slot(u);
+        if let Some(Some(k)) = self.strs.get(slot)
+            && k.units() == u
+        {
+            return k.clone();
+        }
+        let k = JsStr::from_units(u);
+        if self.strs.is_empty() {
+            self.strs.resize(STR_CACHE, None);
+        }
+        self.strs[slot] = Some(k.clone());
+        k
     }
 
+    /// A string literal (also a key).
     fn string(&mut self, vm: &mut Vm) -> JsResult<JsStr> {
         self.i += 1; // opening quote
         // Fast path: no escapes.
         let start = self.i;
-        let rest = &self.s[start..];
-        let j = start
-            + rest
-                .iter()
-                .position(|&c| is_special(c))
-                .unwrap_or(rest.len());
+        let j = start + plain_run(&self.s[start..]);
         if self.s.get(j) == Some(&0x22) {
             self.i = j + 1;
-            return Ok(JsStr::from_units(&self.s[start..j]));
+            return Ok(self.plain_string(start, j));
         }
         let mut out: Vec<u16> = self.s[start..j].to_vec();
         self.i = j;
@@ -341,31 +471,6 @@ impl Parser<'_> {
                 }
             }
         }
-    }
-
-    /// The `"key":` at the cursor, if its key is exactly `key` (which has
-    /// no character that JSON escapes): moves past the colon.
-    #[inline]
-    fn follow_key(&mut self, key: &PropertyKey) -> bool {
-        let PropertyKey::String(k) = key else {
-            return false;
-        };
-        let k = k.units();
-        let start = self.i + 1;
-        let end = start + k.len();
-        if self.peek() != Some(0x22) || self.s.get(end) != Some(&0x22) || self.s[start..end] != *k {
-            return false;
-        }
-        let at = self.i;
-        self.i = end + 1;
-        self.ws();
-        if self.peek() != Some(0x3a) {
-            // The error is reported by the general path.
-            self.i = at;
-            return false;
-        }
-        self.i += 1;
-        true
     }
 
     /// The colon after a key.
@@ -412,9 +517,9 @@ impl Parser<'_> {
         let depth = self.depth;
         self.depth += 1;
         if self.templates.len() <= depth {
-            self.templates.resize(depth + 1, 0);
+            self.templates.resize_with(depth + 1, Template::default);
         }
-        let template = self.templates[depth];
+        let template = self.templates[depth].shape;
         // While the keys are those of the template.
         let mut following = template != 0;
         let mut shape: ShapeId = 0;
@@ -424,9 +529,10 @@ impl Parser<'_> {
             self.ws();
             let n = self.values.len() - base;
             if following {
-                if let Some((k, _)) = vm.shapes.shape_props(template).get(n)
-                    && self.follow_key(k)
+                if let Some(k) = self.templates[depth].key(n)
+                    && self.s[self.i..].starts_with(k)
                 {
+                    self.i += k.len();
                     let v = self.value(vm)?;
                     self.values.push(v);
                     if self.more(vm, 0x7d)? {
@@ -441,7 +547,7 @@ impl Parser<'_> {
                 return Err(self.err(vm));
             }
             let start = self.i;
-            let k = self.key(vm)?;
+            let k = self.string(vm)?;
             // (Two quotes and the key itself: no escape in it.)
             simple &= self.i - start == k.len() + 2;
             let key = PropertyKey::from_str_value(k);
@@ -482,7 +588,7 @@ impl Parser<'_> {
             shape = prefix_shape(vm, template, n);
         }
         if simple {
-            self.templates[depth] = shape;
+            self.templates[depth].set(vm, shape);
         }
         let o = record_object(vm, shape, &self.values[base..])?;
         self.values.truncate(base);
@@ -503,7 +609,7 @@ impl Parser<'_> {
             if self.peek() != Some(0x22) {
                 return Err(self.err(vm));
             }
-            let k = self.key(vm)?;
+            let k = self.string(vm)?;
             self.colon(vm)?;
             let key = PropertyKey::from_str_value(k);
             if let Some(entries) = &mut entries {
@@ -607,12 +713,14 @@ fn parse_text<T>(
     let mut p = Parser {
         s,
         i: 0,
-        keys: vec![None; KEY_CACHE],
+        strs: STRINGS.take(),
         values: Vec::new(),
         templates: Vec::new(),
         depth: 0,
     };
-    let r = read(&mut p, vm)?;
+    let r = read(&mut p, vm);
+    STRINGS.set(std::mem::take(&mut p.strs));
+    let r = r?;
     p.ws();
     if p.i != s.len() {
         return Err(p.err(vm));
@@ -744,17 +852,57 @@ struct State {
     out: Vec<u16>,
     /// The key `toJSON` (built once per call).
     to_json: PropertyKey,
-    /// Shapes of objects found to have no `toJSON`, own or inherited, since
-    /// script last ran ([`State::script_ran`]).
-    no_to_json: Vec<ShapeId>,
-    /// The quoted keys of the record shapes met so far.
-    records: Vec<RecordKeys>,
+    /// Shapes of objects found to have no `toJSON`, own or inherited, by
+    /// [`remembered_slot`], each with the value of `ran` then: valid until
+    /// script runs ([`State::script_ran`]).
+    no_to_json: Vec<(ShapeId, u64)>,
+    /// The quoted keys of record shapes met so far, by [`remembered_slot`].
+    records: Vec<Option<RecordKeys>>,
+    /// How many times [`State::script_ran`] was called: while it stays the
+    /// same, no object has changed.
+    ran: u64,
+    /// The capacity to give `out` once it is long ([`OUT_HINT`]).
+    hint: usize,
 }
 
 impl State {
-    /// Script may have run: what is known about prototypes is void.
+    /// Before an object or an array: grows `out` to the hint at once if
+    /// the result is getting long.
+    #[inline]
+    fn grow(&mut self) {
+        if self.out.len() >= MIN_OUT_HINT && self.out.capacity() < self.hint {
+            self.out.reserve_exact(self.hint - self.out.len());
+        }
+    }
+
+    /// Script may have run: what is known about prototypes and objects is
+    /// void.
     fn script_ran(&mut self) {
-        self.no_to_json.clear();
+        self.ran += 1;
+    }
+
+    /// Writes the value in raw word `r` (read from an object since script
+    /// last ran) if it is a primitive that is written as it is (no
+    /// replacer function, not a BigInt): SerializeJSONProperty asks it
+    /// nothing and runs no script for it.
+    #[inline]
+    fn write_plain_raw(&mut self, vm: &Vm, r: RawValue) -> bool {
+        if self.replacer.is_some() {
+            return false;
+        }
+        match r.unpack() {
+            Raw::Null => self.out.extend("null".encode_utf16()),
+            Raw::Bool(true) => self.out.extend("true".encode_utf16()),
+            Raw::Bool(false) => self.out.extend("false".encode_utf16()),
+            Raw::Number(n) if n.is_finite() => write_number(&mut self.out, n),
+            Raw::Number(_) => self.out.extend("null".encode_utf16()),
+            Raw::String(_) => match vm.raw_str(&r) {
+                Some(s) => quote(&mut self.out, s.units()),
+                None => return false,
+            },
+            _ => return false,
+        }
+        true
     }
 
     /// Whether `o` has no `toJSON`, own or inherited, as far as that is
@@ -769,16 +917,16 @@ impl State {
         // (A shape names its objects' prototype.)
         let shape = vm.obj(o).props.shape();
         if let Some(s) = shape
-            && self.no_to_json.contains(&s)
+            && self.no_to_json.get(remembered_slot(s)) == Some(&(s, self.ran))
         {
             return true;
         }
         let lacks = vm.plain_chain_lacks(o, &self.to_json);
         if lacks && let Some(s) = shape {
-            if self.no_to_json.len() >= MAX_REMEMBERED {
-                self.no_to_json.clear();
+            if self.no_to_json.is_empty() {
+                self.no_to_json.resize(REMEMBERED, (0, u64::MAX));
             }
-            self.no_to_json.push(s);
+            self.no_to_json[remembered_slot(s)] = (s, self.ran);
         }
         lacks
     }
@@ -786,8 +934,11 @@ impl State {
     /// The index in `records` of the quoted keys of `shape`, when all its
     /// properties are enumerable data properties with string keys.
     fn record_keys(&mut self, vm: &Vm, shape: ShapeId) -> Option<usize> {
-        if let Some(i) = self.records.iter().position(|r| r.shape == shape) {
-            return Some(i);
+        let slot = remembered_slot(shape);
+        if let Some(Some(r)) = self.records.get(slot)
+            && r.shape == shape
+        {
+            return Some(slot);
         }
         let props = vm.shapes.shape_props(shape);
         if props.iter().any(|(k, a)| {
@@ -801,15 +952,15 @@ impl State {
             quote(&mut quoted, k.to_js_string().units());
             ends.push(quoted.len());
         }
-        if self.records.len() >= MAX_REMEMBERED {
-            self.records.clear();
+        if self.records.is_empty() {
+            self.records.resize_with(REMEMBERED, || None);
         }
-        self.records.push(RecordKeys {
+        self.records[slot] = Some(RecordKeys {
             shape,
             quoted: quoted.into(),
             ends: ends.into(),
         });
-        Some(self.records.len() - 1)
+        Some(slot)
     }
 
     /// What comes before a member or an element (`first`: of its object or
@@ -832,8 +983,32 @@ impl State {
     }
 }
 
-/// Most entries of [`State::no_to_json`] and [`State::records`].
-const MAX_REMEMBERED: usize = 16;
+thread_local! {
+    /// The length of the last long result of `JSON.stringify` (0 after a
+    /// short one): the next call reserves that much at once when its
+    /// result becomes long too ([`State::grow`]). Programs tend to
+    /// serialize the same kind of data again, and a long result otherwise
+    /// grows its buffer a dozen times, copying it each time (and once more
+    /// if the buffer ends up longer than the result).
+    static OUT_HINT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Results shorter than this leave no hint ([`OUT_HINT`]), and a buffer
+/// is grown to the hint once it holds this much.
+const MIN_OUT_HINT: usize = 4096;
+/// The longest hint, in code units.
+const MAX_OUT_HINT: usize = 1 << 24;
+
+/// Entries of [`State::no_to_json`] and [`State::records`] (a power of
+/// two).
+const REMEMBERED: usize = 64;
+
+/// The entry of `shape` in [`State::no_to_json`] and [`State::records`].
+#[inline]
+fn remembered_slot(shape: ShapeId) -> usize {
+    (u64::from(shape).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> (64 - REMEMBERED.trailing_zeros()))
+        as usize
+}
 
 /// The keys of a shape, as `JSON.stringify` writes them.
 struct RecordKeys {
@@ -875,9 +1050,11 @@ fn stringify(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
         indent: Vec::new(),
         gap: Vec::new(),
         out: Vec::new(),
+        hint: OUT_HINT.get(),
         to_json: PropertyKey::from_static("toJSON"),
         no_to_json: Vec::new(),
         records: Vec::new(),
+        ran: 0,
     };
     if let Value::Object(r) = replacer {
         if vm.is_callable(&replacer) {
@@ -934,6 +1111,11 @@ fn stringify(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
         if st.out.len() > oxide_js_vm::MAX_STRING_LEN {
             return Err(vm.range_error("Invalid string length"));
         }
+        OUT_HINT.set(if st.out.len() >= MIN_OUT_HINT {
+            st.out.len().min(MAX_OUT_HINT)
+        } else {
+            0
+        });
         Ok(Value::String(JsStr::from_vec(st.out)))
     } else {
         Ok(Value::Undefined)
@@ -963,6 +1145,27 @@ fn serialize_value(
     name: Name<'_>,
     holder: ObjRef,
 ) -> JsResult<bool> {
+    // A plain object or array without `toJSON` and no replacer function:
+    // nothing to ask or call before writing it.
+    if let Value::Object(o) = value
+        && st.replacer.is_none()
+    {
+        let array = match vm.obj_for_kind(o).kind {
+            ObjectKind::Ordinary => Some(false),
+            ObjectKind::Array { .. } => Some(true),
+            _ => None,
+        };
+        if let Some(array) = array
+            && st.lacks_to_json(vm, o)
+        {
+            if array {
+                serialize_array(vm, st, o)?;
+            } else {
+                serialize_object(vm, st, o)?;
+            }
+            return Ok(true);
+        }
+    }
     let ask = match &value {
         Value::Object(o) => !st.lacks_to_json(vm, *o),
         Value::BigInt(_) => true,
@@ -1032,26 +1235,109 @@ fn serialize_value(
 /// Appends Number::toString of finite `n`.
 fn write_number(out: &mut Vec<u16>, n: f64) {
     // Small integers (ids, counts) without making a string.
-    if n.fract() == 0.0 && n.abs() < 1e9 {
-        let mut x = n.abs() as u32;
+    let i = n as i64;
+    if i as f64 == n && i.unsigned_abs() < 1_000_000_000 {
+        let mut x = i.unsigned_abs() as u32;
         let mut buf = [0u16; 10];
-        let mut i = buf.len();
+        let mut at = buf.len();
         loop {
-            i -= 1;
-            buf[i] = u16::from(b'0') + (x % 10) as u16;
+            at -= 1;
+            buf[at] = u16::from(b'0') + (x % 10) as u16;
             x /= 10;
             if x == 0 {
                 break;
             }
         }
         // (-0 is written "0".)
-        if n < 0.0 {
+        if i < 0 {
             out.push(u16::from(b'-'));
         }
-        out.extend_from_slice(&buf[i..]);
+        // (Unit by unit: a call to copy a few units costs more.)
+        for &u in &buf[at..] {
+            out.push(u);
+        }
         return;
     }
-    out.extend_from_slice(oxide_js_vm::conv::number_to_jsstr(n).units());
+    write_number_general(out, n);
+}
+
+/// A stack buffer for the shortest digits of a number.
+struct DigitBuf {
+    b: [u8; 40],
+    n: usize,
+}
+
+impl std::fmt::Write for DigitBuf {
+    fn write_str(&mut self, s: &str) -> std::fmt::Result {
+        let end = self.n + s.len();
+        if end > self.b.len() {
+            return Err(std::fmt::Error);
+        }
+        self.b[self.n..end].copy_from_slice(s.as_bytes());
+        self.n = end;
+        Ok(())
+    }
+}
+
+/// Appends Number::toString of finite `n` ([§6.1.6.1.20](https://tc39.es/ecma262/#sec-numeric-types-number-tostring)),
+/// as `oxide_js_bytecode`'s `number_to_string` writes it (the same
+/// shortest round-trip digits), without making a string.
+fn write_number_general(out: &mut Vec<u16>, n: f64) {
+    use std::fmt::Write as _;
+    if n == 0.0 {
+        out.push(u16::from(b'0'));
+        return;
+    }
+    if n < 0.0 {
+        out.push(u16::from(b'-'));
+    }
+    let mut buf = DigitBuf { b: [0; 40], n: 0 };
+    if write!(buf, "{:e}", n.abs()).is_err() {
+        out.extend_from_slice(oxide_js_vm::conv::number_to_jsstr(n.abs()).units());
+        return;
+    }
+    let text = &buf.b[..buf.n];
+    let e_at = text.iter().position(|&c| c == b'e').unwrap_or(text.len());
+    // The digits without the point, and the exponent.
+    let mut digits = [0u8; 40];
+    let mut k = 0;
+    for &c in &text[..e_at] {
+        if c != b'.' {
+            digits[k] = c;
+            k += 1;
+        }
+    }
+    let digits = &digits[..k];
+    let e: i32 = std::str::from_utf8(&text[(e_at + 1).min(text.len())..])
+        .ok()
+        .and_then(|t| t.parse().ok())
+        .unwrap_or(0);
+    let k = k as i32;
+    let n_exp = e + 1;
+    let ascii = |out: &mut Vec<u16>, b: &[u8]| out.extend(b.iter().map(|&c| u16::from(c)));
+    if k <= n_exp && n_exp <= 21 {
+        ascii(out, digits);
+        out.extend(std::iter::repeat_n(u16::from(b'0'), (n_exp - k) as usize));
+    } else if 0 < n_exp && n_exp <= 21 {
+        ascii(out, &digits[..n_exp as usize]);
+        out.push(u16::from(b'.'));
+        ascii(out, &digits[n_exp as usize..]);
+    } else if -6 < n_exp && n_exp <= 0 {
+        ascii(out, b"0.");
+        out.extend(std::iter::repeat_n(u16::from(b'0'), (-n_exp) as usize));
+        ascii(out, digits);
+    } else {
+        ascii(out, &digits[..1]);
+        if k > 1 {
+            out.push(u16::from(b'.'));
+            ascii(out, &digits[1..]);
+        }
+        out.push(u16::from(b'e'));
+        out.push(u16::from(if n_exp - 1 < 0 { b'-' } else { b'+' }));
+        let mut ex = DigitBuf { b: [0; 40], n: 0 };
+        let _ = write!(ex, "{}", (n_exp - 1).abs());
+        ascii(out, &ex.b[..ex.n]);
+    }
 }
 
 /// QuoteJSONString ( value ) ([§25.5.2.3](https://tc39.es/ecma262/#sec-quotejsonstring)).
@@ -1060,10 +1346,7 @@ fn quote(out: &mut Vec<u16>, s: &[u16]) {
     let mut i = 0;
     while i < s.len() {
         // Text that needs no escape is copied as it is.
-        let run = s[i..]
-            .iter()
-            .position(|&c| is_special(c) || (0xd800..=0xdfff).contains(&c))
-            .unwrap_or(s.len() - i);
+        let run = run_until(&s[i..], |c| is_special(c) || (0xd800..=0xdfff).contains(&c));
         out.extend_from_slice(&s[i..i + run]);
         i += run;
         let Some(&c) = s.get(i) else { break };
@@ -1108,6 +1391,7 @@ fn serialize_object(vm: &mut Vm, st: &mut State, o: ObjRef) -> JsResult<()> {
     check_cycle(vm, st, o)?;
     vm.root(&Value::Object(o));
     st.stack.push(o);
+    st.grow();
     let stepback = st.indent.len();
     let gap = st.gap.clone();
     st.indent.extend_from_slice(&gap);
@@ -1147,12 +1431,16 @@ fn serialize_record(
 ) -> JsResult<bool> {
     // (`records` may change while the values are written.)
     let (quoted, ends) = {
-        let k = &st.records[keys];
+        let k = st.records[keys].as_ref().expect("record keys");
         (k.quoted.clone(), k.ends.clone())
     };
     vm.tick(ends.len() as u64)?;
     let mut any = false;
     let mut start = 0;
+    // Whether `o` has `shape` (it had when the keys were taken), checked
+    // again only after script ran.
+    let mut same = true;
+    let mut checked = st.ran;
     for (pos, &end) in ends.iter().enumerate() {
         let mark = st.out.len();
         st.separate(!any);
@@ -1162,12 +1450,22 @@ fn serialize_record(
         // The keys are those the object had at the start. While it keeps
         // the shape (a `toJSON` or a getter further down may change it),
         // the value is in the slot the shape says.
-        let value = if plain_shape(vm, o) == Some(shape) {
-            vm.named_slot_value(o, vm.shapes.shape_slot(shape, pos as u32))
+        if st.ran != checked {
+            checked = st.ran;
+            same = plain_shape(vm, o) == Some(shape);
+        }
+        let raw = if same {
+            vm.slot_of(o, vm.shapes.shape_slot(shape, pos as u32))
         } else {
             None
         };
-        let written = match value {
+        if let Some(r) = raw
+            && st.write_plain_raw(vm, r)
+        {
+            any = true;
+            continue;
+        }
+        let written = match raw.map(|r| vm.val(&r)) {
             Some(v) => serialize_value(vm, st, v, Name::At(shape, pos), o)?,
             None => {
                 let key = vm.shapes.shape_props(shape)[pos].0.clone();
@@ -1215,6 +1513,7 @@ fn serialize_array(vm: &mut Vm, st: &mut State, o: ObjRef) -> JsResult<()> {
     check_cycle(vm, st, o)?;
     vm.root(&Value::Object(o));
     st.stack.push(o);
+    st.grow();
     let stepback = st.indent.len();
     let gap = st.gap.clone();
     st.indent.extend_from_slice(&gap);
@@ -1230,7 +1529,11 @@ fn serialize_array(vm: &mut Vm, st: &mut State, o: ObjRef) -> JsResult<()> {
         }
         st.separate(i == 0);
         let written = match array_element(vm, o, i) {
-            Some(v) => serialize_value(vm, st, v, Name::Index(i), o)?,
+            Some(r) if st.write_plain_raw(vm, r) => true,
+            Some(r) => {
+                let v = vm.val(&r);
+                serialize_value(vm, st, v, Name::Index(i), o)?
+            }
             None => serialize_property(vm, st, &PropertyKey::from_u64(i as u64), o)?,
         };
         if !written {
@@ -1246,12 +1549,13 @@ fn serialize_array(vm: &mut Vm, st: &mut State, o: ObjRef) -> JsResult<()> {
     Ok(())
 }
 
-/// Element `i` of `o` if it is an Array that has it as a plain element.
-fn array_element(vm: &Vm, o: ObjRef, i: usize) -> Option<Value> {
+/// The raw word of element `i` of `o` if it is an Array that has it as a
+/// plain element (valid until script runs).
+#[inline]
+fn array_element(vm: &Vm, o: ObjRef, i: usize) -> Option<RawValue> {
     let ob = vm.obj_for_kind(o);
     if !matches!(ob.kind, ObjectKind::Array { .. }) {
         return None;
     }
-    let r = ob.props.dense()?.get(i).filter(|r| !r.is_empty())?;
-    Some(vm.val(r))
+    ob.props.dense()?.get(i).filter(|r| !r.is_empty()).copied()
 }

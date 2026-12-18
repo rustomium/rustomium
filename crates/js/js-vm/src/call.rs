@@ -960,12 +960,23 @@ impl Vm {
         let proto = self.intrinsics().object_prototype;
         let Vm { heap, shapes, .. } = self;
         let shape = shapes.alloc_shape(layout, Some(proto), || heap.is_old(proto.0))?;
-        let mut words = shapes.bufs.raws.take(values.len());
-        for v in values {
-            words.push(shapes.prims.raw_heap(v));
-        }
-        let props = PropertyMap::from_shape(shapes, shape, &words);
-        shapes.bufs.raws.give(words);
+        // (Records are mostly small: their words on the stack.)
+        const ON_STACK: usize = 16;
+        let props = if values.len() <= ON_STACK {
+            let mut words = [RawValue::Undefined; ON_STACK];
+            for (w, v) in words.iter_mut().zip(values) {
+                *w = shapes.prims.raw_heap(v);
+            }
+            PropertyMap::from_shape(shapes, shape, &words[..values.len()])
+        } else {
+            let mut words = shapes.bufs.raws.take(values.len());
+            for v in values {
+                words.push(shapes.prims.raw_heap(v));
+            }
+            let props = PropertyMap::from_shape(shapes, shape, &words);
+            shapes.bufs.raws.give(words);
+            props
+        };
         let mut obj = JsObject::new(Some(proto), ObjectKind::Ordinary);
         obj.props = props;
         let h = heap.alloc_with(move || crate::heap::Cell::Object(obj));
