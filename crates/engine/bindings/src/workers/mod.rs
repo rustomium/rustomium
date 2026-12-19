@@ -74,6 +74,8 @@ pub enum AgentKind {
     Shared,
     /// A service worker.
     Service,
+    /// An `AudioWorkletGlobalScope` (see [`crate::audioworklet`]).
+    AudioWorklet,
 }
 
 impl AgentKind {
@@ -83,6 +85,7 @@ impl AgentKind {
             AgentKind::Dedicated => "dedicated",
             AgentKind::Shared => "shared",
             AgentKind::Service => "service",
+            AgentKind::AudioWorklet => "audioworklet",
         }
     }
 }
@@ -98,6 +101,9 @@ pub enum ScriptDestination {
     ServiceWorker,
     /// `importScripts()` and static/dynamic imports of module workers.
     Script,
+    /// An `AudioWorklet` module (`addModule()`, and its imports): a module
+    /// script fetched in CORS mode.
+    AudioWorklet,
 }
 
 /// A request for a worker script.
@@ -416,6 +422,8 @@ pub struct WorkerStart {
     /// A script body to use instead of fetching (service worker updates
     /// already fetched it).
     pub script: Option<ScriptResponse>,
+    /// Audio worklets: the link to the audio context.
+    pub worklet: Option<Arc<crate::audioworklet::WorkletBridge>>,
 }
 
 impl std::fmt::Debug for WorkerStart {
@@ -821,6 +829,7 @@ pub(crate) fn queue_task(vm: &mut Vm, callback: Value, args: Vec<Value>) {
         nesting: 0,
         throttle: false,
         realm: Some(vm.realm),
+        priority: crate::scheduler::PRIORITY_NORMAL,
     });
 }
 
@@ -882,7 +891,7 @@ fn message_from(
 
 /// Builds the delivery arguments of `message` in `realm`: the record and
 /// the port ids (claimed for this agent in `realm`).
-fn message_args(
+pub(crate) fn message_args(
     vm: &mut Vm,
     agent: &AgentContext,
     realm: RealmId,
@@ -1008,6 +1017,7 @@ fn spawn_worker(
             || env(vm).state.borrow().console_to_stderr,
         scope: None,
         script: None,
+        worklet: None,
     };
     if kind == AgentKind::Dedicated {
         agent.workers.borrow_mut().insert(
@@ -1049,6 +1059,81 @@ fn spawn_worker(
         }
     }
     Ok(id)
+}
+
+/// Starts the AudioWorkletGlobalScope of an audio context of this agent
+/// (a worklet agent on its own thread, see [`crate::audioworklet`]).
+/// Returns its bridge, or `None` if no thread could be started.
+pub(crate) fn spawn_audio_worklet(
+    vm: &mut Vm,
+    spec: &crate::audioworklet::WorkletSpec,
+) -> Option<Arc<crate::audioworklet::WorkletBridge>> {
+    let agent = agent(vm)?;
+    let spawner = agent.spawner()?;
+    let cluster = agent.cluster();
+    let id = cluster.next_id();
+    let inbox = cluster.new_inbox();
+    let control = WorkerControl::new(&inbox);
+    let bridge = Arc::new(crate::audioworklet::WorkletBridge::new(
+        spec,
+        inbox.clone(),
+        agent.inbox.clone(),
+        cluster.clone(),
+        control.clone(),
+    ));
+    let url = env(vm).url.borrow().clone();
+    let start = WorkerStart {
+        id,
+        url: url.clone(),
+        kind: AgentKind::AudioWorklet,
+        module: true,
+        name: String::new(),
+        credentials: "same-origin".into(),
+        origin: realm_origin(vm),
+        secure_context: crate::crypto::is_secure_context(vm, vm.realm),
+        client_url: url,
+        parent: Some(agent.inbox.clone()),
+        inbox,
+        control,
+        cluster: cluster.clone(),
+        environment: agent.environment(),
+        spawner: spawner.clone(),
+        console_to_stderr: agent.console_to_stderr.get()
+            || env(vm).state.borrow().console_to_stderr,
+        scope: None,
+        script: None,
+        worklet: Some(bridge.clone()),
+    };
+    if !cluster.reserve_worker() {
+        return None;
+    }
+    if spawner(start).is_err() {
+        cluster.release_worker();
+        return None;
+    }
+    Some(bridge)
+}
+
+/// A new entangled pair of ports: the first owned by this agent in the
+/// current realm, the second shipped (it moves with a message).
+pub(crate) fn port_pair(vm: &mut Vm) -> Option<(PortId, PortId)> {
+    let agent = agent(vm)?;
+    let cluster = agent.cluster();
+    let (mine, theirs) = cluster.new_channel(&agent.inbox);
+    agent.ports.borrow_mut().insert(mine, vm.realm);
+    cluster.port_ship(theirs);
+    Some((mine, theirs))
+}
+
+/// Serializes a value for another agent from a record of `workers.js`'s
+/// serializer and the ids of the transferred ports.
+pub(crate) fn serialize_message(
+    vm: &mut Vm,
+    record: &Value,
+    ports: &Value,
+) -> JsResult<SerializedMessage> {
+    let agent = need_agent(vm)?;
+    message_from(vm, &agent, record, ports)
 }
 
 /// `N.shared(url, name, type, credentials)`: connects to (or starts) the
@@ -1143,6 +1228,7 @@ fn start_and_connect(
                 console_to_stderr: p.console_to_stderr,
                 scope: None,
                 script: None,
+                worklet: None,
             };
             if !cluster.reserve_worker() {
                 return Err(("QuotaExceededError", "Too many workers are running.".into()));

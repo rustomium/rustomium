@@ -238,7 +238,7 @@ fn n_object_url(_vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
 
 /// `N.stepMark(name)`: a `performance.mark()` of the page, for the timed
 /// step windows of benchmarks (see [`rustomium_base::steps`]).
-fn n_step_mark(_vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+pub(crate) fn n_step_mark(_vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     if let Value::String(s) = c.arg(0) {
         rustomium_base::steps::mark(&s.to_rust_string());
     }

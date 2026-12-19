@@ -40,6 +40,8 @@ mod win;
 
 #[cfg(windows)]
 pub(crate) use service::gpu_process_main;
+#[cfg(windows)]
+pub(crate) use win::window_of;
 
 use protocol::{
     FrameData, FromGpu, GpuFrame, MAX_FRAME_BUFFER, MIN_FRAME_BUFFER, ToGpu, WireGlImage,

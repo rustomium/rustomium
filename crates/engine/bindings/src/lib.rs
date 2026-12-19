@@ -23,6 +23,7 @@
 #![forbid(unsafe_code)]
 
 pub mod accessibility;
+pub mod audioworklet;
 pub mod browser;
 pub mod canvas;
 pub mod compat;
@@ -45,6 +46,12 @@ pub mod netstream;
 pub mod observers;
 pub mod oopif;
 pub mod rt;
+pub mod scheduler;
+pub mod locks;
+pub mod mediasession;
+pub mod share;
+pub mod wakelock;
+pub mod timeline;
 pub mod state;
 pub mod storage;
 pub mod streams;

@@ -326,6 +326,9 @@ pub struct Reaction {
     pub fulfill: bool,
     /// The handler (`None` = identity / thrower).
     pub handler: Option<Value>,
+    /// The host's continuation data ([`crate::vm::Vm::continuation_data`])
+    /// when the reaction was created: the job runs with it.
+    pub context: Value,
 }
 
 /// Promise internal slots.

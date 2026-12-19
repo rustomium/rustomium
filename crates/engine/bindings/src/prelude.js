@@ -4229,17 +4229,6 @@
   // (Document scrolls and layout changes come from the embedder.)
   G.addEventListener('scroll', () => N.observationsDue(), { passive: true, capture: true });
 
-  // PerformanceObserver: no entry types are supported yet.
-  class PerformanceObserver {
-    constructor(callback) {
-      if (typeof callback !== 'function') throw new TypeError("Failed to construct 'PerformanceObserver': The callback provided as parameter 1 is not a function.");
-    }
-    static get supportedEntryTypes() { return []; }
-    observe() {}
-    disconnect() {}
-    takeRecords() { return []; }
-  }
-  global('PerformanceObserver', PerformanceObserver);
   if (G.Performance) {
     const PP = Performance.prototype;
     for (const name of ['mark', 'measure', 'clearMarks', 'clearMeasures', 'clearResourceTimings', 'setResourceTimingBufferSize']) {

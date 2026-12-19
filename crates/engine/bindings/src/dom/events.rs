@@ -955,7 +955,46 @@ pub fn set_composed(vm: &mut Vm, e: ObjRef) {
 }
 
 /// The "dispatch" algorithm. Returns false if the event was canceled.
+/// Trusted input events are timed for Event Timing (see
+/// [`crate::timeline::event_dispatched`]).
 pub fn dispatch(vm: &mut Vm, target: ObjRef, event: ObjRef) -> JsResult<bool> {
+    let timed = event_data(vm, event).and_then(|d| {
+        (d.is_trusted && crate::timeline::EVENT_TYPES.contains(&d.type_.as_str()))
+            .then(|| (d.type_.clone(), d.time_stamp, d.cancelable))
+    });
+    let Some((type_, start, cancelable)) = timed else {
+        return dispatch_untimed(vm, target, event);
+    };
+    let Some(node) = rt::wrap::node_of_value(vm, &Value::Object(target)) else {
+        return dispatch_untimed(vm, target, event);
+    };
+    let key = if type_.starts_with("key") {
+        let k = PropertyKey::from_static("key");
+        match vm.get(event, &k, &Value::Object(event)) {
+            Ok(Value::String(s)) => Some(s.to_rust_string()),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    let processing_start = now(vm);
+    let r = dispatch_untimed(vm, target, event);
+    let processing_end = now(vm);
+    crate::timeline::event_dispatched(
+        vm,
+        node,
+        &type_,
+        key,
+        start,
+        processing_start,
+        processing_end,
+        cancelable,
+    );
+    r
+}
+
+/// [`dispatch`] without Event Timing.
+fn dispatch_untimed(vm: &mut Vm, target: ObjRef, event: ObjRef) -> JsResult<bool> {
     crate::rt::stats::hit("event:dispatch");
     vm.root(&Value::Object(target));
     vm.root(&Value::Object(event));
@@ -1371,7 +1410,7 @@ pub fn report_unhandled_rejections(vm: &mut Vm) {
 
 /// Script URL, line and column where thrown value `v` was created (error
 /// objects) or thrown.
-fn top_frame_location(vm: &Vm, v: &Value) -> (String, u32, u32) {
+pub(crate) fn top_frame_location(vm: &Vm, v: &Value) -> (String, u32, u32) {
     let st = match v {
         Value::Object(o) if matches!(vm.obj_for_kind(*o).kind, ObjectKind::Error(_)) => {
             vm.error_stack_frames(*o)

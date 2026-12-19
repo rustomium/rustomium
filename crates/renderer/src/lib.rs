@@ -89,6 +89,7 @@ mod memstats;
 mod netapi;
 mod netstream;
 mod observers;
+mod paint_timing;
 pub mod pages;
 pub mod pdf;
 pub mod pdf_vector;

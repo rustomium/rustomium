@@ -845,6 +845,10 @@ fn discard_window(vm: &mut Vm, w: &WindowInfo, detached: bool) {
         }
         vm.realm = saved;
     }
+    // Its Web Locks are released, its lock requests dropped.
+    crate::locks::release_realm(vm, w.realm);
+    // Its screen wake locks too.
+    crate::wakelock::discard_realm(vm, w.realm);
     let env = env(vm);
     let realm = w.realm;
     let doc = w.document.get();
@@ -1287,6 +1291,7 @@ fn navigate_frame_fragment(vm: &mut Vm, w: &WindowInfo, old: &str, new: &str) {
         nesting: 0,
         throttle: false,
         realm: Some(w.realm),
+        priority: crate::scheduler::PRIORITY_NORMAL,
     });
 }
 
@@ -1755,6 +1760,7 @@ fn n_post(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
         nesting: 0,
         throttle: false,
         realm: Some(realm),
+        priority: crate::scheduler::PRIORITY_NORMAL,
     });
     Ok(Value::Undefined)
 }

@@ -222,11 +222,13 @@ impl Vm {
             capability: capability.clone(),
             fulfill: true,
             handler: f,
+            context: self.continuation_data.clone(),
         };
         let rr = Reaction {
             capability,
             fulfill: false,
             handler: r,
+            context: self.continuation_data.clone(),
         };
         let state = match &self.obj_for_kind(p).kind {
             ObjectKind::Promise(d) => d.state.clone(),

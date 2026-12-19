@@ -25,6 +25,8 @@ const DOUBLE_CLICK_MS: f64 = 500.0;
 const DOUBLE_CLICK_PX: f64 = 4.0;
 /// Animation frames during `pause()` ticks: every 16 ms (as `wpt::drive`).
 const FRAME_MS: f64 = 16.0;
+/// How long transient user activation lasts (as in the renderer).
+const ACTIVATION_DURATION: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// The input devices' state, kept across requests (WebDriver's input
 /// state).
@@ -62,11 +64,39 @@ pub(crate) struct InputState {
     /// The compatibility mouse events of a tap are being dispatched: no
     /// pointer events (the touch contact had its own), no capture.
     compat_mouse: bool,
+    /// When the page last got transient user activation (a press or a
+    /// key down; HTML "activation triggering input event").
+    activation: Option<std::time::Instant>,
+    /// The page has had user activation (sticky activation).
+    sticky: bool,
 }
 
 impl InputState {
     fn modifier(&self, name: &str) -> bool {
         self.modifiers.iter().any(|m| m == name)
+    }
+
+    /// Records an activation-triggering input event.
+    pub(crate) fn activate(&mut self) {
+        self.activation = Some(std::time::Instant::now());
+        self.sticky = true;
+    }
+
+    /// Whether the page has transient user activation (consuming it
+    /// when `consume`).
+    pub(crate) fn transient_activation(&mut self, consume: bool) -> bool {
+        let active = self
+            .activation
+            .is_some_and(|t| t.elapsed() < ACTIVATION_DURATION);
+        if consume {
+            self.activation = None;
+        }
+        active
+    }
+
+    /// Whether the page has had user activation.
+    pub(crate) fn sticky_activation(&self) -> bool {
+        self.sticky
     }
 
     /// Whether a newly focused element shows a focus indicator.
@@ -384,14 +414,12 @@ fn pointer_move(page: &mut Page, view: &WptView, x: f64, y: f64) {
 }
 
 fn button(page: &mut Page, view: &WptView, down: bool, button: i16) {
-    // Activation-triggering input (HTML §6.4.1): a press.
-    if down {
-        view.activate();
-    }
     let pos = {
         let mut s = view.input.borrow_mut();
         s.pointer_modality = true;
         if down {
+            // A mouse press activates the page (pointerdown of a mouse).
+            s.activate();
             s.buttons |= button_bit(button);
         } else {
             s.buttons &= !button_bit(button);
@@ -528,8 +556,9 @@ fn touch_step(page: &mut Page, view: &WptView, src: &str, kind: &str, x: f64, y:
         }
         r
     };
+    // (Activation-triggering input: the end of a touch.)
     if phase == "end" {
-        view.activate();
+        view.input.borrow_mut().activate();
     }
     let hit = element_at(page, view, x, y);
     let (sx, sy) = view.scroll_offset();
@@ -745,13 +774,14 @@ fn key_target(page: &mut Page) -> Option<NodeId> {
 
 fn key(page: &mut Page, view: &WptView, down: bool, key: &str, code: &str, location: f64) {
     let is_modifier = matches!(key, "Shift" | "Control" | "Alt" | "Meta");
-    // `keydown`, except Escape and modifier keys, activates.
-    if down && !is_modifier && key != "Escape" {
-        view.activate();
-    }
     {
         let mut s = view.input.borrow_mut();
         s.pointer_modality = false;
+        // A key down activates the page, Escape and modifier keys
+        // excepted.
+        if down && key != "Escape" && !is_modifier {
+            s.activate();
+        }
         if is_modifier {
             if down {
                 if !s.modifier(key) {

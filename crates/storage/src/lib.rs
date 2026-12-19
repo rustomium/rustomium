@@ -35,6 +35,7 @@ pub mod db;
 pub mod download_store;
 pub mod http_cache_store;
 pub mod idb;
+mod locks;
 pub mod protocol;
 pub mod safe_storage;
 pub mod service;

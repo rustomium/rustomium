@@ -1508,6 +1508,24 @@ impl Document {
         self.after_script();
     }
 
+    /// "Update the rendering" after a painted frame: the performance
+    /// timeline entries of the frame (paint timing, largest contentful
+    /// paint, layout shifts, event timing).
+    pub(crate) fn run_timeline(&mut self) {
+        if self.script_crashed || !matches!(&self.tree, Tree::Scripted(p) if !p.is_halted()) {
+            return;
+        }
+        self.sync_frames();
+        crate::stats::script(|| self.with_page(|p| p.update_timeline()));
+        self.after_script();
+    }
+
+    /// Whether the performance timeline wants a rendering opportunity
+    /// without a new frame (input events wait for one to end).
+    pub(crate) fn timeline_due(&self) -> bool {
+        matches!(&self.tree, Tree::Scripted(p) if !p.is_halted() && p.timeline_due())
+    }
+
     /// Whether `requestAnimationFrame` callbacks wait for a frame.
     pub(crate) fn wants_animation_frame(&self) -> bool {
         !self.script_crashed

@@ -172,6 +172,8 @@ pub struct Core {
     conns: HashMap<u64, IdbConn>,
     txns: HashMap<TxnKey, Txn>,
     db_queues: HashMap<(String, String), VecDeque<DbRequest>>,
+    /// The Web Locks lock managers.
+    locks: crate::locks::Locks,
     next_conn: u64,
     next_service_txn: u64,
 }
@@ -233,6 +235,7 @@ impl Core {
             conns: HashMap::new(),
             txns: HashMap::new(),
             db_queues: HashMap::new(),
+            locks: crate::locks::Locks::default(),
             next_conn: 1,
             next_service_txn: SERVICE_TXN_BASE,
         }
@@ -290,12 +293,22 @@ impl Core {
             }
             self.process_queue(&k.0, &k.1);
         }
+        // Its locks are released (the requests of others may be granted).
+        let mut out = Vec::new();
+        self.locks.remove_client(id, &mut out);
         self.clients.remove(&id);
+        self.send_all(out);
     }
 
     fn send(&self, client: u64, event: Event) {
         if let Some(c) = self.clients.get(&client) {
             (c.sink)(event);
+        }
+    }
+
+    fn send_all(&self, events: crate::locks::Out) {
+        for (client, event) in events {
+            self.send(client, event);
         }
     }
 
@@ -809,6 +822,55 @@ impl Core {
                 if self.txns.get(&key).is_some_and(|t| t.client == client) {
                     self.abort_txn(key, true);
                 }
+            }
+            Post::LockRequest {
+                request,
+                origin,
+                name,
+                exclusive,
+                if_available,
+                steal,
+                client_id,
+            } => {
+                let mut out = Vec::new();
+                match self.check_origin(client, &origin)? {
+                    Some(key) => self.locks.request(
+                        &key,
+                        client,
+                        request,
+                        name,
+                        exclusive,
+                        if_available,
+                        steal,
+                        client_id,
+                        &mut out,
+                    ),
+                    // No locks for opaque origins (the page rejects first).
+                    None => out.push((client, Event::LockNotAvailable { request })),
+                }
+                self.send_all(out);
+            }
+            Post::LockRelease { request } => {
+                let mut out = Vec::new();
+                self.locks.release(client, request, &mut out);
+                self.send_all(out);
+            }
+            Post::LockQuery { request, origin } => {
+                let lists = self
+                    .check_origin(client, &origin)?
+                    .map(|key| self.locks.snapshot(&key));
+                let (held, pending) = match lists {
+                    Some((h, p)) => (Some(h), Some(p)),
+                    None => (None, None),
+                };
+                self.send(
+                    client,
+                    Event::LockSnapshot {
+                        request,
+                        held,
+                        pending,
+                    },
+                );
             }
         }
         Ok(())

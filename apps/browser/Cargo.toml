@@ -86,6 +86,16 @@ windows-sys.workspace = true
 # Several clipboard formats in one write (text, CF_HTML, PNG, CF_DIBV5, web
 # custom formats; src/clipboard.rs). Already in the tree through arboard; BSL-1.0.
 clipboard-win.workspace = true
+# The System Media Transport Controls for Media Session (src/media_session/smtc.rs;
+# WinRT, already in the tree through wgpu and cpal).
+# The share sheet for Web Share (src/share.rs).
+windows = { workspace = true, features = [
+    "ApplicationModel_DataTransfer",
+    "Foundation",
+    "Media",
+    "Media_Playback",
+    "Win32_UI_Shell",
+] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # CoreFoundation types for the Print Core printers (src/printers/macos.rs).
@@ -100,6 +110,9 @@ libc.workspace = true
 # (wl-clipboard-rs, MIT OR Apache-2.0; KDE, wlroots compositors). Elsewhere, and
 # where the compositor lacks them, arboard uses X11 (XWayland).
 arboard = { workspace = true, features = ["wayland-data-control"] }
+# The MPRIS player for Media Session (src/media_session/mpris.rs); zbus 5 is already
+# in the tree through AccessKit and the Secret Service keystore.
+zbus = { version = "5.19", default-features = false, features = ["async-io", "blocking-api"] }
 
 [dev-dependencies]
 # The DevTools protocol tests (tests/devtools.rs) read JSON replies.

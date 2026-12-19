@@ -1046,7 +1046,7 @@ pub fn is_secure_context(vm: &Vm, realm: oxide_js::vm::RealmId) -> bool {
 }
 
 /// Removes the `[SecureContext]` members (`crypto.subtle`, `SubtleCrypto`,
-/// `CryptoKey`, `navigator.keyboard`, `navigator.getBattery()`,
+/// `CryptoKey`, `navigator.keyboard`, `navigator.getBattery()`, Web Locks,
 /// `navigator.registerProtocolHandler()`) from `realm`'s global if its window is not a secure
 /// context. Called once the window's document URL is known.
 pub fn apply_secure_context(vm: &mut Vm, realm: oxide_js::vm::RealmId) {
@@ -1062,6 +1062,10 @@ pub fn apply_secure_context(vm: &mut Vm, realm: oxide_js::vm::RealmId) {
         "Keyboard",
         "KeyboardLayoutMap",
         "BatteryManager",
+        "Lock",
+        "LockManager",
+        "WakeLock",
+        "WakeLockSentinel",
     ] {
         let _ = vm.delete(global, &PropertyKey::from_static(name));
     }
@@ -1074,6 +1078,10 @@ pub fn apply_secure_context(vm: &mut Vm, realm: oxide_js::vm::RealmId) {
                 "getBattery",
                 "registerProtocolHandler",
                 "unregisterProtocolHandler",
+                "locks",
+                "wakeLock",
+                "share",
+                "canShare",
             ][..],
         ),
     ] {

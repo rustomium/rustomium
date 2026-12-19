@@ -185,6 +185,12 @@ pub struct Timer {
     /// (its frame was removed or navigated) drops it. `None` for tasks of
     /// the page as a whole.
     pub realm: Option<oxide_js::vm::RealmId>,
+    /// Its priority in the event loop (0 highest; see
+    /// [`crate::scheduler`]): among the tasks due, those of the highest
+    /// priority run first. [`crate::scheduler::PRIORITY_NORMAL`] for all
+    /// but `scheduler.postTask()` tasks and `scheduler.yield()`
+    /// continuations.
+    pub priority: u8,
 }
 
 impl Timer {
@@ -278,6 +284,10 @@ pub struct LoopState {
     pub observations_due: bool,
     /// The DOM version the observation steps last ran for.
     pub observed_version: u64,
+    /// The performance timeline (see [`crate::timeline`]).
+    pub timeline: crate::timeline::TimelineState,
+    /// The DOM version the timeline last saw at a rendering opportunity.
+    pub timeline_version: u64,
     /// The last resize steps skipped observations (the loop error): they
     /// are delivered at the next rendering opportunity.
     pub resize_skipped: bool,
@@ -330,6 +340,13 @@ pub struct LoopState {
     /// Functions registered per realm by the frames prelude
     /// (`crossOriginWindow`, `receiveMessage`).
     pub realm_hooks: Vec<(oxide_js::vm::RealmId, String, Value)>,
+    /// Web Locks requests in flight or held, by request id: the realm
+    /// that made them (see `locks.rs`).
+    pub lock_requests: std::collections::HashMap<u64, oxide_js::vm::RealmId>,
+    /// The media session state last sent to the browser.
+    pub media_session: Option<crate::mediasession::MediaSessionState>,
+    /// The realms (documents) holding a screen wake lock.
+    pub wake_locks: std::collections::HashSet<oxide_js::vm::RealmId>,
     /// The session history of each navigable as the Navigation API keeps
     /// it (`None`: the top-level one, else the frame element), so a frame's
     /// next document continues it (see `navigation.rs`).

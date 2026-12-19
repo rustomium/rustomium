@@ -5445,7 +5445,10 @@ fn scope_rules_roots_limits_and_proximity() {
     assert_eq!(style_of(html, "below").color, rgb(0, 0, 255));
     assert_eq!(style_of(html, "out").color, rgb(0, 0, 0));
     // The nearer root wins at equal specificity, whatever the order.
-    assert_eq!(style_of(html, "near-light").background_color, rgb(255, 255, 255));
+    assert_eq!(
+        style_of(html, "near-light").background_color,
+        rgb(255, 255, 255)
+    );
     assert_eq!(style_of(html, "near-dark").background_color, rgb(0, 0, 0));
     // `@scope` without a start: the owner `<style>`'s parent.
     assert_eq!(style_of(html, "implicit").color, rgb(255, 0, 0));

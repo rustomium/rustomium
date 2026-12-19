@@ -798,7 +798,12 @@ impl WebView {
                         rustomium_media::capture::request::CaptureError::denied(),
                     ))),
                     PageRequest::Devices { .. } => Some(PageReply::Devices(Vec::new())),
-                    PageRequest::StopCapture { .. } => None,
+                    // No share sheet in a web view: canceled.
+                    PageRequest::Share { .. } => Some(PageReply::Shared(false)),
+                    // No OS media overlay in a web view.
+                    PageRequest::StopCapture { .. }
+                    | PageRequest::MediaSession(_)
+                    | PageRequest::WakeLock { .. } => None,
                 };
                 if let Some(reply) = reply
                     && id != 0

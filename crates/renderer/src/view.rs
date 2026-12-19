@@ -546,6 +546,16 @@ impl ViewHost for RendererView {
         self.engine.borrow_mut().box_sizes(dom, document, nodes)
     }
 
+    fn painted(
+        &self,
+        dom: &Dom,
+        document: NodeId,
+        key: u64,
+        boxes: bool,
+    ) -> Option<rustomium_bindings::view::PaintedFrame> {
+        self.engine.borrow_mut().painted(dom, document, key, boxes)
+    }
+
     fn hit_test(&self, dom: &Dom, document: NodeId, x: f64, y: f64) -> Option<NodeId> {
         self.engine
             .borrow_mut()

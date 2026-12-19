@@ -2806,9 +2806,10 @@ impl Renderer {
             // A rendering opportunity without a new frame: observers whose
             // inputs changed (a scroll, a new observation) still run their
             // steps, on the current layout.
-            if doc.observations_due() || doc.lazy_check {
+            if doc.observations_due() || doc.lazy_check || doc.timeline_due() {
                 doc.run_resize_observers(viewport);
                 doc.run_intersection_observers();
+                doc.run_timeline();
                 doc.release_lazy_images();
                 doc.next_render_at = cadence;
                 self.discover();
@@ -2912,6 +2913,8 @@ impl Renderer {
         // layout that was just painted.
         if let Some(doc) = self.doc.as_mut() {
             doc.run_intersection_observers();
+            // The performance timeline: what this frame painted.
+            doc.run_timeline();
             // Lazy images that came near the viewport.
             if doc.release_lazy_images() {
                 self.discover();

@@ -380,6 +380,72 @@ pub struct IntersectionGeometry {
     pub root_bounds: Option<RectF>,
 }
 
+/// What a piece of [`PaintedContent`] is, for Paint Timing and Largest
+/// Contentful Paint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PaintedContentKind {
+    /// Text (contentful); the node is the element whose block holds it.
+    Text,
+    /// A loaded image: `<img>`, a `url()` background image, an `<svg>`
+    /// `<image>`, a video poster (contentful, a Largest Contentful Paint
+    /// candidate).
+    Image,
+    /// Other contentful content (a `<canvas>` with a context, an `<svg>`,
+    /// a video frame).
+    Contentful,
+    /// Content that paints but is not contentful (backgrounds, borders,
+    /// an image that has not loaded).
+    Decoration,
+}
+
+/// Something a frame painted (see [`ViewHost::painted`]); document
+/// coordinates.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PaintedContent {
+    /// The element.
+    pub node: NodeId,
+    /// What it is.
+    pub kind: PaintedContentKind,
+    /// The part of it that shows in the viewport (not empty).
+    pub visible: RectF,
+    /// Its whole (transformed) box.
+    pub rect: RectF,
+    /// Images: their natural size.
+    pub natural: Option<(f64, f64)>,
+    /// Images: the URL of a background image (`None` for an `<img>`,
+    /// whose URL is its current source).
+    pub url: Option<String>,
+}
+
+/// The layout box of an element in a painted frame (Layout Instability).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PaintedBox {
+    /// The element.
+    pub node: NodeId,
+    /// Its border box, untransformed: its layout position (document
+    /// coordinates).
+    pub layout: RectF,
+    /// Its border box as it shows (transformed, not clipped).
+    pub visual: RectF,
+    /// The part of it that shows in the viewport (may be empty).
+    pub visible: RectF,
+}
+
+/// What the last frame of a document painted (see [`ViewHost::painted`]).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct PaintedFrame {
+    /// Identifies the frame's layout, scroll position and loaded images:
+    /// the same key, the same content.
+    pub key: u64,
+    /// The key is the one asked about: nothing else is filled in.
+    pub unchanged: bool,
+    /// The viewport (document coordinates).
+    pub viewport: RectF,
+    /// The painted content, in painting order.
+    pub content: Vec<PaintedContent>,
+    /// The elements' boxes (when asked for).
+    pub boxes: Vec<PaintedBox>,
+}
 /// One element's ResizeObserver box sizes, in CSS px.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct BoxSizes {
@@ -599,6 +665,21 @@ pub trait ViewHost: std::fmt::Debug {
     /// are not rendered (forces layout if stale).
     fn box_sizes(&self, _dom: &Dom, _document: NodeId, nodes: &[NodeId]) -> Vec<Option<BoxSizes>> {
         vec![None; nodes.len()]
+    }
+    /// What the last frame of `document` painted, for the performance
+    /// timeline (paint timing, largest contentful paint, layout shifts;
+    /// see [`crate::timeline`]), with the elements' boxes when `boxes`.
+    /// When `key` is the key of the current frame, only that is said
+    /// ([`PaintedFrame::unchanged`]). Uses the current layout (forces
+    /// one only if it is stale). `None`: nothing is rendered.
+    fn painted(
+        &self,
+        _dom: &Dom,
+        _document: NodeId,
+        _key: u64,
+        _boxes: bool,
+    ) -> Option<PaintedFrame> {
+        None
     }
     /// Computed values of `node` (or its `::before`/`::after`) as
     /// `(property, serialized value)` pairs.
@@ -2560,6 +2641,12 @@ pub(crate) fn install_prelude(vm: &mut Vm) {
     crate::browser::install_browser_prelude(vm);
     crate::cookies::install_cookies_prelude(vm);
     crate::streams::install_streams_prelude(vm);
+    crate::scheduler::install_scheduler_prelude(vm);
+    crate::timeline::install_performance_prelude(vm, false);
+    crate::locks::install_locks_prelude(vm);
+    crate::mediasession::install_mediasession_prelude(vm);
+    crate::wakelock::install_wakelock_prelude(vm);
+    crate::share::install_share_prelude(vm);
     crate::workers::lazy::install(vm, crate::workers::lazy::Lazy::WindowStorage);
     crate::workers::install_workers_prelude(vm);
     crate::workers::lazy::install(vm, crate::workers::lazy::Lazy::Canvas);

@@ -418,9 +418,9 @@
   }
 
   // Creates the engine node behind `node`; `opts` are the AudioNodeOptions.
-  function initNode(node, context, kind, a, b, cfg, opts, where) {
+  function initNode(node, context, kind, a, b, cfg, opts, where, made) {
     const cs = ctxState(context, where);
-    const info = N.node(cs.id, node, kind, a, b);
+    const info = made || N.node(cs.id, node, kind, a, b);
     const s = {
       context, cs, id: info[0], inputs: cfg.inputs, outputs: cfg.outputs,
       count: cfg.count === undefined ? 2 : cfg.count, mode: cfg.mode || 'max', interp: cfg.interp || 'speakers',
@@ -1142,6 +1142,171 @@
   }
   iface(AudioListener, 'AudioListener');
 
+  // ------------------------------------------------------------ AudioWorklet
+
+  // https://webaudio.github.io/web-audio-api/#AudioWorklet — the scope runs
+  // on its own thread (audioworklet.rs); messages cross through the
+  // cluster's ports, serialized by workers.js (`__rustomiumClone`).
+  const cloneHooks = () => { void G.MessageChannel; return G.__rustomiumClone; };
+
+  function workletPort(ws) {
+    if (ws.port) return ws.port;
+    const id = N.worklet(ws.cs.id);
+    if (id < 0) return null;
+    ws.port = cloneHooks().port(id);
+    return ws.port;
+  }
+
+  class Worklet {
+    constructor(token) {
+      if (token !== TOKEN) illegal();
+    }
+    addModule(moduleURL, options) {
+      let ws;
+      try { ws = state(this); } catch (e) { return Promise.reject(e); }
+      const where = "Failed to execute 'addModule' on 'Worklet'";
+      if (arguments.length < 1) return Promise.reject(new TypeError(`${where}: 1 argument required, but only 0 present.`));
+      let url, credentials;
+      try {
+        const o = dict(options);
+        credentials = o.credentials === undefined ? 'same-origin' : enumValue(o.credentials, ['omit', 'same-origin', 'include'], 'RequestCredentials');
+      } catch (e) { return Promise.reject(e); }
+      try {
+        const base = G.document ? G.document.baseURI : undefined;
+        url = new URL(String(moduleURL), base).href;
+      } catch (e) {
+        return Promise.reject(fail(`${where}: The URL '${String(moduleURL)}' is invalid.`, 'SyntaxError'));
+      }
+      const cs = ws.cs;
+      return new Promise((resolve, reject) => {
+        if (!workletPort(ws)) { reject(fail(`${where}: AudioWorklet is not available.`, 'AbortError')); return; }
+        const request = ++cs.nextRequest;
+        cs.modules.set(request, { resolve, reject });
+        if (!N.addModule(cs.id, url, credentials, request)) {
+          cs.modules.delete(request);
+          reject(fail(`${where}: Unable to load a worklet's module.`, 'AbortError'));
+        }
+      });
+    }
+  }
+  iface(Worklet, 'Worklet');
+
+  class AudioWorklet extends Worklet {
+    constructor(token) {
+      if (token !== TOKEN) illegal();
+      super(TOKEN);
+    }
+    get port() { return workletPort(state(this)); }
+  }
+  iface(AudioWorklet, 'AudioWorklet');
+
+  // AudioParamMap (maplike<DOMString, AudioParam>, read only).
+  class AudioParamMap {
+    constructor(token, map) {
+      if (token !== TOKEN) illegal();
+      S.set(this, map);
+    }
+    get size() { return state(this).size; }
+    entries() { return state(this).entries(); }
+    keys() { return state(this).keys(); }
+    values() { return state(this).values(); }
+    forEach(callback, thisArg) {
+      const m = state(this);
+      if (typeof callback !== 'function') throw new TypeError("Failed to execute 'forEach' on 'AudioParamMap': The callback provided as parameter 1 is not a function.");
+      m.forEach((v, k) => callback.call(thisArg, v, k, this));
+    }
+    get(key) { return state(this).get(String(key)); }
+    has(key) { return state(this).has(String(key)); }
+  }
+  Object.defineProperty(AudioParamMap.prototype, Symbol.iterator, {
+    value: AudioParamMap.prototype.entries, writable: true, configurable: true,
+  });
+  iface(AudioParamMap, 'AudioParamMap');
+
+  // https://webaudio.github.io/web-audio-api/#AudioWorkletNode
+  class AudioWorkletNode extends AudioNode {
+    constructor(context, name, options) {
+      const where = "Failed to construct 'AudioWorkletNode'";
+      if (!new.target) throw new TypeError(`${where}: Please use the 'new' operator.`);
+      if (arguments.length < 2) throw new TypeError(`${where}: 2 arguments required, but only ${arguments.length} present.`);
+      const cs = ctxState(context, where);
+      const nodeName = String(name);
+      const o = dict(options, null);
+      // The dictionary, converted (members in WebIDL order; absent members
+      // without a default stay absent).
+      const opts = {};
+      if (o.channelCount !== undefined) opts.channelCount = enforceUlong(o.channelCount, null);
+      if (o.channelCountMode !== undefined) opts.channelCountMode = enumValue(o.channelCountMode, MODES, 'ChannelCountMode');
+      if (o.channelInterpretation !== undefined) opts.channelInterpretation = enumValue(o.channelInterpretation, INTERPS, 'ChannelInterpretation');
+      opts.numberOfInputs = o.numberOfInputs === undefined ? 1 : ulong(o.numberOfInputs);
+      opts.numberOfOutputs = o.numberOfOutputs === undefined ? 1 : ulong(o.numberOfOutputs);
+      if (o.outputChannelCount !== undefined) {
+        const v = o.outputChannelCount;
+        if (v === null || typeof v !== 'object' || typeof v[Symbol.iterator] !== 'function') throw new TypeError(`${where}: The provided value cannot be converted to a sequence.`);
+        opts.outputChannelCount = Array.from(v, (x) => enforceUlong(x, null));
+      }
+      if (o.parameterData !== undefined) {
+        const v = o.parameterData;
+        if (v === null || (typeof v !== 'object' && typeof v !== 'function')) throw new TypeError(`${where}: The provided value is not of type 'record<DOMString, double>'.`);
+        const rec = {};
+        for (const k of Reflect.ownKeys(v)) {
+          if (typeof k !== 'string') continue;
+          const d = Object.getOwnPropertyDescriptor(v, k);
+          if (!d || !d.enumerable) continue;
+          rec[k] = double(v[k], null);
+        }
+        opts.parameterData = rec;
+      }
+      if (o.processorOptions !== undefined) {
+        const v = o.processorOptions;
+        if (v === null || (typeof v !== 'object' && typeof v !== 'function')) throw new TypeError(`${where}: The provided value is not of type 'object'.`);
+        opts.processorOptions = v;
+      }
+      const reg = cs.processors && cs.processors.get(nodeName);
+      if (!reg) throw fail(`${where}: AudioWorkletNode cannot be created: The node name '${nodeName}' is not defined in AudioWorkletGlobalScope.`, 'InvalidStateError');
+      const nIn = opts.numberOfInputs, nOut = opts.numberOfOutputs;
+      if (nIn === 0 && nOut === 0) throw fail(`${where}: AudioWorkletNode cannot be created: number of inputs and number of outputs cannot be both zero.`, 'NotSupportedError');
+      if (nIn > 32 || nOut > 32) throw fail(`${where}: AudioWorkletNode cannot be created: too many inputs or outputs (at most 32).`, 'NotSupportedError');
+      if (opts.outputChannelCount !== undefined) {
+        for (const c of opts.outputChannelCount) {
+          if (c === 0 || c > MAX_CHANNELS) throw fail(`${where}: AudioWorkletNode cannot be created: The channel count provided (${c}) is outside the range [1, ${MAX_CHANNELS}].`, 'NotSupportedError');
+        }
+        if (opts.outputChannelCount.length !== nOut) throw fail(`${where}: AudioWorkletNode cannot be created: Length of specified |outputChannelCount| (${opts.outputChannelCount.length}) does not match the given number of outputs (${nOut}).`, 'IndexSizeError');
+      }
+      // The channel options, checked before anything is created.
+      const probe = { rules: {} };
+      if (opts.channelCount !== undefined) setCount(probe, opts.channelCount, where);
+      if (opts.channelCountMode !== undefined) setMode(probe, opts.channelCountMode, where);
+      // The options travel to the scope (DataCloneError here).
+      const [record] = cloneHooks().serialize(opts, []);
+      super(TOKEN);
+      if (!workletPort(cs.workletState())) throw fail(`${where}: AudioWorklet is not available.`, 'InvalidStateError');
+      const info = N.workletNode(cs.id, this, nodeName, nIn, nOut, opts.outputChannelCount === undefined ? null : opts.outputChannelCount,
+        reg.map((d) => [d[1], d[2], d[3], d[4] === 'k-rate']), record);
+      if (!info) throw fail(`${where}: AudioWorkletNode cannot be created.`, 'InvalidStateError');
+      const portId = info[1];
+      const nodeId = info[0];
+      Promise.resolve().then(() => N.workletStart(cs.id, nodeId));
+      const made = [info[0]];
+      for (let i = 2; i < info.length; i++) made.push(info[i]);
+      const s = initNode(this, context, 'worklet', 0, 0, { inputs: nIn, outputs: nOut }, opts, where, made);
+      s.port = cloneHooks().port(portId);
+      const map = new Map();
+      reg.forEach((d, i) => { map.set(d[0], makeParam(cs, made, 1 + i * 5, this, d[0])); });
+      s.paramMap = new AudioParamMap(TOKEN, map);
+      if (opts.parameterData) {
+        for (const k of Object.keys(opts.parameterData)) {
+          const p = map.get(k);
+          if (p) N.pinit(cs.id, state(p).id, Math.fround(opts.parameterData[k]));
+        }
+      }
+    }
+    get parameters() { return state(this).paramMap; }
+    get port() { return state(this).port; }
+  }
+  handler(AudioWorkletNode.prototype, 'processorerror');
+  iface(AudioWorkletNode, 'AudioWorkletNode');
+
   // ------------------------------------------------------------ contexts
 
   class BaseAudioContext extends EventTarget {
@@ -1154,6 +1319,14 @@
     get currentTime() { return N.time(state(this).id); }
     get listener() { return state(this).listener; }
     get state() { return state(this).state; }
+    get audioWorklet() {
+      const cs = state(this);
+      if (!cs.audioWorklet) {
+        cs.audioWorklet = new AudioWorklet(TOKEN);
+        S.set(cs.audioWorklet, cs.workletState());
+      }
+      return cs.audioWorklet;
+    }
     createBuffer(numberOfChannels, length, sampleRate) {
       state(this);
       const c = ['BaseAudioContext', 'createBuffer'];
@@ -1237,7 +1410,9 @@
       id: info[0], offline, sampleRate: rate, length, state: 'suspended',
       nextRequest: 0, decodes: new Map(), resumes: [], suspends: [], closes: [],
       offlineSuspends: new Map(), rendering: null, started: false, wantRunning: false,
+      processors: new Map(), modules: new Map(), worklet: null,
     };
+    cs.workletState = () => cs.worklet || (cs.worklet = { cs, port: null });
     S.set(ctx, cs);
     const dest = new AudioDestinationNode(TOKEN);
     S.set(dest, {
@@ -1263,7 +1438,7 @@
   // policy allows it.
   function autoResume(cs) {
     if (cs.offline || cs.state === 'closed') return;
-    if (cs.wantRunning && cs.state !== 'running' && N.autoplay()) N.state(cs.id, 'resume');
+    if (cs.wantRunning && cs.state !== 'running' && N.autoplay()) { cs.startSent = true; N.state(cs.id, 'resume'); }
   }
 
   const LATENCY = ['balanced', 'interactive', 'playback'];
@@ -1284,7 +1459,7 @@
       cs.latencyHint = o.latencyHint;
       // Autoplay: starts only with a gesture (or an allowed site).
       cs.wantRunning = true;
-      if (N.autoplay()) N.state(cs.id, 'resume');
+      if (N.autoplay()) { cs.startSent = true; N.state(cs.id, 'resume'); }
     }
     get baseLatency() { state(this); return 256 / this.sampleRate; }
     get outputLatency() { const s = state(this); return s.state === 'running' ? N.latency(s.id) : 0; }
@@ -1311,7 +1486,7 @@
       if (s.state === 'closed') return Promise.reject(fail("Failed to execute 'suspend' on 'AudioContext': Cannot suspend a closed AudioContext.", 'InvalidStateError'));
       s.wantRunning = false;
       // A resume on its way runs first (the context starts, then stops).
-      const starting = s.resumes.length > 0 && s.resumeSent;
+      const starting = (s.resumes.length > 0 && s.resumeSent) || !!s.startSent;
       if (s.state === 'suspended' && !starting) return Promise.resolve();
       return new Promise((resolve) => {
         s.suspends.push(resolve);
@@ -1428,7 +1603,7 @@
 
   // ------------------------------------------------------------ engine events
 
-  N.hook((kind, ctx, a, b, c, d) => {
+  N.hook((kind, ctx, a, b, c, d, e) => {
     const s = S.get(ctx);
     if (!s) return;
     switch (kind) {
@@ -1439,6 +1614,7 @@
       case 'state': {
         if (a === 'running') {
           s.resumeSent = false;
+          s.startSent = false;
           if (!s.suspendAfterResume) s.suspending = false;
           if (s.state !== 'closed') setState(ctx, s, 'running');
           for (const r of s.resumes.splice(0)) r.resolve();
@@ -1481,6 +1657,23 @@
           setState(ctx, s, 'closed');
           fire(ctx, new OfflineAudioCompletionEvent('complete', { renderedBuffer: buffer }));
         });
+        break;
+      }
+      case 'registered': {
+        s.processors.set(a, Array.from(b, (d) => [d[0], d[1], d[2], d[3], d[4] ? 'k-rate' : 'a-rate']));
+        break;
+      }
+      case 'module': {
+        const r = s.modules.get(a);
+        s.modules.delete(a);
+        if (!r) break;
+        if (b === null) { r.resolve(); break; }
+        const C = { SyntaxError, TypeError, RangeError, ReferenceError, EvalError, URIError }[b];
+        r.reject(C ? new C(c) : b === 'Error' ? new Error(c) : fail(c, b));
+        break;
+      }
+      case 'processorerror': {
+        if (a) fire(a, new G.ErrorEvent('processorerror', { message: b, filename: c, lineno: d, colno: e }));
         break;
       }
       case 'decoded': {

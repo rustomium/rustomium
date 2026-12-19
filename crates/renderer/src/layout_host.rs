@@ -92,6 +92,18 @@ impl LayoutHost {
         e.invalidate_replaced_sizes();
     }
 
+    /// The CSS image URLs (`background-image: url()` and the like) the
+    /// layouts since the last call used, taken (computed URLs: relative
+    /// ones are resolved against the document base URL).
+    pub fn take_wanted_css_images(&self) -> Vec<std::sync::Arc<str>> {
+        self.engine.borrow_mut().take_wanted_css_images()
+    }
+
+    /// A decoded CSS image (see [`LayoutHost::take_wanted_css_images`]).
+    pub fn set_css_image(&self, url: std::sync::Arc<str>, image: Image) {
+        self.engine.borrow_mut().insert_css_image(url, image);
+    }
+
     /// The image of an `<img>` element failed to load, or it has none.
     pub fn set_broken_image(&self, node: NodeId) {
         let mut e = self.engine.borrow_mut();
@@ -302,6 +314,16 @@ impl ViewHost for LayoutHost {
         nodes: &[NodeId],
     ) -> Vec<Option<rustomium_bindings::view::BoxSizes>> {
         self.engine.borrow_mut().box_sizes(dom, document, nodes)
+    }
+
+    fn painted(
+        &self,
+        dom: &Dom,
+        document: NodeId,
+        key: u64,
+        boxes: bool,
+    ) -> Option<rustomium_bindings::view::PaintedFrame> {
+        self.engine.borrow_mut().painted(dom, document, key, boxes)
     }
 
     fn hit_test(&self, dom: &Dom, document: NodeId, x: f64, y: f64) -> Option<NodeId> {
