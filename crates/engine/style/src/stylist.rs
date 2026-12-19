@@ -4226,7 +4226,17 @@ impl Stylist {
             // siblings), end the walk.
             let mut walked: crate::fxhash::FxHashMap<NodeId, (usize, usize)> = Default::default();
             // (Sibling subtrees already added for `inner_siblings`.)
+            // Each walk goes on to the last sibling, so a walk that reaches
+            // a sibling already walked (with the same touches) stops there:
+            // a parent whose children change many times is walked once
+            // (css/selectors/invalidation/has-complexity.html).
             let mut inner_walked: crate::fxhash::FxHashSet<(NodeId, usize)> = Default::default();
+            // (Parents whose children were added for `siblings`, and
+            // previous siblings added at a distance with touches: the same
+            // for walks towards the first sibling.)
+            let mut children_added: crate::fxhash::FxHashSet<(NodeId, usize)> = Default::default();
+            let mut previous_walked: crate::fxhash::FxHashSet<(NodeId, usize, usize)> =
+                Default::default();
             // Removals touch what the removed subtrees had: their elements
             // now, with the attributes they had (unless changed since:
             // anything then), and those of every subtree removed. (An
@@ -4398,8 +4408,11 @@ impl Stylist {
                     };
                     while let Some(s) = first {
                         first = dom.next_sibling(s);
-                        if dom.element(s).is_none() || !inner_walked.insert((s, t)) {
+                        if dom.element(s).is_none() {
                             continue;
+                        }
+                        if !inner_walked.insert((s, t)) {
+                            break;
                         }
                         for d in dom.descendants(s) {
                             if dom.element(d).is_some_and(|e| has.may_match(e)) {
@@ -4414,6 +4427,7 @@ impl Stylist {
                 // below starts at its parent.
                 if has.siblings
                     && let DomChange::Removed { parent: p, .. } | DomChange::Children(p) = change
+                    && children_added.insert((p, t))
                 {
                     for c in dom.children(p) {
                         if dom.element(c).is_some_and(|e| has.may_match(e)) {
@@ -4438,6 +4452,9 @@ impl Stylist {
                     if has.siblings {
                         let mut prev = dom.previous_sibling(a);
                         while let Some(p) = prev {
+                            if !previous_walked.insert((p, 0, t)) {
+                                break;
+                            }
                             if dom.element(p).is_some_and(|e| has.may_match(e)) {
                                 add(&mut candidates, &mut touches, p, 0, t);
                             }
@@ -4464,6 +4481,9 @@ impl Stylist {
                     if has.siblings {
                         let mut prev = dom.previous_sibling(a);
                         while let Some(p) = prev {
+                            if !previous_walked.insert((p, distance, t)) {
+                                break;
+                            }
                             if dom.element(p).is_some_and(|e| has.may_match(e)) {
                                 add(&mut candidates, &mut touches, p, distance, t);
                             }
