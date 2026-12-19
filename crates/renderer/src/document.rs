@@ -2184,7 +2184,9 @@ impl Document {
             return requests;
         }
         match payload {
-            Payload::Stylesheet { text, url, .. } => {
+            Payload::Stylesheet {
+                text, url, parsed, ..
+            } => {
                 let Some(Resource::Sheet(entry)) = self.resources.get(&key) else {
                     return requests;
                 };
@@ -2195,7 +2197,10 @@ impl Document {
                 }
                 self.sheets_loaded += 1;
                 let (root, depth, owner, doc) = (entry.root, entry.depth, entry.owner, entry.doc);
-                let sheet = Stylesheet::parse(&text, Origin::Author, Some(&url));
+                let sheet = match parsed {
+                    Some(sheet) => *sheet,
+                    None => Stylesheet::parse(&text, Origin::Author, Some(&url)),
+                };
                 if key == root {
                     // What the `<link>`'s CSSOM shows (its own rules; the
                     // imports are rules of it).
