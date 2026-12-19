@@ -291,6 +291,11 @@ const NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
     ("removeAnimation", 1, n_remove_animation),
     ("setHook", 2, crate::view::n_set_hook),
     ("dispatch", 2, crate::view::n_dispatch),
+    (
+        "lazySvgAnimated",
+        0,
+        crate::workers::lazy::n_lazy_svg_animated,
+    ),
 ];
 
 /// Runs [`COMPAT_PRELUDE`] in the current realm.

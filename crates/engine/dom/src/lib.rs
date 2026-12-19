@@ -27,6 +27,7 @@ pub mod forms;
 pub mod gc;
 mod html;
 mod html_elements;
+mod ids;
 mod mutation;
 mod node;
 pub mod range;

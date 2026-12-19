@@ -2563,7 +2563,7 @@ pub(crate) fn enumerable_members(vm: &mut Vm, global: ObjRef, before: usize) {
 /// The part of [`enumerable_members`] for one global value `c`: if it is
 /// a class (callable, with a non-writable `prototype` object), its
 /// prototype's members become enumerable.
-fn members_enumerable(vm: &mut Vm, c: ObjRef) {
+pub(crate) fn members_enumerable(vm: &mut Vm, c: ObjRef) {
     if !vm.is_callable(&Value::Object(c)) {
         return;
     }

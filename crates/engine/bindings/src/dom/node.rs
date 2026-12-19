@@ -10,7 +10,6 @@ use crate::generated::{
     DocumentFragmentMethods, DocumentTypeMethods, NodeMethods, dicts, unions::NodeOrDomString,
 };
 use crate::rt::{self, JsResult, ObjRef, Vm};
-use crate::state::env;
 
 /// Runs `f` with the DOM borrowed. (The binding state is borrowed from
 /// the VM, not cloned: every DOM getter runs this.)
@@ -293,21 +292,8 @@ pub fn next_element_sibling(vm: &Vm, this: NodeId) -> Option<NodeId> {
 
 /// `NonElementParentNode.getElementById()`.
 pub fn get_element_by_id(vm: &Vm, this: NodeId, id: &str) -> Option<NodeId> {
-    if id.is_empty() {
-        return None;
-    }
-    let env = env(vm);
-    let dom = env.dom.borrow();
-    if dom.node_type(this) != NodeType::Document {
-        return dom
-            .descendants(this)
-            .skip(1)
-            .find(|&n| dom.element(n).is_some() && dom.get_attribute(n, "id") == Some(id));
-    }
-    // Documents: an id map kept across DOM changes that cannot affect it,
-    // so repeated lookups are not quadratic.
-    let mut cache = env.id_cache.borrow_mut();
-    crate::dom::idmap::lookup(&mut cache, &dom, this, crate::dom::idmap::id_keys, id)
+    // (The DOM's id index: no walk of the tree.)
+    with_dom(vm, |d| d.first_element_with_id(this, id))
 }
 
 fn is_equal_node(dom: &Dom, a: NodeId, b: NodeId) -> bool {

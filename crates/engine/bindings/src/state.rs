@@ -341,9 +341,6 @@ pub struct LoopState {
     pub script_realms: Vec<(String, oxide_js::vm::RealmId)>,
 }
 
-/// The `getElementById` cache (see [`crate::dom::idmap`]).
-pub(crate) type IdCache = Option<crate::dom::idmap::IdMap>;
-
 /// The binding state of one JS runtime: the DOM arena, the windows and
 /// event-loop data.
 #[derive(Debug)]
@@ -383,8 +380,6 @@ pub struct Env {
     pub global: Cell<Option<oxide_js::vm::ObjRef>>,
     /// All windows (the main window first, then nested browsing contexts).
     pub windows: RefCell<Vec<WindowInfo>>,
-    /// `getElementById` cache.
-    pub(crate) id_cache: RefCell<IdCache>,
     /// The embedder's layout, navigation and network services.
     pub view: RefCell<Option<Rc<dyn crate::view::ViewHost>>>,
     /// Custom element registries, reactions and slot change signals.

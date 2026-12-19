@@ -163,9 +163,26 @@ fn query_matches(cx: &MatchingContext<'_>, sel: &[Selector], n: NodeId, e: &Elem
         .any(|s| s.pseudo_element.is_none() && cx.may_match(s, e) && cx.matches(s, n))
 }
 
+/// The id of a selector list that is one `#id` (looked up in the DOM's id
+/// index instead of a walk), unless ids match case-insensitively (quirks
+/// mode).
+fn plain_id<'a>(d: &Dom, scope: NodeId, sel: &'a [Selector]) -> Option<&'a str> {
+    let [s] = sel else { return None };
+    let [Component::Id(id)] = &s.components[..] else {
+        return None;
+    };
+    (s.pseudo_element.is_none() && d.document_mode(d.node_document(scope)) != DocumentMode::Quirks)
+        .then_some(&**id)
+}
+
 /// `querySelector()`.
 pub fn query_selector(vm: &mut Vm, this: NodeId, text: &str) -> JsResult<Option<NodeId>> {
     let sel = parse(vm, text)?;
+    if let Some(found) = with_dom(vm, |d| {
+        plain_id(d, this, &sel).map(|id| d.first_element_with_id(this, id))
+    }) {
+        return Ok(found);
+    }
     Ok(with_scope(vm, this, sel, |d, cx, sel| {
         d.descendant_elements(this)
             .find(|&(n, e)| query_matches(cx, sel, n, e))
@@ -176,12 +193,19 @@ pub fn query_selector(vm: &mut Vm, this: NodeId, text: &str) -> JsResult<Option<
 /// `querySelectorAll()`.
 pub fn query_selector_all(vm: &mut Vm, this: NodeId, text: &str) -> JsResult<ObjRef> {
     let sel = parse(vm, text)?;
-    let found = with_scope(vm, this, sel, |d, cx, sel| {
-        d.descendant_elements(this)
-            .filter(|&(n, e)| query_matches(cx, sel, n, e))
-            .map(|(n, _)| n)
-            .collect::<Vec<_>>()
+    let by_id = with_dom(vm, |d| {
+        plain_id(d, this, &sel).map(|id| d.elements_with_id(this, id))
     });
+    let found = if let Some(found) = by_id {
+        found
+    } else {
+        with_scope(vm, this, sel, |d, cx, sel| {
+            d.descendant_elements(this)
+                .filter(|&(n, e)| query_matches(cx, sel, n, e))
+                .map(|(n, _)| n)
+                .collect::<Vec<_>>()
+        })
+    };
     Ok(crate::dom::collections::new_node_list(
         vm,
         crate::dom::collections::ListKind::Static(found),
@@ -204,4 +228,27 @@ pub fn closest(vm: &mut Vm, this: NodeId, text: &str) -> JsResult<Option<NodeId>
             .chain(d.ancestors(this))
             .find(|&n| d.element(n).is_some() && matches_el(cx, sel, n))
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plain_ids_use_the_index() {
+        let mut d = Dom::new();
+        let doc = d.create_document();
+        let id = |d: &Dom, t: &str| {
+            plain_id(d, doc, &parse_cached(t).expect("parses")).map(str::to_owned)
+        };
+        assert_eq!(id(&d, "#a").as_deref(), Some("a"));
+        assert_eq!(id(&d, " #a-b\\.c ").as_deref(), Some("a-b.c"));
+        // (`*#a` is `#a`.)
+        assert_eq!(id(&d, "*#a").as_deref(), Some("a"));
+        for t in ["#a, #b", "div#a", "#a::before", "#a > b", "#a.b"] {
+            assert_eq!(id(&d, t), None, "{t}");
+        }
+        d.set_document_mode(doc, DocumentMode::Quirks);
+        assert_eq!(id(&d, "#a"), None);
+    }
 }

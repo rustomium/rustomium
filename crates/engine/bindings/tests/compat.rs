@@ -616,3 +616,43 @@ fn svg_view_box_and_preserve_aspect_ratio_reflect() {
         ]
     );
 }
+
+/// The SVG animated attributes load on first use, defining their
+/// properties where the stubs were: the same keys in the same order, and
+/// the stubs gone.
+#[test]
+fn svg_animated_attributes_load_in_place() {
+    let out = run(&format!(
+        "{LOG}
+        const ifaces = Object.getOwnPropertyNames(globalThis).filter((n) => /^SVG.*Element$/.test(n));
+        const snap = () => JSON.stringify([Reflect.ownKeys(globalThis).filter((k) => typeof k === 'string'),
+          ...ifaces.flatMap((n) => [Reflect.ownKeys(globalThis[n]), Reflect.ownKeys(globalThis[n].prototype)])]);
+        const before = snap();
+        log('x' in SVGRectElement.prototype, 'SVGLength' in globalThis);
+        const keys = [];
+        for (const k in SVGFEBlendElement.prototype) if (k === 'mode' || k === 'SVG_FEBLEND_MODE_SCREEN') keys.push(k);
+        log(keys.join());
+        const r = document.getElementById('c');
+        log(r.r.baseVal.value, r.r === r.r, typeof SVGLength, SVGLength.SVG_LENGTHTYPE_PX);
+        log(before === snap());
+        const d = Object.getOwnPropertyDescriptor(SVGCircleElement.prototype, 'r');
+        // (The getter itself, not a stub named `r`.)
+        log(typeof d.get, d.enumerable, d.configurable, d.get.name);
+        const c = Object.getOwnPropertyDescriptor(SVGFEBlendElement, 'SVG_FEBLEND_MODE_SCREEN');
+        log(c.value, c.enumerable, c.writable, c.configurable);
+        log(Object.keys(SVGAnimatedLength.prototype).join());
+        "
+    ));
+    assert_eq!(
+        out,
+        [
+            "true true",
+            "mode,SVG_FEBLEND_MODE_SCREEN",
+            "4 true function 5",
+            "true",
+            "function true true ",
+            "3 true false false",
+            "baseVal,animVal",
+        ]
+    );
+}
