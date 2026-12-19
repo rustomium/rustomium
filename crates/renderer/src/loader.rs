@@ -76,6 +76,8 @@ pub(crate) enum Event {
     FrameDue,
     /// The storage service sent events (see `rustomium_bindings::storage::pump`).
     Storage,
+    /// Media job commands are queued (see `renderer::media::JobBroker`).
+    MediaJobs,
     /// A media player's event (from the media process's link).
     Media(rustomium_media::MediaToRenderer),
     BrowserGone,

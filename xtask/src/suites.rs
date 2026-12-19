@@ -144,6 +144,8 @@ pub(crate) const WPT: Suite = Suite {
         // Missing-API batch 2: gamepad, recording and element capture,
         // WebCodecs, credentials and WebAuthn, the origin private file system.
         "/gamepad/",
+        // `test_feature_availability` (permissions policy tests).
+        "/permissions-policy/resources/",
         "/mediacapture-record/",
         "/mediacapture-fromelement/",
         "/webcodecs/",

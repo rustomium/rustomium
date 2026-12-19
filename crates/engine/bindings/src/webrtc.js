@@ -104,6 +104,7 @@
         notifyTrack(this);
         if (st.tap && st.tapWatchers) for (const fn of Array.from(st.tapWatchers)) fn('enabled', st.enabled);
         if (st.senders) for (const fn of Array.from(st.senders)) fn();
+        if (st.watchers) for (const fn of Array.from(st.watchers)) fn('enabled', st.enabled);
       }
       get muted() { return TS.get(this).muted; }
       get readyState() { return TS.get(this).state; }
@@ -115,6 +116,15 @@
         const cs = TS.get(c);
         cs.enabled = st.enabled; cs.muted = st.muted; cs.state = st.state; cs.hint = st.hint;
         if (st.tap) cs.tap = st.tap;
+        // A captured element's or canvas's track: the clone shares its
+        // source (and class).
+        if (st.pushed) {
+          cs.pushed = st.pushed;
+          cs.settings = st.settings;
+          if (cs.state === 'live') st.pushed.refs++;
+          Object.setPrototypeOf(c, Object.getPrototypeOf(this));
+          if (st.pushed.clone) st.pushed.clone(c);
+        }
         if (st.clones) st.clones.add(c); else st.clones = new Set([c]);
         if (st.local) {
           cs.local = Object.assign({}, st.local, { constraints: Object.assign({}, st.local.constraints) });
@@ -130,10 +140,16 @@
         notifyTrack(this);
         if (st.local) releaseSource(st.local.source);
         if (st.tap && st.tapWatchers) for (const fn of st.tapWatchers.splice(0)) fn('ended', false);
+        if (st.pushed && --st.pushed.refs === 0) st.pushed.end();
+        if (st.watchers) for (const fn of st.watchers.splice(0)) fn('ended', false);
       }
       getCapabilities() { return TS.get(this).local ? capabilitiesOf(this) : {}; }
       getConstraints() { const l = TS.get(this).local; return l ? Object.assign({}, l.constraints) : {}; }
-      getSettings() { return TS.get(this).local ? settingsOf(this) : {}; }
+      getSettings() {
+        const st = TS.get(this);
+        if (st.settings) return st.settings();
+        return st.local ? settingsOf(this) : {};
+      }
       applyConstraints(c) {
         const st = TS.get(this);
         if (c !== undefined && c !== null && typeof c !== 'object') return Promise.reject(new TypeError("Failed to execute 'applyConstraints' on 'MediaStreamTrack': The provided value is not of type 'MediaTrackConstraints'."));
@@ -243,10 +259,11 @@
     RTC.isStream = (v) => v instanceof MediaStream;
     // The tracks media elements can play: [{peer, mid, kind, enabled}].
     RTC.describe = (stream) => MS.get(stream).tracks
-      .filter((t) => TS.get(t).state === 'live' && (TS.get(t).src || TS.get(t).local || tapSource(TS.get(t))))
+      .filter((t) => TS.get(t).state === 'live' && (TS.get(t).src || TS.get(t).local || TS.get(t).pushed || tapSource(TS.get(t))))
       .map((t) => {
         const st = TS.get(t);
         if (st.local) return { source: st.local.source, kind: st.kind, enabled: st.enabled };
+        if (st.pushed) return { source: st.pushed.source, kind: st.kind, enabled: st.enabled };
         if (st.tap) return { source: tapSource(st), kind: st.kind, enabled: st.enabled };
         const src = st.src();
         return { peer: src.peer, mid: src.mid, kind: st.kind, enabled: st.enabled };
@@ -295,7 +312,35 @@
   RTC.trackSource = (t) => {
     const st = TS.get(t);
     if (!st || st.state !== 'live') return null;
+    if (st.pushed) return st.pushed.source || null;
     return st.local ? st.local.source : tapSource(st);
+  };
+  // A track whose frames the page pushes to media-process source
+  // `pushed.source` (a canvas's or media element's capture; see
+  // capture.js): `pushed.end()` runs once it and its clones all stopped;
+  // `settings()` answers getSettings(); `proto` is its class's prototype.
+  RTC.pushedTrack = (kind, label, pushed, settings, proto) => {
+    const t = new MediaStreamTrack(TOKEN, kind, label, null);
+    const st = TS.get(t);
+    pushed.refs = 1;
+    st.pushed = pushed;
+    st.muted = false;
+    if (settings) st.settings = settings;
+    if (proto) Object.setPrototypeOf(t, proto);
+    return t;
+  };
+  // `fn(change, enabled)` runs when track `t` is enabled or disabled
+  // ('enabled') and once it stops ('ended').
+  RTC.watchTrack = (t, fn) => {
+    const st = TS.get(t);
+    if (st) (st.watchers || (st.watchers = [])).push(fn);
+  };
+  // Ends track `t` from its source's side (fires `ended`).
+  RTC.endTrack = (t) => {
+    const st = TS.get(t);
+    if (!st || st.state === 'ended') return;
+    t.stop();
+    t.dispatchEvent(new Event('ended'));
   };
   RTC.trackEnabled = (t) => { const st = TS.get(t); return !!(st && st.enabled); };
 

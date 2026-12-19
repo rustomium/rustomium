@@ -109,6 +109,10 @@ impl ViewHost for WorkerView {
         self.environment.webgl_transport()
     }
 
+    fn media_jobs(&self) -> Option<std::sync::Arc<dyn rustomium_bindings::mediajobs::MediaJobs>> {
+        self.environment.media_jobs()
+    }
+
     fn net_request(&self, id: u64, mut request: NetRequest) -> bool {
         if request.origin.is_empty() {
             request.origin.clone_from(&self.origin);

@@ -458,7 +458,9 @@ pub(crate) struct WptView {
     capture: RefCell<Vec<(u64, rustomium_bindings::browser::BrowserRequest)>>,
     /// Granted sources and the senders that encode them (no media
     /// process here): source → capture session.
-    media: rustomium_media::capture::InProcessMedia,
+    media: Arc<rustomium_media::capture::InProcessMedia>,
+    /// Media jobs (recordings), run in process on `media`.
+    jobs: Arc<WptJobs>,
     sessions: RefCell<Vec<(u64, u64)>>,
     /// `test_driver` input devices (see `crate::wpt_input`).
     pub(crate) input: RefCell<crate::wpt_input::InputState>,
@@ -517,6 +519,7 @@ impl WptView {
             let _ = fonts.register_font(ahem);
         }
         let fonts = Rc::new(RefCell::new(fonts));
+        let media = Arc::new(rustomium_media::capture::InProcessMedia::default());
         WptView {
             root: root.to_path_buf(),
             url: url.to_owned(),
@@ -534,7 +537,8 @@ impl WptView {
             pending: std::cell::Cell::new(0),
             webgl: RefCell::default(),
             capture: RefCell::default(),
-            media: rustomium_media::capture::InProcessMedia::default(),
+            media: media.clone(),
+            jobs: Arc::new(WptJobs::new(media)),
             sessions: RefCell::default(),
             input: RefCell::default(),
             permissions: RefCell::default(),
@@ -1270,6 +1274,65 @@ impl WptView {
     }
 }
 
+/// Media jobs in process (WPT has no media process): events go straight
+/// to the jobs' sinks.
+pub(crate) struct WptJobs {
+    media: Arc<rustomium_media::capture::InProcessMedia>,
+    sinks: Arc<std::sync::Mutex<HashMap<u64, rustomium_bindings::mediajobs::JobSink>>>,
+    next: std::sync::atomic::AtomicU64,
+}
+
+impl std::fmt::Debug for WptJobs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WptJobs").finish_non_exhaustive()
+    }
+}
+
+impl WptJobs {
+    pub(crate) fn new(media: Arc<rustomium_media::capture::InProcessMedia>) -> Self {
+        WptJobs {
+            media,
+            sinks: Arc::default(),
+            next: std::sync::atomic::AtomicU64::new(1),
+        }
+    }
+
+    fn sinks(
+        &self,
+    ) -> std::sync::MutexGuard<'_, HashMap<u64, rustomium_bindings::mediajobs::JobSink>> {
+        self.sinks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+impl rustomium_bindings::mediajobs::MediaJobs for WptJobs {
+    fn start(&self, sink: rustomium_bindings::mediajobs::JobSink) -> Option<u64> {
+        let job = self.next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.sinks().insert(job, sink);
+        Some(job)
+    }
+
+    fn command(&self, job: u64, cmd: rustomium_media::jobs::JobCommand) {
+        if matches!(cmd, rustomium_media::jobs::JobCommand::Close) {
+            self.sinks().remove(&job);
+        }
+        let sinks = Arc::downgrade(&self.sinks);
+        let events: rustomium_media::jobs::JobEvents = Arc::new(move |job, event| {
+            let Some(sinks) = sinks.upgrade() else { return };
+            let sink = sinks
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get(&job)
+                .cloned();
+            if let Some(sink) = sink {
+                sink(event);
+            }
+        });
+        self.media.job(job, cmd, &events);
+    }
+}
+
 impl ViewHost for WptView {
     /// User activation from the input test_driver performs (clicks,
     /// `bless()`, key presses).
@@ -1320,6 +1383,11 @@ impl ViewHost for WptView {
 
     fn webgl_transport(&self) -> Option<Rc<dyn rustomium_webgl::context::Transport>> {
         self.webgl.borrow().as_ref().map(|l| l.0.clone())
+    }
+
+    fn media_jobs(&self) -> Option<Arc<dyn rustomium_bindings::mediajobs::MediaJobs>> {
+        let jobs: Arc<dyn rustomium_bindings::mediajobs::MediaJobs> = self.jobs.clone();
+        Some(jobs)
     }
 
     /// A touch screen (as Chrome's touch emulation): `ontouch*` handlers

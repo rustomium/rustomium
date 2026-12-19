@@ -810,6 +810,8 @@ impl WebView {
                     PageRequest::StopCapture { .. }
                     | PageRequest::MediaSession(_)
                     | PageRequest::WakeLock { .. }
+                    | PageRequest::Gamepads { .. }
+                    | PageRequest::GamepadEffect(_)
                     | PageRequest::WebAuthnCancel => None,
                 };
                 if let Some(reply) = reply

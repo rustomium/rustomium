@@ -160,6 +160,8 @@ impl Headless {
                             PageRequest::StopCapture { .. }
                             | PageRequest::MediaSession(_)
                             | PageRequest::WakeLock { .. }
+                            | PageRequest::Gamepads { .. }
+                            | PageRequest::GamepadEffect(_)
                             | PageRequest::WebAuthnCancel => continue,
                         };
                         tab.page_reply(id, reply);

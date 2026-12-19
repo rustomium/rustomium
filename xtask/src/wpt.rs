@@ -287,6 +287,15 @@ const TREES: &[&str] = &[
     "screen-wake-lock",
     "vibration",
     "web-share",
+    // Gamepad (no pads in WPT runs: the API surface, the permissions
+    // policy and inactive documents).
+    "gamepad",
+    // MediaRecorder and element capture (`canvas.captureStream()`; the
+    // encoders run in process, as the senders do).
+    "mediacapture-record",
+    "mediacapture-fromelement",
+    // WebCodecs (codecs in process; window and dedicated worker variants).
+    "webcodecs",
     // The File System Standard (origin private file systems) and File
     // System Access (pickers; the manual tests are not run).
     "fs",
@@ -363,6 +372,7 @@ const WORKER_VARIANT_DIRS: &[&str] = &[
     "fetch/api",
     "scheduler",
     "web-locks",
+    "webcodecs",
     // Synchronous access handles exist in dedicated workers only.
     "fs",
 ];
@@ -1696,6 +1706,26 @@ pub(crate) fn drive(
             if let Some(next) = next.filter(|n| *n > now && *n <= max_ms) {
                 std::thread::sleep(std::time::Duration::from_secs_f64(
                     ((next - now) / 1000.0).min(0.2),
+                ));
+            }
+        }
+        // A recording's data comes on its own, on real time: the clock
+        // keeps to it (in 10 ms steps) until the harness reported.
+        if !reported && rustomium_bindings::mediajobs::active(page.env()) {
+            const STEP: f64 = 10.0;
+            let next = match (timer, frame) {
+                (Some(t), Some(f)) => Some(t.min(f)),
+                (t, f) => t.or(f),
+            };
+            // (Animation frames come every 16 ms anyway.)
+            if frame.is_none() && next.is_none_or(|n| n > now + STEP) && now + STEP <= max_ms {
+                std::thread::sleep(std::time::Duration::from_secs_f64(STEP / 1000.0));
+                page.set_time(now + STEP);
+                continue;
+            }
+            if let Some(n) = next.filter(|n| *n > now) {
+                std::thread::sleep(std::time::Duration::from_secs_f64(
+                    ((n - now) / 1000.0).min(0.2),
                 ));
             }
         }

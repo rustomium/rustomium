@@ -297,6 +297,124 @@ fn fail_decodes(why: &str) {
     if let Some(b) = DECODES.with(|d| d.borrow().clone()) {
         b.fail_all(why);
     }
+    if let Some(j) = job_broker() {
+        j.fail_all(why);
+    }
+}
+
+/// Media jobs (recordings) of this renderer's page and workers: they run
+/// in the media process, through the renderer's decoder player. Commands
+/// come from any of the renderer's threads (queued here; the renderer
+/// loop is woken to send them); events are taken off the media link by
+/// the forwarder thread and go to the job's sink.
+pub(crate) struct JobBroker {
+    state: Mutex<JobState>,
+    wake: Mutex<std::sync::mpsc::Sender<crate::loader::Event>>,
+}
+
+#[derive(Default)]
+struct JobState {
+    next: u64,
+    sinks: HashMap<u64, rustomium_bindings::mediajobs::JobSink>,
+    queue: Vec<(u64, rustomium_media::jobs::JobCommand)>,
+}
+
+impl std::fmt::Debug for JobBroker {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("JobBroker").finish_non_exhaustive()
+    }
+}
+
+/// Most jobs of one renderer at once (the media process's limit).
+const MAX_RENDERER_JOBS: usize = 256;
+
+impl JobBroker {
+    pub(crate) fn new(wake: std::sync::mpsc::Sender<crate::loader::Event>) -> Self {
+        JobBroker {
+            state: Mutex::new(JobState::default()),
+            wake: Mutex::new(wake),
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, JobState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// On the forwarder thread: takes job events.
+    pub(crate) fn intercept(&self, msg: &MediaToRenderer) -> bool {
+        let PlayerEvent::Job { job, event } = &msg.event else {
+            return false;
+        };
+        if msg.validate().is_err() {
+            return true;
+        }
+        let sink = self.lock().sinks.get(job).cloned();
+        if let Some(sink) = sink {
+            sink(event.clone());
+        }
+        true
+    }
+
+    /// The queued commands (on the renderer thread).
+    fn take(&self) -> Vec<(u64, rustomium_media::jobs::JobCommand)> {
+        std::mem::take(&mut self.lock().queue)
+    }
+
+    /// Every job fails (no media process).
+    fn fail_all(&self, why: &str) {
+        let sinks: Vec<_> = self.lock().sinks.values().cloned().collect();
+        for sink in sinks {
+            sink(rustomium_media::jobs::JobEvent::Error {
+                name: "NotSupportedError".into(),
+                message: why.into(),
+            });
+        }
+    }
+}
+
+impl rustomium_bindings::mediajobs::MediaJobs for JobBroker {
+    fn start(&self, sink: rustomium_bindings::mediajobs::JobSink) -> Option<u64> {
+        let mut st = self.lock();
+        if st.sinks.len() >= MAX_RENDERER_JOBS {
+            return None;
+        }
+        st.next += 1;
+        let job = st.next;
+        st.sinks.insert(job, sink);
+        Some(job)
+    }
+
+    fn command(&self, job: u64, cmd: rustomium_media::jobs::JobCommand) {
+        {
+            let mut st = self.lock();
+            if !st.sinks.contains_key(&job) {
+                return;
+            }
+            if matches!(cmd, rustomium_media::jobs::JobCommand::Close) {
+                st.sinks.remove(&job);
+            }
+            st.queue.push((job, cmd));
+        }
+        let _ = self
+            .wake
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .send(crate::loader::Event::MediaJobs);
+    }
+}
+
+thread_local! {
+    static JOBS: RefCell<Option<Arc<JobBroker>>> = const { RefCell::new(None) };
+}
+
+/// Installs this renderer thread's job broker.
+pub(crate) fn install_job_broker(broker: Arc<JobBroker>) {
+    JOBS.with(|j| *j.borrow_mut() = Some(broker));
+}
+
+/// This renderer thread's job broker.
+pub(crate) fn job_broker() -> Option<Arc<JobBroker>> {
+    JOBS.with(|j| j.borrow().clone())
 }
 
 /// The media elements of the current document (renderer-wide ids).
@@ -312,6 +430,15 @@ pub(super) struct MediaState {
 impl Renderer {
     /// Routes the page's queued player commands.
     pub(super) fn send_media(&mut self) {
+        // Media jobs, from the page and its workers.
+        if let Some(jobs) = job_broker() {
+            for (job, cmd) in jobs.take() {
+                let cmd = rustomium_media::element::Command::Job { job, cmd };
+                if let Some(r) = self.media.command(DECODER, cmd, &Default::default()) {
+                    self.send(FromRenderer::Media(r));
+                }
+            }
+        }
         let Some(doc) = self.doc.as_ref() else { return };
         let ops = std::mem::take(&mut doc.outbox.borrow_mut().media);
         for op in ops {
@@ -341,6 +468,7 @@ impl Renderer {
                         && !matches!(
                             cmd,
                             rustomium_media::protocol::RendererToMedia::SourceAudio { .. }
+                                | rustomium_media::protocol::RendererToMedia::SourceVideo { .. }
                         )
                     {
                         self.media_state.sends.push(cmd);

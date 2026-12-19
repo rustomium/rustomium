@@ -54,8 +54,8 @@ mod task_manager;
 
 pub use media::AUTOPLAY_POLICY_ENV;
 pub(crate) use media::{
-    autoplay_unrestricted, grab_frame_blocking, register_audio_output, register_capture,
-    register_decode,
+    JobBroker, autoplay_unrestricted, grab_frame_blocking, install_job_broker, job_broker,
+    register_audio_output, register_capture, register_decode,
 };
 mod selection_input;
 
@@ -306,6 +306,7 @@ pub fn renderer_main(endpoint: Endpoint<FromRenderer, ToRenderer>) {
     media::install_grab_broker(grabs.clone());
     let decodes = Arc::new(media::DecodeBroker::default());
     media::install_decode_broker(decodes.clone());
+    let jobs = media::job_broker();
     renderer.media.set_forwarder(std::sync::Arc::new(move |m| {
         // Answers to a blocking frame grab go to the waiting thread.
         if grabs.intercept(&m) {
@@ -313,6 +314,10 @@ pub fn renderer_main(endpoint: Endpoint<FromRenderer, ToRenderer>) {
         }
         // Decoded audio goes straight to `decodeAudioData`.
         if decodes.intercept(&m) {
+            return;
+        }
+        // So do recordings' events.
+        if jobs.as_ref().is_some_and(|j| j.intercept(&m)) {
             return;
         }
         let _ = media_events
@@ -906,6 +911,8 @@ impl Renderer {
             // a page that keeps posting messages keep this loop draining
             // its own wake-ups forever).
             Event::Storage => {}
+            // Media job commands: sent in `update` (`send_media`).
+            Event::MediaJobs => {}
             // Only wakes the loop: `update` renders when the frame is due.
             Event::FrameDue => {}
             Event::Media(msg) => self.media_event(msg),

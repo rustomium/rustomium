@@ -112,6 +112,8 @@ pub fn refuse_page_request(request: &PageRequest) -> Option<PageReply> {
         PageRequest::StopCapture { .. }
         | PageRequest::MediaSession(_)
         | PageRequest::WakeLock { .. }
+        | PageRequest::Gamepads { .. }
+        | PageRequest::GamepadEffect(_)
         | PageRequest::WebAuthnCancel => return None,
     })
 }

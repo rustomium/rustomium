@@ -831,6 +831,7 @@ pub fn add_listener(
     let node = d.node;
     note_listening(vm, node);
     note_wheel_blocker(vm, target, node, &l.type_, l.passive);
+    crate::gamepad::listener_added(vm, &l.type_);
     if let Some(s) = signal
         && let Some(sd) = target_data_mut(vm, s)
     {

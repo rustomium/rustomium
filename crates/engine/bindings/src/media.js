@@ -1479,7 +1479,13 @@
           if (arguments.length < 1) throw new TypeError("Failed to execute 'encodingInfo' on 'MediaCapabilities': 1 argument required, but only 0 present.");
           checkConfig(config, 'encodingInfo', true);
         } catch (e) { return Promise.reject(e); }
-        return Promise.resolve({ supported: false, smooth: false, powerEfficient: false, configuration: config });
+        // Recording: what MediaRecorder takes (capture.js).
+        let supported = false;
+        if (config.type === 'record' && typeof G.MediaRecorder === 'function') {
+          const types = [config.video, config.audio].filter(Boolean).map((c) => c.contentType);
+          supported = types.length > 0 && types.every((t) => G.MediaRecorder.isTypeSupported(t));
+        }
+        return Promise.resolve({ supported, smooth: supported, powerEfficient: false, configuration: config });
       }
     }
     tag(MediaCapabilities, 'MediaCapabilities');

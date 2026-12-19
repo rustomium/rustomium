@@ -308,6 +308,7 @@ impl MediaClient {
                 bytes,
                 last,
             },
+            Command::Job { job, cmd } => RendererToMedia::Job { key, job, cmd },
         };
         // Commands the media process would reject (an over-long URL) are
         // not sent at all: the element's load then never progresses, as
@@ -338,7 +339,10 @@ impl MediaClient {
             Some(Slot::Refused) => None,
             None => {
                 // Commands before a load are only state; no player yet.
-                if !matches!(cmd, Command::Load { .. } | Command::DecodeAudio { .. }) {
+                if !matches!(
+                    cmd,
+                    Command::Load { .. } | Command::DecodeAudio { .. } | Command::Job { .. }
+                ) {
                     return None;
                 }
                 let (request, msg) = self.create_player();

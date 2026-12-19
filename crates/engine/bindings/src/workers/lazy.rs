@@ -44,6 +44,9 @@ pub enum Lazy {
     WebRtc,
     /// `eventsource.js` (window and worker realms).
     EventSource,
+    /// `capture.js` (window realms; loads the WebRTC and canvas preludes
+    /// first).
+    Capture,
     /// `fs.js` (window realms: also the File System Access pickers).
     Fs,
     /// `fs.js` (worker realms: also `FileSystemSyncAccessHandle` in
@@ -69,6 +72,7 @@ impl Lazy {
             Lazy::WebAudio => "webaudio",
             Lazy::WebRtc => "webrtc",
             Lazy::EventSource => "eventsource",
+            Lazy::Capture => "capture",
             Lazy::SvgAnimated => "svganimated",
             Lazy::Fs => "fs",
             Lazy::WorkerFs => "workerfs",
@@ -98,6 +102,7 @@ impl Lazy {
             "webaudio" => Lazy::WebAudio,
             "webrtc" => Lazy::WebRtc,
             "eventsource" => Lazy::EventSource,
+            "capture" => Lazy::Capture,
             "svganimated" => Lazy::SvgAnimated,
             "fs" => Lazy::Fs,
             "workerfs" => Lazy::WorkerFs,
@@ -128,6 +133,7 @@ impl Lazy {
             Lazy::WebAudio => crate::webaudio::GLOBALS,
             Lazy::WebRtc => crate::webrtc::GLOBALS,
             Lazy::EventSource => &["EventSource"],
+            Lazy::Capture => crate::capture::GLOBALS,
             Lazy::SvgAnimated => SVG_ANIMATED_GLOBALS,
             Lazy::Fs => crate::fs::WINDOW_GLOBALS,
             Lazy::WorkerFs => crate::fs::WORKER_GLOBALS,
@@ -148,6 +154,7 @@ impl Lazy {
             Lazy::WebAudio => &[],
             Lazy::WebRtc => &[],
             Lazy::EventSource => &[],
+            Lazy::Capture => CAPTURE_MEMBERS,
             Lazy::SvgAnimated => SVG_ANIMATED_MEMBERS,
             Lazy::Fs => FS_MEMBERS,
             Lazy::WorkerFs => &[],
@@ -181,6 +188,12 @@ impl Lazy {
             Lazy::WebAudio => crate::webaudio::install_webaudio_prelude(vm),
             Lazy::WebRtc => crate::webrtc::install_webrtc_prelude(vm),
             Lazy::EventSource => crate::eventsource::install_eventsource_prelude(vm),
+            Lazy::Capture => {
+                // Its tracks are WebRTC's; canvas capture reads 2D contexts.
+                load(vm, Lazy::WebRtc);
+                load(vm, Lazy::Canvas);
+                crate::capture::install_capture_prelude(vm);
+            }
             Lazy::Fs | Lazy::WorkerFs => crate::fs::install_fs_prelude(vm),
             Lazy::Credentials => crate::credentials::install_credentials_prelude(vm),
             Lazy::SvgAnimated => crate::view::run_prelude_module(
@@ -323,6 +336,12 @@ const CANVAS_MEMBERS: &[Member] = &[
         On::Prototype,
         false,
     ),
+];
+
+/// The element members the capture prelude defines.
+const CAPTURE_MEMBERS: &[Member] = &[
+    member("HTMLCanvasElement", "captureStream", On::Prototype, false),
+    member("HTMLMediaElement", "captureStream", On::Prototype, false),
 ];
 
 /// The globals of the SVG animated-attribute prelude.

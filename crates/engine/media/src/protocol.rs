@@ -619,6 +619,36 @@ pub enum RendererToMedia {
         /// The samples.
         samples: Vec<f32>,
     },
+    /// A local video source the renderer feeds itself (a canvas's or a
+    /// media element's `captureStream()` track) with [`Self::SourceVideo`].
+    /// Ignored if `source` names an existing source.
+    PushVideo {
+        /// The source id (the renderer's choice).
+        source: u64,
+    },
+    /// A picture of a [`Self::PushVideo`] source: packed I420, even sides
+    /// of at most [`MAX_PUSHED_SIDE`].
+    SourceVideo {
+        /// The source.
+        source: u64,
+        /// Width in pixels.
+        width: u32,
+        /// Height in pixels.
+        height: u32,
+        /// The Y, U and V planes back to back.
+        data: Vec<u8>,
+    },
+    /// A media job of the renderer (a `MediaRecorder`, WebCodecs codecs):
+    /// runs beside the players; its events come back as
+    /// [`PlayerEvent::Job`] of player `key`.
+    Job {
+        /// The player (any of the renderer's: the job runs beside it).
+        key: PlayerKey,
+        /// The renderer's job id.
+        job: u64,
+        /// What to do.
+        cmd: crate::jobs::JobCommand,
+    },
     /// A [`Self::PushSource`] source ended (its subscribers see it close).
     EndSource {
         /// The source.
@@ -649,6 +679,9 @@ pub const MAX_PUSHED_SAMPLES: usize = 4800;
 /// Most [`RendererToMedia::PushSource`] sources of a renderer.
 pub const MAX_PUSHED_SOURCES: usize = 64;
 
+/// Longest side of a [`RendererToMedia::SourceVideo`] picture.
+pub const MAX_PUSHED_SIDE: u32 = 4096;
+
 /// Most samples in one [`PlayerEvent::AudioDecoded`] chunk.
 pub const MAX_DECODED_CHUNK: usize = 1 << 21;
 
@@ -671,12 +704,15 @@ impl RendererToMedia {
             | RendererToMedia::GrabFrame { key, .. }
             | RendererToMedia::WatchFrames { key, .. }
             | RendererToMedia::DecodeAudio { key, .. }
+            | RendererToMedia::Job { key, .. }
             | RendererToMedia::Mse { key, .. } => *key,
             // Not a player's (handled before players are looked up).
             RendererToMedia::Send { .. }
             | RendererToMedia::StopSend { .. }
             | RendererToMedia::PushSource { .. }
             | RendererToMedia::SourceAudio { .. }
+            | RendererToMedia::PushVideo { .. }
+            | RendererToMedia::SourceVideo { .. }
             | RendererToMedia::EndSource { .. } => PlayerKey(0),
         }
     }
@@ -750,7 +786,23 @@ impl Validate for RendererToMedia {
             }
             RendererToMedia::StopSend { .. }
             | RendererToMedia::PushSource { .. }
+            | RendererToMedia::PushVideo { .. }
             | RendererToMedia::EndSource { .. } => Ok(()),
+            RendererToMedia::SourceVideo {
+                width,
+                height,
+                data,
+                ..
+            } => check(
+                (2..=MAX_PUSHED_SIDE).contains(width)
+                    && (2..=MAX_PUSHED_SIDE).contains(height)
+                    && width % 2 == 0
+                    && height % 2 == 0
+                    && crate::ring::video::frame_bytes(*width, *height, PixelFormat::I420)
+                        == Some(data.len()),
+                "bad source video",
+            ),
+            RendererToMedia::Job { cmd, .. } => cmd.validate(),
             RendererToMedia::SourceAudio { samples, .. } => check(
                 samples.len() <= MAX_PUSHED_SAMPLES && samples.iter().all(|v| v.is_finite()),
                 "bad source audio",
@@ -945,6 +997,14 @@ pub enum PlayerEvent {
         /// Why decoding failed.
         error: Option<String>,
     },
+    /// An event of the renderer's media job `job`
+    /// ([`RendererToMedia::Job`]).
+    Job {
+        /// The job.
+        job: u64,
+        /// What happened.
+        event: crate::jobs::JobEvent,
+    },
     /// Loading or decoding failed.
     Error {
         /// The `MediaError` code.
@@ -1044,6 +1104,7 @@ impl Validate for MediaToRenderer {
                     "bad decoded format",
                 )
             }
+            PlayerEvent::Job { event, .. } => event.validate(),
             PlayerEvent::ReadyState(_)
             | PlayerEvent::Looped
             | PlayerEvent::Ended
