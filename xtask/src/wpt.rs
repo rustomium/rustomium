@@ -256,6 +256,9 @@ const TREES: &[&str] = &[
     "html/interaction",
     "inert",
     "uievents",
+    // The Async Clipboard API and clipboard events (an in-memory
+    // clipboard; `test_driver` input gives transient activation).
+    "clipboard-apis",
 ];
 
 /// Directory names never searched below [`TREES`] (as in the WPT

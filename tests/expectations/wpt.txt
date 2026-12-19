@@ -158,6 +158,55 @@ accname/name/comp_text_node.html#span[role=button] with text node, with deeply n
 accname/name/comp_tooltip.tentative.html#img with tooltip label with empty alt
 accname/name/shadowdom/slot.html#aria-labelledby reference to element with default slotted text content and aria-label on slot
 accname/name/shadowdom/slot.html#aria-labelledby reference to element with slotted text content and aria-label on slot
+clipboard-apis/async-navigator-clipboard-change-event.tentative.https.html
+clipboard-apis/async-navigator-clipboard-write-multiple.tentative.https.sub.html
+clipboard-apis/async-navigator-clipboard-write-multiple.tentative.https.sub.html#clipboard.write() should cancel the prior pending one (cross-origin iframe)
+clipboard-apis/async-navigator-clipboard-write-multiple.tentative.https.sub.html#clipboard.write() should cancel the prior pending one (same document)
+clipboard-apis/async-navigator-clipboard-write-multiple.tentative.https.sub.html#clipboard.write() should cancel the prior pending one (same-origin iframe)
+clipboard-apis/async-navigator-clipboard-write-multiple.tentative.https.sub.html#copy action should cancel the prior pending clipboard.write() request
+clipboard-apis/async-svg-read-write.tentative.https.html#Verify read and write of some image/svg+xml content
+clipboard-apis/async-unsanitized-html-formats-write-read.tentative.https.html#Verify write and read unsanitized content to the clipboard given text/html format as input
+clipboard-apis/clipboard-copy-selection-line-break.https.html#test preformatted text with line breaks: "\n \r"
+clipboard-apis/clipboard-copy-selection-line-break.https.html#test preformatted text with line breaks: "\n"
+clipboard-apis/clipboard-copy-selection-line-break.https.html#test preformatted text with line breaks: "\n\n"
+clipboard-apis/clipboard-copy-selection-line-break.https.html#test preformatted text with line breaks: "\n\n\n"
+clipboard-apis/clipboard-copy-selection-line-break.https.html#test preformatted text with line breaks: "\n\n\r"
+clipboard-apis/clipboard-copy-selection-line-break.https.html#test preformatted text with line breaks: "\n\r"
+clipboard-apis/clipboard-copy-selection-line-break.https.html#test preformatted text with line breaks: "\n\r\n"
+clipboard-apis/clipboard-copy-selection-line-break.https.html#test preformatted text with line breaks: "\n\r\r"
+clipboard-apis/clipboard-copy-selection-line-break.https.html#test preformatted text with line breaks: "\r \n"
+clipboard-apis/clipboard-copy-selection-line-break.https.html#test preformatted text with line breaks: "\r"
+clipboard-apis/clipboard-copy-selection-line-break.https.html#test preformatted text with line breaks: "\r\n"
+clipboard-apis/clipboard-copy-selection-line-break.https.html#test preformatted text with line breaks: "\r\n\n"
+clipboard-apis/clipboard-copy-selection-line-break.https.html#test preformatted text with line breaks: "\r\n\r"
+clipboard-apis/clipboard-copy-selection-line-break.https.html#test preformatted text with line breaks: "\r\r"
+clipboard-apis/clipboard-copy-selection-line-break.https.html#test preformatted text with line breaks: "\r\r\n"
+clipboard-apis/clipboard-copy-selection-line-break.https.html#test preformatted text with line breaks: "\r\r\r"
+clipboard-apis/clipboard-copy-selection-style-opacity.tentative.https.html#Copying an element with important opacity in the inline style should drop opacity
+clipboard-apis/clipboard-copy-selection-style-opacity.tentative.https.html#Copying an element with opacity as the only property in the inline style should drop opacity
+clipboard-apis/clipboard-copy-selection-style-opacity.tentative.https.html#Copying an element with opacity in the inline style should drop opacity
+clipboard-apis/detached-iframe/paste-on-detaching-iframe.https.html
+clipboard-apis/detached-iframe/paste-on-detaching-iframe.https.html#Detaching an iframe during its paste event must not crash
+clipboard-apis/downloadurl-list-custom-clipboard-data.tentative.https.html#DownloadURL-list is not exposed as custom clipboard data
+clipboard-apis/idlharness.https.window.html#idl_test setup
+clipboard-apis/permissions-policy/clipboard-read/clipboard-read-disabled-by-permissions-policy.tentative.https.sub.html#Permissions-Policy header clipboard-read=() disallows cross-origin iframes.
+clipboard-apis/permissions-policy/clipboard-read/clipboard-read-disabled-by-permissions-policy.tentative.https.sub.html#Permissions-Policy header clipboard-read=() disallows same-origin iframes.
+clipboard-apis/permissions-policy/clipboard-read/clipboard-read-disabled-by-permissions-policy.tentative.https.sub.html#Permissions-Policy header clipboard-read=() disallows the top-level document.
+clipboard-apis/permissions-policy/clipboard-read/clipboard-read-enabled-by-permissions-policy-attribute-cross-origin-tentative.https.sub.html#Permissions policy "clipboard-read" can be enabled in cross-origin iframe using allow="clipboard-read" attribute
+clipboard-apis/permissions-policy/clipboard-read/clipboard-read-enabled-by-permissions-policy-attribute-tentative.https.sub.html#Permissions policy "clipboard-read" can be enabled in same-origin iframe using allow="clipboard-read" attribute
+clipboard-apis/permissions-policy/clipboard-read/clipboard-read-enabled-by-permissions-policy-cross-origin-tentative.https.sub.html#Permissions-Policy header clipboard-read=* allows cross-origin iframes.
+clipboard-apis/permissions-policy/clipboard-read/clipboard-read-enabled-by-permissions-policy.tentative.https.sub.html#Permissions-Policy header clipboard-read=* allows same-origin iframes.
+clipboard-apis/permissions-policy/clipboard-read/clipboard-read-enabled-on-self-origin-by-permissions-policy.tentative.https.sub.html#Permissions-Policy header clipboard-read=self allows same-origin iframes.
+clipboard-apis/permissions-policy/clipboard-read/clipboard-read-enabled-on-self-origin-by-permissions-policy.tentative.https.sub.html#Permissions-Policy header clipboard-read=self disallows cross-origin iframes.
+clipboard-apis/permissions-policy/clipboard-write/clipboard-write-disabled-by-permissions-policy.tentative.https.sub.html#Permissions-Policy header clipboard-write=() disallows cross-origin iframes.
+clipboard-apis/permissions-policy/clipboard-write/clipboard-write-disabled-by-permissions-policy.tentative.https.sub.html#Permissions-Policy header clipboard-write=() disallows same-origin iframes.
+clipboard-apis/permissions-policy/clipboard-write/clipboard-write-disabled-by-permissions-policy.tentative.https.sub.html#Permissions-Policy header clipboard-write=() disallows the top-level document.
+clipboard-apis/permissions-policy/clipboard-write/clipboard-write-enabled-by-permissions-policy-attribute-cross-origin-tentative.https.sub.html#Permissions policy "clipboard-write" can be enabled in cross-origin iframe using allow="clipboard-write" attribute
+clipboard-apis/permissions-policy/clipboard-write/clipboard-write-enabled-by-permissions-policy-attribute-tentative.https.sub.html#Permissions policy "clipboard-write" can be enabled in same-origin iframe using allow="clipboard-write" attribute
+clipboard-apis/permissions-policy/clipboard-write/clipboard-write-enabled-by-permissions-policy-cross-origin-tentative.https.sub.html#Permissions-Policy header clipboard-write=* allows cross-origin iframes.
+clipboard-apis/permissions-policy/clipboard-write/clipboard-write-enabled-by-permissions-policy.tentative.https.sub.html#Permissions-Policy header clipboard-write=* allows same-origin iframes.
+clipboard-apis/permissions-policy/clipboard-write/clipboard-write-enabled-on-self-origin-by-permissions-policy.tentative.https.sub.html#Permissions-Policy header clipboard-write=self allows same-origin iframes.
+clipboard-apis/permissions-policy/clipboard-write/clipboard-write-enabled-on-self-origin-by-permissions-policy.tentative.https.sub.html#Permissions-Policy header clipboard-write=self disallows cross-origin iframes.
 css/CSS2/abspos/abspos-in-block-in-inline-in-relpos-inline-002.html#Block-in-inline alone should not contribute to inline containing block width
 css/CSS2/abspos/abspos-in-block-in-inline-in-relpos-inline-002.html#Block-in-inline at the end should not contribute to inline containing block width
 css/CSS2/abspos/abspos-in-block-in-inline-in-relpos-inline.html#position:absolute should be sized by the right ancestor
@@ -71039,7 +71088,6 @@ editing/other/cefalse-boundaries-deletion.html#cE=false elements can be removed 
 editing/other/cefalse-boundaries-deletion.html#cE=false elements can be removed from the end of the cE=true elements
 editing/other/copy-elements-with-css-vars.tentative.html#Test for resolving css variables on copy
 editing/other/copy-paste-before-non-editable.html#Copy pasting in editable area should not lose data in non-editable area
-editing/other/copy-paste-in-styled-inline-editing-host.https.html#Copying text in styled inline editing host should not duplicate the editing host
 editing/other/copy-table-selection-ending-at-row-end-in-contenteditable.html#Test for copying a table in a contenteditable with the selection ending at the end of a row
 editing/other/copy-table-selection-ending-at-row-end.html#Test for copying a table with the selection ending at the end of a row
 editing/other/delete-at-end-boundary-of-div-followed-by-inline-element-containing-hidden-select-element-with-non-editable-node.html#waiting for command to execute
@@ -71665,22 +71713,6 @@ editing/other/trailing-linebreak-of-inline-editing-host.tentative.html#"paste", 
 editing/other/trailing-linebreak-of-inline-editing-host.tentative.html#"paste", "<br>" should make the editing host has 2 lines (XYZ<span contenteditable></span><br>)
 editing/other/trailing-linebreak-of-inline-editing-host.tentative.html#"paste", "<br>" should make the editing host has 2 lines (XYZ<span contenteditable></span><div>child block</div>)
 editing/other/trailing-linebreak-of-inline-editing-host.tentative.html#"paste", "<br>" should make the editing host has 2 lines (XYZ<span contenteditable></span>XYZ)
-editing/other/trailing-linebreak-of-inline-editing-host.tentative.html#"paste", "abc" should work (<br><span contenteditable></span>)
-editing/other/trailing-linebreak-of-inline-editing-host.tentative.html#"paste", "abc" should work (<br><span contenteditable></span><br>)
-editing/other/trailing-linebreak-of-inline-editing-host.tentative.html#"paste", "abc" should work (<br><span contenteditable></span><div>child block</div>)
-editing/other/trailing-linebreak-of-inline-editing-host.tentative.html#"paste", "abc" should work (<br><span contenteditable></span>XYZ)
-editing/other/trailing-linebreak-of-inline-editing-host.tentative.html#"paste", "abc" should work (<div>child block</div><span contenteditable></span>)
-editing/other/trailing-linebreak-of-inline-editing-host.tentative.html#"paste", "abc" should work (<div>child block</div><span contenteditable></span><br>)
-editing/other/trailing-linebreak-of-inline-editing-host.tentative.html#"paste", "abc" should work (<div>child block</div><span contenteditable></span><div>child block</div>)
-editing/other/trailing-linebreak-of-inline-editing-host.tentative.html#"paste", "abc" should work (<div>child block</div><span contenteditable></span>XYZ)
-editing/other/trailing-linebreak-of-inline-editing-host.tentative.html#"paste", "abc" should work (<span contenteditable></span>)
-editing/other/trailing-linebreak-of-inline-editing-host.tentative.html#"paste", "abc" should work (<span contenteditable></span><br>)
-editing/other/trailing-linebreak-of-inline-editing-host.tentative.html#"paste", "abc" should work (<span contenteditable></span><div>child block</div>)
-editing/other/trailing-linebreak-of-inline-editing-host.tentative.html#"paste", "abc" should work (<span contenteditable></span>XYZ)
-editing/other/trailing-linebreak-of-inline-editing-host.tentative.html#"paste", "abc" should work (XYZ<span contenteditable></span>)
-editing/other/trailing-linebreak-of-inline-editing-host.tentative.html#"paste", "abc" should work (XYZ<span contenteditable></span><br>)
-editing/other/trailing-linebreak-of-inline-editing-host.tentative.html#"paste", "abc" should work (XYZ<span contenteditable></span><div>child block</div>)
-editing/other/trailing-linebreak-of-inline-editing-host.tentative.html#"paste", "abc" should work (XYZ<span contenteditable></span>XYZ)
 editing/other/typing-around-link-element-after-joining-paragraphs.html#Delete in "<a href="about:blank" style="color:rgb(0, 0, 255)"><b>foo[]</b></a><br><p><span style="color:rgb(255, 0, 0)">bar</span></p>"
 editing/other/typing-around-link-element-after-joining-paragraphs.html#Delete in "<a href="about:blank" style="color:rgb(0, 0, 255)"><b>foo[]</b><br></a><p><span style="color:rgb(255, 0, 0)">bar</span></p>"
 editing/other/typing-around-link-element-after-joining-paragraphs.html#Delete in "<b><a href="about:blank" style="color:rgb(0, 0, 255)">foo[]</a></b><br><p><span style="color:rgb(255, 0, 0)">bar</span></p>"
@@ -71925,12 +71957,8 @@ editing/plaintext-only/nested-with-contenteditable-true.html#styling end boundar
 editing/plaintext-only/nested-with-contenteditable-true.html#styling end boundary of contenteditable="true" in contenteditable="plaintext-only" should not apply the style
 editing/plaintext-only/nested-with-contenteditable-true.html#styling end boundary of contenteditable="true" in contenteditable="plaintext-only" should not apply the style (explicitly setting focus to the nested one)
 editing/plaintext-only/paste-when-nested-with-contenteditable-true.https.html#pasting in contenteditable="plaintext-only" in contenteditable="true" and contenteditable="false": beforeinput
-editing/plaintext-only/paste-when-nested-with-contenteditable-true.https.html#pasting in contenteditable="plaintext-only" in contenteditable="true" and contenteditable="false": innerHTML
 editing/plaintext-only/paste-when-nested-with-contenteditable-true.https.html#pasting in contenteditable="plaintext-only" in contenteditable="true": beforeinput
 editing/plaintext-only/paste-when-nested-with-contenteditable-true.https.html#pasting in contenteditable="plaintext-only" in contenteditable="true": innerHTML
-editing/plaintext-only/paste-when-nested-with-contenteditable-true.https.html#pasting in contenteditable="true" in contenteditable="plaintext-only" and contenteditable="false": beforeinput
-editing/plaintext-only/paste-when-nested-with-contenteditable-true.https.html#pasting in contenteditable="true" in contenteditable="plaintext-only" and contenteditable="false": innerHTML
-editing/plaintext-only/paste-when-nested-with-contenteditable-true.https.html#pasting in contenteditable="true" in contenteditable="plaintext-only": beforeinput
 editing/plaintext-only/paste-when-nested-with-contenteditable-true.https.html#pasting in contenteditable="true" in contenteditable="plaintext-only": innerHTML
 editing/plaintext-only/paste.https.html#Pasting 2 paragraphs into <b>: beforeinput
 editing/plaintext-only/paste.https.html#Pasting 2 paragraphs into <b>: pasted result
@@ -71939,13 +71967,9 @@ editing/plaintext-only/paste.https.html#Pasting 2 paragraphs whose text is bold:
 editing/plaintext-only/paste.https.html#Pasting 2 paragraphs: beforeinput
 editing/plaintext-only/paste.https.html#Pasting 2 paragraphs: pasted result
 editing/plaintext-only/paste.https.html#Pasting text in <b>: beforeinput
-editing/plaintext-only/paste.https.html#Pasting text in <b>: pasted result
 editing/plaintext-only/paste.https.html#Pasting text in <i> into editable <b>: beforeinput
-editing/plaintext-only/paste.https.html#Pasting text in <i> into editable <b>: pasted result
 editing/plaintext-only/paste.https.html#Pasting text in <span>: beforeinput
-editing/plaintext-only/paste.https.html#Pasting text in <span>: pasted result
 editing/plaintext-only/paste.https.html#Pasting text into editable <b>: beforeinput
-editing/plaintext-only/paste.https.html#Pasting text into editable <b>: pasted result
 editing/run/bold.html#[["bold",""]] "<b>foo</b>[bar]<strong>baz</strong>" compare innerHTML
 editing/run/bold.html#[["bold",""]] "<strong>foo</strong>[bar]<strong>baz</strong>" compare innerHTML
 editing/run/bold.html#[["bold",""]] "[foo]<strong>bar</strong>baz" compare innerHTML

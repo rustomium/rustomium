@@ -236,6 +236,11 @@ pub fn dom_gc_verify(env: &Env) -> bool {
     env.gc_verify.get()
 }
 
+/// A new `ArrayBuffer` holding `bytes`.
+pub fn new_array_buffer(vm: &mut Vm, bytes: Vec<u8>) -> Value {
+    workers::clone::new_array_buffer(vm, bytes)
+}
+
 /// The JS wrapper of a node.
 pub fn wrap(vm: &mut Vm, node: NodeId) -> Value {
     Value::Object(rt::wrap_node(vm, node))

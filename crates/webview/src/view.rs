@@ -714,9 +714,19 @@ impl WebView {
             FromRenderer::SetClipboard { text, html } => {
                 self.push(WebViewEvent::ClipboardWrite { text, html });
             }
+            // `navigator.clipboard.write()`: the text formats go to the
+            // embedder (images and custom formats are not offered).
+            FromRenderer::WriteClipboard(w) => {
+                if w.text.is_some() || w.html.is_some() {
+                    self.push(WebViewEvent::ClipboardWrite {
+                        text: w.text.unwrap_or_default(),
+                        html: w.html,
+                    });
+                }
+            }
             // Reading the system clipboard is not offered to pages.
             FromRenderer::ReadClipboard { id } => {
-                self.send(ToRenderer::ClipboardText { id, text: None });
+                self.send(ToRenderer::ClipboardData { id, data: None });
             }
             FromRenderer::FindResult { matches, active } => {
                 self.push(WebViewEvent::FindResult { matches, active });
@@ -1488,6 +1498,7 @@ impl WebView {
                 rustomium_renderer::protocol::MAX_CLIPBOARD_LEN,
             ),
             html: None,
+            png: None,
         }));
     }
 

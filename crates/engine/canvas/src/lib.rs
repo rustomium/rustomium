@@ -738,6 +738,23 @@ pub fn encode_png(width: u32, height: u32, data: Vec<u8>) -> Option<Vec<u8>> {
     .ok()
 }
 
+/// Decodes a PNG to straight RGBA (`navigator.clipboard.write()` checks
+/// and sanitizes `image/png` this way). `None` if it is malformed or its
+/// pixels would take more than `max_bytes`.
+pub fn decode_png(bytes: &[u8], max_bytes: usize) -> Option<(u32, u32, Vec<u8>)> {
+    // The IHDR chunk comes first: check the size before decoding.
+    if bytes.len() < 24 || &bytes[..8] != b"\x89PNG\r\n\x1a\n" || &bytes[12..16] != b"IHDR" {
+        return None;
+    }
+    let dim = |i: usize| u32::from_be_bytes([bytes[i], bytes[i + 1], bytes[i + 2], bytes[i + 3]]);
+    let (w, h) = (dim(16), dim(20));
+    if w == 0 || h == 0 || u64::from(w) * u64::from(h) * 4 > max_bytes as u64 {
+        return None;
+    }
+    let img = rustomium_gfx::RgbaImage::from_png(bytes).ok()?;
+    Some((img.width, img.height, img.data))
+}
+
 /// Encodes non-premultiplied RGBA pixels for `toDataURL()` / `toBlob()` /
 /// `convertToBlob()`: `image/jpeg` (quality 0–1, default 0.92) and
 /// `image/webp` (lossless) are supported, any other type gives PNG.

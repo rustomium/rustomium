@@ -734,8 +734,13 @@ pub trait ViewHost: std::fmt::Debug {
     fn write_clipboard(&self, _text: &str, _html: Option<&str>) -> bool {
         false
     }
-    /// Starts reading the clipboard text; the result is delivered with
-    /// [`crate::editing::deliver_clipboard_text`]. `false` if unavailable.
+    /// Replaces the system clipboard's contents (`navigator.clipboard
+    /// .write()`); `false` if unavailable.
+    fn write_clipboard_items(&self, _data: crate::editing::ClipboardWrite) -> bool {
+        false
+    }
+    /// Starts reading the clipboard's contents; the result is delivered
+    /// with [`crate::editing::deliver_clipboard`]. `false` if unavailable.
     fn read_clipboard(&self, _id: u64) -> bool {
         false
     }

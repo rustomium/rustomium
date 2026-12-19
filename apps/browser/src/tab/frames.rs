@@ -1053,8 +1053,9 @@ impl Tab {
                 }
             }
             FromRenderer::ReadClipboard { id } => {
-                self.send_to(sender, ToRenderer::ClipboardText { id, text: None });
+                self.send_to(sender, ToRenderer::ClipboardData { id, data: None });
             }
+            FromRenderer::WriteClipboard(w) => out.push(TabUpdate::WriteClipboard(w)),
             FromRenderer::SetClipboard { text, html } => {
                 out.push(TabUpdate::SetClipboard(text, html));
             }

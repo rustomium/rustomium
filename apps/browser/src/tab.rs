@@ -101,7 +101,9 @@ pub(crate) enum TabUpdate {
     PdfState(Option<rustomium_ui::PdfState>),
     /// The page copied text (and HTML) to the clipboard.
     SetClipboard(String, Option<String>),
-    /// The page asked to read the clipboard text (request id).
+    /// The page wrote formats with `navigator.clipboard.write()`.
+    WriteClipboard(rustomium_renderer::protocol::ClipboardWrite),
+    /// The page asked to read the clipboard (request id).
     ReadClipboard(u64),
     /// The page asked for a download (already checked: HTTP(S) or `data:`,
     /// rate-limited); the referrer is the tab's committed page.
@@ -960,8 +962,12 @@ impl Tab {
     }
 
     /// The answer to a clipboard read request.
-    pub(crate) fn clipboard_text(&mut self, id: u64, text: Option<String>) {
-        self.send_existing(ToRenderer::ClipboardText { id, text });
+    pub(crate) fn clipboard_data(
+        &mut self,
+        id: u64,
+        data: Option<rustomium_renderer::protocol::ClipboardContents>,
+    ) {
+        self.send_existing(ToRenderer::ClipboardData { id, data });
     }
 
     /// Wheel scrolling over the page; `browser_scrolled`: the shell
@@ -1277,6 +1283,7 @@ impl Tab {
             FromRenderer::SetClipboard { text, html } => {
                 out.push(TabUpdate::SetClipboard(text, html));
             }
+            FromRenderer::WriteClipboard(w) => out.push(TabUpdate::WriteClipboard(w)),
             FromRenderer::ReadClipboard { id } => out.push(TabUpdate::ReadClipboard(id)),
             FromRenderer::Reload => out.push(TabUpdate::Reload),
             // The host bridge exists only in developer tools renderers,

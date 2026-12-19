@@ -252,6 +252,8 @@ pub enum InitValue {
     Str(String),
     /// A node (or `null`).
     Node(Option<NodeId>),
+    /// Bytes, as an `ArrayBuffer`.
+    Bytes(Vec<u8>),
 }
 
 /// Called (from the watchdog thread) with `true` when a task has been
@@ -1272,6 +1274,7 @@ impl Page {
                         rustomium_bindings::wrap(vm, *n)
                     }
                     InitValue::Node(_) => Value::Null,
+                    InitValue::Bytes(b) => rustomium_bindings::new_array_buffer(vm, b.clone()),
                 };
                 vm.define_value(o, PropertyKey::from(*k), v, oxide_js::vm::shape::attrs::WEC);
             }
@@ -1314,6 +1317,7 @@ impl Page {
                         rustomium_bindings::wrap(vm, *n)
                     }
                     InitValue::Node(_) => Value::Null,
+                    InitValue::Bytes(b) => rustomium_bindings::new_array_buffer(vm, b.clone()),
                 };
                 vm.define_value(o, PropertyKey::from(*k), v, oxide_js::vm::shape::attrs::WEC);
             }
@@ -1362,6 +1366,7 @@ impl Page {
                         rustomium_bindings::wrap(vm, *n)
                     }
                     InitValue::Node(_) => Value::Null,
+                    InitValue::Bytes(b) => rustomium_bindings::new_array_buffer(vm, b.clone()),
                 };
                 vm.root(&v);
                 values.push(v);
@@ -1386,11 +1391,15 @@ impl Page {
         });
     }
 
-    /// Delivers the answer to a `navigator.clipboard.readText()` request.
-    pub fn deliver_clipboard_text(&mut self, id: u64, text: Option<&str>) {
-        let text = text.map(str::to_owned);
+    /// Delivers the answer to a `navigator.clipboard.read()` /
+    /// `readText()` request (`None`: denied).
+    pub fn deliver_clipboard(
+        &mut self,
+        id: u64,
+        data: Option<rustomium_bindings::editing::ClipboardData>,
+    ) {
         self.guard(|vm, s| {
-            rustomium_bindings::editing::deliver_clipboard_text(vm, id, text.as_deref());
+            rustomium_bindings::editing::deliver_clipboard(vm, id, data.as_ref());
             loader::microtask_checkpoint(vm, s)
         });
     }

@@ -122,7 +122,7 @@ fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
 }
 
 /// The origin of a URL (ASCII serialization; `None` for opaque origins).
-fn origin_of(url: &str) -> Option<String> {
+pub(crate) fn origin_of(url: &str) -> Option<String> {
     let u = rustomium_url::Url::parse(url).ok()?;
     if !matches!(u.scheme(), "http" | "https") {
         return None;
@@ -304,10 +304,11 @@ pub(super) fn request(
         }
         PageRequest::Permission { name, origin } => {
             let current = crate::profile::permission(partition, &origin, &name);
-            // Pages ask for notifications; other permissions are not
-            // implemented (denied) or not requestable (pop-ups).
-            let valid =
-                name == "notifications" && origin_of(url).as_deref() == Some(origin.as_str());
+            // Pages ask for notifications and for reading the clipboard;
+            // other permissions are not implemented (denied) or not
+            // requestable (pop-ups).
+            let valid = (name == "notifications" || name == "clipboard-read")
+                && origin_of(url).as_deref() == Some(origin.as_str());
             if !valid {
                 reply(state, PageReply::Permission("denied".into()));
                 return;
@@ -321,13 +322,22 @@ pub(super) fn request(
                 return;
             }
             let host = host_of(&origin).to_owned();
+            let clipboard = name == "clipboard-read";
             queue(
                 |tag| PagePromptView {
                     tab: tab_id,
                     tag,
-                    icon: Icon::Bell,
+                    icon: if clipboard {
+                        Icon::Lock
+                    } else {
+                        Icon::Bell
+                    },
                     title: format!("{host} wants to"),
-                    lines: vec!["Show notifications".into()],
+                    lines: vec![if clipboard {
+                        "See text and images copied to the clipboard".into()
+                    } else {
+                        "Show notifications".into()
+                    }],
                     fields: Vec::new(),
                     buttons: vec![
                         PromptButton::new("Block", false),

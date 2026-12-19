@@ -947,6 +947,7 @@ impl App {
         let mut page_navs: Vec<(u64, Option<String>, bool, i32)> = Vec::new();
         let mut first_frame = false;
         let mut clipboard_reads: Vec<(u64, u64)> = Vec::new();
+        let mut clipboard_writes = Vec::new();
         let mut downloads: Vec<(String, Option<String>, Option<String>)> = Vec::new();
         let mut page_requests = Vec::new();
         let mut committed = Vec::new();
@@ -1074,6 +1075,7 @@ impl App {
                     TabUpdate::SetClipboard(text, html) => {
                         state.clipboard.write(&text, html.as_deref());
                     }
+                    TabUpdate::WriteClipboard(w) => clipboard_writes.push((id, w)),
                     TabUpdate::ReadClipboard(request) => clipboard_reads.push((id, request)),
                     TabUpdate::Download {
                         url,
@@ -1099,21 +1101,38 @@ impl App {
         for (tab, request, what, url) in page_requests {
             page::request(state, tab, request, what, &url, &self.waker);
         }
-        // `navigator.clipboard.readText()`: only the focused window's active
-        // tab may read.
+        // `navigator.clipboard.read()` / `readText()`: only the focused
+        // window's active tab may read (the renderer checked the
+        // `clipboard-read` permission).
         let active_id = state
             .shell
             .tabs()
             .get(state.shell.active_tab())
             .map(|t| t.id);
+        // `navigator.clipboard.write()`: from the focused page only.
+        for (id, w) in clipboard_writes {
+            if state.focused && Some(id) == active_id {
+                state.clipboard.write_items(w);
+            }
+        }
         for (id, request) in clipboard_reads {
-            let text = if state.focused && Some(id) == active_id {
-                state.clipboard.read_text()
-            } else {
-                None
-            };
+            // The tab's origin must hold the permission (the renderer asks
+            // only then; checked again here).
+            let granted = state.tabs.iter().find(|t| t.id == id).is_some_and(|t| {
+                page::origin_of(&t.url).is_some_and(|origin| {
+                    crate::profile::permission(
+                        crate::partition::of_tab(id),
+                        &origin,
+                        "clipboard-read",
+                    )
+                    .as_deref()
+                        == Some("granted")
+                })
+            });
+            let data = (state.focused && Some(id) == active_id && granted)
+                .then(|| state.clipboard.read_contents());
             if let Some(tab) = state.tabs.iter_mut().find(|t| t.id == id) {
-                tab.clipboard_text(request, text);
+                tab.clipboard_data(request, data);
             }
         }
         if first_frame && !self.first_page_frame {
@@ -1299,10 +1318,12 @@ impl App {
                     if down && is_paste_shortcut(&key) {
                         let text = state.clipboard.read_text();
                         let html = state.clipboard.read_html();
-                        if text.is_some() || html.is_some() {
+                        let png = state.clipboard.read_png();
+                        if text.is_some() || html.is_some() || png.is_some() {
                             t.edit(EditCommand::Paste {
                                 text: text.unwrap_or_default(),
                                 html,
+                                png,
                             });
                         }
                     }

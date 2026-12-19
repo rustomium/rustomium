@@ -49,7 +49,7 @@ pub struct Values {
     /// The folder the star button last saved to (its id).
     pub bookmark_folder: Option<i64>,
     /// Site permissions: origin → permission name (`notifications`,
-    /// `popups`, `autoplay`) → `granted` or `denied`. Undecided permissions
+    /// `popups`, `autoplay`, `clipboard-read`) → `granted` or `denied`. Undecided permissions
     /// are absent (a request prompts; `autoplay` follows the default
     /// policy).
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -57,7 +57,7 @@ pub struct Values {
 }
 
 /// Permissions a site can be asked for (and that site settings list).
-pub const PERMISSION_NAMES: &[&str] = &["notifications", "popups", "autoplay"];
+pub const PERMISSION_NAMES: &[&str] = &["notifications", "popups", "autoplay", "clipboard-read"];
 
 /// Default HTTP disk cache size in MiB.
 pub const DEFAULT_CACHE_MB: u64 = 512;

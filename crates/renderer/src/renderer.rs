@@ -1066,8 +1066,8 @@ impl Renderer {
                 self.edit_command(cmd);
                 self.process_outbox();
             }
-            ToRenderer::ClipboardText { id, text } => {
-                self.clipboard_text(id, text);
+            ToRenderer::ClipboardData { id, data } => {
+                self.clipboard_data(id, data);
                 self.process_outbox();
             }
             ToRenderer::Find {
@@ -2303,18 +2303,22 @@ impl Renderer {
             self.forms_show_bubble(el, message);
         }
         // Clipboard requests from the page (selection_input.rs).
-        let (clipboard, reads) = match self.doc.as_ref() {
+        let (clipboard, items, reads) = match self.doc.as_ref() {
             Some(doc) => {
                 let mut out = doc.outbox.borrow_mut();
                 (
                     out.clipboard_write.take(),
+                    out.clipboard_items.take(),
                     std::mem::take(&mut out.clipboard_reads),
                 )
             }
-            None => (None, Vec::new()),
+            None => (None, None, Vec::new()),
         };
         if let Some((text, html)) = clipboard {
             self.send(FromRenderer::SetClipboard { text, html });
+        }
+        if let Some(items) = items {
+            self.send(FromRenderer::WriteClipboard(items));
         }
         self.send_page_requests();
         self.send_media();

@@ -335,6 +335,10 @@ fn pointer_move(page: &mut Page, view: &WptView, x: f64, y: f64) {
 }
 
 fn button(page: &mut Page, view: &WptView, down: bool, button: i16) {
+    // Activation-triggering input (HTML §6.4.1): a press.
+    if down {
+        view.activate();
+    }
     let pos = {
         let mut s = view.input.borrow_mut();
         s.pointer_modality = true;
@@ -581,6 +585,10 @@ fn key_target(page: &mut Page) -> Option<NodeId> {
 
 fn key(page: &mut Page, view: &WptView, down: bool, key: &str, code: &str, location: f64) {
     let is_modifier = matches!(key, "Shift" | "Control" | "Alt" | "Meta");
+    // `keydown`, except Escape and modifier keys, activates.
+    if down && !is_modifier && key != "Escape" {
+        view.activate();
+    }
     {
         let mut s = view.input.borrow_mut();
         s.pointer_modality = false;
@@ -674,6 +682,11 @@ fn key_default(
         tab(page, view, m.shift);
         return;
     }
+    // Copy, cut and paste shortcuts (the browser's: `copy` / `cut` /
+    // `paste` events and the run's clipboard).
+    if (m.ctrl || m.meta) && !m.alt && clipboard_shortcut(page, view, key) {
+        return;
+    }
     let focused = page.focused();
     // A listener moved the focus: the key acts on neither element.
     if focused.is_some_and(|f| f != target) {
@@ -734,6 +747,58 @@ fn key_default(
         ];
         page.call_hook("modifySelection", &args);
     }
+}
+
+/// Ctrl+C, Ctrl+X and Ctrl+V: returns whether `key` was one.
+fn clipboard_shortcut(page: &mut Page, view: &WptView, key: &str) -> bool {
+    let action = match key {
+        "c" | "C" => "copy",
+        "x" | "X" => "cut",
+        "v" | "V" => "paste",
+        _ => return false,
+    };
+    // A text control's selection (the renderer's `forms_selected_text`).
+    let control = page.focused().filter(|&el| {
+        page.with_dom(|d, _| {
+            matches!(
+                widget::widget_for(d, el),
+                Some(Widget::TextField(_) | Widget::TextArea)
+            )
+        })
+    });
+    if action == "paste" {
+        let data = view.clipboard_contents();
+        let text = data.text.clone().unwrap_or_default();
+        let args = [
+            InitValue::Str("paste".into()),
+            InitValue::Str(text.clone()),
+            data.html.map_or(InitValue::Node(None), InitValue::Str),
+            data.png.map_or(InitValue::Node(None), InitValue::Bytes),
+        ];
+        let go = page.call_hook("clipboardAction", &args).unwrap_or(true);
+        if go && let Some(el) = control {
+            edit(page, view, el, |ed| ed.insert(&text, "insertFromPaste"));
+        }
+        return true;
+    }
+    let selected = control.map(|el| {
+        page.with_dom(|d, _| {
+            let ed = editor_for(d, el);
+            ed.text
+                .get(ed.sel.start..ed.sel.end)
+                .unwrap_or("")
+                .to_owned()
+        })
+    });
+    let mut args = vec![InitValue::Str(action.into())];
+    if let Some(t) = &selected {
+        args.push(InitValue::Str(t.clone()));
+    }
+    let done = page.call_hook("clipboardAction", &args).unwrap_or(false);
+    if done && action == "cut" && let Some(el) = control {
+        edit(page, view, el, |ed| ed.delete(false, false));
+    }
+    true
 }
 
 /// A trusted `click` from the keyboard (activation behaviour runs).
