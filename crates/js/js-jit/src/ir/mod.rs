@@ -25,8 +25,8 @@
 //!   `OXJS_IR_INLINE_DEOPTS`, `OXJS_IR_INLINE_OPS`), `OXJS_IR_MAX_INSTS`
 //!   ([`max_ir_insts`]);
 //! * `OXJS_IR_TAGGED_PHIS=0`, `OXJS_IR_PHI_REPS=0`, `OXJS_IR_HOMES=0`,
-//!   `OXJS_IR_RANGES=0`: see [`tagged_phis`], [`phi_reps`],
-//!   [`home_elision`], [`ranges`];
+//!   `OXJS_IR_RANGES=0`, `OXJS_IR_GVN=0`: see [`tagged_phis`], [`phi_reps`],
+//!   [`home_elision`], [`ranges`], [`passes::gvn`];
 //! * measurement: `OXJS_IR_SRCLOC=op` (Cranelift source locations name
 //!   the JSIR operation, `lower::op_class`), `OXJS_IR_COUNT=1|values`
 //!   (executed instructions per operation class, [`count`]);
@@ -59,7 +59,7 @@ use crate::rt::Helpers;
 
 /// The phases of a JSIR compilation timed for `OXJS_JIT_STATS`
 /// (design-jsir.md §8.2's per-pass fields).
-pub(crate) const PHASES: [&str; 10] = [
+pub(crate) const PHASES: [&str; 11] = [
     "build",
     "reps",
     "phis",
@@ -70,12 +70,13 @@ pub(crate) const PHASES: [&str; 10] = [
     "lower",
     "clif-verify",
     "ranges",
+    "gvn",
 ];
 
 /// Nanoseconds spent in each of [`PHASES`] by this process's JSIR
 /// compilations (all threads), counted while `OXJS_JIT_STATS` is on.
-pub(crate) static PHASE_NS: [std::sync::atomic::AtomicU64; 10] =
-    [const { std::sync::atomic::AtomicU64::new(0) }; 10];
+pub(crate) static PHASE_NS: [std::sync::atomic::AtomicU64; 11] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 11];
 
 /// Runs `f` as phase `i` of [`PHASES`] (timed with `OXJS_JIT_STATS`).
 pub(crate) fn timed<T>(i: usize, f: impl FnOnce() -> T) -> T {
