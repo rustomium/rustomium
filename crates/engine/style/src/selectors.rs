@@ -247,6 +247,9 @@ pub enum Component {
     Default,
     /// `:defined`
     Defined,
+    /// `:state(<custom-ident>)`: the custom element's `CustomStateSet`
+    /// holds the identifier.
+    State(Box<str>),
     /// `:lang(…)`
     Lang(Box<[Box<str>]>),
     /// `:dir(…)`
@@ -843,6 +846,7 @@ impl Parser<'_> {
                                     | Component::FocusVisible
                                     | Component::FocusWithin
                                     | Component::Never
+                                    | Component::State(_)
                                     | Component::Is(_)
                                     | Component::Where(_)
                                     | Component::Not(_)
@@ -1261,12 +1265,12 @@ impl Parser<'_> {
                 // `:state(<custom-ident>)`
                 let mut t = Toks::new(args);
                 t.skip_ws();
-                t.bump()?.ident()?;
+                let name = t.bump()?.ident()?;
                 t.skip_ws();
                 if !t.at_end() {
                     return None;
                 }
-                Component::Never
+                Component::State(name.into())
             }
             "active-view-transition-type" => Component::Never,
             _ => return None,

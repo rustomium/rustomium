@@ -101,6 +101,9 @@ pub struct CustomElementInfo {
     pub is_value: Option<Box<str>>,
     /// An embedder-defined id of the element's custom element definition.
     pub definition: Option<u32>,
+    /// The custom states of the element's `CustomStateSet`
+    /// (`ElementInternals.states`, `:state()`).
+    pub states: Vec<Box<str>>,
 }
 
 /// Side tables for shadow roots, manual slot assignment and custom element
@@ -839,6 +842,27 @@ impl Dom {
             .and_then(|c| c.is_value.as_deref())
     }
 
+    /// Whether `el`'s custom state set holds `state` (`:state()`).
+    pub fn has_custom_state(&self, el: NodeId, state: &str) -> bool {
+        self.shadow
+            .custom
+            .get(&el)
+            .is_some_and(|c| c.states.iter().any(|s| &**s == state))
+    }
+
+    /// Replaces the custom states of `el` (its `CustomStateSet` changed).
+    pub fn set_custom_states(&mut self, el: NodeId, states: Vec<Box<str>>) {
+        if self
+            .shadow
+            .custom
+            .get(&el)
+            .is_some_and(|c| c.states == states)
+        {
+            return;
+        }
+        self.custom_element_info_mut(el).states = states;
+    }
+
     /// Whether `el` is defined (`:defined`): its state is "custom" or
     /// "uncustomized".
     pub fn is_defined(&self, el: NodeId) -> bool {
@@ -875,6 +899,7 @@ impl Dom {
                     state: CustomElementState::Undefined,
                     is_value: is_value.map(Into::into),
                     definition: None,
+                    states: Vec::new(),
                 },
             );
         }

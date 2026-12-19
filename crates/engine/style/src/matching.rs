@@ -781,6 +781,7 @@ impl<'a> MatchingContext<'a> {
                 .is_none_or(|v| v == ConstraintValidity::Valid),
             Component::Invalid => self.state.validity(el) == Some(ConstraintValidity::Invalid),
             Component::Default => self.is_checked(el, e),
+            Component::State(name) => self.dom.has_custom_state(el, name),
             Component::Defined => self
                 .state
                 .defined(el)

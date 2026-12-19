@@ -69964,32 +69964,9 @@ custom-elements/reactions/HTMLTableElement.html#tHead on HTMLTableElement must e
 custom-elements/reactions/Node.html#replaceChild on ChildNode must enqueue a disconnected reaction, an adopted reaction, and a connected reaction when the custom element was in another document
 custom-elements/reactions/Range.html#createContextualFragment on Range must construct a custom element
 custom-elements/reactions/ShadowRoot.html#innerHTML on ShadowRoot must upgrade a custom element
-custom-elements/state/ElementInternals-states.html#CustomStateSet behavior of ElementInternals.states: Exceptions
-custom-elements/state/ElementInternals-states.html#CustomStateSet behavior of ElementInternals.states: Initial state
-custom-elements/state/ElementInternals-states.html#CustomStateSet behavior of ElementInternals.states: Modifications
-custom-elements/state/ElementInternals-states.html#Updating a CustomStateSet while iterating it should work
-custom-elements/state/custom-state-set-strong-ref.html#customstateset doesn't crash after GC on detached node
 custom-elements/state/state-css-selector-nth-of.html
-custom-elements/state/state-css-selector-nth-of.html#state selector has influence on nth-of when state is applied
-custom-elements/state/state-css-selector-nth-of.html#state selector only applies on given ident
-custom-elements/state/state-css-selector-nth-of.html#style is invalided on clear()
-custom-elements/state/state-css-selector-shadow-dom.html#state selector has influence when state is applied
-custom-elements/state/state-css-selector-shadow-dom.html#state selector has no influence when state is not applied
-custom-elements/state/state-css-selector-shadow-dom.html#state selector only applies on given ident
-custom-elements/state/state-css-selector.html#state selector has influence when state is applied
-custom-elements/state/state-css-selector.html#state selector has no influence on sibling selectors when not applied
-custom-elements/state/state-css-selector.html#state selector has no influence when state is not applied
-custom-elements/state/state-css-selector.html#state selector influences has() when state is applied
-custom-elements/state/state-css-selector.html#state selector influences siblings when state is applied
-custom-elements/state/state-css-selector.html#state selector only applies on given ident
-custom-elements/state/state-css-selector.html#state selector only applies to has() on given ident
-custom-elements/state/state-css-selector.html#state selector only applies to siblings on given ident
-custom-elements/state/state-css-selector.html#states added multiple times counts as one
-custom-elements/state/state-css-selector.html#style is invalided on clear()
 custom-elements/state/state-pseudo-class.html#:state(foo) and ::part()
 custom-elements/state/state-pseudo-class.html#:state(foo) and :host()
-custom-elements/state/state-pseudo-class.html#:state(foo) and other pseudo classes
-custom-elements/state/state-pseudo-class.html#:state(foo) in simple cases
 custom-elements/throw-on-dynamic-markup-insertion-counter-construct-xml-parser.xhtml#document.close() must throw an InvalidStateError when synchronously constructing a custom element
 custom-elements/throw-on-dynamic-markup-insertion-counter-construct-xml-parser.xhtml#document.close() of another document must not throw an InvalidStateError when synchronously constructing a custom element
 custom-elements/throw-on-dynamic-markup-insertion-counter-construct-xml-parser.xhtml#document.open("text/html") must throw an InvalidStateError when synchronously constructing a custom element

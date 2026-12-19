@@ -1405,6 +1405,16 @@ impl ElementInternalsMethods for Imp {
         internals_target(vm, this)?;
         Ok(String::new())
     }
+    fn states(vm: &mut Vm, this: ObjRef) -> JsResult<ObjRef> {
+        // The set lives in the prelude (setlike); it reports its contents
+        // to the DOM for `:state()` (`N.setCustomStates`).
+        let el = internals_target(vm, this)?;
+        let element = crate::wrap(vm, el);
+        match crate::view::call_hook(vm, "customStateSet", &[Value::Object(this), element])? {
+            Some(Value::Object(o)) => Ok(o),
+            _ => Err(vm.type_error("CustomStateSet is not available")),
+        }
+    }
     fn labels(vm: &mut Vm, this: ObjRef) -> JsResult<ObjRef> {
         internals_target(vm, this)?;
         let empty = vm.new_array(Vec::new());

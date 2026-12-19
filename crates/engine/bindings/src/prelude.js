@@ -1079,6 +1079,73 @@
   // `document.createEvent('TouchEvent')` (with the legacy touch APIs).
   N.setHook('createTouchEvent', () => new TouchEvent(''));
 
+  // ----------------------------------------------------- custom state sets
+  // `ElementInternals.states` (https://html.spec.whatwg.org/#customstateset):
+  // a setlike of strings whose contents `:state()` matches (reported to the
+  // DOM with `N.setCustomStates`).
+  let CustomStateSet = G.CustomStateSet;
+  if (typeof CustomStateSet !== 'function') {
+    CustomStateSet = class CustomStateSet {
+      constructor() { illegal(); }
+    };
+    global('CustomStateSet', CustomStateSet);
+  }
+  const stateSets = new WeakMap();
+  const stateSetOf = new WeakMap();
+  const stateData = (s) => {
+    const d = stateSets.get(s);
+    if (!d) throw new TypeError('Illegal invocation');
+    return d;
+  };
+  const syncStates = (d) => N.setCustomStates(d.el, [...d.set]);
+  {
+    const P = CustomStateSet.prototype;
+    getter(P, 'size', function () { return stateData(this).set.size; });
+    method(P, 'has', function has(value) { return stateData(this).set.has(String(value)); });
+    method(P, 'add', function add(value) {
+      const d = stateData(this);
+      const v = String(value);
+      if (!d.set.has(v)) {
+        d.set.add(v);
+        syncStates(d);
+      }
+      return this;
+    });
+    method(P, 'delete', function (value) {
+      const d = stateData(this);
+      const r = d.set.delete(String(value));
+      if (r) syncStates(d);
+      return r;
+    });
+    method(P, 'clear', function clear() {
+      const d = stateData(this);
+      if (d.set.size) {
+        d.set.clear();
+        syncStates(d);
+      }
+    });
+    method(P, 'forEach', function forEach(callback, thisArg) {
+      const d = stateData(this);
+      if (typeof callback !== 'function') {
+        throw new TypeError("Failed to execute 'forEach' on 'CustomStateSet': The callback provided as parameter 1 is not a function.");
+      }
+      for (const v of d.set) callback.call(thisArg, v, v, this);
+    });
+    method(P, 'values', function values() { return stateData(this).set.values(); });
+    method(P, 'entries', function entries() { return stateData(this).set.entries(); });
+    Object.defineProperty(P, 'keys', { value: P.values, writable: true, configurable: true });
+    Object.defineProperty(P, Symbol.iterator, { value: P.values, writable: true, configurable: true });
+    Object.defineProperty(P, Symbol.toStringTag, { value: 'CustomStateSet', configurable: true });
+  }
+  N.setHook('customStateSet', (internals, el) => {
+    let s = stateSetOf.get(internals);
+    if (!s) {
+      s = Object.create(CustomStateSet.prototype);
+      stateSets.set(s, { el, set: new Set() });
+      stateSetOf.set(internals, s);
+    }
+    return s;
+  });
 
   // Touch input from the embedder (hook `touchInput`): Pointer Events of
   // `pointerType` "touch" (implicit capture, `pointercancel` when the

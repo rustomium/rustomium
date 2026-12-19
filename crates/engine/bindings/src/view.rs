@@ -1135,6 +1135,28 @@ fn n_touch_points(vm: &mut Vm, _c: &CallCtx<'_>) -> JsResult<Value> {
     )))
 }
 
+/// `N.setCustomStates(element, states)`: the custom states of `element`'s
+/// `CustomStateSet` (matched by `:state()`).
+fn n_set_custom_states(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let Some(el) = node_arg(vm, &c.arg(0)) else {
+        return Ok(Value::Undefined);
+    };
+    let Value::Object(list) = c.arg(1) else {
+        return Ok(Value::Undefined);
+    };
+    let this = Value::Object(list);
+    let len = vm.get(list, &PropertyKey::from_static("length"), &this)?;
+    let len = vm.to_number(&len)?;
+    let len = if len.is_finite() { len as u32 } else { 0 };
+    let mut states = Vec::new();
+    for i in 0..len {
+        let v = vm.get(list, &PropertyKey::from(i), &this)?;
+        states.push(vm.to_string(&v)?.to_rust_string().into_boxed_str());
+    }
+    crate::dom::node::with_dom_mut(vm, |d| d.set_custom_states(el, states));
+    Ok(Value::Undefined)
+}
+
 /// `N.handlerGet(target, type)`: the event handler of an event target
 /// (event handler IDL attributes the preludes define).
 fn n_handler_get(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
@@ -2417,6 +2439,7 @@ const NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
     ("screen", 0, n_screen),
     ("scroll", 0, n_scroll),
     ("touchPoints", 0, n_touch_points),
+    ("setCustomStates", 2, n_set_custom_states),
     ("handlerGet", 2, n_handler_get),
     ("handlerSet", 3, n_handler_set),
     ("scrollTo", 3, n_scroll_to),
