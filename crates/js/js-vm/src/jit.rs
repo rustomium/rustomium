@@ -1358,6 +1358,14 @@ impl Vm {
         self.compact_on || self.heap.compact().table_raw().1 > 0
     }
 
+    /// Whether some compact object was forwarded to a slot-table cell:
+    /// code compiled from then on follows forwarded cells in place
+    /// (`docs/design-nursery.md` §16; the check costs a load and a branch
+    /// per compact access, so code compiled before any forward has none).
+    pub fn jit_compact_forwarded(&self) -> bool {
+        self.compact_counters.forwarded > 0
+    }
+
     /// The address of the GC heap's cell flag array (for checking the
     /// backend's view of [`JitLayout::heap_flags`]).
     pub fn jit_heap_flags(&self) -> usize {

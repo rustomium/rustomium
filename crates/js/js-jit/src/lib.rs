@@ -1454,6 +1454,7 @@ impl Inner {
         let t0 = std::time::Instant::now();
         let mut src = codegen::Source::new(code);
         src.compact = vm.jit_compact_objects();
+        src.follow_forwarded = vm.jit_compact_forwarded();
         if !src.compilable() {
             return None;
         }
@@ -1709,6 +1710,7 @@ impl Inner {
         let analysis_start = std::time::Instant::now();
         let mut src = codegen::Source::new(code);
         src.compact = vm.jit_compact_objects();
+        src.follow_forwarded = vm.jit_compact_forwarded();
         let failed = slot.failed.borrow().clone();
         let inline = self.layout.as_deref().is_some_and(|o| o.ic.is_some());
         let math = self.math_calls(i, &src, vm);
@@ -2821,6 +2823,7 @@ impl Inner {
         let soft = deopts > 0;
         let mut src = codegen::Source::new(&callee);
         src.compact = vm.jit_compact_objects();
+        src.follow_forwarded = vm.jit_compact_forwarded();
         if layout_checks_enabled() {
             src.layouts = layout_candidates(&src, vm);
         }

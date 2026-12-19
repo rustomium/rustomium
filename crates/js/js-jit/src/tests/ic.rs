@@ -1227,3 +1227,32 @@ for (var i = 0; i < 5; i++) { eq("null", thrown(function () { getx(null); }), "T
 eq("string", getx("s"), undefined); eq("number", gety(5), undefined); round("after primitives");
 "#);
 }
+
+/// The VM's typed array `length` shortcut (`Vm::typed_length_fast`)
+/// gives way to the ordinary lookup whenever it could find something else
+/// than the built-in getter.
+#[test]
+fn typed_array_length_shortcut() {
+    check(
+        "function len(a) { return a.length; } \
+         var kinds = [new Uint8Array(3), new Int32Array(5), new Float64Array(7), new Uint16Array(2)]; \
+         var r = []; \
+         for (var i = 0; i < 40; i++) r.push(len(kinds[i & 3])); \
+         var own = new Int8Array(4); Object.defineProperty(own, 'length', { value: 'own' }); \
+         r.push(len(own)); \
+         Object.defineProperty(Uint8Array.prototype, 'length', { value: 'kind', configurable: true }); \
+         r.push(len(new Uint8Array(9)), len(new Int32Array(9))); \
+         delete Uint8Array.prototype.length; r.push(len(new Uint8Array(9))); \
+         var x = new Int16Array(6); \
+         Object.setPrototypeOf(x, { __proto__: Int16Array.prototype }); r.push(len(x)); \
+         var b = new ArrayBuffer(16, { maxByteLength: 32 }); var t = new Uint8Array(b, 8); \
+         r.push(len(t)); b.resize(4); r.push(len(t)); b.resize(32); r.push(len(t)); \
+         var d = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Int8Array.prototype), 'length'); \
+         Object.defineProperty(Object.getPrototypeOf(Int8Array.prototype), 'length', \
+           { get() { return 'patched'; }, configurable: true }); \
+         r.push(len(new Int8Array(2))); \
+         Object.defineProperty(Object.getPrototypeOf(Int8Array.prototype), 'length', d); \
+         r.push(len(new Int8Array(2))); \
+         r.join()",
+    );
+}

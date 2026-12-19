@@ -17,11 +17,52 @@ impl Vm {
     /// GetIterator(obj, sync): returns (iterator, next method).
     pub fn get_iterator(&mut self, v: &Value) -> JsResult<(Value, Value)> {
         let key = PropertyKey::Symbol(self.symbols.iterator.clone());
+        if let Value::Object(o) = v
+            && let Some(r) = self.array_values_iterator(*o, &key)
+        {
+            return Ok(r);
+        }
         let m = self.get_method(v, &key)?;
         if m.is_undefined() {
             return Err(self.type_error(&format!("{} is not iterable", self.describe_value(v))));
         }
         self.get_iterator_from_method(v, &m)
+    }
+
+    /// GetIterator of a plain Array of this realm whose iteration is the
+    /// built-in one (no own `@@iterator`, `Array.prototype[@@iterator]` the
+    /// built-in `values` as a data property, `%ArrayIteratorPrototype%.next`
+    /// the built-in `next`): the array iterator `values` would make, without
+    /// the lookups and the call, which nothing can observe then (spread,
+    /// `for-of`, destructuring; Air spends 15% in GetIterator).
+    fn array_values_iterator(&mut self, o: ObjRef, key: &PropertyKey) -> Option<(Value, Value)> {
+        let ins = self.intrinsics();
+        let (ap, values, aip, next) = (
+            ins.array_prototype,
+            ins.array_proto_values,
+            ins.array_iterator_prototype,
+            ins.array_iterator_next,
+        );
+        let obj = self.obj(o);
+        if !matches!(obj.kind, ObjectKind::Array { .. })
+            || obj.proto != Some(ap)
+            || obj.props.get(&self.shapes, key).is_some()
+        {
+            return None;
+        }
+        if !matches!(self.obj(ap).props.get_data(&self.shapes, key), Some(Value::Object(f)) if f == values) {
+            return None;
+        }
+        let next_key = &self.keys.next;
+        if !matches!(self.obj(aip).props.get_data(&self.shapes, next_key), Some(Value::Object(f)) if f == next) {
+            return None;
+        }
+        let slots = self.slot_values([Value::Object(o), Value::Number(0.0), Value::Number(1.0)]);
+        let it = self.alloc(JsObject::new(
+            Some(aip),
+            ObjectKind::Slots(tags::ARRAY_ITERATOR, slots),
+        ));
+        Some((Value::Object(it), Value::Object(next)))
     }
 
     /// GetIteratorFromMethod.
@@ -30,7 +71,8 @@ impl Vm {
         if !it.is_object() {
             return Err(self.type_error("Result of the Symbol.iterator method is not an object"));
         }
-        let next = self.get_v(&it, &PropertyKey::from_static("next"))?;
+        let k = self.keys.next.clone();
+        let next = self.get_v(&it, &k)?;
         Ok((it, next))
     }
 

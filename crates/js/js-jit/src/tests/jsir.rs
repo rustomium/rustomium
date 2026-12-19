@@ -1183,3 +1183,42 @@ fn counters_speculated_int32() {
     let (got, _) = check_jsir(src);
     assert!(got.contains("2147483660:20") && got.ends_with("-Infinity"), "{got}");
 }
+
+/// The step budget counts about the same for the same work in every tier
+/// (the interpreter charges what a short activation ran when it returns,
+/// compiled code what its runs ran): callbacks, getters and short calls
+/// from native code, where the interpreter used to charge one step per
+/// activation.
+#[test]
+fn steps_comparable_across_tiers() {
+    let src = "var o = { get x() { return this._x + 1; }, _x: 1 }; \
+               function cb(v, i) { return (v * 3 + i) & 255; } \
+               function cmp(a, b) { return a - b; } \
+               var r = 0; for (var k = 0; k < 200; k++) { \
+                 var a = [5, 3, 9, 1, 7, 2, 8, 6, 4, 0]; \
+                 r += a.map(cb).reduce(function (s, v) { return s + v; }, 0); \
+                 a.sort(cmp); a.forEach(function (v) { r += v & o.x; }); \
+               } r";
+    let count = |vm: &mut oxide_js_vm::Vm| {
+        vm.steps_left = 500_000_000;
+        let r = eval(vm, src);
+        (r, 500_000_000 - vm.steps_left)
+    };
+    let (want, interp) = count(&mut new_vm());
+    let mut base = new_vm();
+    let bj = Rc::new(Jit::new().expect("JIT supported on this host"));
+    bj.set_opt(None);
+    base.set_jit(Some(bj as Rc<dyn JitBackend>), 0);
+    let (got, baseline) = count(&mut base);
+    assert_eq!(got, want);
+    let (mut vm, _jit) = vm(3, 20);
+    let (got, opt) = count(&mut vm);
+    assert_eq!(got, want);
+    eprintln!("steps: interpreter {interp}, baseline {baseline}, optimized {opt}");
+    for (name, n) in [("baseline", baseline), ("optimized", opt)] {
+        assert!(
+            n * 2 >= interp && n <= interp * 2,
+            "interpreter {interp} steps, {name} {n}"
+        );
+    }
+}

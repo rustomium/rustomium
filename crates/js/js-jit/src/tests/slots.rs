@@ -7,7 +7,10 @@
 //! the optimizing tier (`check`), with the VM's cross-check of every cache
 //! answer switched on (`OXJS_IC_VERIFY`).
 
-use super::check;
+use std::rc::Rc;
+
+use super::{check, eval, new_vm};
+use crate::{Jit, JitBackend};
 
 const PRELUDE: &str = r#"
 var log = [];
@@ -213,4 +216,55 @@ fn layout_probe_covers_inline_and_overflow_words() {
         .expect("%Object.prototype% is in shaped mode");
     assert!(words.len() > oxide_js_vm::shape::INLINE_SLOTS);
     assert!(crate::rt::probe(&vm).is_some(), "layout checks pass");
+}
+
+/// Compiled code follows a compact object forwarded to a slot-table cell
+/// (it outgrew its compact capacity) instead of sending every access to
+/// the helpers: loads, stores (with their write barriers) and prototype
+/// levels, in every tier, give the interpreter's results.
+#[test]
+fn compiled_code_follows_forwarded_compact_objects() {
+    // Code compiled before any forward has no forward checks; this
+    // object is forwarded first, so that later code has them.
+    let first = "var f0 = {}; for (var i = 0; i < 40; i++) f0['z' + i] = i; ";
+    let body = "function Core() { this.a = 1; this.b = 2; } \
+         Core.prototype.grow = function (n) { for (var i = 0; i < n; i++) this['p' + i] = i; }; \
+         Core.prototype.m = function () { return this.a + this.b; }; \
+         function read(o) { return o.a + o.b + o.p3 + o.p39; } \
+         function write(o, v) { o.a = v; o.b = { v: v }; o.p39 = [v]; } \
+         var keep = []; for (var i = 0; i < 20; i++) keep.push(new Core()); \
+         var s = 0; for (var r = 0; r < 200; r++) { var c = keep[r % 20]; \
+           if (r === 50) for (var k = 0; k < 20; k += 2) keep[k].grow(40); \
+           if (c.p39 !== undefined) { s += read(c); write(c, r); s += c.b.v + c.p39[0]; } \
+           s += c.m() === c.a + (typeof c.b === 'object' ? c.b : c.b) ? 1 : 0; s += c.a; } \
+         var proto = { x: 5 }; var obj = Object.create(proto); \
+         function px(o) { return o.x; } for (var i = 0; i < 100; i++) s += px(obj); \
+         for (var i = 0; i < 40; i++) proto['q' + i] = i; \
+         for (var i = 0; i < 100; i++) s += px(obj); s";
+    for src in [body.to_owned(), format!("{first}{body}")] {
+        compiled_code_follows_forwarded_in(&src);
+    }
+}
+
+fn compiled_code_follows_forwarded_in(src: &str) {
+    let expected = eval(&mut new_vm(), src);
+    for (threshold, opt) in [(0, Some(0)), (3, Some(2)), (3, Some(20)), (0, None)] {
+        let mut vm = new_vm();
+        vm.set_compact(true);
+        let jit = Rc::new(Jit::new().expect("JIT supported on this host"));
+        assert!(jit.enable_inline_objects(&vm));
+        jit.set_opt(opt);
+        vm.set_jit(Some(jit.clone() as Rc<dyn JitBackend>), threshold);
+        assert_eq!(eval(&mut vm, src), expected, "threshold {threshold}, opt {opt:?}");
+    }
+    for (threshold, stubs, opt) in [(0, true, None), (0, false, Some(0)), (3, true, Some(2))] {
+        let mut vm = new_vm();
+        vm.set_compact(true);
+        let jit = Rc::new(Jit::new().expect("JIT supported on this host"));
+        assert!(jit.enable_inline_objects(&vm));
+        jit.set_template_sync_max(Some(true), Some(stubs), None);
+        jit.set_opt(opt);
+        vm.set_jit(Some(jit.clone() as Rc<dyn JitBackend>), threshold);
+        assert_eq!(eval(&mut vm, src), expected, "template, threshold {threshold}, opt {opt:?}");
+    }
 }

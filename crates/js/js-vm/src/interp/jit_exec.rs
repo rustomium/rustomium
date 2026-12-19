@@ -1787,6 +1787,16 @@ impl Vm {
         let Some(o) = self.stack[rb + obj as usize].as_object() else {
             return self.jit_get_named(pc, obj, name, site);
         };
+        // A typed array's `length` (gbemu: sites that see several element
+        // kinds miss the site and its PIC): no lookup, no getter call.
+        if matches!(self.obj_for_kind(o).kind, ObjectKind::TypedArray(_))
+            && matches!(&self.frames[fi].code.consts[name as usize],
+                oxide_js_bytecode::code::Constant::String(s) if s.eq_str("length"))
+            && let Some(n) = self.typed_length_fast(o)
+        {
+            self.set_acc(&Value::Number(n as f64));
+            return pc as i64 + 1;
+        }
         let hit = self.site_load(fi, o, name, site, false);
         if let Some(ic::LoadHit::Raw(v)) = hit {
             self.acc = v;

@@ -661,8 +661,13 @@ impl Vm {
         let mut quantum: u32 = 1;
         let mut tick: u32 = 1;
         'frames: loop {
-            if let Some(t) = pending.take() {
-                self.unwind(entry, t)?;
+            if let Some(t) = pending.take()
+                && let Err(t) = self.unwind(entry, t)
+            {
+                // Leaving with the exception: charge the instructions run
+                // since the last safepoint (`tick` is per activation).
+                self.charge_tail(quantum - tick);
+                return Err(t);
             }
             let fi = self.frames.len() - 1;
             let code = self.frames[fi].code.clone();
@@ -700,9 +705,7 @@ impl Vm {
                 let Some(&insn) = insns.get(pc) else {
                     self.frames[fi].pc = pc;
                     if let Some(o) = self.pop_return(entry, Value::Undefined) {
-                        if crate::vm::interp_profile::on() {
-                            self.profile_tail(&code, quantum - tick);
-                        }
+                        self.interp_tail(&code, quantum - tick);
                         return Ok(o);
                     }
                     continue 'frames;
@@ -1213,9 +1216,7 @@ impl Vm {
                         self.frames[fi].pc = pc;
                         let v = self.acc_val();
                         if let Some(o) = self.pop_return(entry, v) {
-                            if crate::vm::interp_profile::on() {
-                                self.profile_tail(&code, quantum - tick);
-                            }
+                            self.interp_tail(&code, quantum - tick);
                             return Ok(o);
                         }
                         continue 'frames;
@@ -1227,23 +1228,17 @@ impl Vm {
                             Ok(Flow::Call) => continue 'frames,
                             Ok(Flow::Yield(v, raw)) => {
                                 let frame = self.detach_top();
-                                if crate::vm::interp_profile::on() {
-                                    self.profile_tail(&code, quantum - tick);
-                                }
+                                self.interp_tail(&code, quantum - tick);
                                 return Ok(Outcome::Yield(v, raw, Box::new(frame)));
                             }
                             Ok(Flow::Await(v)) => {
                                 let frame = self.detach_top();
-                                if crate::vm::interp_profile::on() {
-                                    self.profile_tail(&code, quantum - tick);
-                                }
+                                self.interp_tail(&code, quantum - tick);
                                 return Ok(Outcome::Await(v, Box::new(frame)));
                             }
                             Ok(Flow::GeneratorStart) => {
                                 let frame = self.detach_top();
-                                if crate::vm::interp_profile::on() {
-                                    self.profile_tail(&code, quantum - tick);
-                                }
+                                self.interp_tail(&code, quantum - tick);
                                 return Ok(Outcome::GeneratorStart(Box::new(frame)));
                             }
                             Err(e) => break e,
@@ -1252,6 +1247,29 @@ impl Vm {
                 }
             };
             pending = Some(err);
+        }
+    }
+
+    /// Leaving the interpreter loop: the instructions run since its last
+    /// safepoint are charged to the step budget (and the profile), so an
+    /// activation shorter than a quantum (a callback, a getter, an
+    /// interpreted callee of compiled code) counts every instruction it ran,
+    /// as compiled code does, instead of one step.
+    #[inline]
+    fn interp_tail(&mut self, code: &CodeBlock, steps: u32) {
+        self.charge_tail(steps);
+        if crate::vm::interp_profile::on() {
+            self.profile_tail(code, steps);
+        }
+    }
+
+    /// Charges `steps` to the step budget without a safepoint: a budget
+    /// that runs out stops the code at the next safepoint (which charges at
+    /// least one step and halts at zero).
+    #[inline]
+    fn charge_tail(&mut self, steps: u32) {
+        if self.steps_left != u64::MAX {
+            self.steps_left = self.steps_left.saturating_sub(u64::from(steps));
         }
     }
 
@@ -2686,6 +2704,14 @@ impl Vm {
             ObjectKind::Array { length, .. } => length as usize,
             _ => 0,
         };
+        // The compiler's arrays are dense and without holes: read the
+        // elements directly when they are.
+        if let Some(d) = obj.props.dense()
+            && d.len() >= len
+            && d[..len].iter().all(|r| !r.is_empty())
+        {
+            return d[..len].iter().map(|r| self.shapes.prims.val(r)).collect();
+        }
         let mut out = Vec::with_capacity(len);
         for i in 0..len {
             out.push(
