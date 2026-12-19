@@ -159,6 +159,13 @@ accname/name/comp_tooltip.tentative.html#img with tooltip label with empty alt
 accname/name/shadowdom/slot.html#aria-labelledby reference to element with default slotted text content and aria-label on slot
 accname/name/shadowdom/slot.html#aria-labelledby reference to element with slotted text content and aria-label on slot
 clipboard-apis/async-navigator-clipboard-change-event.tentative.https.html
+clipboard-apis/async-navigator-clipboard-change-event.tentative.https.html#clipboardchange event exposes all standard MIME types and filters non-standard ones
+clipboard-apis/async-navigator-clipboard-change-event.tentative.https.html#clipboardchange event is invoked
+clipboard-apis/async-navigator-clipboard-change-event.tentative.https.html#clipboardchange event is invoked even when only custom MIME types are set
+clipboard-apis/async-navigator-clipboard-change-event.tentative.https.html#clipboardchange event is invoked using onclipboardchange attribute
+clipboard-apis/async-navigator-clipboard-change-event.tentative.https.html#clipboardchange event is invoked with async clipboard API
+clipboard-apis/async-navigator-clipboard-change-event.tentative.https.html#clipboardchange event listener behavior when adding, removing, and re-adding
+clipboard-apis/async-navigator-clipboard-change-event.tentative.https.html#clipboardchange event should only fire in the focused context
 clipboard-apis/async-navigator-clipboard-write-multiple.tentative.https.sub.html
 clipboard-apis/async-navigator-clipboard-write-multiple.tentative.https.sub.html#clipboard.write() should cancel the prior pending one (cross-origin iframe)
 clipboard-apis/async-navigator-clipboard-write-multiple.tentative.https.sub.html#clipboard.write() should cancel the prior pending one (same document)
