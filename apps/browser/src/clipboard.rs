@@ -22,11 +22,11 @@
 //! opened lazily on first use; failures (no display, another process
 //! holding the clipboard) are logged and ignored.
 
+#[cfg(not(windows))]
+use rustomium_renderer::protocol::ClipboardImage;
 use rustomium_renderer::protocol::{
     ClipboardContents, ClipboardWrite, MAX_CLIPBOARD_IMAGE_LEN, MAX_CLIPBOARD_LEN,
 };
-#[cfg(not(windows))]
-use rustomium_renderer::protocol::ClipboardImage;
 
 /// Lazily opened system clipboard.
 #[derive(Default)]
@@ -112,11 +112,14 @@ impl SystemClipboard {
             } = w;
             let Some(c) = self.get() else { return };
             let r = match (&image, &html, &text) {
-                (Some(ClipboardImage {
-                    width,
-                    height,
-                    rgba,
-                }), ..) => c.set_image(arboard::ImageData {
+                (
+                    Some(ClipboardImage {
+                        width,
+                        height,
+                        rgba,
+                    }),
+                    ..,
+                ) => c.set_image(arboard::ImageData {
                     width: *width as usize,
                     height: *height as usize,
                     bytes: std::borrow::Cow::Borrowed(rgba),
@@ -157,7 +160,10 @@ impl SystemClipboard {
             return Some(png);
         }
         let image = self.get()?.get_image().ok()?;
-        let (w, h) = (u32::try_from(image.width).ok()?, u32::try_from(image.height).ok()?);
+        let (w, h) = (
+            u32::try_from(image.width).ok()?,
+            u32::try_from(image.height).ok()?,
+        );
         if image.bytes.len() as u64 != u64::from(w) * u64::from(h) * 4
             || image.bytes.len() > MAX_CLIPBOARD_IMAGE_LEN
         {
@@ -272,8 +278,7 @@ mod win {
             }
             let json = serde_json::Value::Object(map).to_string();
             if let Some(format) = raw::register_format(CUSTOM_MAP) {
-                raw::set_without_clear(format.get(), json.as_bytes())
-                    .map_err(|e| e.to_string())?;
+                raw::set_without_clear(format.get(), json.as_bytes()).map_err(|e| e.to_string())?;
             }
         }
         Ok(())
@@ -361,8 +366,7 @@ mod win {
             out.png = get_vec(format.get(), MAX_CLIPBOARD_IMAGE_LEN);
         }
         for name in ["image/svg+xml", "text/uri-list"] {
-            let data =
-                raw::register_format(name).and_then(|f| get_vec(f.get(), MAX_CLIPBOARD_LEN));
+            let data = raw::register_format(name).and_then(|f| get_vec(f.get(), MAX_CLIPBOARD_LEN));
             if let Some(data) = data {
                 out.custom.push((name.to_owned(), data));
             }
@@ -382,8 +386,8 @@ mod win {
                 {
                     continue;
                 }
-                let data = raw::register_format(native)
-                    .and_then(|f| get_vec(f.get(), MAX_CLIPBOARD_LEN));
+                let data =
+                    raw::register_format(native).and_then(|f| get_vec(f.get(), MAX_CLIPBOARD_LEN));
                 if let Some(data) = data {
                     out.custom.push((name, data));
                 }

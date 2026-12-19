@@ -327,11 +327,7 @@ pub(super) fn request(
                 |tag| PagePromptView {
                     tab: tab_id,
                     tag,
-                    icon: if clipboard {
-                        Icon::Lock
-                    } else {
-                        Icon::Bell
-                    },
+                    icon: if clipboard { Icon::Lock } else { Icon::Bell },
                     title: format!("{host} wants to"),
                     lines: vec![if clipboard {
                         "See text and images copied to the clipboard".into()
