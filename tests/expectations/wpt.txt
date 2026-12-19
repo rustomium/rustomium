@@ -74232,6 +74232,179 @@ fetch/api/response/response-stream-with-broken-then.any.worker.html#Attempt to i
 fetch/api/response/response-stream-with-broken-then.any.worker.html#Attempt to inject value: undefined via Object.prototype.then.
 fetch/api/response/response-stream-with-broken-then.any.worker.html#Attempt to inject {done: false, value: bye} via Object.prototype.then.
 fetch/api/response/response-stream-with-broken-then.any.worker.html#intercepting arraybuffer to body readable stream conversion via Object.prototype.then should not be possible
+fs/FileSystemBaseHandle-buckets.https.any.html#Bucket quota restricts the size of a file that can be created
+fs/FileSystemBaseHandle-buckets.https.any.html#getDirectory promise rejects if bucket has been deleted
+fs/FileSystemBaseHandle-buckets.https.any.html#isSameEntry works as expected with buckets
+fs/FileSystemBaseHandle-buckets.https.any.serviceworker.html
+fs/FileSystemBaseHandle-buckets.https.any.sharedworker.html
+fs/FileSystemBaseHandle-buckets.https.any.worker.html
+fs/FileSystemBaseHandle-getUniqueId.https.any.html#a file and a directory of the same path return different IDs
+fs/FileSystemBaseHandle-getUniqueId.https.any.html#a file and a directory return different IDs
+fs/FileSystemBaseHandle-getUniqueId.https.any.html#different directories return different IDs
+fs/FileSystemBaseHandle-getUniqueId.https.any.html#different files return different IDs
+fs/FileSystemBaseHandle-getUniqueId.https.any.html#different handles for the same directory return the same ID
+fs/FileSystemBaseHandle-getUniqueId.https.any.html#different handles for the same file return the same ID
+fs/FileSystemBaseHandle-getUniqueId.https.any.html#identical directory handles return the same ID
+fs/FileSystemBaseHandle-getUniqueId.https.any.html#identical file handles return the same unique ID
+fs/FileSystemBaseHandle-getUniqueId.https.any.html#two files of the same name in different directories return different IDs
+fs/FileSystemBaseHandle-getUniqueId.https.any.html#unique ID is in GUID version 4 format
+fs/FileSystemBaseHandle-getUniqueId.https.any.html#unique ID of a file handle does not change after writes
+fs/FileSystemBaseHandle-getUniqueId.https.any.serviceworker.html#a file and a directory of the same path return different IDs
+fs/FileSystemBaseHandle-getUniqueId.https.any.serviceworker.html#a file and a directory return different IDs
+fs/FileSystemBaseHandle-getUniqueId.https.any.serviceworker.html#different directories return different IDs
+fs/FileSystemBaseHandle-getUniqueId.https.any.serviceworker.html#different files return different IDs
+fs/FileSystemBaseHandle-getUniqueId.https.any.serviceworker.html#different handles for the same directory return the same ID
+fs/FileSystemBaseHandle-getUniqueId.https.any.serviceworker.html#different handles for the same file return the same ID
+fs/FileSystemBaseHandle-getUniqueId.https.any.serviceworker.html#identical directory handles return the same ID
+fs/FileSystemBaseHandle-getUniqueId.https.any.serviceworker.html#identical file handles return the same unique ID
+fs/FileSystemBaseHandle-getUniqueId.https.any.serviceworker.html#two files of the same name in different directories return different IDs
+fs/FileSystemBaseHandle-getUniqueId.https.any.serviceworker.html#unique ID is in GUID version 4 format
+fs/FileSystemBaseHandle-getUniqueId.https.any.serviceworker.html#unique ID of a file handle does not change after writes
+fs/FileSystemBaseHandle-getUniqueId.https.any.sharedworker.html#a file and a directory of the same path return different IDs
+fs/FileSystemBaseHandle-getUniqueId.https.any.sharedworker.html#a file and a directory return different IDs
+fs/FileSystemBaseHandle-getUniqueId.https.any.sharedworker.html#different directories return different IDs
+fs/FileSystemBaseHandle-getUniqueId.https.any.sharedworker.html#different files return different IDs
+fs/FileSystemBaseHandle-getUniqueId.https.any.sharedworker.html#different handles for the same directory return the same ID
+fs/FileSystemBaseHandle-getUniqueId.https.any.sharedworker.html#different handles for the same file return the same ID
+fs/FileSystemBaseHandle-getUniqueId.https.any.sharedworker.html#identical directory handles return the same ID
+fs/FileSystemBaseHandle-getUniqueId.https.any.sharedworker.html#identical file handles return the same unique ID
+fs/FileSystemBaseHandle-getUniqueId.https.any.sharedworker.html#two files of the same name in different directories return different IDs
+fs/FileSystemBaseHandle-getUniqueId.https.any.sharedworker.html#unique ID is in GUID version 4 format
+fs/FileSystemBaseHandle-getUniqueId.https.any.sharedworker.html#unique ID of a file handle does not change after writes
+fs/FileSystemBaseHandle-getUniqueId.https.any.worker.html#a file and a directory of the same path return different IDs
+fs/FileSystemBaseHandle-getUniqueId.https.any.worker.html#a file and a directory return different IDs
+fs/FileSystemBaseHandle-getUniqueId.https.any.worker.html#different directories return different IDs
+fs/FileSystemBaseHandle-getUniqueId.https.any.worker.html#different files return different IDs
+fs/FileSystemBaseHandle-getUniqueId.https.any.worker.html#different handles for the same directory return the same ID
+fs/FileSystemBaseHandle-getUniqueId.https.any.worker.html#different handles for the same file return the same ID
+fs/FileSystemBaseHandle-getUniqueId.https.any.worker.html#identical directory handles return the same ID
+fs/FileSystemBaseHandle-getUniqueId.https.any.worker.html#identical file handles return the same unique ID
+fs/FileSystemBaseHandle-getUniqueId.https.any.worker.html#two files of the same name in different directories return different IDs
+fs/FileSystemBaseHandle-getUniqueId.https.any.worker.html#unique ID is in GUID version 4 format
+fs/FileSystemBaseHandle-getUniqueId.https.any.worker.html#unique ID of a file handle does not change after writes
+fs/FileSystemBaseHandle-postMessage-BroadcastChannel.https.window.html#Send and receive messages using a broadcast channel in an iframe, dedicated worker and service worker.
+fs/FileSystemBaseHandle-postMessage-Error.https.window.html
+fs/FileSystemBaseHandle-postMessage-Error.https.window.html#Fail to send and receive messages using a cross origin iframe.
+fs/FileSystemBaseHandle-postMessage-Error.https.window.html#Fail to send and receive messages using a cross origin message port in a window.
+fs/FileSystemBaseHandle-postMessage-Error.https.window.html#Fail to send and receive messages using a cross origin message port in an iframe.
+fs/FileSystemBaseHandle-postMessage-Error.https.window.html#Fail to send and receive messages using a cross origin window.
+fs/FileSystemBaseHandle-postMessage-Error.https.window.html#Fail to send messages to  a sandboxed window.
+fs/FileSystemBaseHandle-postMessage-Error.https.window.html#Fail to send messages to a data URI iframe.
+fs/FileSystemBaseHandle-postMessage-Error.https.window.html#Fail to send messages using a message port in a data URI iframe.
+fs/FileSystemBaseHandle-postMessage-Error.https.window.html#Fail to send messages using a message port to a sandboxed iframe.
+fs/FileSystemBaseHandle-postMessage-Error.https.window.html#Fail to send messages using a message port to a sandboxed window.
+fs/FileSystemBaseHandle-postMessage-Error.https.window.html#Fail to send to a sandboxed iframe.
+fs/FileSystemBaseHandle-postMessage-MessagePort-frames.https.window.html
+fs/FileSystemBaseHandle-postMessage-MessagePort-frames.https.window.html#Send and receive messages using a message port in a blob iframe.
+fs/FileSystemBaseHandle-postMessage-MessagePort-frames.https.window.html#Send and receive messages using a message port in a same origin iframe.
+fs/FileSystemBaseHandle-postMessage-MessagePort-frames.https.window.html#Send and receive messages using a message port in a sandboxed same origin iframe.
+fs/FileSystemBaseHandle-postMessage-MessagePort-frames.https.window.html#Send and receive messages using a message port in an iframe srcdoc.
+fs/FileSystemBaseHandle-postMessage-MessagePort-windows.https.window.html
+fs/FileSystemBaseHandle-postMessage-MessagePort-windows.https.window.html#Send and receive messages using a message port in a blob window.
+fs/FileSystemBaseHandle-postMessage-MessagePort-windows.https.window.html#Send and receive messages using a message port in a same origin window.
+fs/FileSystemBaseHandle-postMessage-MessagePort-windows.https.window.html#Send and receive messages using a message port in a sandboxed same origin window.
+fs/FileSystemBaseHandle-postMessage-frames.https.window.html
+fs/FileSystemBaseHandle-postMessage-frames.https.window.html#Send and receive messages using a blob iframe.
+fs/FileSystemBaseHandle-postMessage-frames.https.window.html#Send and receive messages using a same origin iframe.
+fs/FileSystemBaseHandle-postMessage-frames.https.window.html#Send and receive messages using a sandboxed same origin iframe.
+fs/FileSystemBaseHandle-postMessage-frames.https.window.html#Send and receive messages using an iframe srcdoc.
+fs/FileSystemBaseHandle-postMessage-insecure-context.https.window.html
+fs/FileSystemBaseHandle-postMessage-insecure-context.https.window.html#A plain object can be posted to a non-secure context of the same origin
+fs/FileSystemBaseHandle-postMessage-insecure-context.https.window.html#FileSystemDirectoryHandle cannot be posted to a non-secure context of the same origin
+fs/FileSystemBaseHandle-postMessage-insecure-context.https.window.html#FileSystemFileHandle cannot be posted to a non-secure context of the same origin
+fs/FileSystemBaseHandle-postMessage-windows.https.window.html
+fs/FileSystemBaseHandle-postMessage-windows.https.window.html#Send and receive messages using a blob window.
+fs/FileSystemBaseHandle-postMessage-windows.https.window.html#Send and receive messages using a same origin window.
+fs/FileSystemBaseHandle-postMessage-windows.https.window.html#Send and receive messages using a sandboxed same origin window.
+fs/FileSystemFileHandle-sync-access-handle-back-forward-cache.https.tentative.window.html#Creating a SAH on an active page evicts an inactive page on contention.
+fs/FileSystemFileHandle-sync-access-handle-back-forward-cache.https.tentative.window.html#Creating an SAH should not make it ineligible for the BFCache.
+fs/FileSystemFileHandle-writable-file-stream-back-forward-cache.https.tentative.window.html#Creating a WFS on an active page evicts an inactive page on contention.
+fs/FileSystemFileHandle-writable-file-stream-back-forward-cache.https.tentative.window.html#Creating an WFS should not make it ineligible for the BFCache.
+fs/FileSystemObserver-sync-access-handle.https.tentative.worker.html#FileSystemSyncAccessHandle methods that don't modify the file don't produce events
+fs/FileSystemObserver-sync-access-handle.https.tentative.worker.html#FileSystemSyncAccessHandle.truncate produces a "modified" event
+fs/FileSystemObserver-sync-access-handle.https.tentative.worker.html#FileSystemSyncAccessHandle.write produces a "modified" event
+fs/FileSystemObserver-sync-access-handle.https.tentative.worker.html#Multiple FileSystemSyncAccessHandle.writes produces the same amount of "modified" event
+fs/FileSystemObserver-writable-file-stream.https.tentative.any.html#All FileSystemWritableFileStream methods that aren't closed don't produce events
+fs/FileSystemObserver-writable-file-stream.https.tentative.any.html#Closing a FileSystemWritableFileStream that's modified the file produces a "modified" event
+fs/FileSystemObserver-writable-file-stream.https.tentative.any.sharedworker.html#All FileSystemWritableFileStream methods that aren't closed don't produce events
+fs/FileSystemObserver-writable-file-stream.https.tentative.any.sharedworker.html#Closing a FileSystemWritableFileStream that's modified the file produces a "modified" event
+fs/FileSystemObserver-writable-file-stream.https.tentative.any.worker.html#All FileSystemWritableFileStream methods that aren't closed don't produce events
+fs/FileSystemObserver-writable-file-stream.https.tentative.any.worker.html#Closing a FileSystemWritableFileStream that's modified the file produces a "modified" event
+fs/FileSystemObserver.https.tentative.any.html#Calling disconnect() without observing shouldn't throw
+fs/FileSystemObserver.https.tentative.any.html#Calling unobserve() without a corresponding observe() shouldn't throw
+fs/FileSystemObserver.https.tentative.any.html#Creating a FileSystemObserver from a supported global succeeds
+fs/FileSystemObserver.https.tentative.any.html#Creating a file through FileSystemDirectoryHandle.getFileHandle is reported as an "appeared" event if in scope
+fs/FileSystemObserver.https.tentative.any.html#Events outside the watch scope are not sent to the observer's callback
+fs/FileSystemObserver.https.tentative.any.html#Moving a file through FileSystemFileHandle.move is not reported if destination and source are not in scope
+fs/FileSystemObserver.https.tentative.any.html#Moving a file through FileSystemFileHandle.move is reported as a "appeared" event if only destination is in scope
+fs/FileSystemObserver.https.tentative.any.html#Moving a file through FileSystemFileHandle.move is reported as a "disappeared" event if only source is in scope
+fs/FileSystemObserver.https.tentative.any.html#Moving a file through FileSystemFileHandle.move is reported as a "moved" event if destination and source are in scope
+fs/FileSystemObserver.https.tentative.any.html#Observations stop after disconnect()
+fs/FileSystemObserver.https.tentative.any.html#Observations stop for all observed handles after disconnect()
+fs/FileSystemObserver.https.tentative.any.html#Removing a file through FileSystemFileHandle.remove is reported as an "disappeared" event if in scope
+fs/FileSystemObserver.https.tentative.any.html#disconnect() is idempotent
+fs/FileSystemObserver.https.tentative.any.html#observe() fails when directory does not exist
+fs/FileSystemObserver.https.tentative.any.html#observe() fails when file does not exist
+fs/FileSystemObserver.https.tentative.any.html#unobserve() is idempotent
+fs/FileSystemObserver.https.tentative.any.sharedworker.html#Calling disconnect() without observing shouldn't throw
+fs/FileSystemObserver.https.tentative.any.sharedworker.html#Calling unobserve() without a corresponding observe() shouldn't throw
+fs/FileSystemObserver.https.tentative.any.sharedworker.html#Creating a FileSystemObserver from a supported global succeeds
+fs/FileSystemObserver.https.tentative.any.sharedworker.html#Creating a file through FileSystemDirectoryHandle.getFileHandle is reported as an "appeared" event if in scope
+fs/FileSystemObserver.https.tentative.any.sharedworker.html#Events outside the watch scope are not sent to the observer's callback
+fs/FileSystemObserver.https.tentative.any.sharedworker.html#Moving a file through FileSystemFileHandle.move is not reported if destination and source are not in scope
+fs/FileSystemObserver.https.tentative.any.sharedworker.html#Moving a file through FileSystemFileHandle.move is reported as a "appeared" event if only destination is in scope
+fs/FileSystemObserver.https.tentative.any.sharedworker.html#Moving a file through FileSystemFileHandle.move is reported as a "disappeared" event if only source is in scope
+fs/FileSystemObserver.https.tentative.any.sharedworker.html#Moving a file through FileSystemFileHandle.move is reported as a "moved" event if destination and source are in scope
+fs/FileSystemObserver.https.tentative.any.sharedworker.html#Observations stop after disconnect()
+fs/FileSystemObserver.https.tentative.any.sharedworker.html#Observations stop for all observed handles after disconnect()
+fs/FileSystemObserver.https.tentative.any.sharedworker.html#Removing a file through FileSystemFileHandle.remove is reported as an "disappeared" event if in scope
+fs/FileSystemObserver.https.tentative.any.sharedworker.html#disconnect() is idempotent
+fs/FileSystemObserver.https.tentative.any.sharedworker.html#observe() fails when directory does not exist
+fs/FileSystemObserver.https.tentative.any.sharedworker.html#observe() fails when file does not exist
+fs/FileSystemObserver.https.tentative.any.sharedworker.html#unobserve() is idempotent
+fs/FileSystemObserver.https.tentative.any.worker.html#Calling disconnect() without observing shouldn't throw
+fs/FileSystemObserver.https.tentative.any.worker.html#Calling unobserve() without a corresponding observe() shouldn't throw
+fs/FileSystemObserver.https.tentative.any.worker.html#Creating a FileSystemObserver from a supported global succeeds
+fs/FileSystemObserver.https.tentative.any.worker.html#Creating a file through FileSystemDirectoryHandle.getFileHandle is reported as an "appeared" event if in scope
+fs/FileSystemObserver.https.tentative.any.worker.html#Events outside the watch scope are not sent to the observer's callback
+fs/FileSystemObserver.https.tentative.any.worker.html#Moving a file through FileSystemFileHandle.move is not reported if destination and source are not in scope
+fs/FileSystemObserver.https.tentative.any.worker.html#Moving a file through FileSystemFileHandle.move is reported as a "appeared" event if only destination is in scope
+fs/FileSystemObserver.https.tentative.any.worker.html#Moving a file through FileSystemFileHandle.move is reported as a "disappeared" event if only source is in scope
+fs/FileSystemObserver.https.tentative.any.worker.html#Moving a file through FileSystemFileHandle.move is reported as a "moved" event if destination and source are in scope
+fs/FileSystemObserver.https.tentative.any.worker.html#Observations stop after disconnect()
+fs/FileSystemObserver.https.tentative.any.worker.html#Observations stop for all observed handles after disconnect()
+fs/FileSystemObserver.https.tentative.any.worker.html#Removing a file through FileSystemFileHandle.remove is reported as an "disappeared" event if in scope
+fs/FileSystemObserver.https.tentative.any.worker.html#disconnect() is idempotent
+fs/FileSystemObserver.https.tentative.any.worker.html#observe() fails when directory does not exist
+fs/FileSystemObserver.https.tentative.any.worker.html#observe() fails when file does not exist
+fs/FileSystemObserver.https.tentative.any.worker.html#unobserve() is idempotent
+fs/FileSystemSyncAccessHandle-buckets.https.worker.html
+fs/FileSystemWritableFileStream-piped.https.any.html#can be piped to with a Blob
+fs/FileSystemWritableFileStream-piped.https.any.html#can be piped to with a param object with multiple commands
+fs/FileSystemWritableFileStream-piped.https.any.html#can be piped to with a param object with write command
+fs/FileSystemWritableFileStream-piped.https.any.html#can be piped to with a string
+fs/FileSystemWritableFileStream-piped.https.any.html#can be piped to with an ArrayBuffer
+fs/FileSystemWritableFileStream-piped.https.any.html#multiple operations can be queued
+fs/FileSystemWritableFileStream-piped.https.any.serviceworker.html
+fs/FileSystemWritableFileStream-piped.https.any.sharedworker.html
+fs/FileSystemWritableFileStream-piped.https.any.worker.html
+fs/FileSystemWritableFileStream-write.https.any.html#write() with an invalid blob to an empty file should reject
+fs/FileSystemWritableFileStream-write.https.any.serviceworker.html#write() with an invalid blob to an empty file should reject
+fs/FileSystemWritableFileStream-write.https.any.sharedworker.html#write() with an invalid blob to an empty file should reject
+fs/FileSystemWritableFileStream-write.https.any.worker.html#write() with an invalid blob to an empty file should reject
+fs/FileSystemWritableFileStream.https.any.html#createWritable() can be called on two handles representing the same file
+fs/FileSystemWritableFileStream.https.any.serviceworker.html#createWritable() can be called on two handles representing the same file
+fs/FileSystemWritableFileStream.https.any.sharedworker.html#createWritable() can be called on two handles representing the same file
+fs/FileSystemWritableFileStream.https.any.worker.html#createWritable() can be called on two handles representing the same file
+fs/idlharness.https.any.html#idl_test setup
+fs/idlharness.https.any.serviceworker.html
+fs/idlharness.https.any.sharedworker.html
+fs/idlharness.https.any.worker.html
+fs/opaque-origin.https.window.html
+fs/opaque-origin.https.window.html#FileSystemDirectoryHandle must be defined for data URI iframes.
+fs/opaque-origin.https.window.html#navigator.storage.getDirectory() must reject in a sandboxed iframe.
+fs/opaque-origin.https.window.html#navigator.storage.getDirectory() must reject in a sandboxed opened window.
+fs/opfs-shared-worker-coep.https.window.html#SharedWorker served with COOP/COEP headers can use OPFS
 fullscreen/api/document-exit-fullscreen-nested-in-direct-fullscreen-iframe.html#Exit fullscreen for nested element inside a directly-fullscreened iframe
 fullscreen/api/document-exit-fullscreen-nested-in-iframe.html#Exit fullscreen for nested fullscreen inside an iframe
 fullscreen/api/document-exit-fullscreen-nested-shadow-dom.html
