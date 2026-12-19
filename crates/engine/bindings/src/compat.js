@@ -2959,7 +2959,11 @@
       return c > 0 && POSITION_TRY_PROPS.has(t.slice(0, c).trim().toLowerCase()) && !IMPORTANT.test(t);
     });
     const tryStyles = new WeakMap();
-    class CSSPositionTryDescriptors extends (G.CSSStyleDeclaration || Object) {}
+    // (Not the global: reading it defines the ~600 attributes of
+    // CSSStyleDeclaration, see prelude.js.)
+    const StyleDeclaration = G.__rustomiumStyleDeclaration || G.CSSStyleDeclaration || Object;
+    delete G.__rustomiumStyleDeclaration;
+    class CSSPositionTryDescriptors extends StyleDeclaration {}
     const tryStyleFor = (rule, decls, write) => {
       let p = tryStyles.get(rule);
       if (p) return p;
