@@ -258,6 +258,15 @@ const TREES: &[&str] = &[
     "uievents",
     // Prioritized task scheduling (`scheduler.postTask`, `yield`).
     "scheduler",
+    // The performance timeline and the entry types the engine measures.
+    "performance-timeline",
+    "paint-timing",
+    "largest-contentful-paint",
+    "layout-instability",
+    "longtask-timing",
+    "event-timing",
+    "resource-timing",
+    "navigation-timing",
 ];
 
 /// Directory names never searched below [`TREES`] (as in the WPT
@@ -1285,7 +1294,9 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         command: "cargo xtask wpt",
         sources: &[&WPT],
     };
-    if !opts.verify_style {
+    // `WPT_NO_RETRY=1`: no one-at-a-time retries (a new directory whose
+    // failures have no expectations yet would retry every file).
+    if !opts.verify_style && std::env::var_os("WPT_NO_RETRY").is_none() {
         retry_regressions(&run, &jobs, &mut results);
     }
     let seconds = started.elapsed().as_secs_f64();
@@ -1437,6 +1448,13 @@ pub(crate) fn drive(
             std::thread::sleep(std::time::Duration::from_millis(1));
             continue;
         }
+        // The performance timeline measures what the page paints now (a
+        // document waiting for its first contentful paint changed, input
+        // events wait for the frame that ends them).
+        if page.timeline_due() {
+            page.update_timeline();
+            continue;
+        }
         // The next animation frame: `requestAnimationFrame` callbacks and
         // running animations get one every 16 ms.
         let frame = if page.has_animation_frame_callbacks() || page.observations_due() {
@@ -1464,6 +1482,7 @@ pub(crate) fn drive(
                 // and layout, then intersection observations.
                 page.update_resize_observations();
                 page.update_intersection_observations();
+                page.update_timeline();
             }
             _ => {
                 console.extend(page.take_console());

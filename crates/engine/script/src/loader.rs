@@ -1456,7 +1456,14 @@ fn execute_script(
     if let Some(win) = rustomium_bindings::frames::window_for_document(&s.env, doc) {
         vm.realm = win.realm;
     }
+    // A script the parser runs is a task of its own (long tasks; one
+    // inside a task the event loop times is part of it).
+    let timed = rustomium_bindings::timeline::begin_task(vm);
     let r = run_classic(vm, source, url);
+    let r = match rustomium_bindings::timeline::end_task(vm, timed, r.is_ok()) {
+        Ok(()) => r,
+        Err(e) => Err(e),
+    };
     vm.realm = saved_realm;
     if let Some(h) = held
         && let Some(p) = s.parser.borrow_mut().as_mut()

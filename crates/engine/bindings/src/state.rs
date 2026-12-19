@@ -276,6 +276,10 @@ pub struct LoopState {
     pub observations_due: bool,
     /// The DOM version the observation steps last ran for.
     pub observed_version: u64,
+    /// The performance timeline (see [`crate::timeline`]).
+    pub timeline: crate::timeline::TimelineState,
+    /// The DOM version the timeline last saw at a rendering opportunity.
+    pub timeline_version: u64,
     /// The last resize steps skipped observations (the loop error): they
     /// are delivered at the next rendering opportunity.
     pub resize_skipped: bool,

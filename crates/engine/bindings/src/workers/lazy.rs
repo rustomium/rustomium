@@ -202,17 +202,10 @@ const fn member(iface: &'static str, name: &'static str, on: On, replace: bool) 
 
 const WORKERS_MEMBERS: &[Member] = &[member("Navigator", "serviceWorker", On::Prototype, false)];
 
-/// The compatibility prelude replaces User Timing and
-/// `URL.createObjectURL()` whatever they were, and adds `blob()` to
+/// The compatibility prelude replaces `URL.createObjectURL()` whatever it
+/// was, and adds `blob()` to
 /// `Response` and `Request` where missing.
 const COMPAT_MEMBERS: &[Member] = &[
-    member("Performance", "mark", On::Prototype, true),
-    member("Performance", "measure", On::Prototype, true),
-    member("Performance", "clearMarks", On::Prototype, true),
-    member("Performance", "clearMeasures", On::Prototype, true),
-    member("Performance", "getEntries", On::Prototype, true),
-    member("Performance", "getEntriesByType", On::Prototype, true),
-    member("Performance", "getEntriesByName", On::Prototype, true),
     member("URL", "createObjectURL", On::Interface, true),
     member("Response", "blob", On::Prototype, false),
     member("Request", "blob", On::Prototype, false),

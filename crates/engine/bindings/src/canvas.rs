@@ -1530,6 +1530,11 @@ pub fn canvas_image(env: &crate::Env, node: NodeId) -> Option<rustomium_canvas::
     image
 }
 
+/// The number of `<canvas>` elements with a 2D context (live or not).
+pub(crate) fn canvas_count(env: &crate::Env) -> usize {
+    env.canvases.borrow().canvases.len()
+}
+
 /// The `<canvas>` elements with a bitmap.
 pub fn canvas_nodes(env: &crate::Env) -> Vec<NodeId> {
     let mut reg = env.canvases.borrow_mut();

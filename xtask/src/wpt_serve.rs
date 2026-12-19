@@ -438,6 +438,8 @@ pub(crate) struct WptView {
     env: RefCell<std::rc::Weak<rustomium_bindings::Env>>,
     /// The documents of the page's frames (their sheets load too).
     frame_docs: RefCell<Vec<NodeId>>,
+    /// CSS images already loaded (or failed), by computed URL.
+    css_images: RefCell<std::collections::HashSet<Arc<str>>>,
     images: RefCell<HashMap<NodeId, ImageState>>,
     /// The URL (and crossorigin attribute) each `<img>` was last loaded
     /// for.
@@ -518,6 +520,7 @@ impl WptView {
             frame_docs: RefCell::default(),
             fonts,
             images: RefCell::default(),
+            css_images: RefCell::default(),
             seen: RefCell::default(),
             net: RefCell::default(),
             raw: RefCell::default(),
@@ -1092,6 +1095,24 @@ impl WptView {
         Some(sheet)
     }
 
+    /// Loads the CSS images the last layouts used (see
+    /// [`rustomium_renderer::LayoutHost::take_wanted_css_images`]). Returns
+    /// whether any loaded.
+    fn load_css_images(&self) -> bool {
+        let mut any = false;
+        for u in self.layout.take_wanted_css_images() {
+            if !self.css_images.borrow_mut().insert(u.clone()) {
+                continue;
+            }
+            let Some(url) = join(&self.url, &u) else { continue };
+            if let ImageState::Loaded(image, ..) = self.load_image(&url, None) {
+                self.layout.set_css_image(u, image);
+                any = true;
+            }
+        }
+        any
+    }
+
     fn load_image(&self, url: &str, cors: Option<&str>) -> ImageState {
         let same_origin = url.starts_with("data:") || origin_of(url) == origin_of(&self.url);
         let Some(served) = serve(&self.root, url).filter(|s| (200..300).contains(&s.status)) else {
@@ -1372,6 +1393,23 @@ impl ViewHost for WptView {
     ) -> Vec<Option<rustomium_bindings::BoxSizes>> {
         self.sync(dom, document);
         self.layout.box_sizes(dom, document, nodes)
+    }
+
+    fn painted(
+        &self,
+        dom: &Dom,
+        document: NodeId,
+        key: u64,
+        boxes: bool,
+    ) -> Option<rustomium_bindings::view::PaintedFrame> {
+        self.sync(dom, document);
+        let frame = self.layout.painted(dom, document, key, boxes);
+        // The CSS images that layout used load at once (as `<img>`
+        // images do here), and the frame shows them.
+        if self.load_css_images() {
+            return self.layout.painted(dom, document, key, boxes);
+        }
+        frame
     }
 
     fn hit_test(&self, dom: &Dom, document: NodeId, x: f64, y: f64) -> Option<NodeId> {
