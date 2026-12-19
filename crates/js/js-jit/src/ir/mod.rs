@@ -59,7 +59,7 @@ use crate::rt::Helpers;
 
 /// The phases of a JSIR compilation timed for `OXJS_JIT_STATS`
 /// (design-jsir.md §8.2's per-pass fields).
-pub(crate) const PHASES: [&str; 11] = [
+pub(crate) const PHASES: [&str; 12] = [
     "build",
     "reps",
     "phis",
@@ -71,12 +71,13 @@ pub(crate) const PHASES: [&str; 11] = [
     "clif-verify",
     "ranges",
     "gvn",
+    "budget",
 ];
 
 /// Nanoseconds spent in each of [`PHASES`] by this process's JSIR
 /// compilations (all threads), counted while `OXJS_JIT_STATS` is on.
-pub(crate) static PHASE_NS: [std::sync::atomic::AtomicU64; 11] =
-    [const { std::sync::atomic::AtomicU64::new(0) }; 11];
+pub(crate) static PHASE_NS: [std::sync::atomic::AtomicU64; 12] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 12];
 
 /// Runs `f` as phase `i` of [`PHASES`] (timed with `OXJS_JIT_STATS`).
 pub(crate) fn timed<T>(i: usize, f: impl FnOnce() -> T) -> T {

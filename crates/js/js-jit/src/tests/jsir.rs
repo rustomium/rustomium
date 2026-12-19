@@ -1106,3 +1106,46 @@ fn deopts_after_removed_frame_stores_see_the_right_accumulator() {
         assert!(t[4] >= 2, "{t:?}");
     }
 }
+
+// ------------------------------------ the budget at back edges and the entry
+
+#[test]
+fn budget_at_back_edges_still_stops_loops_and_counts_straight_code() {
+    // An endless loop whose work is all in conditional arms still uses up
+    // the budget on every iteration (the back edge charges at least the
+    // header) and stops at the step limit, cold and warm.
+    let endless = "function f(n) { var s = 0, t = 0.5; for (var i = 0; i < n; i++) { if (i & 1) { s = (s + i * 3) | 0; } else { t = t * 1.5 - i; } } return s + ':' + t; } \
+                   for (var k = 0; k < 50; k++) f(100); f(Infinity)";
+    for (threshold, opt) in [(0, 0), (3, 20)] {
+        let (mut vm, jit) = vm(threshold, opt);
+        vm.steps_left = 3_000_000;
+        assert_eq!(
+            eval(&mut vm, endless),
+            format!("halt {:?}", oxide_js_vm::Halt::StepLimit),
+            "threshold {threshold}, opt {opt}"
+        );
+        assert!(jit.jsir_stats().0 > 0, "{:?}", jit.jsir_stats());
+    }
+    // A loop without branches in its body is charged exactly: about the
+    // interpreter's count (the interpreter's last partial quantum aside;
+    // the bodies of inlined calls are not charged, with or without the
+    // pass, so there are none here).
+    let src = "function sum(n) { var s = 0; for (var i = 0; i < n; i++) { s = (s * 3 + 1 + i) % 1000003; } return s; } \
+               var r = 0; for (var k = 0; k < 40; k++) r = sum(500); r";
+    let count = |vm: &mut oxide_js_vm::Vm| {
+        vm.steps_left = 50_000_000;
+        let r = eval(vm, src);
+        (r, 50_000_000 - vm.steps_left)
+    };
+    let (want, interp) = count(&mut new_vm());
+    let (mut vm, jit) = vm(3, 20);
+    let (got, steps) = count(&mut vm);
+    assert_eq!(got, want);
+    assert!(jit.jsir_stats().0 > 0);
+    if crate::ir::passes::budget::enabled() && crate::ir::passes::enabled("budget") {
+        assert!(
+            steps * 10 >= interp * 9 && steps * 10 <= interp * 11,
+            "interpreter {interp} steps, JSIR {steps}"
+        );
+    }
+}

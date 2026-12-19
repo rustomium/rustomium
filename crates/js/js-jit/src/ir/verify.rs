@@ -238,12 +238,18 @@ pub(crate) fn verify(g: &Graph) -> Result<(), String> {
             check_edge(e, b)?;
         }
         if bd.kind == BlockKind::BackEdge {
-            let ok = bd.insts.len() == 1
-                && matches!(g.inst(bd.insts[0]).op, Op::Safepoint(_))
+            // (The budget pass charges the iteration there first.)
+            let ok = bd
+                .insts
+                .split_last()
+                .is_some_and(|(&last, before)| {
+                    matches!(g.inst(last).op, Op::Safepoint(_))
+                        && before.iter().all(|&v| matches!(g.inst(v).op, Op::Charge(_)))
+                })
                 && matches!(bd.term, Term::Jump(_));
             if !ok {
                 return Err(format!(
-                    "{b:?}: a back-edge block is a safepoint and a jump"
+                    "{b:?}: a back-edge block is charges, a safepoint and a jump"
                 ));
             }
         }
