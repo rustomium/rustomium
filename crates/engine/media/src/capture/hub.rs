@@ -41,6 +41,8 @@ struct Source {
     pushed: Option<AtomicU64>,
     subscribers: Mutex<Vec<mpsc::SyncSender<LocalFrame>>>,
     stop: AtomicBool,
+    /// When it was added (pushed pictures are timed from it).
+    added: std::time::Instant,
 }
 
 impl Source {
@@ -86,6 +88,7 @@ impl Hub {
             pushed: None,
             subscribers: Mutex::default(),
             stop: AtomicBool::new(false),
+            added: std::time::Instant::now(),
         });
         let started = match layout {
             SourceRing::Video { slots, slot_size } => VideoLayout::new(slots, slot_size)
@@ -115,6 +118,16 @@ impl Hub {
     /// Adds audio source `id` (48 kHz mono) that [`Hub::push`] feeds:
     /// `false` if `id` is taken or `max` pushed sources exist.
     pub fn add_pushed(&self, id: u64, max: usize) -> bool {
+        self.add_pushed_kind(id, max, false)
+    }
+
+    /// Adds video source `id` that [`Hub::push_video`] feeds: `false` if
+    /// `id` is taken or `max` pushed sources exist.
+    pub fn add_pushed_video(&self, id: u64, max: usize) -> bool {
+        self.add_pushed_kind(id, max, true)
+    }
+
+    fn add_pushed_kind(&self, id: u64, max: usize, video: bool) -> bool {
         let mut sources = self.lock();
         if sources.contains_key(&id)
             || sources.values().filter(|s| s.pushed.is_some()).count() >= max
@@ -124,10 +137,11 @@ impl Hub {
         sources.insert(
             id,
             Arc::new(Source {
-                video: false,
+                video,
                 pushed: Some(AtomicU64::new(0)),
                 subscribers: Mutex::default(),
                 stop: AtomicBool::new(false),
+                added: std::time::Instant::now(),
             }),
         );
         true
@@ -144,6 +158,34 @@ impl Hub {
             let at = index.fetch_add(samples.len() as u64, Ordering::Relaxed);
             s.broadcast(&LocalFrame::Audio(Arc::from(samples), at));
         }
+    }
+
+    /// A packed I420 picture of pushed video source `id` (ignored for
+    /// other sources and malformed pictures).
+    pub fn push_video(&self, id: u64, width: u32, height: u32, data: Vec<u8>) {
+        let Some(s) = self.lock().get(&id).cloned() else {
+            return;
+        };
+        let Some(count) = s.pushed.as_ref().filter(|_| s.video) else {
+            return;
+        };
+        let frame = count.fetch_add(1, Ordering::Relaxed);
+        // Timed on arrival (the encoders and RTP need rising times).
+        let pts_us = i64::try_from(s.added.elapsed().as_micros()).unwrap_or(i64::MAX);
+        let Ok(info) = crate::ring::video::FrameInfo::packed(
+            frame,
+            pts_us,
+            0,
+            (width, height),
+            crate::ring::video::PixelFormat::I420,
+            crate::ring::video::ColorInfo::default(),
+        ) else {
+            return;
+        };
+        if info.data_len as usize != data.len() {
+            return;
+        }
+        s.broadcast(&LocalFrame::Video(Arc::new(VideoFrame { info, data })));
     }
 
     /// Stops pushed source `id` (not a granted one).

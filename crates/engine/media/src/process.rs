@@ -81,6 +81,8 @@ struct MediaProcess {
     hub: Arc<crate::capture::hub::Hub>,
     /// The renderer's senders (encoders, WebRTC v3).
     senders: crate::live::send::Senders,
+    /// The renderer's media jobs (recorders).
+    jobs: crate::jobs::Jobs,
 }
 
 /// What handling a message decided.
@@ -229,6 +231,20 @@ impl MediaProcess {
             self.decode_audio(key, request, bytes, last);
             return;
         }
+        if let RendererToMedia::Job { job, cmd, .. } = msg {
+            let out = self.out.clone();
+            let events: crate::jobs::JobEvents = Arc::new(move |job, event| {
+                if let Some(s) = out.lock().unwrap_or_else(PoisonError::into_inner).as_ref() {
+                    let _ = s.send(MediaToRenderer {
+                        key,
+                        load: 0,
+                        event: PlayerEvent::Job { job, event },
+                    });
+                }
+            });
+            self.jobs.command(job, cmd, &self.hub, &events);
+            return;
+        }
         if let Some(p) = self.players.get(&key) {
             p.handle.command(msg);
         }
@@ -312,6 +328,7 @@ impl MediaProcess {
         self.players.is_empty()
             && self.hub.is_empty()
             && self.senders.is_empty()
+            && self.jobs.is_empty()
             && self
                 .idle_exit
                 .is_some_and(|d| self.idle_since.elapsed() >= d)
@@ -364,6 +381,7 @@ pub fn media_process_main(endpoint: Endpoint<FromMedia, ToMedia>) {
         decodes: HashMap::new(),
         hub: Arc::default(),
         senders: crate::live::send::Senders::default(),
+        jobs: crate::jobs::Jobs::default(),
     };
     let mut generation = 0;
     loop {
@@ -415,6 +433,7 @@ pub fn media_process_main(endpoint: Endpoint<FromMedia, ToMedia>) {
     }
     process.players.clear();
     process.senders.clear();
+    process.jobs.clear();
     process.hub.clear();
     *process.out.lock().unwrap_or_else(PoisonError::into_inner) = None;
     drop(process.net.take());

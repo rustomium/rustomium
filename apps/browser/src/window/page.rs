@@ -239,6 +239,7 @@ pub(super) fn sync_chrome(state: &mut WindowState) {
 /// old page go; a page in fullscreen leaves it.
 pub(super) fn navigated(state: &mut WindowState, tab: u64) {
     crate::media_session::tab_gone(tab);
+    crate::gamepad::tab_gone(tab);
     crate::wake_lock::set(tab, false);
     let leave = with(|s| {
         s.popups.remove(&tab);
@@ -254,6 +255,7 @@ pub(super) fn navigated(state: &mut WindowState, tab: u64) {
 /// A tab closed.
 pub(super) fn tab_closed(tab: u64) {
     crate::media_session::tab_gone(tab);
+    crate::gamepad::tab_gone(tab);
     crate::wake_lock::set(tab, false);
     with(|s| {
         s.prompts.retain(|p| p.view.tab != tab);
@@ -434,6 +436,12 @@ pub(super) fn request(
             }
         }
         PageRequest::WakeLock { hold } => crate::wake_lock::set(tab_id, hold),
+        PageRequest::Gamepads { watch } => crate::gamepad::watch(tab_id, watch, waker),
+        // Only the focused page's pads rumble.
+        PageRequest::GamepadEffect(effect) => {
+            let focused = (state.focused && active).then_some(tab_id);
+            crate::gamepad::effect(tab_id, focused, effect);
+        }
         PageRequest::PickEntries(request) => {
             let refuse = |n: &str, m: &str| PageReply::Entries(Err((n.into(), m.into())));
             // The active tab's top-level document, a secure context, right
@@ -1117,6 +1125,17 @@ impl App {
             {
                 t.page_reply(id, rustomium_renderer::protocol::PageReply::Shared(shared));
             }
+        }
+        // Gamepad snapshots go to the focused window's active tab.
+        let focused = self.windows.iter().find(|w| w.focused).and_then(active_tab);
+        if let Some((tab, pads)) = crate::gamepad::poll(focused)
+            && let Some(t) = self
+                .windows
+                .iter_mut()
+                .flat_map(|w| w.tabs.iter_mut())
+                .find(|t| t.id == tab)
+        {
+            t.page_reply(0, rustomium_renderer::protocol::PageReply::Gamepads(pads));
         }
         // Media keys and the OS media overlay's buttons.
         for (tab, reply) in crate::media_session::take_actions() {

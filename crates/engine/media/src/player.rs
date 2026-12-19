@@ -1157,6 +1157,9 @@ impl Player {
             | RendererToMedia::StopSend { .. }
             | RendererToMedia::PushSource { .. }
             | RendererToMedia::SourceAudio { .. }
+            | RendererToMedia::PushVideo { .. }
+            | RendererToMedia::SourceVideo { .. }
+            | RendererToMedia::Job { .. }
             | RendererToMedia::EndSource { .. } => {}
             RendererToMedia::SetLoop { looping, .. } => {
                 self.looping = looping;

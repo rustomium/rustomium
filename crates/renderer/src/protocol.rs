@@ -989,6 +989,15 @@ pub enum PageRequest {
         /// An absolute http(s) URL, or empty.
         url: String,
     },
+    /// The page reads gamepads or no longer does (not answered): while it
+    /// does and is focused, it gets [`PageReply::Gamepads`].
+    Gamepads {
+        /// Whether the page reads gamepads now.
+        watch: bool,
+    },
+    /// A gamepad haptic effect (not answered; played only for the
+    /// focused page).
+    GamepadEffect(rustomium_bindings::gamepad::GamepadEffect),
     /// A File System Access picker (answered with [`PageReply::Entries`]).
     /// The browser checks the origin is the tab's top-level one and the
     /// user activation, shows the dialog, refuses sensitive places and
@@ -1087,6 +1096,8 @@ pub enum PageReply {
         /// `seekTime` (seconds).
         seek_time: Option<f64>,
     },
+    /// (Request id 0.) The gamepads now (for the focused page).
+    Gamepads(Vec<rustomium_bindings::gamepad::GamepadSnapshot>),
 }
 
 impl MediaSessionInfo {
@@ -2033,7 +2044,8 @@ impl Validate for FromRenderer {
                     PageRequest::Devices { origin } => origin.len() <= 2048,
                     PageRequest::StopCapture { .. } => true,
                     PageRequest::MediaSession(m) => m.valid(),
-                    PageRequest::WakeLock { .. } => true,
+                    PageRequest::WakeLock { .. } | PageRequest::Gamepads { .. } => true,
+                    PageRequest::GamepadEffect(e) => e.valid(),
                     PageRequest::Share { title, text, url } => {
                         title.len() <= 4096
                             && text.len() <= 256 * 1024

@@ -58,6 +58,8 @@ mod tests {
             crate::locks::LOCKS_PRELUDE,
             crate::mediasession::MEDIASESSION_PRELUDE,
             crate::wakelock::WAKELOCK_PRELUDE,
+            crate::gamepad::GAMEPAD_PRELUDE,
+            crate::capture::CAPTURE_PRELUDE,
             crate::share::SHARE_PRELUDE,
         ];
         assert_eq!(IMAGES.len(), sources.len());

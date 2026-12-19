@@ -229,6 +229,14 @@ pub enum AgentMessage {
         /// What happened.
         event: crate::webaudio::AudioEvent,
     },
+    /// An event of a media job of the receiving agent (see
+    /// [`crate::mediajobs`]).
+    MediaJob {
+        /// The job id.
+        job: u64,
+        /// What happened.
+        event: crate::mediajobs::JobEvent,
+    },
     /// Only wakes the agent.
     Wake,
 }

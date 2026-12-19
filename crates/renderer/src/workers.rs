@@ -77,6 +77,7 @@ fn storage_router(client: StorageClient) -> Arc<StorageRouter> {
 pub(crate) struct RendererWorkerEnvironment {
     net: NetClient,
     storage: Option<Arc<StorageRouter>>,
+    jobs: Arc<crate::renderer::JobBroker>,
 }
 
 /// Whether a client at `client` may load the worker script at `url`
@@ -104,6 +105,10 @@ impl WorkerEnvironment for RendererWorkerEnvironment {
     // Each worker thread has its own GL link (and context limit).
     fn webgl_transport(&self) -> Option<std::rc::Rc<dyn rustomium_webgl::context::Transport>> {
         crate::webgl::transport()
+    }
+
+    fn media_jobs(&self) -> Option<Arc<dyn rustomium_bindings::mediajobs::MediaJobs>> {
+        Some(self.jobs.clone())
     }
 
     fn websocket_connect(
@@ -275,9 +280,14 @@ thread_local! {
 pub(crate) fn init(net: NetClient, storage: Option<StorageClient>, events: mpsc::Sender<Event>) {
     let router = storage.clone().map(storage_router);
     let cluster = Arc::new(Cluster::with_max_workers(MAX_WORKERS));
+    // Media jobs of the page and its workers go through the renderer
+    // thread (its media link).
+    let jobs = Arc::new(crate::renderer::JobBroker::new(events.clone()));
+    crate::renderer::install_job_broker(jobs.clone());
     let environment = Arc::new(RendererWorkerEnvironment {
         net,
         storage: router.clone(),
+        jobs,
     });
     // Service workers run in this renderer, persist in the profile's site
     // storage and fetch with the renderer's connections.

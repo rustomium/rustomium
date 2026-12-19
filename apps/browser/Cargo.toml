@@ -89,9 +89,12 @@ clipboard-win.workspace = true
 # The System Media Transport Controls for Media Session (src/media_session/smtc.rs;
 # WinRT, already in the tree through wgpu and cpal).
 # The share sheet for Web Share (src/share.rs).
+# Gamepads that are not XInput devices (src/gamepad/windows.rs).
 windows = { workspace = true, features = [
     "ApplicationModel_DataTransfer",
     "Foundation",
+    "Foundation_Collections",
+    "Gaming_Input",
     "Media",
     "Media_Playback",
     "Win32_UI_Shell",

@@ -74538,6 +74538,11 @@ fullscreen/model/remove-last-sibling.html#Remove the last of two sibling element
 fullscreen/model/remove-last.html#Remove the last element on the fullscreen element stack
 fullscreen/model/remove-parent.html#Remove the parent of the fullscreen element
 fullscreen/model/remove-single.html#Remove the single element on the fullscreen element stack
+gamepad/gamepad-default-permissions-policy.https.sub.html#Permissions-Policy allow="gamepad" allows cross-origin by default.
+gamepad/gamepad-default-permissions-policy.https.sub.html#Permissions-Policy allow="gamepad" allows cross-origin with feature allowed.
+gamepad/gamepad-default-permissions-policy.https.sub.html#Permissions-Policy allow="gamepad" allows same-origin by default.
+gamepad/idlharness-extensions.https.window.html#idl_test setup
+gamepad/idlharness.window.html#idl_test setup
 html-aam/accname-computation-by-element/area.html#area expecting name from 1 aria-labelledby ref
 html-aam/accname-computation-by-element/area.html#area expecting name from 2 aria-labelledby refs
 html-aam/accname-computation-by-element/area.html#area expecting name from alt
@@ -81697,6 +81702,66 @@ longtask-timing/shared-renderer/longtask-in-new-window.html
 longtask-timing/shared-renderer/longtask-in-new-window.html#A longtask in a frame from window.open is not reported in original frame
 longtask-timing/supported-longtask-types.window.html
 longtask-timing/supported-longtask-types.window.html#'longtask' entries should be observable.
+mediacapture-fromelement/capture-audio-unaffected-volume.html
+mediacapture-fromelement/capture-audio-unaffected-volume.html#captureStream captured audio is independent of source element volume/muted state : src-audio-only-file
+mediacapture-fromelement/capture-audio-unaffected-volume.html#captureStream captured audio is independent of source element volume/muted state : src-audio-only-stream
+mediacapture-fromelement/capture-audio-unaffected-volume.html#captureStream captured audio is independent of source element volume/muted state : src-video-and-audio-file
+mediacapture-fromelement/capture-audio-unaffected-volume.html#captureStream captured audio is independent of source element volume/muted state : src-video-and-audio-stream
+mediacapture-fromelement/capture-muted.html
+mediacapture-fromelement/capture-muted.html#audio-only
+mediacapture-fromelement/capture-muted.html#video+audio
+mediacapture-fromelement/capture-muted.html#video-only.
+mediacapture-fromelement/capture.html
+mediacapture-fromelement/capture.html#capture
+mediacapture-fromelement/capture.html#capture 1
+mediacapture-fromelement/capture.html#capture 2
+mediacapture-fromelement/creation.html
+mediacapture-fromelement/creation.html#creation
+mediacapture-fromelement/creation.html#creation 1
+mediacapture-fromelement/creation.html#creation 2
+mediacapture-fromelement/cross-origin.html
+mediacapture-fromelement/cross-origin.html#Capturing stream from cross-origin video
+mediacapture-fromelement/ended.html
+mediacapture-fromelement/ended.html#ended
+mediacapture-fromelement/ended.html#ended 1
+mediacapture-fromelement/ended.html#ended 2
+mediacapture-fromelement/idlharness.window.html#idl_test setup
+mediacapture-fromelement/restart-after-ended.html
+mediacapture-fromelement/restart-after-ended.html#audio-only: captureStream() tracks end and are re-added after restart
+mediacapture-fromelement/restart-after-ended.html#video+audio: captureStream() tracks end and are re-added after restart
+mediacapture-fromelement/restart-after-ended.html#video-only: captureStream() tracks end and are re-added after restart
+mediacapture-fromelement/src-reset.html
+mediacapture-fromelement/src-reset.html#src-audio-only
+mediacapture-fromelement/src-reset.html#src-audio-video
+mediacapture-fromelement/src-reset.html#src-reset
+mediacapture-fromelement/src-reset.html#src-video-only
+mediacapture-fromelement/src-reset.html#srcObj-audio-only
+mediacapture-fromelement/src-reset.html#srcObj-audio-video
+mediacapture-fromelement/src-reset.html#srcObj-video-only
+mediacapture-record/MediaRecorder-canvas-media-source.https.html#MediaRecorder returns frames containing video content
+mediacapture-record/MediaRecorder-events-and-exceptions.html#MediaRecorder events and exceptions
+mediacapture-record/MediaRecorder-pause-resume.html#MediaRecorder handles pause() and resume() state and events, mimeType "null"
+mediacapture-record/MediaRecorder-pause-resume.html#MediaRecorder handles stop() in paused state appropriately, mimeType "null"
+mediacapture-record/MediaRecorder-peerconnection-no-sink.https.html#MediaRecorder records from PeerConnection without sinks, {"audio":{},"video":{}}
+mediacapture-record/MediaRecorder-peerconnection-no-sink.https.html#MediaRecorder records from PeerConnection without sinks, {"audio":{}}
+mediacapture-record/MediaRecorder-peerconnection-no-sink.https.html#MediaRecorder records from PeerConnection without sinks, {"video":{}}
+mediacapture-record/MediaRecorder-peerconnection.https.html
+mediacapture-record/MediaRecorder-peerconnection.https.html#PeerConnection MediaRecorder gets ondata on stopping tracks, kinds "null "mimeType "null"
+mediacapture-record/MediaRecorder-peerconnection.https.html#PeerConnection MediaRecorder receives data after onstart, kinds "null "mimeType "null"
+mediacapture-record/MediaRecorder-stop.html#MediaRecorder will fire only start and stop events in a basic recording flow.
+mediacapture-record/MediaRecorder-stop.html#MediaRecorder will fire start event even if a track is removed synchronously
+mediacapture-record/MediaRecorder-stop.html#MediaRecorder will fire start event even if stopped synchronously
+mediacapture-record/MediaRecorder-stop.html#MediaRecorder will not fire an exception when stopped after creation
+mediacapture-record/MediaRecorder-stop.html#MediaRecorder will not fire an exception when stopped after having just been spontaneously stopped
+mediacapture-record/MediaRecorder-stop.html#MediaRecorder will not fire an exception when stopped after having just been stopped
+mediacapture-record/MediaRecorder-stop.html#MediaRecorder will stop recording and fire a stop event when all tracks are ended
+mediacapture-record/MediaRecorder-stop.html#MediaRecorder will stop recording and fire a stop event when stop() is called
+mediacapture-record/MediaRecorder-stop.html#MediaRecorder will stop recording and fire a stop event when stop() is called for audio-only streams
+mediacapture-record/idlharness.window.html#idl_test setup
+mediacapture-record/passthrough/MediaRecorder-passthrough.https.html
+mediacapture-record/passthrough/MediaRecorder-passthrough.https.html#PeerConnection passthrough MediaRecorder receives VP9 after onstart with a audio/video stream.
+mediacapture-record/passthrough/MediaRecorder-passthrough.https.html#PeerConnection passthrough MediaRecorder receives VP9 after onstart with a video stream.
+mediacapture-record/passthrough/MediaRecorder-passthrough.https.html#PeerConnection passthrough MediaRecorder should be prepared to handle the codec switching from VP8 to VP9
 mediacapture-streams/BrowserCaptureMediaStreamTrack-cropTo.https.html#Tests that cloning cropped tracks preserves target and allows independent cropTo
 mediacapture-streams/BrowserCaptureMediaStreamTrack-cropTo.https.html#Tests that cropping MediaStreamTrack objects works as expected
 mediacapture-streams/BrowserCaptureMediaStreamTrack-cropTo.https.html#Tests that cropping cloned MediaStreamTrack objects works independently
@@ -81751,8 +81816,6 @@ mediacapture-streams/MediaStream-default-permissions-policy.https.html
 mediacapture-streams/MediaStream-removetrack.https.html
 mediacapture-streams/MediaStream-removetrack.https.html#Test that removal from a MediaStream fires ended on media elements (audio first)
 mediacapture-streams/MediaStream-removetrack.https.html#Test that removal from a MediaStream fires ended on media elements (video first)
-mediacapture-streams/MediaStream-supported-by-permissions-policy.html#document.permissionsPolicy.features should advertise camera.
-mediacapture-streams/MediaStream-supported-by-permissions-policy.html#document.permissionsPolicy.features should advertise microphone.
 mediacapture-streams/MediaStreamTrack-MediaElement-disabled-video-is-black.https.html
 mediacapture-streams/MediaStreamTrack-MediaElement-disabled-video-is-black.https.html#Test that a video element rendering a disabled video track reports correct intrinsic dimensions
 mediacapture-streams/MediaStreamTrack-MediaElement-disabled-video-is-black.https.html#Test that frames are black for a disabled video track with an enabled clone

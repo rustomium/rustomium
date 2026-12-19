@@ -108,6 +108,14 @@ pub enum Command {
         /// The end of the file.
         last: bool,
     },
+    /// A media job's command (sent through the renderer's decoder player,
+    /// [`crate::client::DECODER`]; not from the state machine).
+    Job {
+        /// The job.
+        job: u64,
+        /// The command.
+        cmd: crate::jobs::JobCommand,
+    },
 }
 
 /// What the bindings must do after an input, in order.
@@ -1116,7 +1124,7 @@ impl MediaElement {
             // Media source reports go to the `MediaSource` object.
             PlayerEvent::Mse(_) => {}
             // Decoded audio answers `decodeAudioData`, not the element.
-            PlayerEvent::AudioDecoded { .. } => {}
+            PlayerEvent::AudioDecoded { .. } | PlayerEvent::Job { .. } => {}
             PlayerEvent::Looped => {
                 // HTML: at the end with `loop`, seek to the start.
                 self.position = 0.0;

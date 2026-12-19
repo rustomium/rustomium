@@ -181,6 +181,11 @@ pub trait WorkerEnvironment: Send + Sync + std::fmt::Debug {
     fn webgl_transport(&self) -> Option<Rc<dyn rustomium_webgl::context::Transport>> {
         None
     }
+    /// Media jobs (WebCodecs codecs) for a worker (see
+    /// [`crate::ViewHost::media_jobs`]); the default has none.
+    fn media_jobs(&self) -> Option<std::sync::Arc<dyn crate::mediajobs::MediaJobs>> {
+        None
+    }
 }
 
 /// The environment used when the embedder provides none: worker scripts
@@ -1825,6 +1830,7 @@ fn handle_message(vm: &mut Vm, agent: &Rc<AgentContext>, m: AgentMessage) {
         AgentMessage::NetStream { stream, event } => crate::netstream::deliver(vm, stream, event),
         AgentMessage::Rtc { peer, event } => crate::webrtc::deliver(vm, peer, event),
         AgentMessage::WebAudio { context, event } => crate::webaudio::deliver(vm, context, event),
+        AgentMessage::MediaJob { job, event } => crate::mediajobs::deliver(vm, job, event),
     }
 }
 

@@ -849,6 +849,8 @@ fn discard_window(vm: &mut Vm, w: &WindowInfo, detached: bool) {
     crate::locks::release_realm(vm, w.realm);
     // Its screen wake locks too.
     crate::wakelock::discard_realm(vm, w.realm);
+    // Its recordings end.
+    crate::mediajobs::discard_realm(vm, w.realm);
     let env = env(vm);
     let realm = w.realm;
     let doc = w.document.get();

@@ -859,6 +859,12 @@ impl ViewHost for RendererView {
         Ok(())
     }
 
+    fn media_jobs(&self) -> Option<std::sync::Arc<dyn rustomium_bindings::mediajobs::MediaJobs>> {
+        let jobs: std::sync::Arc<dyn rustomium_bindings::mediajobs::MediaJobs> =
+            crate::renderer::job_broker()?;
+        Some(jobs)
+    }
+
     fn autoplay_allowed(&self, origin: &str) -> bool {
         crate::renderer::autoplay_unrestricted()
             || self.outbox.borrow().sticky_activation
