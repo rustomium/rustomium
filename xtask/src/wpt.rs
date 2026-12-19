@@ -1512,6 +1512,26 @@ pub(crate) fn drive(
                 ));
             }
         }
+        // A recording's data comes on its own, on real time: the clock
+        // keeps to it (in 10 ms steps) until the harness reported.
+        if !reported && rustomium_bindings::mediajobs::active(page.env()) {
+            const STEP: f64 = 10.0;
+            let next = match (timer, frame) {
+                (Some(t), Some(f)) => Some(t.min(f)),
+                (t, f) => t.or(f),
+            };
+            // (Animation frames come every 16 ms anyway.)
+            if frame.is_none() && next.is_none_or(|n| n > now + STEP) && now + STEP <= max_ms {
+                std::thread::sleep(std::time::Duration::from_secs_f64(STEP / 1000.0));
+                page.set_time(now + STEP);
+                continue;
+            }
+            if let Some(n) = next.filter(|n| *n > now) {
+                std::thread::sleep(std::time::Duration::from_secs_f64(
+                    ((n - now) / 1000.0).min(0.2),
+                ));
+            }
+        }
         match (timer, frame) {
             (Some(t), f) if t <= max_ms && f.is_none_or(|f| t < f) => page.set_time(t.max(now)),
             (_, Some(f)) if f <= max_ms => {
