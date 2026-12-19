@@ -177,6 +177,17 @@ const SPECIAL_HTML: &[Atom] = &[
     TRACK, UL, WBR, XMP,
 ];
 
+/// [`SPECIAL_HTML`] by static atom index (dynamic atoms are never special).
+static SPECIAL_HTML_TABLE: [bool; names::STATIC_ATOM_COUNT] = {
+    let mut t = [false; names::STATIC_ATOM_COUNT];
+    let mut i = 0;
+    while i < SPECIAL_HTML.len() {
+        t[SPECIAL_HTML[i].0 as usize] = true;
+        i += 1;
+    }
+    t
+};
+
 fn element_flags(ns: Namespace, name: Atom, html_ip_by_encoding: bool) -> u8 {
     let mut f = 0;
     match ns {
@@ -196,7 +207,10 @@ fn element_flags(ns: Namespace, name: Atom, html_ip_by_encoding: bool) -> u8 {
             if matches!(name, HTML | TABLE | TEMPLATE) {
                 f |= F_TABLE_SCOPE;
             }
-            if SPECIAL_HTML.contains(&name) {
+            if SPECIAL_HTML_TABLE
+                .get(name.0 as usize)
+                .is_some_and(|&special| special)
+            {
                 f |= F_SPECIAL;
             }
         }

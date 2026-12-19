@@ -312,7 +312,7 @@ impl<'a> Renderer<'a> {
     /// name is one of `names` (any SVG element when empty).
     pub(crate) fn lookup(&self, reference: &str, names: &[&str]) -> Option<NodeId> {
         let id = parse::fragment(reference, self.opts.document_url)?;
-        let n = self.ids.get(id)?;
+        let n = self.ids.get(self.dom, id)?;
         let e = self.dom.element(n)?;
         (e.namespace == Some(Namespace::Svg)
             && (names.is_empty() || names.contains(&&*e.local_name)))

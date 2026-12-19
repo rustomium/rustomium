@@ -84,17 +84,7 @@ pub(crate) fn build_index(tree: &BoxTree, dom: &Dom) -> Option<AnchorIndex> {
     let root = tree.root()?;
     let initial = rustomium_style::anchor::initial();
     // (A cheap scan first: most documents do not anchor.)
-    let mut stack = vec![root];
-    let mut any = false;
-    while let Some(id) = stack.pop() {
-        let b = tree.get(id);
-        if interesting(&b.style, &initial) {
-            any = true;
-            break;
-        }
-        stack.extend(b.children.iter().copied());
-    }
-    if !any {
+    if !tree.any_box(|b| interesting(&b.style, &initial)) {
         return None;
     }
     let mut index = AnchorIndex::default();

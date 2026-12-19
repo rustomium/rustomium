@@ -2959,7 +2959,11 @@
       return c > 0 && POSITION_TRY_PROPS.has(t.slice(0, c).trim().toLowerCase()) && !IMPORTANT.test(t);
     });
     const tryStyles = new WeakMap();
-    class CSSPositionTryDescriptors extends (G.CSSStyleDeclaration || Object) {}
+    // (Not the global: reading it defines the ~600 attributes of
+    // CSSStyleDeclaration, see prelude.js.)
+    const StyleDeclaration = G.__rustomiumStyleDeclaration || G.CSSStyleDeclaration || Object;
+    delete G.__rustomiumStyleDeclaration;
+    class CSSPositionTryDescriptors extends StyleDeclaration {}
     const tryStyleFor = (rule, decls, write) => {
       let p = tryStyles.get(rule);
       if (p) return p;
@@ -3423,12 +3427,30 @@
         id: t.id === undefined ? '' : String(t.id),
       };
     };
+    // The time of the document timeline as scripts see it: read once per
+    // task (until the next microtask checkpoint), as the timeline only
+    // moves between tasks. Setting currentTime and reading the computed
+    // style in one task then agree exactly, however fast the clock runs
+    // meanwhile; the engine gets the same time (N.setAnimation).
+    let frozenNow = null;
+    const settled = Promise.resolve();
+    const promiseThen = Promise.prototype.then;
+    const perfNow = G.performance && typeof G.performance.now === 'function'
+      ? G.performance.now.bind(G.performance) : () => 0;
+    const thaw = () => { frozenNow = null; };
+    const animationNow = () => {
+      if (frozenNow === null) {
+        frozenNow = perfNow();
+        promiseThen.call(settled, thaw);
+      }
+      return frozenNow;
+    };
     class AnimationTimeline {
-      get currentTime() { return performance.now(); }
+      get currentTime() { return animationNow(); }
     }
     class DocumentTimeline extends AnimationTimeline {
       constructor(options) { super(); this._origin = options && options.originTime ? Number(options.originTime) : 0; }
-      get currentTime() { return performance.now() - this._origin; }
+      get currentTime() { return animationNow() - this._origin; }
     }
     const docTimeline = new DocumentTimeline();
     class AnimationEffect {
@@ -3497,7 +3519,7 @@
       set playbackRate(v) {
         const t = this.currentTime;
         this._rate = Number(v) || 0;
-        if (t !== null && this._hold === null) this._start = performance.now() - t / (this._rate || 1);
+        if (t !== null && this._hold === null) this._start = animationNow() - t / (this._rate || 1);
         this._sync();
         if (this._state === 'running') this._schedule();
       }
@@ -3514,12 +3536,12 @@
         if (this._state === 'idle') return null;
         if (this._hold !== null) return this._hold;
         if (this._start === null) return 0;
-        return Math.min(this._endTime(), (performance.now() - this._start) * this._rate);
+        return Math.min(this._endTime(), (animationNow() - this._start) * this._rate);
       }
       set currentTime(v) {
         if (v === null) return;
         if (this._hold !== null) this._hold = Number(v);
-        this._start = performance.now() - Number(v) / (this._rate || 1);
+        this._start = animationNow() - Number(v) / (this._rate || 1);
         if (this._state === 'finished' && Number(v) < this._endTime()) { this._state = 'running'; this._hold = null; }
         this._sync();
         if (this._state === 'running') this._schedule();
@@ -3537,7 +3559,7 @@
         const hold = this._hold !== null ? this._hold : (this._state === 'paused' ? (this.currentTime || 0) : null);
         N.setAnimation(this._uid, t, e.pseudoElement || '', frames,
           [tm.delay, tm.endDelay, tm.duration, tm.iterations, tm.iterationStart, tm.direction, fill, tm.easing],
-          this._start, hold, this._rate);
+          this._start, hold, this._rate, animationNow());
       }
       updatePlaybackRate(r) { this.playbackRate = r; }
       _schedule() {
@@ -3549,8 +3571,8 @@
       }
       play() {
         if (this._state === 'finished' || this._state === 'idle') this._newPromises();
-        this._start = performance.now() - (this._hold || 0) / (this._rate || 1);
-        if (this._state === 'finished') this._start = performance.now();
+        this._start = animationNow() - (this._hold || 0) / (this._rate || 1);
+        if (this._state === 'finished') this._start = animationNow();
         this._hold = null;
         this._state = 'running';
         running.add(this);
@@ -3607,7 +3629,7 @@
         this._sync();
         if (!this._fill()) running.delete(this);
         this._resFinished(this);
-        const e = new (G.AnimationPlaybackEvent || Event)('finish', { currentTime: this._hold, timelineCurrentTime: performance.now() });
+        const e = new (G.AnimationPlaybackEvent || Event)('finish', { currentTime: this._hold, timelineCurrentTime: animationNow() });
         this.dispatchEvent(e);
         if (typeof this.onfinish === 'function') this.onfinish.call(this, e);
       }

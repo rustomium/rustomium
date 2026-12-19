@@ -671,6 +671,12 @@
   }
   N.lazyGlobal('CSSStyleDeclaration', CSSStyleDeclaration, defineStyleAttributes);
   N.lazyGlobal('CSS2Properties', CSSStyleDeclaration, defineStyleAttributes);
+  // The class itself, for compat.js's subclasses (which takes this and
+  // deletes it before any page script): reading the global would define
+  // the attributes at startup.
+  Object.defineProperty(G, '__rustomiumStyleDeclaration', {
+    value: CSSStyleDeclaration, configurable: true, enumerable: false, writable: false,
+  });
 
   const inlineStyles = new WeakMap();
   getter(EP, 'style', function () {

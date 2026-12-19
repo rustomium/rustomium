@@ -414,7 +414,8 @@ fn n_set(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
         "fillColor" | "strokeColor" | "shadowColor" => {
             let text = string(vm, &v)?;
             let current = current_color(vm, &c.arg(3))?;
-            let Some(col) = rustomium_canvas::color::parse_color(&text, current) else {
+            let Some((col, out)) = rustomium_canvas::color::parse_color_serialized(&text, current)
+            else {
                 return Ok(Value::Null);
             };
             let paint = CanvasPaint::Solid(rustomium_canvas::color::to_f32(col));
@@ -423,7 +424,7 @@ fn n_set(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
                 "strokeColor" => s.stroke = paint,
                 _ => s.shadow_color = col,
             }
-            return Ok(Value::str(&rustomium_canvas::color::serialize_color(col)));
+            return Ok(Value::str(&out));
         }
         "filter" => {
             let text = string(vm, &v)?;
@@ -582,8 +583,8 @@ fn current_color(vm: &mut Vm, v: &Value) -> JsResult<[u8; 4]> {
 fn n_parse_color(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     let text = string(vm, &c.arg(0))?;
     Ok(
-        match rustomium_canvas::color::parse_color(&text, [0, 0, 0, 255]) {
-            Some(col) => Value::str(&rustomium_canvas::color::serialize_color(col)),
+        match rustomium_canvas::color::parse_color_serialized(&text, [0, 0, 0, 255]) {
+            Some((_, out)) => Value::str(&out),
             None => Value::Null,
         },
     )

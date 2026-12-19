@@ -13,6 +13,59 @@ fn to8(v: f32) -> u8 {
 
 /// Parses a CSS colour; `current` resolves `currentcolor`.
 pub fn parse_color(s: &str, current: Rgba8) -> Option<Rgba8> {
+    parse_color_serialized(s, current).map(|(c, _)| c)
+}
+
+/// Texts in the colour cache (per thread) before it starts over.
+const CACHE_ENTRIES: usize = 1024;
+
+/// Texts longer than this are parsed each time (not kept).
+const CACHE_TEXT: usize = 128;
+
+/// A parsed colour and its canvas serialization.
+type Parsed = Option<(Rgba8, std::rc::Rc<str>)>;
+
+/// The parses of a text, by the `currentcolor` they were resolved with.
+type Variants = Vec<(Rgba8, Parsed)>;
+
+thread_local! {
+    /// Colours parsed before (by text, then by the `currentcolor` they
+    /// were resolved with): pages set `fillStyle` and `strokeStyle` to a
+    /// few strings again and again.
+    static CACHE: std::cell::RefCell<std::collections::HashMap<Box<str>, Variants>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+/// [`parse_color`] and the colour's [`serialize_color`], from a cache of
+/// the texts parsed before.
+pub fn parse_color_serialized(s: &str, current: Rgba8) -> Parsed {
+    let parse = || parse_uncached(s, current).map(|c| (c, std::rc::Rc::from(serialize_color(c))));
+    if s.len() > CACHE_TEXT {
+        return parse();
+    }
+    let hit = CACHE.with_borrow(|c| {
+        c.get(s)
+            .and_then(|v| v.iter().find(|(cur, _)| *cur == current))
+            .map(|(_, p)| p.clone())
+    });
+    if let Some(hit) = hit {
+        return hit;
+    }
+    let out = parse();
+    CACHE.with_borrow_mut(|c| {
+        if c.len() >= CACHE_ENTRIES {
+            c.clear();
+        }
+        let v = c.entry(s.into()).or_default();
+        if v.len() >= 8 {
+            v.clear();
+        }
+        v.push((current, out.clone()));
+    });
+    out
+}
+
+fn parse_uncached(s: &str, current: Rgba8) -> Option<Rgba8> {
     let c = parse_color_str(s.trim())?;
     let cur = StyleRgba {
         r: f32::from(current[0]) / 255.0,

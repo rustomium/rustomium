@@ -547,6 +547,16 @@ impl BoxTree {
         &self.boxes[id.index()]
     }
 
+    /// Whether a box of the tree satisfies `f` (a scan of the arena, in
+    /// slot order: cheaper than a walk from the root, which reaches the
+    /// same boxes).
+    pub(crate) fn any_box(&self, mut f: impl FnMut(&LayoutBox) -> bool) -> bool {
+        self.boxes
+            .iter()
+            .zip(&self.slots)
+            .any(|(b, s)| s.live && f(b))
+    }
+
     pub(crate) fn get_mut(&mut self, id: BoxId) -> &mut LayoutBox {
         debug_assert!(self.slots[id.index()].live, "released box {id:?}");
         &mut self.boxes[id.index()]

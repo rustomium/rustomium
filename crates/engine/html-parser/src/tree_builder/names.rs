@@ -61,6 +61,9 @@ atoms! {
     FOREIGN_OBJECT => "foreignObject", DESC => "desc",
 }
 
+/// Number of static atoms (their indices are `0..STATIC_ATOM_COUNT`).
+pub(crate) const STATIC_ATOM_COUNT: usize = STATIC_ATOMS.len();
+
 /// Per-parser name interner.
 #[derive(Debug, Default)]
 pub(crate) struct Atoms {

@@ -55,6 +55,8 @@ pub(crate) enum Payload {
         url: String,
         /// The MIME type essence of the response, if it had one.
         content_type: Option<String>,
+        /// The sheet parsed off the main thread (`text/css` responses).
+        parsed: Option<Box<rustomium_style::stylesheet::Stylesheet>>,
     },
     /// A decoded image, with the natural aspect ratio of an SVG image that
     /// has no natural size, and whether it is CORS-same-origin (not an
@@ -577,10 +579,34 @@ impl Loader {
                             charset.as_deref(),
                             Some(environment),
                         );
+                        // Parsed on the blocking pool: a page's sheets
+                        // parse in parallel, while the main thread runs
+                        // scripts (GitHub: 2.5 MB of CSS, about 45 ms).
+                        let (text, parsed) = match content_type.as_deref() {
+                            Some("text/css") => {
+                                let url = response.url.clone();
+                                let parse = tokio::task::spawn_blocking(move || {
+                                    let sheet = rustomium_style::stylesheet::Stylesheet::parse(
+                                        &text,
+                                        rustomium_style::stylesheet::Origin::Author,
+                                        Some(&url),
+                                    );
+                                    (text, Box::new(sheet))
+                                });
+                                match parse.await {
+                                    Ok((text, sheet)) => (text, Some(sheet)),
+                                    Err(_) => {
+                                        return Payload::Failed("stylesheet parser crashed".into());
+                                    }
+                                }
+                            }
+                            _ => (text, None),
+                        };
                         Payload::Stylesheet {
                             text,
                             url: response.url,
                             content_type,
+                            parsed,
                         }
                     }
                     ResourceKind::Font => {
