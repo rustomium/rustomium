@@ -131,6 +131,34 @@ pub enum BrowserRequest {
         /// The grant.
         grant: u64,
     },
+    /// A Web Authentication ceremony (`create`, `get`) or question
+    /// (`uvpaa`: is there a user-verifying platform authenticator?),
+    /// answered with [`BrowserReply::WebAuthn`]. The renderer converted
+    /// and checked the options; the browser checks the caller and the
+    /// relying party ID again.
+    WebAuthn {
+        /// `create`, `get`, `signal` or `uvpaa`.
+        op: String,
+        /// The requesting document's origin.
+        origin: String,
+        /// The top-level document's origin.
+        top_origin: String,
+        /// The document is not same-origin with all its ancestors.
+        cross_origin: bool,
+        /// The options (JSON, binary members as base64url).
+        options: String,
+    },
+    /// Cancels the page's Web Authentication ceremony (its signal
+    /// aborted). Not answered.
+    WebAuthnCancel,
+    /// `navigator.credentials.store()` of a `PasswordCredential`: offer to
+    /// save it (the password manager's checks apply). Not answered.
+    StorePassword {
+        /// The username (the credential's `id`).
+        username: String,
+        /// The password.
+        password: String,
+    },
 }
 
 /// The browser's answer to a [`BrowserRequest`], or (with request id 0) an
@@ -177,6 +205,9 @@ pub enum BrowserReply {
     /// The picked entries, or the error (a `DOMException` name and
     /// message: `AbortError` when the user canceled).
     Entries(Result<Vec<rustomium_storage::protocol::PickedEntry>, (String, String)>),
+    /// A Web Authentication result (JSON for the page) or the error (a
+    /// `DOMException` name and message).
+    WebAuthn(Result<String, (String, String)>),
 }
 
 /// The battery status the Battery Status API reports
@@ -471,6 +502,10 @@ pub fn deliver_browser_reply(vm: &mut Vm, id: u64, reply: BrowserReply) {
             }
             .to_string(),
         ),
+        BrowserReply::WebAuthn(r) => Value::str(&match r {
+            Ok(json) => json,
+            Err((name, message)) => serde_json::json!({ "error": [name, message] }).to_string(),
+        }),
         BrowserReply::Files(_)
         | BrowserReply::Done
         | BrowserReply::DropFiles(..)

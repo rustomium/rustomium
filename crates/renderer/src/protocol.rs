@@ -1003,6 +1003,40 @@ pub enum PageRequest {
         /// The grant.
         grant: u64,
     },
+    /// A Web Authentication ceremony or question (answered with
+    /// [`PageReply::WebAuthn`]). The browser checks the origins against
+    /// the renderer and the tab, the relying party ID, and asks the
+    /// authenticators (`rustomium_features::webauthn`).
+    WebAuthn {
+        /// `create`, `get`, `signal` or `uvpaa`.
+        op: String,
+        /// The requesting document's origin.
+        origin: String,
+        /// The top-level document's origin.
+        top_origin: String,
+        /// The document is not same-origin with all its ancestors.
+        cross_origin: bool,
+        /// The options (JSON).
+        options: String,
+    },
+    /// Cancels the page's Web Authentication ceremony (not answered).
+    WebAuthnCancel,
+}
+
+impl PageReply {
+    /// The answer to a [`PageRequest::WebAuthn`] where there are no
+    /// authenticators: no user-verifying platform authenticator, and
+    /// ceremonies fail with `NotAllowedError`.
+    pub fn no_authenticator(op: &str) -> PageReply {
+        PageReply::WebAuthn(if op == "uvpaa" {
+            Ok("false".into())
+        } else {
+            Err((
+                "NotAllowedError".into(),
+                "The operation either timed out or was not allowed.".into(),
+            ))
+        })
+    }
 }
 
 /// The browser's answer to a [`PageRequest`].
@@ -1039,6 +1073,9 @@ pub enum PageReply {
     Shared(bool),
     /// The picked entries, or a `DOMException` name and message.
     Entries(Result<Vec<rustomium_storage::protocol::PickedEntry>, (String, String)>),
+    /// A Web Authentication result (JSON for the page) or a `DOMException`
+    /// name and message.
+    WebAuthn(Result<String, (String, String)>),
     /// (Request id 0.) A media key or OS media overlay button for the
     /// page's media session.
     MediaSessionAction {
@@ -2006,6 +2043,19 @@ impl Validate for FromRenderer {
                     }
                     PageRequest::PickEntries(r) => r.valid(),
                     PageRequest::FsWrite { origin, .. } => origin.len() <= 2048,
+                    PageRequest::WebAuthn {
+                        op,
+                        origin,
+                        top_origin,
+                        options,
+                        ..
+                    } => {
+                        matches!(op.as_str(), "create" | "get" | "uvpaa" | "signal")
+                            && origin.len() <= 2048
+                            && top_origin.len() <= 2048
+                            && options.len() <= 256 * 1024
+                    }
+                    PageRequest::WebAuthnCancel => true,
                 };
                 if ok {
                     Ok(())

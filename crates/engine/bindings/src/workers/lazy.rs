@@ -49,6 +49,8 @@ pub enum Lazy {
     /// `fs.js` (worker realms: also `FileSystemSyncAccessHandle` in
     /// dedicated workers).
     WorkerFs,
+    /// `credentials.js` (window realms, secure contexts).
+    Credentials,
     /// `svganimated.js` (window realms; installed by the compatibility
     /// prelude where it ran that part, see [`Lazy::in_place`]).
     SvgAnimated,
@@ -70,6 +72,7 @@ impl Lazy {
             Lazy::SvgAnimated => "svganimated",
             Lazy::Fs => "fs",
             Lazy::WorkerFs => "workerfs",
+            Lazy::Credentials => "credentials",
         }
     }
 
@@ -98,6 +101,7 @@ impl Lazy {
             "svganimated" => Lazy::SvgAnimated,
             "fs" => Lazy::Fs,
             "workerfs" => Lazy::WorkerFs,
+            "credentials" => Lazy::Credentials,
             _ => return None,
         })
     }
@@ -127,6 +131,7 @@ impl Lazy {
             Lazy::SvgAnimated => SVG_ANIMATED_GLOBALS,
             Lazy::Fs => crate::fs::WINDOW_GLOBALS,
             Lazy::WorkerFs => crate::fs::WORKER_GLOBALS,
+            Lazy::Credentials => crate::credentials::GLOBALS,
         }
     }
 
@@ -146,6 +151,7 @@ impl Lazy {
             Lazy::SvgAnimated => SVG_ANIMATED_MEMBERS,
             Lazy::Fs => FS_MEMBERS,
             Lazy::WorkerFs => &[],
+            Lazy::Credentials => CREDENTIALS_MEMBERS,
         }
     }
 
@@ -176,6 +182,7 @@ impl Lazy {
             Lazy::WebRtc => crate::webrtc::install_webrtc_prelude(vm),
             Lazy::EventSource => crate::eventsource::install_eventsource_prelude(vm),
             Lazy::Fs | Lazy::WorkerFs => crate::fs::install_fs_prelude(vm),
+            Lazy::Credentials => crate::credentials::install_credentials_prelude(vm),
             Lazy::SvgAnimated => crate::view::run_prelude_module(
                 vm,
                 "rustomium:svganimated",
@@ -232,6 +239,9 @@ const FS_MEMBERS: &[Member] = &[member(
     On::Prototype,
     false,
 )];
+
+/// `navigator.credentials`.
+const CREDENTIALS_MEMBERS: &[Member] = &[member("Navigator", "credentials", On::Prototype, false)];
 
 const STORAGE_MEMBERS: &[Member] = &[member("Navigator", "storage", On::Prototype, false)];
 

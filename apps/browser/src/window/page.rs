@@ -480,6 +480,61 @@ pub(super) fn request(
                 waker.clone(),
             );
         }
+        PageRequest::WebAuthn {
+            op,
+            origin,
+            top_origin,
+            cross_origin,
+            options,
+        } => {
+            let caller = rustomium_features::webauthn::Caller {
+                origin,
+                top_origin,
+                cross_origin,
+            };
+            let Some((committed, lock, starts)) = tab_of(state, tab_id)
+                .map(|t| (t.url.clone(), t.renderer_lock(), t.renderer_starts()))
+            else {
+                return;
+            };
+            if let Err(why) = crate::webauthn::check_caller(&caller, lock.as_ref(), &committed) {
+                eprintln!("rustomium: refused a WebAuthn request: {why}");
+                reply(state, PageReply::no_authenticator(&op));
+                return;
+            }
+            if op == "uvpaa" {
+                let available = crate::webauthn::user_verifying_platform();
+                reply(state, PageReply::WebAuthn(Ok(available.to_string())));
+                return;
+            }
+            if op == "signal" {
+                // Hints for authenticators; Windows takes none.
+                reply(
+                    state,
+                    PageReply::WebAuthn(crate::webauthn::signal(&caller, &options)),
+                );
+                return;
+            }
+            // Ceremonies show the OS's dialogs: the active tab only.
+            if !active {
+                reply(state, PageReply::no_authenticator(&op));
+                return;
+            }
+            #[cfg(windows)]
+            let hwnd = crate::gpu::window_of(&state.window);
+            #[cfg(not(windows))]
+            let hwnd = None;
+            let ticket = crate::webauthn::Ticket {
+                tab: tab_id,
+                id,
+                renderer_starts: starts,
+                hwnd,
+            };
+            if let Err(e) = crate::webauthn::start(ticket, caller, &op, &options, waker.clone()) {
+                reply(state, PageReply::WebAuthn(Err(e)));
+            }
+        }
+        PageRequest::WebAuthnCancel => crate::webauthn::cancel(tab_id),
         PageRequest::FsWrite { origin, grant } => {
             use rustomium_storage::protocol::{Call, Reply};
             let storage = crate::partition::storage(partition);
@@ -934,6 +989,16 @@ impl App {
                 .filter(|t| t.renderer_starts() == starts && origin_of(&t.url) == origin_of(&url))
             {
                 t.page_reply(id, PageReply::Files(files));
+            }
+        }
+        for (tab, id, starts, result) in crate::webauthn::finished() {
+            if let Some(t) = self
+                .windows
+                .iter_mut()
+                .flat_map(|w| w.tabs.iter_mut())
+                .find(|t| t.id == tab && t.renderer_starts() == starts)
+            {
+                t.page_reply(id, PageReply::WebAuthn(result));
             }
         }
         let mut prompted = false;

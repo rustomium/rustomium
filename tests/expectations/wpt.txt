@@ -223,6 +223,35 @@ clipboard-apis/permissions-policy/clipboard-write/clipboard-write-enabled-by-per
 clipboard-apis/permissions-policy/clipboard-write/clipboard-write-enabled-by-permissions-policy.tentative.https.sub.html#Permissions-Policy header clipboard-write=* allows same-origin iframes.
 clipboard-apis/permissions-policy/clipboard-write/clipboard-write-enabled-on-self-origin-by-permissions-policy.tentative.https.sub.html#Permissions-Policy header clipboard-write=self allows same-origin iframes.
 clipboard-apis/permissions-policy/clipboard-write/clipboard-write-enabled-on-self-origin-by-permissions-policy.tentative.https.sub.html#Permissions-Policy header clipboard-write=self disallows cross-origin iframes.
+credential-management/credentialscontainer-frame-basics.https.html
+credential-management/credentialscontainer-frame-basics.https.html#navigator.credentials should be defined in documents generated from `data:` URLs, which are as secure as their parent.
+credential-management/federatedcredential-framed-get.sub.https.html
+credential-management/federatedcredential-framed-get.sub.https.html#Cross-origin IFrame in same-cross-origin throws 'NotAllowedError'.
+credential-management/federatedcredential-framed-get.sub.https.html#Cross-origin IFrame in same-origin IFrame throws 'NotAllowedError'.
+credential-management/federatedcredential-framed-get.sub.https.html#Cross-origin IFrame throws 'NotAllowedError'.
+credential-management/federatedcredential-framed-get.sub.https.html#Same-origin IFrame does not throw.
+credential-management/federatedcredential-framed-get.sub.https.html#Same-origin IFrame in same-origin IFrame throws 'NotAllowedError'.
+credential-management/idlharness.https.window.html#idl_test setup
+credential-management/origin-bound-opaque-origin-top-level.https.html#create() with a PasswordCredential from a top-level opaque origin rejects with SecurityError
+credential-management/origin-bound-opaque-origin-top-level.https.html#get() with a PasswordCredential from a top-level opaque origin rejects with SecurityError
+credential-management/origin-bound-opaque-origin-top-level.https.html#store() with a PasswordCredential from a top-level opaque origin rejects with SecurityError
+credential-management/origin-bound-opaque-origin.https.html#create() with a PasswordCredential from an opaque origin (iframe whose document has a Content-Security-Policy: sandbox header) rejects with SecurityError
+credential-management/origin-bound-opaque-origin.https.html#get() with a PasswordCredential from an opaque origin (iframe whose document has a Content-Security-Policy: sandbox header) rejects with SecurityError
+credential-management/origin-bound-opaque-origin.https.html#store() with a PasswordCredential from an opaque origin (iframe whose document has a Content-Security-Policy: sandbox header) rejects with SecurityError
+credential-management/otpcredential-get-basics.https.html#Basic usage
+credential-management/otpcredential-get-basics.https.html#Deal with cancelled requests
+credential-management/otpcredential-get-basics.https.html#Handle multiple requests in different order.
+credential-management/otpcredential-get-basics.https.html#Handle multiple requests with success and error.
+credential-management/otpcredential-iframe.https.html#OTPCredential disabled in cross origin iframes without permissions policy
+credential-management/otpcredential-iframe.https.html#OTPCredential enabled in cross origin iframes with permissions policy
+credential-management/otpcredential-iframe.https.html#Test OTPCredential enabled in same origin iframes
+credential-management/otpcredential-store.https.html#navigator.credentials.store() with an otp credential returns NotSupportedError
+credential-management/passwordcredential-framed-get.sub.https.html
+credential-management/passwordcredential-framed-get.sub.https.html#Cross-origin IFrame in same-cross-origin throws 'NotAllowedError'.
+credential-management/passwordcredential-framed-get.sub.https.html#Cross-origin IFrame in same-origin IFrame throws 'NotAllowedError'.
+credential-management/passwordcredential-framed-get.sub.https.html#Cross-origin IFrame throws 'NotAllowedError'.
+credential-management/passwordcredential-framed-get.sub.https.html#Same-origin IFrame does not throw.
+credential-management/passwordcredential-framed-get.sub.https.html#Same-origin IFrame in same-origin IFrame throws 'NotAllowedError'.
 css/CSS2/abspos/abspos-in-block-in-inline-in-relpos-inline-002.html#Block-in-inline alone should not contribute to inline containing block width
 css/CSS2/abspos/abspos-in-block-in-inline-in-relpos-inline-002.html#Block-in-inline at the end should not contribute to inline containing block width
 css/CSS2/abspos/abspos-in-block-in-inline-in-relpos-inline.html#position:absolute should be sized by the right ancestor
@@ -96430,6 +96459,54 @@ webaudio/the-audio-api/the-scriptprocessornode-interface/scriptprocessor-renders
 webaudio/the-audio-api/the-scriptprocessornode-interface/scriptprocessor-rendersizehint.https.html#ScriptProcessor handles block size with renderSizeHint 4096 & bufferSize 4096
 webaudio/the-audio-api/the-scriptprocessornode-interface/scriptprocessor-rendersizehint.https.html#ScriptProcessor handles block size with renderSizeHint 66000 & bufferSize 16384
 webaudio/the-audio-api/the-scriptprocessornode-interface/simple-input-output.html#ScriptProcessor with stopped input source
+webauthn/conditional-mediation.https.html#Conditional create supported
+webauthn/conditional-mediation.https.html#Conditional mediation supported
+webauthn/createcredential-badargs-sharedarraybuffer.https.html
+webauthn/createcredential-cross-origin-iframe.https.sub.html
+webauthn/createcredential-cross-origin-iframe.https.sub.html#Clean up the test environment
+webauthn/createcredential-cross-origin-iframe.https.sub.html#create() in cross-origin iframe requires user activation on the iframe, not the main frame
+webauthn/createcredential-cross-origin-iframe.https.sub.html#create() in cross-origin iframe succeeds with permissions policy and user activation
+webauthn/createcredential-large-blob-supported.https.html#navigator.credentials.create() with largeBlob.support not set and supported by authenticator
+webauthn/createcredential-large-blob-supported.https.html#navigator.credentials.create() with largeBlob.support set to preferred and supported by authenticator
+webauthn/createcredential-large-blob-supported.https.html#navigator.credentials.create() with largeBlob.support set to required and supported by authenticator
+webauthn/createcredential-minpinlength.https.html#navigator.credentials.create() with minPinLength requested
+webauthn/createcredential-nested-frame.https.html
+webauthn/createcredential-nested-frame.https.html#Clean up the test environment
+webauthn/createcredential-nested-frame.https.html#navigator.credentials.create({publicKey}) in a javascript url should should succeed.
+webauthn/createcredential-nested-frame.https.html#navigator.credentials.create({publicKey}) in a same-origin frame should succeed without requiring user activation.
+webauthn/createcredential-nested-frame.https.html#navigator.credentials.create({publicKey}) in about:blank embedded in a secure context should succeed.
+webauthn/createcredential-nested-frame.https.html#navigator.credentials.create({publicKey}) in srcdoc should succeed.
+webauthn/createcredential-prf.https.html#navigator.credentials.create() with eval
+webauthn/createcredential-prf.https.html#navigator.credentials.create() with prf requested
+webauthn/createcredential-timeout.https.html#ensure create credential times out
+webauthn/credblob-supported.https.html#assertion with credBlob
+webauthn/credblob-supported.https.html#assertion without credBlob
+webauthn/getcredential-badargs-sharedarraybuffer.https.html
+webauthn/getcredential-extensions.https.html#navigator.credentials.get() with prf requested but no support in authenticator
+webauthn/getcredential-large-blob-not-supported.https.html#navigator.credentials.get() with largeBlob.read set without authenticator support
+webauthn/getcredential-large-blob-not-supported.https.html#navigator.credentials.get() with largeBlob.write set without authenticator support
+webauthn/getcredential-large-blob-supported.https.html#navigator.credentials.get() read and write blob
+webauthn/getcredential-large-blob-supported.https.html#navigator.credentials.get() with largeBlob.read set with no blob on authenticator
+webauthn/getcredential-nested-frame.https.html
+webauthn/getcredential-nested-frame.https.html#Clean up the test environment
+webauthn/getcredential-nested-frame.https.html#navigator.credentials.get({publicKey}) in a javascript url should should succeed.
+webauthn/getcredential-nested-frame.https.html#navigator.credentials.get({publicKey}) in a same-origin frame should succeed without requiring user activation.
+webauthn/getcredential-nested-frame.https.html#navigator.credentials.get({publicKey}) in about:blank embedded in a secure context should succeed.
+webauthn/getcredential-nested-frame.https.html#navigator.credentials.get({publicKey}) in srcdoc should succeed.
+webauthn/getcredential-prf.https.html#navigator.credentials.get() using credential ID with one evaluation point
+webauthn/getcredential-prf.https.html#navigator.credentials.get() using credential ID with two evaluation points
+webauthn/getcredential-prf.https.html#navigator.credentials.get() using invalid base64url credential ID
+webauthn/getcredential-prf.https.html#navigator.credentials.get() with Uint8Array credential ID not in allowedCredentials
+webauthn/getcredential-prf.https.html#navigator.credentials.get() with an empty allow list but also using evalByCredential
+webauthn/getcredential-prf.https.html#navigator.credentials.get() with credential ID not in allowedCredentials
+webauthn/getcredential-prf.https.html#navigator.credentials.get() with single evaluation point
+webauthn/getcredential-prf.https.html#navigator.credentials.get() with two distinct evaluation points
+webauthn/getcredential-prf.https.html#navigator.credentials.get() with two equal evaluation points
+webauthn/getcredential-timeout.https.html#WebAuthn navigator.credentials.get() timeout Tests
+webauthn/getcredential-ui-mode-immediate.https.html#Immediate mediation fails if allowCredentials is not empty
+webauthn/getcredential-ui-mode-immediate.https.html#Immediate mediation is incompatible with conditional mediation
+webauthn/idlharness-manual.https.window.html#idl_test setup
+webauthn/idlharness.https.window.html#idl_test setup
 webmessaging/MessageEvent.any.html#initMessageEvent with no arguments
 webmessaging/MessageEvent.any.worker.html#initMessageEvent with no arguments
 webmessaging/Transferred_objects_unusable.sub.htm#Test Description: Objects listed in transfer are transferred, not just cloned, meaning that they are no longer usable on the sending side.

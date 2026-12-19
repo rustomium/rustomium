@@ -805,10 +805,12 @@ impl WebView {
                         "The user aborted a request.".into(),
                     )))),
                     PageRequest::FsWrite { .. } => Some(PageReply::Permission("denied".into())),
+                    PageRequest::WebAuthn { op, .. } => Some(PageReply::no_authenticator(&op)),
                     // No OS media overlay in a web view.
                     PageRequest::StopCapture { .. }
                     | PageRequest::MediaSession(_)
-                    | PageRequest::WakeLock { .. } => None,
+                    | PageRequest::WakeLock { .. }
+                    | PageRequest::WebAuthnCancel => None,
                 };
                 if let Some(reply) = reply
                     && id != 0
