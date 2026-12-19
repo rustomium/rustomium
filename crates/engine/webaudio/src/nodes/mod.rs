@@ -9,6 +9,7 @@ pub mod filters;
 pub mod panner;
 pub(crate) mod script;
 pub(crate) mod sources;
+pub mod worklet;
 
 use std::sync::Arc;
 
@@ -21,6 +22,9 @@ pub use basic::{External, Oversample};
 pub use filters::BiquadType;
 pub use panner::{DistanceModel, PannerSettings};
 pub use sources::OscType;
+pub use worklet::{
+    OutputChannels, WorkletHandle, WorkletIo, WorkletOutcome, WorkletParam, WorkletRender,
+};
 
 /// A node to create.
 #[derive(Debug, Clone)]
@@ -90,6 +94,20 @@ pub enum NodeKind {
         feedforward: Vec<f64>,
         /// `feedback`.
         feedback: Vec<f64>,
+    },
+    /// `AudioWorkletNode` (options checked by the caller): its processor
+    /// runs through `render`.
+    Worklet {
+        /// `numberOfInputs`.
+        inputs: usize,
+        /// `numberOfOutputs`.
+        outputs: usize,
+        /// The output channel counts.
+        channels: OutputChannels,
+        /// The processor's `parameterDescriptors`, in order.
+        params: Vec<WorkletParam>,
+        /// Runs the processor.
+        render: WorkletHandle,
     },
 }
 
@@ -277,6 +295,24 @@ pub(crate) fn build(kind: NodeKind, sample_rate: f32) -> Parts {
             1,
             MAX_2,
             Vec::new(),
+        ),
+        NodeKind::Worklet {
+            inputs,
+            outputs,
+            channels,
+            params,
+            render,
+        } => parts(
+            Box::new(worklet::WorkletNode::new(
+                render.0, inputs, outputs, channels,
+            )),
+            inputs,
+            outputs,
+            MAX_2,
+            params
+                .iter()
+                .map(|w| p(w.default, w.min, w.max, w.rate))
+                .collect(),
         ),
     }
 }

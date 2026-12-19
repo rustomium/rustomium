@@ -40,7 +40,8 @@ pub use graph::{LISTENER_BASE, NodeId, ParamId};
 pub use mix::{ChannelConfig, CountMode, Interpretation};
 pub use nodes::convolver::Response;
 pub use nodes::{
-    BiquadType, DistanceModel, External, NodeKind, OscType, Oversample, PannerSettings,
+    BiquadType, DistanceModel, External, NodeKind, OscType, OutputChannels, Oversample,
+    PannerSettings, WorkletHandle, WorkletIo, WorkletOutcome, WorkletParam, WorkletRender,
 };
 pub use param::{ParamError, Rate};
 pub use periodic::WaveTables;

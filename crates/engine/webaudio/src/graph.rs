@@ -84,6 +84,9 @@ pub(crate) trait Processor: Send {
 
     /// For a delay in a cycle: produces its output (from its history).
     fn read_phase(&mut self, _cx: &mut ProcessCx<'_>) {}
+
+    /// The node was added to the graph with this id.
+    fn attached(&mut self, _node: NodeId) {}
 }
 
 /// A node in the graph.
@@ -183,6 +186,7 @@ impl Graph {
         config: ChannelConfig,
         params: Vec<Param>,
     ) -> (NodeId, Vec<ParamId>) {
+        let mut proc = proc;
         let ids: Vec<ParamId> = params
             .into_iter()
             .map(|p| {
@@ -202,6 +206,12 @@ impl Graph {
                 }
             })
             .collect();
+        let next = self
+            .free_nodes
+            .last()
+            .copied()
+            .unwrap_or(self.nodes.len() as u32);
+        proc.attached(NodeId(next));
         let slot = NodeSlot {
             proc,
             inputs: vec![Vec::new(); n_inputs],
