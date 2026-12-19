@@ -92,6 +92,9 @@
         if (N.isDOMException(value)) return ['x', id, value.message, value.name, stackOf(value)];
         const sealed = G.__rustomiumCryptoClone && G.__rustomiumCryptoClone.serialize(value);
         if (sealed) return ['cryptokey', id, sealed];
+        // FileSystemHandle (fs.js's clone hook; none exists before it ran).
+        const fsh = G.__rustomiumFsClone && G.__rustomiumFsClone.serialize(value);
+        if (fsh) return ['fsh', id, fsh];
         // ImageData / ImageBitmap (the canvas.js clone hook, once loaded).
         // (No ImageData exists before the canvas prelude is loaded.)
         const canvas = G.__rustomiumCanvasClone;
@@ -149,6 +152,11 @@
         break;
       case 'cryptokey':
         out = G.__rustomiumCryptoClone.deserialize(rec[2]);
+        break;
+      case 'fsh':
+        void G.FileSystemHandle; // Loads fs.js.
+        if (!G.__rustomiumFsClone) throw fail('FileSystemHandle could not be cloned.', 'DataCloneError');
+        out = G.__rustomiumFsClone.deserialize(rec[2]);
         break;
       case 'imgdata':
       case 'imgbmp':

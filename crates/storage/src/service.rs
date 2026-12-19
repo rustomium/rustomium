@@ -10,7 +10,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use rustomium_ipc::os::LinkEnd;
+use rustomium_ipc::os::{LinkEnd, Transferer};
 use rustomium_ipc::{Endpoint, Receiver, RecvError, Sender, Validate};
 
 use crate::core::{Config, Core, Violation};
@@ -19,6 +19,42 @@ use crate::protocol::{ConnectionId, FromStorage, Reply, ToStorage};
 /// Client id of the control connection.
 const CONTROL: u64 = 0;
 static NEXT_CLIENT: AtomicU64 = AtomicU64::new(1);
+
+/// Transferers to renderer processes, registered by the browser for the
+/// connections it opens ([`ToStorage::Connect`]'s `broker`).
+///
+/// The service runs on a thread of the browser process, so the browser's
+/// transferer to a renderer can be shared with it directly. If the service
+/// moves into a process of its own, the browser must instead give that
+/// process the right to duplicate handles into the renderer (a process
+/// handle with `PROCESS_DUP_HANDLE` on Windows, the renderer's courier
+/// socket on Unix); until then a service in another process gets no
+/// broker and access handles go through it, call by call.
+static BROKERS: Mutex<Option<std::collections::HashMap<u64, Transferer>>> = Mutex::new(None);
+static NEXT_BROKER: AtomicU64 = AtomicU64::new(1);
+
+/// Registers `transferer` for a connection about to be opened; returns the
+/// key to put in [`ToStorage::Connect`].
+pub fn register_broker(transferer: Transferer) -> u64 {
+    let key = NEXT_BROKER.fetch_add(1, Ordering::Relaxed);
+    BROKERS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get_or_insert_with(Default::default)
+        .insert(key, transferer);
+    key
+}
+
+fn take_broker(key: u64) -> Option<Transferer> {
+    if key == 0 {
+        return None;
+    }
+    BROKERS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .as_mut()
+        .and_then(|m| m.remove(&key))
+}
 
 type Shared = Arc<Mutex<Core>>;
 
@@ -56,11 +92,20 @@ pub fn storage_service_main(endpoint: Endpoint<FromStorage, ToStorage>) {
                 top_level,
                 session,
                 link,
+                broker,
             }) => {
+                let broker = take_broker(broker);
                 let valid = lock.validate().is_ok()
                     && top_level.as_ref().is_none_or(|t| t.validate().is_ok());
                 if valid {
-                    open_connection(&core, &sender, connection, (lock, top_level), session, link);
+                    open_connection(
+                        &core,
+                        &sender,
+                        connection,
+                        (lock, top_level),
+                        session,
+                        (link, broker),
+                    );
                 }
             }
             Ok(ToStorage::Shutdown) | Err(RecvError::Disconnected) => break,
@@ -80,7 +125,7 @@ fn open_connection(
     connection: ConnectionId,
     (lock, top_level): (rustomium_net::SiteLock, Option<rustomium_net::SiteLock>),
     session: u64,
-    link: rustomium_ipc::os::TransferToken,
+    (link, broker): (rustomium_ipc::os::TransferToken, Option<Transferer>),
 ) {
     let report = control.clone();
     let closed = move |violation: Option<String>| {
@@ -111,6 +156,11 @@ fn open_connection(
         core.lock()
             .unwrap_or_else(PoisonError::into_inner)
             .set_top_level(client, top);
+    }
+    if let Some(t) = broker {
+        core.lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .set_broker(client, t);
     }
     let core = core.clone();
     let _ = std::thread::Builder::new()

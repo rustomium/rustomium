@@ -63,6 +63,8 @@ fn to_protocol(request: BrowserRequest) -> PageRequest {
         BrowserRequest::StopCapture { source } => PageRequest::StopCapture { source },
         BrowserRequest::WakeLock { hold } => PageRequest::WakeLock { hold },
         BrowserRequest::Share { title, text, url } => PageRequest::Share { title, text, url },
+        BrowserRequest::PickEntries(r) => PageRequest::PickEntries(r),
+        BrowserRequest::FsWrite { origin, grant } => PageRequest::FsWrite { origin, grant },
         BrowserRequest::MediaSession(m) => {
             PageRequest::MediaSession(crate::protocol::MediaSessionInfo {
                 title: m.title,
@@ -133,6 +135,7 @@ impl Renderer {
                     PageReply::CaptureEnded(s) => BrowserReply::CaptureEnded(s),
                     PageReply::DevicesChanged => BrowserReply::DevicesChanged,
                     PageReply::Shared(b) => BrowserReply::Shared(b),
+                    PageReply::Entries(r) => BrowserReply::Entries(r),
                     PageReply::MediaSessionAction {
                         action,
                         seek_offset,

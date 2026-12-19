@@ -29,7 +29,7 @@ use rustomium_net::SiteLock;
 
 use crate::idb;
 use crate::protocol::{
-    Area, Call, Event, IdbOp, OpResult, Post, Reply, SERVICE_TXN_BASE, StorageOp,
+    Area, Call, Event, FsOp, IdbOp, OpResult, Post, Reply, SERVICE_TXN_BASE, StorageOp,
 };
 use crate::site;
 
@@ -174,6 +174,8 @@ pub struct Core {
     db_queues: HashMap<(String, String), VecDeque<DbRequest>>,
     /// The Web Locks lock managers.
     locks: crate::locks::Locks,
+    /// Origin private file systems and picked files.
+    fs: crate::fs::FsState,
     next_conn: u64,
     next_service_txn: u64,
 }
@@ -236,6 +238,7 @@ impl Core {
             txns: HashMap::new(),
             db_queues: HashMap::new(),
             locks: crate::locks::Locks::default(),
+            fs: crate::fs::FsState::default(),
             next_conn: 1,
             next_service_txn: SERVICE_TXN_BASE,
         }
@@ -264,9 +267,16 @@ impl Core {
         }
     }
 
+    /// Lets the service hand open files to `client`'s process (synchronous
+    /// access handles, see [`crate::fs`]).
+    pub fn set_broker(&mut self, client: u64, transferer: rustomium_ipc::os::Transferer) {
+        self.fs.set_broker(client, transferer);
+    }
+
     /// Forgets a client: aborts its transactions, closes its connections,
-    /// drops its pending requests.
+    /// drops its pending requests, its writable streams and access handles.
     pub fn remove_client(&mut self, id: u64) {
+        self.fs.remove_client(id);
         let txns: Vec<TxnKey> = self
             .txns
             .iter()
@@ -464,12 +474,14 @@ impl Core {
                     return Ok(err("SecurityError", "Storage is not available here."));
                 };
                 let quota = self.config.quota;
-                let o = match self.origin(&origin) {
-                    Ok(o) => o,
+                let usage = match self.origin(&origin) {
+                    Ok(o) => o.usage,
                     Err(r) => return Ok(r),
                 };
+                let dir = self.origin_dir(&origin);
+                let files = self.fs.usage_of(&origin, dir.as_deref());
                 Ok(Reply::Estimate {
-                    usage: o.usage,
+                    usage: usage + files,
                     quota,
                 })
             }
@@ -540,6 +552,104 @@ impl Core {
                 }
                 Ok(Reply::Usage(self.usage_list()))
             }
+            Call::Fs { origin, op } => {
+                let Some(key) = self.check_origin(client, &origin)? else {
+                    return Ok(err(
+                        "SecurityError",
+                        "The file system is not available for opaque origins.",
+                    ));
+                };
+                self.fs_call(client, &key, op)
+            }
+            Call::FsGrant {
+                origin,
+                path,
+                directory,
+                write,
+            } => {
+                if !self.is_browser(client) {
+                    return Err(Violation("FsGrant from a renderer".into()));
+                }
+                if !tuple_origin(&origin) {
+                    return Ok(err("SecurityError", "Not a tuple origin."));
+                }
+                Ok(
+                    match self
+                        .fs
+                        .grant(&origin, std::path::Path::new(&path), directory, write)
+                    {
+                        Ok(id) => Reply::Count(id),
+                        Err(e) => err("NotFoundError", &e),
+                    },
+                )
+            }
+            Call::FsSetWrite {
+                origin,
+                grant,
+                write,
+            } => {
+                if !self.is_browser(client) {
+                    return Err(Violation("FsSetWrite from a renderer".into()));
+                }
+                Ok(Reply::Bool(self.fs.set_write(&origin, grant, write)))
+            }
+            Call::FsGrantPath { origin, grant } => {
+                if !self.is_browser(client) {
+                    return Err(Violation("FsGrantPath from a renderer".into()));
+                }
+                Ok(Reply::Value(
+                    self.fs
+                        .grant_path(&origin, grant)
+                        .map(|(p, _)| p.to_string_lossy().into_owned()),
+                ))
+            }
+        }
+    }
+
+    /// The directory of storage key `key` (`None`: in memory).
+    fn origin_dir(&self, key: &str) -> Option<PathBuf> {
+        self.config
+            .dir
+            .as_ref()
+            .map(|d| d.join(origin_dir_name(key)))
+    }
+
+    /// Runs a file system operation for `client` on storage key `key`.
+    fn fs_call(&mut self, client: u64, key: &str, op: FsOp) -> Result<Reply, Violation> {
+        let quota = self.config.quota;
+        let dir = self.origin_dir(key);
+        let mutates = !matches!(
+            op,
+            FsOp::Resolve { .. }
+                | FsOp::List { .. }
+                | FsOp::Read { .. }
+                | FsOp::SameEntry { .. }
+                | FsOp::Permission { .. }
+                | FsOp::AccessRead { .. }
+                | FsOp::AccessSize { .. }
+        );
+        if let Err(r) = self.origin(key) {
+            return Ok(r);
+        }
+        let Some(o) = self.origins.get(key) else {
+            return Ok(err("UnknownError", "lost"));
+        };
+        let ctx = crate::fs::Ctx {
+            client,
+            key,
+            dir,
+            db: &o.site,
+            other_usage: o.usage,
+            quota,
+        };
+        let result = self.fs.call(&ctx, op);
+        if mutates && ctx.dir.is_some() {
+            Self::touch(o);
+        }
+        match result {
+            Ok(r) => Ok(r),
+            Err(crate::fs::FsError::Dom(name, msg)) => Ok(err(name, &msg)),
+            Err(crate::fs::FsError::Violation(v)) => Err(Violation(v)),
         }
     }
 
@@ -1511,11 +1621,26 @@ impl Core {
                 let Ok(origin) = std::fs::read_to_string(e.path().join("origin")) else {
                     continue;
                 };
+                // The databases and the OPFS contents (`opfs/`).
                 let size: u64 = std::fs::read_dir(e.path())
                     .map(|d| {
                         d.flatten()
-                            .filter_map(|f| f.metadata().ok())
-                            .map(|m| m.len())
+                            .filter_map(|f| {
+                                let m = f.metadata().ok()?;
+                                Some(if m.is_dir() {
+                                    std::fs::read_dir(f.path())
+                                        .map(|sub| {
+                                            sub.flatten()
+                                                .filter_map(|x| x.metadata().ok())
+                                                .filter(std::fs::Metadata::is_file)
+                                                .map(|m| m.len())
+                                                .sum()
+                                        })
+                                        .unwrap_or(0)
+                                } else {
+                                    m.len()
+                                })
+                            })
                             .sum()
                     })
                     .unwrap_or(0);
@@ -1586,6 +1711,7 @@ impl Core {
             self.send(client, Event::ForcedClose { conn });
             self.close_conn(conn);
         }
+        self.fs.clear_key(origin);
         self.origins.remove(origin);
         if let Some(dir) = &self.config.dir {
             let _ = std::fs::remove_dir_all(dir.join(origin_dir_name(origin)));

@@ -65,7 +65,7 @@ static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
 // ------------------------------------------------------------ conversions
 
-fn string(vm: &mut Vm, v: &Value) -> JsResult<String> {
+pub(crate) fn string(vm: &mut Vm, v: &Value) -> JsResult<String> {
     Ok(vm.to_string(v)?.to_rust_string())
 }
 
@@ -80,7 +80,7 @@ fn num(vm: &mut Vm, v: &Value) -> JsResult<f64> {
     vm.to_number(v)
 }
 
-fn uint(vm: &mut Vm, v: &Value) -> JsResult<u64> {
+pub(crate) fn uint(vm: &mut Vm, v: &Value) -> JsResult<u64> {
     let n = num(vm, v)?;
     Ok(if n.is_finite() && n > 0.0 {
         n.min(u64::MAX as f64) as u64
@@ -101,7 +101,7 @@ fn bytes(vm: &Vm, v: &Value) -> Option<Vec<u8>> {
     }
 }
 
-fn array_buffer(vm: &mut Vm, bytes: Vec<u8>) -> Value {
+pub(crate) fn array_buffer(vm: &mut Vm, bytes: Vec<u8>) -> Value {
     let proto = vm.current_realm().intrinsics.array_buffer_prototype;
     Value::Object(vm.new_object_with(
         Some(proto),
@@ -114,14 +114,14 @@ fn array_buffer(vm: &mut Vm, bytes: Vec<u8>) -> Value {
     ))
 }
 
-fn element(vm: &mut Vm, v: &Value, i: u64) -> JsResult<Value> {
+pub(crate) fn element(vm: &mut Vm, v: &Value, i: u64) -> JsResult<Value> {
     match v {
         Value::Object(o) => vm.get(*o, &PropertyKey::from_u64(i), v),
         _ => Ok(Value::Undefined),
     }
 }
 
-fn length(vm: &mut Vm, v: &Value) -> JsResult<u64> {
+pub(crate) fn length(vm: &mut Vm, v: &Value) -> JsResult<u64> {
     match v {
         Value::Object(o) => {
             let l = vm.get(*o, &PropertyKey::from_static("length"), v)?;
@@ -140,11 +140,11 @@ fn opt_str(s: &Option<String>) -> Value {
     s.as_deref().map_or(Value::Null, Value::str)
 }
 
-fn ok(vm: &mut Vm, v: Value) -> Value {
+pub(crate) fn ok(vm: &mut Vm, v: Value) -> Value {
     Value::Object(vm.new_array(vec![Value::Bool(true), v]))
 }
 
-fn failure(vm: &mut Vm, name: &str, message: &str) -> Value {
+pub(crate) fn failure(vm: &mut Vm, name: &str, message: &str) -> Value {
     Value::Object(vm.new_array(vec![
         Value::Bool(false),
         Value::str(name),
@@ -152,7 +152,7 @@ fn failure(vm: &mut Vm, name: &str, message: &str) -> Value {
     ]))
 }
 
-fn no_backend(vm: &mut Vm) -> Value {
+pub(crate) fn no_backend(vm: &mut Vm) -> Value {
     failure(
         vm,
         "SecurityError",
@@ -160,7 +160,7 @@ fn no_backend(vm: &mut Vm) -> Value {
     )
 }
 
-fn reply_value(vm: &mut Vm, reply: Reply) -> Value {
+pub(crate) fn reply_value(vm: &mut Vm, reply: Reply) -> Value {
     let v = match reply {
         Reply::Ok => Value::Undefined,
         Reply::Bool(b) => Value::Bool(b),
@@ -203,6 +203,32 @@ fn reply_value(vm: &mut Vm, reply: Reply) -> Value {
                 })
                 .collect();
             Value::Object(vm.new_array(items))
+        }
+        Reply::FsEntries(list) => {
+            let items = list
+                .into_iter()
+                .map(|(n, k)| {
+                    let kind = if k == rustomium_storage::protocol::FsKind::Directory {
+                        "directory"
+                    } else {
+                        "file"
+                    };
+                    Value::Object(vm.new_array(vec![Value::str(&n), Value::str(kind)]))
+                })
+                .collect();
+            Value::Object(vm.new_array(items))
+        }
+        Reply::FsFile { data, modified_ms } => {
+            let b = array_buffer(vm, data);
+            Value::Object(vm.new_array(vec![b, Value::Number(modified_ms as f64)]))
+        }
+        Reply::Bytes(data) => array_buffer(vm, data),
+        Reply::FsStream { id, size } => {
+            Value::Object(vm.new_array(vec![Value::Number(id as f64), Value::Number(size as f64)]))
+        }
+        // Opened by `fs::n_sah_open`, which claims the file.
+        Reply::FsAccess { id, size, .. } => {
+            Value::Object(vm.new_array(vec![Value::Number(id as f64), Value::Number(size as f64)]))
         }
         Reply::Error(name, message) => return failure(vm, &name, &message),
     };
@@ -323,7 +349,7 @@ fn key_path_arg(vm: &mut Vm, v: &Value) -> JsResult<Option<KeyPath>> {
 // ------------------------------------------------------------ natives
 
 /// `N.available()`: whether a backend is installed.
-fn n_available(vm: &mut Vm, _c: &CallCtx<'_>) -> JsResult<Value> {
+pub(crate) fn n_available(vm: &mut Vm, _c: &CallCtx<'_>) -> JsResult<Value> {
     Ok(Value::Bool(backend(vm).is_some()))
 }
 

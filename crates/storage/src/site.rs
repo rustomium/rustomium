@@ -1,11 +1,13 @@
-//! Per-origin `site.sqlite`: `localStorage` and the Cache API.
+//! Per-origin `site.sqlite`: `localStorage`, the Cache API and the tree of
+//! the origin private file system ([`crate::fs`]).
 
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::protocol::{CacheRequest, CacheResponse, QueryOptions, Reply};
 
 /// Schema of `site.sqlite`.
-pub(crate) const MIGRATIONS: &[crate::db::Migration] = &["
+pub(crate) const MIGRATIONS: &[crate::db::Migration] = &[
+    "
 CREATE TABLE local_storage(
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -32,7 +34,9 @@ CREATE TABLE cache_entries(
     body BLOB NOT NULL
 );
 CREATE INDEX cache_entries_by_url ON cache_entries(cache, url);
-"];
+",
+    crate::fs::MIGRATION,
+];
 
 /// Web Storage quota per origin and area: 5 MiB of UTF-16 code units
 /// (keys plus values), as the HTML standard suggests.

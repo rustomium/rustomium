@@ -210,6 +210,7 @@ impl StorageHandle {
         top_level: Option<SiteLock>,
         session: u64,
         os: bool,
+        broker: Option<Transferer>,
     ) -> io::Result<(ConnectionId, LinkEnd)> {
         let transferer = self.inner.transferer.as_ref().ok_or_else(|| {
             io::Error::new(io::ErrorKind::Unsupported, "not a control connection")
@@ -229,6 +230,7 @@ impl StorageHandle {
                 top_level,
                 session,
                 link,
+                broker: broker.map_or(0, crate::service::register_broker),
             })
             .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "storage service gone"))?;
         Ok((connection, client_end))
@@ -241,7 +243,22 @@ impl StorageHandle {
         lock: SiteLock,
         session: u64,
     ) -> io::Result<(ConnectionId, LinkEnd)> {
-        self.connect_with(lock, None, session, true)
+        self.connect_with(lock, None, session, true, None)
+    }
+
+    /// [`StorageHandle::connect_link`] (partitioned by `top_level` for an
+    /// out-of-process iframe) for a renderer the service may hand open
+    /// files through `broker` (its process's transferer): synchronous
+    /// access handles then read and write directly (see [`crate::fs`]).
+    pub fn connect_link_brokered(
+        &self,
+        lock: SiteLock,
+        top_level: Option<SiteLock>,
+        session: u64,
+        broker: Transferer,
+    ) -> io::Result<(ConnectionId, LinkEnd)> {
+        let top = top_level.filter(|t| *t != lock);
+        self.connect_with(lock, top, session, true, Some(broker))
     }
 
     /// [`StorageHandle::connect_link`] for an out-of-process iframe: its
@@ -253,7 +270,7 @@ impl StorageHandle {
         session: u64,
     ) -> io::Result<(ConnectionId, LinkEnd)> {
         let top = (top_level != lock).then_some(top_level);
-        self.connect_with(lock, top, session, true)
+        self.connect_with(lock, top, session, true, None)
     }
 
     /// [`StorageHandle::connect`] for an out-of-process iframe (see
@@ -265,7 +282,8 @@ impl StorageHandle {
         session: u64,
     ) -> io::Result<(ConnectionId, StorageClient)> {
         let top = (top_level != lock).then_some(top_level);
-        let (id, end) = self.connect_with(lock.clone(), top, session, false)?;
+        let (id, end) =
+            self.connect_with(lock.clone(), top, session, false, Some(Transferer::local()))?;
         Ok((
             id,
             StorageClient::from_endpoint(end.into_endpoint()?, lock)?,
@@ -278,7 +296,13 @@ impl StorageHandle {
         lock: SiteLock,
         session: u64,
     ) -> io::Result<(ConnectionId, StorageClient)> {
-        let (id, end) = self.connect_with(lock.clone(), None, session, false)?;
+        let (id, end) = self.connect_with(
+            lock.clone(),
+            None,
+            session,
+            false,
+            Some(Transferer::local()),
+        )?;
         Ok((
             id,
             StorageClient::from_endpoint(end.into_endpoint()?, lock)?,
@@ -430,6 +454,8 @@ impl LocalBackend {
                     .push_back(ev);
             }),
         );
+        // Access handles get the file itself (an in-process transfer).
+        core.set_broker(1, Transferer::local());
         LocalBackend {
             core: Mutex::new(core),
             events,

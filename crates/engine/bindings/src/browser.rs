@@ -118,6 +118,19 @@ pub enum BrowserRequest {
         /// The URL (may be empty).
         url: String,
     },
+    /// A File System Access picker (answered with
+    /// [`BrowserReply::Entries`]): the renderer validated the options and
+    /// checked the user activation and that the document is same-origin
+    /// with the top-level one.
+    PickEntries(rustomium_storage::protocol::PickRequest),
+    /// `requestPermission({mode: 'readwrite'})` of a picked entry (answered
+    /// with [`BrowserReply::Permission`]).
+    FsWrite {
+        /// The requesting document's origin.
+        origin: String,
+        /// The grant.
+        grant: u64,
+    },
 }
 
 /// The browser's answer to a [`BrowserRequest`], or (with request id 0) an
@@ -161,6 +174,9 @@ pub enum BrowserReply {
     MediaSessionAction(crate::mediasession::MediaSessionAction),
     /// Whether the user shared (`false`: canceled or failed).
     Shared(bool),
+    /// The picked entries, or the error (a `DOMException` name and
+    /// message: `AbortError` when the user canceled).
+    Entries(Result<Vec<rustomium_storage::protocol::PickedEntry>, (String, String)>),
 }
 
 /// The battery status the Battery Status API reports
@@ -448,6 +464,13 @@ pub fn deliver_browser_reply(vm: &mut Vm, id: u64, reply: BrowserReply) {
         BrowserReply::Devices(list) => {
             Value::str(&serde_json::to_string(&list).unwrap_or_else(|_| "[]".into()))
         }
+        BrowserReply::Entries(r) => Value::str(
+            &match r {
+                Ok(list) => serde_json::json!({ "entries": list }),
+                Err((name, message)) => serde_json::json!({ "error": [name, message] }),
+            }
+            .to_string(),
+        ),
         BrowserReply::Files(_)
         | BrowserReply::Done
         | BrowserReply::DropFiles(..)

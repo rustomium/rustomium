@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use rustomium_storage::StorageBackend;
-use rustomium_storage::protocol::{Call, Event as StorageEvent, Post, Reply};
+use rustomium_storage::protocol::{Call, Event as StorageEvent, FsOp, Post, Reply};
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
@@ -33,6 +33,10 @@ struct RouterState {
     /// Open/delete requests of runtimes that are gone: a connection they
     /// still open is closed (and its upgrade aborted) as soon as it opens.
     orphans: HashSet<u64>,
+    /// Open writable streams (`false`) and access handles (`true`) of the
+    /// file system: their runtime and storage key, so a runtime that goes
+    /// away releases their locks.
+    fs: HashMap<(bool, u64), (u64, String)>,
     next: u64,
 }
 
@@ -79,6 +83,7 @@ impl StorageRouter {
     /// `open()` of the database forever.
     fn remove(&self, id: u64) {
         let mut cleanup = Vec::new();
+        let fs_cleanup;
         {
             let mut st = lock(&self.state);
             st.queues.remove(&id);
@@ -101,6 +106,17 @@ impl StorageRouter {
             });
             // Requests still unanswered (answered ones were forgotten).
             st.orphans.extend(requests);
+            // Its writable streams are dropped, its access handles closed.
+            let mut files: Vec<((bool, u64), String)> = Vec::new();
+            st.fs.retain(|k, (c, origin)| {
+                if *c != id {
+                    return true;
+                }
+                files.push((*k, std::mem::take(origin)));
+                false
+            });
+            files.sort_unstable();
+            fs_cleanup = files;
             txns.sort_unstable();
             conns.sort_unstable();
             cleanup.extend(txns.into_iter().map(|txn| Post::Abort { txn }));
@@ -112,6 +128,14 @@ impl StorageRouter {
                     .into_iter()
                     .map(|request| Post::LockRelease { request }),
             );
+        }
+        for ((access, id), origin) in fs_cleanup {
+            let op = if access {
+                FsOp::AccessClose { id }
+            } else {
+                FsOp::WritableClose { id, commit: false }
+            };
+            let _ = self.client.call(Call::Fs { origin, op });
         }
         self.post_cleanup(cleanup);
     }
@@ -245,7 +269,31 @@ impl Drop for RoutedBackend {
 
 impl StorageBackend for RoutedBackend {
     fn call(&self, call: Call) -> Reply {
-        self.router.client.call(call)
+        // File system streams and access handles: whose they are.
+        let fs = match &call {
+            Call::Fs { origin, op } => match op {
+                FsOp::OpenWritable { .. } => Some((origin.clone(), None, false)),
+                FsOp::OpenAccess { .. } => Some((origin.clone(), None, true)),
+                FsOp::WritableClose { id, .. } => Some((String::new(), Some(*id), false)),
+                FsOp::AccessClose { id } => Some((String::new(), Some(*id), true)),
+                _ => None,
+            },
+            _ => None,
+        };
+        let reply = self.router.client.call(call);
+        if let Some((origin, closed, access)) = fs {
+            let mut st = lock(&self.router.state);
+            match (closed, &reply) {
+                (Some(id), _) => {
+                    st.fs.remove(&(access, id));
+                }
+                (None, Reply::FsStream { id, .. } | Reply::FsAccess { id, .. }) => {
+                    st.fs.insert((access, *id), (self.id, origin));
+                }
+                _ => {}
+            }
+        }
+        reply
     }
 
     fn post(&self, post: Post) {

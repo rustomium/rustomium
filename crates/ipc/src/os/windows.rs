@@ -191,6 +191,21 @@ pub(crate) fn transfer_file(target: &Target, section: &FileSection) -> io::Resul
     )
 }
 
+/// Gives the child a duplicate of an open file's handle, with the same
+/// access (read and write for an origin private file a dedicated worker
+/// accesses synchronously).
+pub(crate) fn transfer_open_file(target: &Target, file: &File) -> io::Result<u64> {
+    duplicate(file.as_handle(), Some(&target.process), false)
+}
+
+/// Takes the file handle the parent duplicated for one token.
+pub(crate) fn claim_open_file(value: u64) -> io::Result<File> {
+    // SAFETY: tokens are only produced by `transfer_open_file` in the
+    // parent and claimed once (see `super::claim_once`).
+    let handle = unsafe { claim_handle(value)? };
+    Ok(File::from(handle))
+}
+
 /// Sets the started event the parent passed in `super::STARTED_ENV`, if
 /// any (once: the handle is closed).
 pub(crate) fn signal_started() {

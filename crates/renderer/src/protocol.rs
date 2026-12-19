@@ -989,6 +989,20 @@ pub enum PageRequest {
         /// An absolute http(s) URL, or empty.
         url: String,
     },
+    /// A File System Access picker (answered with [`PageReply::Entries`]).
+    /// The browser checks the origin is the tab's top-level one and the
+    /// user activation, shows the dialog, refuses sensitive places and
+    /// makes the storage grants.
+    PickEntries(rustomium_storage::protocol::PickRequest),
+    /// Write access to a picked entry (answered with
+    /// [`PageReply::Permission`]); the browser checks the grant is the
+    /// origin's and asks the user.
+    FsWrite {
+        /// The requesting document's origin.
+        origin: String,
+        /// The grant.
+        grant: u64,
+    },
 }
 
 /// The browser's answer to a [`PageRequest`].
@@ -1023,6 +1037,8 @@ pub enum PageReply {
     DevicesChanged,
     /// Whether the user shared (`false`: canceled).
     Shared(bool),
+    /// The picked entries, or a `DOMException` name and message.
+    Entries(Result<Vec<rustomium_storage::protocol::PickedEntry>, (String, String)>),
     /// (Request id 0.) A media key or OS media overlay button for the
     /// page's media session.
     MediaSessionAction {
@@ -1988,6 +2004,8 @@ impl Validate for FromRenderer {
                                 || (url.len() <= 8192
                                     && (url.starts_with("https://") || url.starts_with("http://"))))
                     }
+                    PageRequest::PickEntries(r) => r.valid(),
+                    PageRequest::FsWrite { origin, .. } => origin.len() <= 2048,
                 };
                 if ok {
                     Ok(())

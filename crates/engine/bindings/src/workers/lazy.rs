@@ -44,6 +44,11 @@ pub enum Lazy {
     WebRtc,
     /// `eventsource.js` (window and worker realms).
     EventSource,
+    /// `fs.js` (window realms: also the File System Access pickers).
+    Fs,
+    /// `fs.js` (worker realms: also `FileSystemSyncAccessHandle` in
+    /// dedicated workers).
+    WorkerFs,
     /// `svganimated.js` (window realms; installed by the compatibility
     /// prelude where it ran that part, see [`Lazy::in_place`]).
     SvgAnimated,
@@ -63,6 +68,8 @@ impl Lazy {
             Lazy::WebRtc => "webrtc",
             Lazy::EventSource => "eventsource",
             Lazy::SvgAnimated => "svganimated",
+            Lazy::Fs => "fs",
+            Lazy::WorkerFs => "workerfs",
         }
     }
 
@@ -89,6 +96,8 @@ impl Lazy {
             "webrtc" => Lazy::WebRtc,
             "eventsource" => Lazy::EventSource,
             "svganimated" => Lazy::SvgAnimated,
+            "fs" => Lazy::Fs,
+            "workerfs" => Lazy::WorkerFs,
             _ => return None,
         })
     }
@@ -116,6 +125,8 @@ impl Lazy {
             Lazy::WebRtc => crate::webrtc::GLOBALS,
             Lazy::EventSource => &["EventSource"],
             Lazy::SvgAnimated => SVG_ANIMATED_GLOBALS,
+            Lazy::Fs => crate::fs::WINDOW_GLOBALS,
+            Lazy::WorkerFs => crate::fs::WORKER_GLOBALS,
         }
     }
 
@@ -133,6 +144,8 @@ impl Lazy {
             Lazy::WebRtc => &[],
             Lazy::EventSource => &[],
             Lazy::SvgAnimated => SVG_ANIMATED_MEMBERS,
+            Lazy::Fs => FS_MEMBERS,
+            Lazy::WorkerFs => &[],
         }
     }
 
@@ -162,6 +175,7 @@ impl Lazy {
             Lazy::WebAudio => crate::webaudio::install_webaudio_prelude(vm),
             Lazy::WebRtc => crate::webrtc::install_webrtc_prelude(vm),
             Lazy::EventSource => crate::eventsource::install_eventsource_prelude(vm),
+            Lazy::Fs | Lazy::WorkerFs => crate::fs::install_fs_prelude(vm),
             Lazy::SvgAnimated => crate::view::run_prelude_module(
                 vm,
                 "rustomium:svganimated",
@@ -210,6 +224,14 @@ const COMPAT_MEMBERS: &[Member] = &[
     member("Response", "blob", On::Prototype, false),
     member("Request", "blob", On::Prototype, false),
 ];
+
+/// Members the file system prelude adds in window realms (drag and drop).
+const FS_MEMBERS: &[Member] = &[member(
+    "DataTransferItem",
+    "getAsFileSystemHandle",
+    On::Prototype,
+    false,
+)];
 
 const STORAGE_MEMBERS: &[Member] = &[member("Navigator", "storage", On::Prototype, false)];
 

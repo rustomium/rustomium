@@ -800,6 +800,11 @@ impl WebView {
                     PageRequest::Devices { .. } => Some(PageReply::Devices(Vec::new())),
                     // No share sheet in a web view: canceled.
                     PageRequest::Share { .. } => Some(PageReply::Shared(false)),
+                    PageRequest::PickEntries(_) => Some(PageReply::Entries(Err((
+                        "AbortError".into(),
+                        "The user aborted a request.".into(),
+                    )))),
+                    PageRequest::FsWrite { .. } => Some(PageReply::Permission("denied".into())),
                     // No OS media overlay in a web view.
                     PageRequest::StopCapture { .. }
                     | PageRequest::MediaSession(_)

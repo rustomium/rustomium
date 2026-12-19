@@ -14,6 +14,8 @@
 //! - [`safe_storage`]: the profile's keys wrapped under a secret in the OS
 //!   store (Secret Service, Keychain), with the user-only file fallback.
 //! - [`download_store`]: the download history (FEA-004).
+//! - [`fs`]: origin private file systems and picked files (File System
+//!   Standard, File System Access).
 //! - [`http_cache_store`]: the HTTP cache's persistent tier (for the network service).
 //!
 //! **Site isolation.** Like the network service, the storage service binds
@@ -22,7 +24,8 @@
 //! (D-16: sandboxed renderers have no file access of their own).
 //!
 //! Layout of a profile's site storage: `<profile>/Site Storage/<origin>/`
-//! with `site.sqlite` (`localStorage`, Cache API) and `indexeddb.sqlite`.
+//! with `site.sqlite` (`localStorage`, Cache API, the OPFS tree),
+//! `indexeddb.sqlite` and `opfs/` (OPFS file contents).
 //! Session storage lives in memory, per tab.
 
 #![forbid(unsafe_code)]
@@ -33,6 +36,7 @@ pub mod core;
 pub mod credential_store;
 pub mod db;
 pub mod download_store;
+pub mod fs;
 pub mod http_cache_store;
 pub mod idb;
 mod locks;
