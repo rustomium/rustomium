@@ -527,7 +527,13 @@ struct Peer {
     remote_candidates: usize,
     unconsumed: u64,
     host_ips: Vec<IpAddr>,
+    /// The state reported to the page (see `set_ice`).
     ice: IceState,
+    /// The ICE agent's own state.
+    agent_ice: IceState,
+    /// A remote candidate was added or a peer's packet arrived (a
+    /// peer-reflexive candidate): only then is the connection "checking".
+    remote_seen: bool,
     connected: bool,
     stats: PeerStats,
     local_reported: HashMap<SocketAddr, LocalCandidate>,
@@ -673,6 +679,8 @@ async fn run(
         unconsumed: 0,
         host_ips: Vec::new(),
         ice: IceState::New,
+        agent_ice: IceState::New,
+        remote_seen: false,
         connected: false,
         stats: PeerStats {
             dtls_state: "new".into(),
@@ -801,10 +809,28 @@ impl Peer {
         }
     }
 
+    /// Follows the ICE agent's state. The agent leaves "new" for
+    /// "checking" as soon as it runs, but "checking" means it has a remote
+    /// candidate to check (added by the page, or peer-reflexive: the peer's
+    /// checks arrived), so until then the page still sees "new".
     fn set_ice(&mut self, state: IceState) {
-        if self.ice != state {
-            self.ice = state;
-            self.emit(RtcEvent::Ice(state));
+        self.agent_ice = state;
+        let shown = if state == IceState::Checking && !self.remote_seen {
+            IceState::New
+        } else {
+            state
+        };
+        if self.ice != shown {
+            self.ice = shown;
+            self.emit(RtcEvent::Ice(shown));
+        }
+    }
+
+    /// A remote candidate became known: a "checking" agent now shows so.
+    fn saw_remote(&mut self) {
+        if !self.remote_seen {
+            self.remote_seen = true;
+            self.set_ice(self.agent_ice);
         }
     }
 
@@ -1269,6 +1295,7 @@ impl Peer {
         }
         if let Ok(r) = Receive::new(Protocol::Udp, from, local, bytes) {
             let _ = self.rtc.handle_input(Input::Receive(Instant::now(), r));
+            self.saw_remote();
         }
     }
 
@@ -1361,6 +1388,7 @@ impl Peer {
         );
         if let Ok(cand) = Candidate::from_sdp_string(&line) {
             self.rtc.add_remote_candidate(cand);
+            self.saw_remote();
         }
     }
 }

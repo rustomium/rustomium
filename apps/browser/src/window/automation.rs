@@ -15,7 +15,8 @@
 //!   whether each window is private,
 //!   frames presented, scale, sizes, the audio service's counters, the GPU
 //!   process (pid, restarts, path; frames it presented per window) (JSON)
-//! - `move <x> <y>`, `click <x> <y>`, `rclick <x> <y>` (right button),
+//! - `move <x> <y>`, `click <x> <y> [mods]` (`mods` e.g. `ctrl`,
+//!   `ctrl+shift`: held during the click), `rclick <x> <y>` (right button),
 //!   `wheel <x> <y> <dy>`
 //! - `key <spec>`: e.g. `ctrl+t`, `ctrl+shift+tab`, `alt+arrowleft`, `enter`
 //! - `type <text>`: one key press per character
@@ -58,7 +59,8 @@ const REPLY: &str = "rustomium-automation:";
 enum Command {
     State,
     Move(f32, f32),
-    Click(f32, f32),
+    /// A primary click with the modifiers held.
+    Click(f32, f32, Modifiers),
     RightClick(f32, f32),
     Wheel(f32, f32, f32),
     Key(KeyEvent),
@@ -203,16 +205,21 @@ impl App {
             Command::Move(x, y) => {
                 self.input(event_loop, InputEvent::PointerMove(pt(x, y)));
             }
-            Command::Click(x, y) | Command::RightClick(x, y) => {
+            Command::Click(x, y, _) | Command::RightClick(x, y) => {
                 let pos = pt(x, y);
-                let button = if matches!(command, Command::RightClick(..)) {
-                    PointerButton::Secondary
-                } else {
-                    primary
+                let (button, mods) = match command {
+                    Command::Click(_, _, mods) => (primary, mods),
+                    _ => (PointerButton::Secondary, Modifiers::default()),
                 };
+                if mods != Modifiers::default() {
+                    self.input(event_loop, InputEvent::Modifiers(mods));
+                }
                 self.input(event_loop, InputEvent::PointerMove(pos));
                 self.input(event_loop, InputEvent::PointerDown { pos, button });
                 self.input(event_loop, InputEvent::PointerUp { pos, button });
+                if mods != Modifiers::default() {
+                    self.input(event_loop, InputEvent::Modifiers(Modifiers::default()));
+                }
             }
             Command::Wheel(x, y, dy) => {
                 let pos = pt(x, y);
@@ -476,17 +483,7 @@ fn json_str(s: &str) -> String {
 fn parse(line: &str) -> Result<Command, String> {
     let line = line.trim_end_matches(['\r', '\n']);
     let (verb, rest) = line.split_once(' ').unwrap_or((line, ""));
-    let nums = |n: usize| -> Result<Vec<f32>, String> {
-        let v: Vec<f32> = rest
-            .split_whitespace()
-            .map(str::parse)
-            .collect::<Result<_, _>>()
-            .map_err(|_| format!("bad numbers {rest:?}"))?;
-        if v.len() != n || v.iter().any(|x| !x.is_finite()) {
-            return Err(format!("{verb} takes {n} numbers"));
-        }
-        Ok(v)
-    };
+    let nums = |n: usize| nums_of(verb, rest, n);
     Ok(match verb {
         "state" => Command::State,
         "move" => {
@@ -494,8 +491,14 @@ fn parse(line: &str) -> Result<Command, String> {
             Command::Move(v[0], v[1])
         }
         "click" => {
-            let v = nums(2)?;
-            Command::Click(v[0], v[1])
+            // An optional third word names the modifiers held.
+            let words: Vec<&str> = rest.split_whitespace().collect();
+            let (rest, mods) = match words.as_slice() {
+                [x, y, m] => (format!("{x} {y}"), parse_mods(m)?),
+                _ => (rest.to_owned(), Modifiers::default()),
+            };
+            let v = nums_of(verb, &rest, 2)?;
+            Command::Click(v[0], v[1], mods)
         }
         "rclick" => {
             let v = nums(2)?;
@@ -537,12 +540,23 @@ fn parse(line: &str) -> Result<Command, String> {
     })
 }
 
-/// A key spec such as `ctrl+shift+tab`, `alt+arrowleft`, `enter` or `t`.
-fn parse_key(spec: &str) -> Result<KeyEvent, String> {
+/// `n` finite numbers separated by spaces (the arguments of `verb`).
+fn nums_of(verb: &str, rest: &str, n: usize) -> Result<Vec<f32>, String> {
+    let v: Vec<f32> = rest
+        .split_whitespace()
+        .map(str::parse)
+        .collect::<Result<_, _>>()
+        .map_err(|_| format!("bad numbers {rest:?}"))?;
+    if v.len() != n || v.iter().any(|x| !x.is_finite()) {
+        return Err(format!("{verb} takes {n} numbers"));
+    }
+    Ok(v)
+}
+
+/// Modifiers such as `ctrl` or `ctrl+shift`.
+fn parse_mods(spec: &str) -> Result<Modifiers, String> {
     let mut mods = Modifiers::default();
-    let mut parts: Vec<&str> = spec.split('+').collect();
-    let name = parts.pop().filter(|n| !n.is_empty()).ok_or("empty key")?;
-    for m in parts {
+    for m in spec.split('+') {
         match m.to_ascii_lowercase().as_str() {
             "ctrl" | "control" => mods.ctrl = true,
             "shift" => mods.shift = true,
@@ -550,6 +564,18 @@ fn parse_key(spec: &str) -> Result<KeyEvent, String> {
             "meta" | "cmd" | "super" => mods.meta = true,
             other => return Err(format!("unknown modifier {other:?}")),
         }
+    }
+    Ok(mods)
+}
+
+/// A key spec such as `ctrl+shift+tab`, `alt+arrowleft`, `enter` or `t`.
+fn parse_key(spec: &str) -> Result<KeyEvent, String> {
+    let (mods, name) = match spec.rsplit_once('+') {
+        Some((mods, name)) => (parse_mods(mods)?, name),
+        None => (Modifiers::default(), spec),
+    };
+    if name.is_empty() {
+        return Err("empty key".into());
     }
     let named = match name.to_ascii_lowercase().as_str() {
         "arrowleft" | "left" => Some(NamedKey::ArrowLeft),
@@ -590,7 +616,16 @@ mod tests {
     #[test]
     fn parses_commands() {
         assert_eq!(parse("state"), Ok(Command::State));
-        assert_eq!(parse("click 10 20.5"), Ok(Command::Click(10.0, 20.5)));
+        assert_eq!(
+            parse("click 10 20.5"),
+            Ok(Command::Click(10.0, 20.5, Modifiers::default()))
+        );
+        let ctrl = Modifiers {
+            ctrl: true,
+            ..Modifiers::default()
+        };
+        assert_eq!(parse("click 1 2 ctrl"), Ok(Command::Click(1.0, 2.0, ctrl)));
+        assert!(parse("click 1 2 hyper").is_err());
         assert_eq!(parse("rclick 1 2"), Ok(Command::RightClick(1.0, 2.0)));
         assert_eq!(
             parse("wheel 1 2 -300"),

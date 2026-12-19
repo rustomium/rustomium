@@ -674,9 +674,13 @@ pub fn spawn_frame_renderer(
         Some(top) => rustomium_net::BoundLock::frame(lock.clone(), top),
         None => rustomium_net::BoundLock::top(lock.clone()),
     };
+    use rustomium_base::trace::{Category, span};
+    let _span = span(Category::Browser, "Start renderer");
     let err = |e: std::io::Error| LaunchError::new(e.to_string());
+    let launch_span = span(Category::Browser, "Launch renderer process");
     let mut child =
         launcher.launch::<ToRenderer, FromRenderer>(ProcessKind::Renderer, renderer_main)?;
+    drop(launch_span);
     let frames = FrameSlot::default();
     let broken: Arc<AtomicBool> = Arc::default();
     let stats: Arc<Mutex<FrameStats>> = Arc::default();
@@ -710,6 +714,7 @@ pub fn spawn_frame_renderer(
     };
     let net_connection;
     let local = if child.is_out_of_process() {
+        let _connect = span(Category::Browser, "Connect renderer services");
         let (connection, link) = net.connect_link_bound(bound.clone()).map_err(err)?;
         net_connection = Some(connection);
         watch(connection);
