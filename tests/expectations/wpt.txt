@@ -96997,13 +96997,16 @@ webrtc/RTCPeerConnection-transceivers.https.html#transceiver.direction does not 
 webrtc/RTCPeerConnection-transceivers.https.html#transceiver.sender.track does not revert to an old state
 webrtc/RTCPeerConnection-transport-stats.https.html#DTLS statistics on transport-stats after setLocalDescription
 webrtc/RTCPeerConnection-transport-stats.https.html#ICE statistics on transport-stats after setLocalDescription
+webrtc/RTCPeerConnection-video-element-loadedmetadata-event.html
 webrtc/RTCPeerConnection-video-element-loadedmetadata-event.html#RTCPeerConnection-video-element-loadedmetadata-event
+webrtc/RTCPeerConnection-videoDetectorTest.html
 webrtc/RTCPeerConnection-videoDetectorTest.html#Signal detector detects track change within reasonable time
 webrtc/RTCPeerConnectionIceEvent-constructor.html#RTCPeerConnectionIceEvent with no arguments throws TypeError
 webrtc/RTCPeerConnectionIceEvent-constructor.html#RTCPeerConnectionIceEvent with non RTCIceCandidate object throws
 webrtc/RTCRtpEncodingParameters-codec-opus-stereo.https.html
 webrtc/RTCRtpEncodingParameters-codec-opus-stereo.https.html#Sending and receiving a mono track with opus (stereo decoder upmix)
 webrtc/RTCRtpEncodingParameters-codec-opus-stereo.https.html#Sending and receiving a stereo track with opus
+webrtc/RTCRtpParameters-codec.html
 webrtc/RTCRtpParameters-codec.html#Codec should be undefined after negotiating away the currently set codec on a video sender
 webrtc/RTCRtpParameters-codec.html#Codec should be undefined after negotiating away the currently set codec on an audio sender
 webrtc/RTCRtpParameters-codec.html#Creating a video sender with addTransceiver and codec should work
@@ -97104,6 +97107,7 @@ webrtc/RTCRtpReceiver-video-anyCodec.html#An RTCRtpReceiver is prepared to recei
 webrtc/RTCRtpReceiver-video-jitterBufferTarget-stats.html#measure raising and lowering video jitterBufferTarget
 webrtc/RTCRtpReceiver.https.html#RTCRtpReceiver should have a null transport after sRD(offer)
 webrtc/RTCRtpReceiver.https.html#RTCRtpReceivers that do not necessarily share a bundle transport should not have the same transport object
+webrtc/RTCRtpSender-encode-same-track-twice.https.html
 webrtc/RTCRtpSender-encode-same-track-twice.https.html#Two RTCRtpSenders encoding the same track
 webrtc/RTCRtpSender-getParameters.html#getParameters() surfaces codecs on two-way sender with addTrack at the right time
 webrtc/RTCRtpSender-getStats.https.html#sender.getStats() should return stats report containing ICE candidate stats
@@ -97310,7 +97314,9 @@ webrtc/protocol/msid-parse.html#Description with msid:foo bar produces a stream 
 webrtc/protocol/msid-parse.html#Description with no msid produces a track with a stream
 webrtc/protocol/msid-parse.html#Description with two msid produces two streams
 webrtc/protocol/pt-no-bundle.html#Description with no BUNDLE group and PT number reuse validates
+webrtc/protocol/rtp-clockrate.html
 webrtc/protocol/rtp-clockrate.html#video rtp timestamps increase by approximately 90000 per second
+webrtc/protocol/rtp-demuxing.html
 webrtc/protocol/rtp-demuxing.html#Can demux two video tracks with different payload types on a bundled connection
 webrtc/protocol/rtp-demuxing.html#Can demux two video tracks with the same payload type on an unbundled connection
 webrtc/protocol/rtp-extension-support.html#RTP header extension reassignment causes failure
