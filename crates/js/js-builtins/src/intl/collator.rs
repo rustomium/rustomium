@@ -56,12 +56,129 @@ pub(crate) struct CollatorData {
     numeric: bool,
     case_first: String,
     collator: Option<CollatorBorrowed<'static>>,
+    /// The order of printable ASCII under `collator`, when it is the root
+    /// order with default options (see [`AsciiOrder`]).
+    ascii: Option<Box<AsciiOrder>>,
+}
+
+/// The root collation order of printable ASCII (U+0020..U+007E) at the
+/// default strength (tertiary, punctuation not ignored): each of these
+/// characters has one collation element with its own primary weight, the
+/// two cases of a letter sharing one; no two of them contract; their
+/// secondary weights are all the same; and a lowercase letter's tertiary
+/// weight is below its uppercase one's, the others' being common. So two
+/// such strings compare as their sequences of primary ranks do, and when
+/// those are equal, as the first characters that differ do (by case).
+/// Built from the collator itself and checked against it
+/// ([`AsciiOrder::build`]).
+#[derive(Debug)]
+struct AsciiOrder {
+    /// Primary rank of each byte (`0`: not printable ASCII).
+    primary: [u8; 128],
+    /// Full rank of each byte (lowercase before uppercase).
+    full: [u8; 128],
+}
+
+impl AsciiOrder {
+    /// The order for `c`, if `c` sorts printable ASCII as described above.
+    fn build(c: &CollatorBorrowed<'static>) -> Option<Self> {
+        let mut chars: Vec<u16> = (0x20u16..0x7F).collect();
+        chars.sort_by(|a, b| c.compare_utf16(&[*a], &[*b]));
+        let mut primary = [0u8; 128];
+        let mut full = [0u8; 128];
+        let mut rank = 0u8;
+        for (k, &ch) in chars.iter().enumerate() {
+            if k > 0 {
+                let prev = chars[k - 1];
+                // Primary-equal characters let a later primary difference
+                // decide.
+                let same = c.compare_utf16(&[prev, 0x62], &[ch, 0x61]) == Ordering::Greater;
+                let tied = c.compare_utf16(&[prev], &[ch]) != Ordering::Less;
+                if tied {
+                    return None;
+                }
+                if !same {
+                    rank += 1;
+                }
+            }
+            primary[ch as usize] = rank + 1;
+            full[ch as usize] = k as u8 + 1;
+        }
+        let order = Self { primary, full };
+        // Only letters share a primary weight, by case, lowercase first.
+        for ch in 0x20u16..0x7F {
+            let lower = (ch as u8).to_ascii_lowercase();
+            let alone = chars
+                .iter()
+                .filter(|&&o| order.primary[o as usize] == order.primary[ch as usize])
+                .count();
+            let expect = if (ch as u8).is_ascii_alphabetic() { 2 } else { 1 };
+            if alone != expect || order.primary[lower as usize] != order.primary[ch as usize] {
+                return None;
+            }
+            if (ch as u8).is_ascii_uppercase() && order.full[lower as usize] > order.full[ch as usize]
+            {
+                return None;
+            }
+        }
+        // The model against the collator on strings where primary,
+        // tertiary and length differences compete.
+        let samples: [&[u8]; 16] = [
+            b"a", b"A", b"ab", b"Ab", b"aB", b"AB", b"a b", b"a-b", b"a1", b"A1", b"b", b"B",
+            b"ba", b"bA", b"1a", b"-a",
+        ];
+        for x in samples {
+            for y in samples {
+                let (xu, yu): (Vec<u16>, Vec<u16>) =
+                    (x.iter().map(|&b| u16::from(b)).collect(), y.iter().map(|&b| u16::from(b)).collect());
+                if order.compare(&xu, &yu) != Some(c.compare_utf16(&xu, &yu)) {
+                    return None;
+                }
+            }
+        }
+        Some(order)
+    }
+
+    /// The order of `a` and `b` if both are printable ASCII.
+    fn compare(&self, a: &[u16], b: &[u16]) -> Option<Ordering> {
+        let rank = |u: u16| -> Option<usize> {
+            let r = *self.primary.get(u as usize)?;
+            (r != 0).then_some(u as usize)
+        };
+        let mut tertiary = Ordering::Equal;
+        let n = a.len().min(b.len());
+        for k in 0..n {
+            let (x, y) = (a[k], b[k]);
+            if x == y {
+                rank(x)?;
+                continue;
+            }
+            let (x, y) = (rank(x)?, rank(y)?);
+            match self.primary[x].cmp(&self.primary[y]) {
+                Ordering::Equal => {
+                    if tertiary == Ordering::Equal {
+                        tertiary = self.full[x].cmp(&self.full[y]);
+                    }
+                }
+                o => {
+                    // The rest must still be printable ASCII.
+                    a[k + 1..].iter().chain(&b[k + 1..]).try_for_each(|&u| rank(u).map(drop))?;
+                    return Some(o);
+                }
+            }
+        }
+        a[n..].iter().chain(&b[n..]).try_for_each(|&u| rank(u).map(drop))?;
+        Some(a.len().cmp(&b.len()).then(tertiary))
+    }
 }
 
 impl CollatorData {
     fn compare(&self, a: &[u16], b: &[u16]) -> f64 {
         let o = match &self.collator {
-            Some(c) => c.compare_utf16(a, b),
+            Some(c) => match self.ascii.as_ref().and_then(|t| t.compare(a, b)) {
+                Some(o) => o,
+                None => c.compare_utf16(a, b),
+            },
             None => a.cmp(b),
         };
         match o {
@@ -219,6 +336,20 @@ pub(crate) fn create(vm: &mut Vm, locales: &Value, options: &Value) -> JsResult<
     let collator = CollatorBorrowed::try_new(prefs, co)
         .or_else(|_| CollatorBorrowed::try_new(CollatorPreferences::default(), co))
         .ok();
+    // The ASCII table for the root order with the default options (other
+    // languages may tailor ASCII, e.g. contractions in "cs").
+    let lang = r.data_locale.id.language.as_str();
+    let plain = usage == "sort"
+        && collation == "default"
+        && case_first == "false"
+        && !numeric
+        && sensitivity == "variant"
+        && !ignore_punctuation
+        && matches!(lang, "en" | "und" | "");
+    let ascii = match &collator {
+        Some(c) if plain => AsciiOrder::build(c).map(Box::new),
+        _ => None,
+    };
     Ok(CollatorData {
         locale: r.locale,
         usage,
@@ -228,6 +359,7 @@ pub(crate) fn create(vm: &mut Vm, locales: &Value, options: &Value) -> JsResult<
         numeric,
         case_first,
         collator,
+        ascii,
     })
 }
 
@@ -272,6 +404,30 @@ pub(crate) fn locale_compare(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ascii_order_matches_the_collator() {
+        let c = CollatorBorrowed::try_new(CollatorPreferences::default(), CollatorOptions::default())
+            .expect("root collator");
+        let t = AsciiOrder::build(&c).expect("root sorts ASCII as modelled");
+        // Every pair of strings of up to two printable characters, over a
+        // spread of characters.
+        let set: Vec<u16> = b" !-.09:@AZ[_`az{~Bb".iter().map(|&b| u16::from(b)).collect();
+        let mut strs: Vec<Vec<u16>> = vec![Vec::new()];
+        for &x in &set {
+            strs.push(vec![x]);
+            for &y in &set {
+                strs.push(vec![x, y]);
+            }
+        }
+        for a in &strs {
+            for b in &strs {
+                assert_eq!(t.compare(a, b), Some(c.compare_utf16(a, b)), "{a:?} {b:?}");
+            }
+        }
+        assert_eq!(t.compare(&[0x61, 0xE9], &[0x61]), None);
+        assert_eq!(t.compare(&[0x61, 0x09], &[0x61]), None);
+    }
 
     #[test]
     fn collations() {
