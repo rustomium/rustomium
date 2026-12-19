@@ -145,7 +145,7 @@ fn index(vm: &mut Vm, arr: &Value, i: u32) -> JsResult<Value> {
     }
 }
 
-/// `N.setAnimation(id, target, pseudo, frames, timing, start, hold, rate)`:
+/// `N.setAnimation(id, target, pseudo, frames, timing, start, hold, rate, now)`:
 /// `frames` is `[[offset, easing, cssText], …]`, `timing` is `[delay,
 /// endDelay, duration, iterations, iterationStart, direction, fill,
 /// easing]`.
@@ -205,7 +205,12 @@ fn n_set_animation(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
         start: opt_num(vm, &c.arg(5))?,
         hold: opt_num(vm, &c.arg(6))?,
         rate: num_arg(vm, &c.arg(7))?,
-        now: crate::dom::events::now(vm),
+        // The script's animation time (compat.js `animationNow`), else
+        // the clock.
+        now: match opt_num(vm, &c.arg(8))? {
+            Some(t) if t.is_finite() => t,
+            _ => crate::dom::events::now(vm),
+        },
     };
     host.set_script_animation(spec);
     Ok(Value::Undefined)
