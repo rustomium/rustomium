@@ -58,7 +58,11 @@ impl XInput {
             // SAFETY: a NUL-terminated wide string; System32 only. The
             // module stays loaded for the life of the process.
             let module = unsafe {
-                LoadLibraryExW(name.as_ptr(), std::ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32)
+                LoadLibraryExW(
+                    name.as_ptr(),
+                    std::ptr::null_mut(),
+                    LOAD_LIBRARY_SEARCH_SYSTEM32,
+                )
             };
             if module.is_null() {
                 continue;
@@ -175,10 +179,11 @@ impl Pads {
                 windows_sys::Win32::System::Com::COINIT_MULTITHREADED as u32,
             );
         }
-        let added = RawGameController::RawGameControllerAdded(
-            &windows::Foundation::EventHandler::<RawGameController>::new(|_, _| Ok(())),
-        )
-        .ok();
+        let added =
+            RawGameController::RawGameControllerAdded(&windows::Foundation::EventHandler::<
+                RawGameController,
+            >::new(|_, _| Ok(())))
+            .ok();
         Pads {
             xinput: XInput::load(),
             connected: [false; 4],
@@ -251,8 +256,7 @@ impl Backend for Pads {
             let mut buttons = vec![false; r.buttons];
             let mut switches = vec![GameControllerSwitchPosition::Center; r.switches];
             let mut axes = vec![0.5f64; r.axes];
-            if r
-                .controller
+            if r.controller
                 .GetCurrentReading(&mut buttons, &mut switches, &mut axes)
                 .is_err()
             {
@@ -286,7 +290,8 @@ impl Backend for Pads {
     fn rumble(&mut self, key: &str, strong: f64, weak: f64, _left: f64, _right: f64) {
         if let (Some(x), Some(user)) = (
             &self.xinput,
-            key.strip_prefix("xinput:").and_then(|u| u.parse::<u32>().ok()),
+            key.strip_prefix("xinput:")
+                .and_then(|u| u.parse::<u32>().ok()),
         ) {
             x.rumble(user, strong, weak);
         }

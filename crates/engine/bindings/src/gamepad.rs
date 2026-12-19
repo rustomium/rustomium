@@ -96,7 +96,10 @@ fn n_watch(vm: &mut Vm, _c: &CallCtx<'_>) -> JsResult<Value> {
         !std::mem::replace(&mut st.gamepads_watched, true)
     };
     if first {
-        crate::browser::notify_browser(vm, crate::browser::BrowserRequest::Gamepads { watch: true });
+        crate::browser::notify_browser(
+            vm,
+            crate::browser::BrowserRequest::Gamepads { watch: true },
+        );
     }
     Ok(Value::Undefined)
 }
@@ -129,7 +132,8 @@ fn n_hook(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     let realm = vm.realm;
     let env = env(vm);
     let mut st = env.state.borrow_mut();
-    st.realm_hooks.retain(|(r, n, _)| !(*r == realm && *n == name));
+    st.realm_hooks
+        .retain(|(r, n, _)| !(*r == realm && *n == name));
     st.realm_hooks.push((realm, name, c.arg(1)));
     Ok(Value::Undefined)
 }

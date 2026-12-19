@@ -865,11 +865,7 @@ impl App {
             }
         }
         // Gamepad snapshots go to the focused window's active tab.
-        let focused = self
-            .windows
-            .iter()
-            .find(|w| w.focused)
-            .and_then(active_tab);
+        let focused = self.windows.iter().find(|w| w.focused).and_then(active_tab);
         if let Some((tab, pads)) = crate::gamepad::poll(focused)
             && let Some(t) = self
                 .windows

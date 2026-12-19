@@ -158,11 +158,19 @@ impl Device {
         };
         let fd = file.as_raw_fd();
         let mut keys = [0u8; KEY_BYTES];
-        if !ioctl_read(fd, ioc(READ, 0x20 + u64::from(EV_KEY), KEY_BYTES), &mut keys) {
+        if !ioctl_read(
+            fd,
+            ioc(READ, 0x20 + u64::from(EV_KEY), KEY_BYTES),
+            &mut keys,
+        ) {
             return None;
         }
         let mut absbits = [0u8; ABS_BYTES];
-        ioctl_read(fd, ioc(READ, 0x20 + u64::from(EV_ABS), ABS_BYTES), &mut absbits);
+        ioctl_read(
+            fd,
+            ioc(READ, 0x20 + u64::from(EV_ABS), ABS_BYTES),
+            &mut absbits,
+        );
         // Joysticks and pads only (not keyboards, mice, touchpads or a
         // pad's motion sensors).
         let pad = (BTN_JOYSTICK..BTN_JOYSTICK + 16).any(|k| bit(&keys, k))
@@ -190,12 +198,14 @@ impl Device {
         let end = name.iter().position(|&b| b == 0).unwrap_or(name.len());
         let name = String::from_utf8_lossy(&name[..end]).into_owned();
         let mut ident = InputId::default();
-        ioctl_read(fd, ioc(READ, 0x02, std::mem::size_of::<InputId>()), &mut ident);
+        ioctl_read(
+            fd,
+            ioc(READ, 0x02, std::mem::size_of::<InputId>()),
+            &mut ident,
+        );
         let has_abs = |c: u16| abs.iter().any(|(a, _)| *a == c);
-        let standard = bit(&keys, BTN_SOUTH)
-            && bit(&keys, BTN_EAST)
-            && has_abs(ABS_X)
-            && has_abs(ABS_Y);
+        let standard =
+            bit(&keys, BTN_SOUTH) && bit(&keys, BTN_EAST) && has_abs(ABS_X) && has_abs(ABS_Y);
         // Microsoft's xpad driver reports X as BTN_X (= BTN_NORTH) and Y
         // as BTN_Y (= BTN_WEST), although X is the left button.
         let (left, top) = if ident.vendor == 0x045e {
@@ -257,7 +267,11 @@ impl Device {
         let mut ffbits = [0u8; 16];
         let rumble = cfg!(target_pointer_width = "64")
             && writable
-            && ioctl_read(fd, ioc(READ, 0x20 + u64::from(EV_FF), ffbits.len()), &mut ffbits)
+            && ioctl_read(
+                fd,
+                ioc(READ, 0x20 + u64::from(EV_FF), ffbits.len()),
+                &mut ffbits,
+            )
             && bit(&ffbits, FF_RUMBLE);
         Some(Device {
             key: format!(
@@ -288,7 +302,11 @@ impl Device {
             let mut i = AbsInfo::default();
             if ioctl_read(
                 fd,
-                ioc(READ, 0x40 + u64::from(*code), std::mem::size_of::<AbsInfo>()),
+                ioc(
+                    READ,
+                    0x40 + u64::from(*code),
+                    std::mem::size_of::<AbsInfo>(),
+                ),
                 &mut i,
             ) {
                 info.value = i.value;

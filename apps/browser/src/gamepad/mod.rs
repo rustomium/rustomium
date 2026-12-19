@@ -347,19 +347,39 @@ fn expose(slots: &mut [Option<Slot>], raw: &[RawPad]) -> Vec<GamepadSnapshot> {
         if slot.gestured {
             out.push(GamepadSnapshot {
                 index: index as u32,
-                id: p.id.chars().take(rustomium_bindings::gamepad::MAX_ID).collect(),
+                id: p
+                    .id
+                    .chars()
+                    .take(rustomium_bindings::gamepad::MAX_ID)
+                    .collect(),
                 standard: p.standard,
                 axes: p
                     .axes
                     .iter()
                     .take(rustomium_bindings::gamepad::MAX_AXES)
-                    .map(|a| if a.is_finite() { a.clamp(-1.0, 1.0) } else { 0.0 })
+                    .map(|a| {
+                        if a.is_finite() {
+                            a.clamp(-1.0, 1.0)
+                        } else {
+                            0.0
+                        }
+                    })
                     .collect(),
                 buttons: p
                     .buttons
                     .iter()
                     .take(rustomium_bindings::gamepad::MAX_BUTTONS)
-                    .map(|b| (b.0, b.1, if b.2.is_finite() { b.2.clamp(0.0, 1.0) } else { 0.0 }))
+                    .map(|b| {
+                        (
+                            b.0,
+                            b.1,
+                            if b.2.is_finite() {
+                                b.2.clamp(0.0, 1.0)
+                            } else {
+                                0.0
+                            },
+                        )
+                    })
                     .collect(),
                 dual_rumble: p.dual_rumble,
                 trigger_rumble: p.trigger_rumble,
@@ -431,7 +451,9 @@ mod tests {
         let c = pad("c", vec![1.0], true);
         let out = expose(&mut slots, &[b.clone(), c]);
         assert_eq!(
-            out.iter().map(|p| (p.index, p.id.clone())).collect::<Vec<_>>(),
+            out.iter()
+                .map(|p| (p.index, p.id.clone()))
+                .collect::<Vec<_>>(),
             vec![(1, "pad b".to_owned()), (0, "pad c".to_owned())]
         );
         // Bad numbers never leave.
