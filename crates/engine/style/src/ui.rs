@@ -241,12 +241,8 @@ pub fn parse_scrollbar_gutter(input: &mut Input<'_>) -> Option<UiValue> {
                 return None;
             }
         }
-        "both-edges" => {
-            if input.ident()?.eq_ignore_ascii_case("stable") {
-                ScrollbarGutter::StableBothEdges
-            } else {
-                return None;
-            }
+        "both-edges" if input.ident()?.eq_ignore_ascii_case("stable") => {
+            ScrollbarGutter::StableBothEdges
         }
         _ => return None,
     };
