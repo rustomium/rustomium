@@ -2113,6 +2113,8 @@
     };
     // CSSOM "serialize an identifier" and "serialize a string".
     const serializeIdent = (s) => {
+      // (Most identifiers need no escapes.)
+      if (/^-?[A-Za-z_][-\w]*$/.test(s)) return s;
       let out = '';
       const cps = Array.from(s);
       cps.forEach((ch, idx) => {
@@ -3057,22 +3059,44 @@
     // valid rules get here). Changes through the CSSOM are written back
     // into the sheet.
     const featureMapOwners = new WeakMap();
+    // Each map's serialized entries: a new key is appended to it, other
+    // changes serialize the map again when the text is next needed (a
+    // loop of `set`s is linear, not quadratic).
+    const featureMapTexts = new WeakMap();
+    const featureMapText = (m) => {
+      let t = featureMapTexts.get(m);
+      if (t === undefined) {
+        t = '';
+        for (const [k, v] of Map.prototype.entries.call(m)) t += `${serializeIdent(k)}: ${v.join(' ')}; `;
+        featureMapTexts.set(m, t);
+      }
+      return t;
+    };
     class CSSFontFeatureValuesMap extends Map {
       set(key, value) {
         const vals = (Array.isArray(value) ? value : [value]).map((x) => Number(x) >>> 0);
-        super.set(String(key), vals);
+        const k = String(key);
+        const t = featureMapTexts.get(this);
+        if (t !== undefined && !Map.prototype.has.call(this, k)) {
+          featureMapTexts.set(this, `${t}${serializeIdent(k)}: ${vals.join(' ')}; `);
+        } else {
+          featureMapTexts.delete(this);
+        }
+        super.set(k, vals);
         const owner = featureMapOwners.get(this);
         if (owner) owner();
         return this;
       }
       delete(key) {
         const r = super.delete(String(key));
+        if (r) featureMapTexts.delete(this);
         const owner = featureMapOwners.get(this);
         if (r && owner) owner();
         return r;
       }
       clear() {
         super.clear();
+        featureMapTexts.delete(this);
         const owner = featureMapOwners.get(this);
         if (owner) owner();
       }
@@ -3117,9 +3141,7 @@
         let out = `@font-feature-values ${this.fontFamily} { `;
         for (const [type, defs] of featureValuesOf(this).blocks) {
           if (!defs.size) continue;
-          out += `@${type} { `;
-          for (const [k, v] of defs) out += `${serializeIdent(k)}: ${v.join(' ')}; `;
-          out += '} ';
+          out += `@${type} { ${featureMapText(defs)}} `;
         }
         return out + '}';
       }
