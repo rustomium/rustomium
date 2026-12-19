@@ -17,7 +17,7 @@ use rustomium_renderer::{
 use rustomium_text::FontContext;
 use rustomium_ui::{
     BrowserShell, CursorKind, InputEvent, Key, KeyEvent, Modifiers, NamedKey, PageView,
-    PointerButton, ResizeEdge, ShellCommand, ShellOptions, TabInfo, Theme, ThemeMode,
+    PointerButton, ResizeEdge, ShellCommand, ShellOptions, TabInfo, Theme, ThemeMode, TouchPhase,
 };
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition};
@@ -44,6 +44,7 @@ pub(crate) use print::page_html as print_preview_html;
 mod screen;
 mod session;
 mod tasks;
+mod touch;
 
 use manager::{NewWindow, TabMove};
 
@@ -122,6 +123,8 @@ struct WindowState {
     surface: Presenter,
     shell: BrowserShell,
     cursor: PhysicalPosition<f64>,
+    /// The touch contact working the browser UI like the mouse.
+    ui_touch: Option<u64>,
     cursor_icon: CursorKind,
     frames: u64,
     tabs: Vec<Tab>,
@@ -428,6 +431,7 @@ impl App {
             surface,
             shell,
             cursor: PhysicalPosition::new(-1.0, -1.0),
+            ui_touch: None,
             cursor_icon: CursorKind::Default,
             frames: 0,
             tabs: Vec::new(),
@@ -947,6 +951,7 @@ impl App {
         let mut page_navs: Vec<(u64, Option<String>, bool, i32)> = Vec::new();
         let mut first_frame = false;
         let mut clipboard_reads: Vec<(u64, u64)> = Vec::new();
+        let mut clipboard_writes = Vec::new();
         let mut downloads: Vec<(String, Option<String>, Option<String>)> = Vec::new();
         let mut page_requests = Vec::new();
         let mut committed = Vec::new();
@@ -1074,6 +1079,7 @@ impl App {
                     TabUpdate::SetClipboard(text, html) => {
                         state.clipboard.write(&text, html.as_deref());
                     }
+                    TabUpdate::WriteClipboard(w) => clipboard_writes.push((id, w)),
                     TabUpdate::ReadClipboard(request) => clipboard_reads.push((id, request)),
                     TabUpdate::Download {
                         url,
@@ -1099,21 +1105,38 @@ impl App {
         for (tab, request, what, url) in page_requests {
             page::request(state, tab, request, what, &url, &self.waker);
         }
-        // `navigator.clipboard.readText()`: only the focused window's active
-        // tab may read.
+        // `navigator.clipboard.read()` / `readText()`: only the focused
+        // window's active tab may read (the renderer checked the
+        // `clipboard-read` permission).
         let active_id = state
             .shell
             .tabs()
             .get(state.shell.active_tab())
             .map(|t| t.id);
+        // `navigator.clipboard.write()`: from the focused page only.
+        for (id, w) in clipboard_writes {
+            if state.focused && Some(id) == active_id {
+                state.clipboard.write_items(w);
+            }
+        }
         for (id, request) in clipboard_reads {
-            let text = if state.focused && Some(id) == active_id {
-                state.clipboard.read_text()
-            } else {
-                None
-            };
+            // The tab's origin must hold the permission (the renderer asks
+            // only then; checked again here).
+            let granted = state.tabs.iter().find(|t| t.id == id).is_some_and(|t| {
+                page::origin_of(&t.url).is_some_and(|origin| {
+                    crate::profile::permission(
+                        crate::partition::of_tab(id),
+                        &origin,
+                        "clipboard-read",
+                    )
+                    .as_deref()
+                        == Some("granted")
+                })
+            });
+            let data = (state.focused && Some(id) == active_id && granted)
+                .then(|| state.clipboard.read_contents());
             if let Some(tab) = state.tabs.iter_mut().find(|t| t.id == id) {
-                tab.clipboard_text(request, text);
+                tab.clipboard_data(request, data);
             }
         }
         if first_frame && !self.first_page_frame {
@@ -1262,6 +1285,22 @@ impl App {
                     t.pointer(pos.map(|p| (p.x, p.y)));
                 }
             }
+            ShellCommand::ContentTouch {
+                phase,
+                id,
+                pos,
+                mods,
+            } => {
+                let phase = match phase {
+                    TouchPhase::Start => rustomium_renderer::TouchPhase::Start,
+                    TouchPhase::Move => rustomium_renderer::TouchPhase::Move,
+                    TouchPhase::End => rustomium_renderer::TouchPhase::End,
+                    TouchPhase::Cancel => rustomium_renderer::TouchPhase::Cancel,
+                };
+                if let Some(t) = tab {
+                    t.touch(phase, id, pos.x, pos.y, content_modifiers(mods));
+                }
+            }
             ShellCommand::ContentClick { pos, button, mods } => {
                 let Some(button) = content_button(button) else {
                     return;
@@ -1299,10 +1338,12 @@ impl App {
                     if down && is_paste_shortcut(&key) {
                         let text = state.clipboard.read_text();
                         let html = state.clipboard.read_html();
-                        if text.is_some() || html.is_some() {
+                        let png = state.clipboard.read_png();
+                        if text.is_some() || html.is_some() || png.is_some() {
                             t.edit(EditCommand::Paste {
                                 text: text.unwrap_or_default(),
                                 html,
+                                png,
                             });
                         }
                     }
@@ -1434,6 +1475,60 @@ impl App {
             if state.shell.needs_redraw() {
                 state.window.request_redraw();
             }
+        }
+    }
+
+    /// A touch contact: on the page it goes to the page (touch events,
+    /// pointer events, panning); elsewhere the first contact works the
+    /// browser UI like the mouse.
+    fn touch(&mut self, event_loop: &ActiveEventLoop, t: winit::event::Touch) {
+        use winit::event::TouchPhase as P;
+        touch::touch_seen();
+        let pos = self.logical(t.location);
+        let phase = match t.phase {
+            P::Started => TouchPhase::Start,
+            P::Moved => TouchPhase::Move,
+            P::Ended => TouchPhase::End,
+            P::Cancelled => TouchPhase::Cancel,
+        };
+        let Some(state) = self.windows.get_mut(self.current) else {
+            return;
+        };
+        state
+            .shell
+            .set_time(self.options.start.elapsed().as_secs_f64());
+        if state.shell.touch(phase, t.id, pos) {
+            let commands = state.shell.take_commands();
+            for command in commands {
+                self.execute(event_loop, command);
+            }
+            return;
+        }
+        // The browser UI: the first contact is the pointer.
+        let event = match (phase, state.ui_touch) {
+            (TouchPhase::Start, None) => {
+                state.ui_touch = Some(t.id);
+                self.input(event_loop, InputEvent::PointerMove(pos));
+                InputEvent::PointerDown {
+                    pos,
+                    button: PointerButton::Primary,
+                }
+            }
+            (TouchPhase::Move, Some(id)) if id == t.id => InputEvent::PointerMove(pos),
+            (TouchPhase::End | TouchPhase::Cancel, Some(id)) if id == t.id => {
+                state.ui_touch = None;
+                InputEvent::PointerUp {
+                    pos,
+                    button: PointerButton::Primary,
+                }
+            }
+            _ => return,
+        };
+        let up = matches!(event, InputEvent::PointerUp { .. });
+        self.input(event_loop, event);
+        // A lifted finger does not hover.
+        if up {
+            self.input(event_loop, InputEvent::PointerLeave);
         }
     }
 
@@ -1740,6 +1835,11 @@ impl ApplicationHandler<WakeUp> for App {
                     state.occluded = occluded;
                 }
             }
+            // Windows makes up mouse input from touch and pen contacts: the
+            // contacts come as `Touch` events.
+            WindowEvent::CursorMoved { .. } | WindowEvent::MouseInput { .. }
+                if touch::promoted_mouse() => {}
+            WindowEvent::Touch(t) => self.touch(event_loop, t),
             WindowEvent::CursorMoved { position, .. } => {
                 if let Some(state) = self.windows.get_mut(self.current) {
                     state.cursor = position;

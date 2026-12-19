@@ -465,6 +465,10 @@ pub(crate) struct WptView {
     /// Permission states set by `test_driver.set_permission()`: name →
     /// state (one origin per test).
     permissions: RefCell<HashMap<String, rustomium_bindings::browser::PermissionState>>,
+    /// The clipboard of the run (`navigator.clipboard`, copy events), and
+    /// read requests to answer.
+    clipboard: RefCell<rustomium_bindings::editing::ClipboardData>,
+    clipboard_reads: RefCell<Vec<u64>>,
 }
 
 impl Drop for WptView {
@@ -532,7 +536,24 @@ impl WptView {
             sessions: RefCell::default(),
             input: RefCell::default(),
             permissions: RefCell::default(),
+            clipboard: RefCell::default(),
+            clipboard_reads: RefCell::default(),
         }
+    }
+
+    /// The run's clipboard.
+    pub(crate) fn clipboard_contents(&self) -> rustomium_bindings::editing::ClipboardData {
+        self.clipboard.borrow().clone()
+    }
+
+    /// Answers `navigator.clipboard` reads: returns whether any was.
+    fn pump_clipboard(&self, page: &mut Page) -> bool {
+        let reads = std::mem::take(&mut *self.clipboard_reads.borrow_mut());
+        for &id in &reads {
+            let data = self.clipboard.borrow().clone();
+            page.deliver_clipboard(id, Some(data));
+        }
+        !reads.is_empty()
     }
 
     /// `test_driver.set_permission()`: `state` is `granted`, `denied` or
@@ -695,7 +716,7 @@ impl WptView {
     /// Delivers network responses and image `load` / `error` events.
     /// Returns whether anything was delivered.
     pub(crate) fn pump(&self, page: &mut Page) -> bool {
-        let captured = self.pump_capture(page);
+        let captured = self.pump_capture(page) | self.pump_clipboard(page);
         let requests = std::mem::take(&mut *self.net.borrow_mut());
         let mut any = captured || !requests.is_empty();
         let agent = page.agent().clone();
@@ -1226,6 +1247,49 @@ impl ViewHost for WptView {
         self.webgl.borrow().as_ref().map(|l| l.0.clone())
     }
 
+    /// A touch screen (as Chrome's touch emulation): `ontouch*` handlers
+    /// exist, and test_driver touch input is dispatched.
+    fn max_touch_points(&self) -> u32 {
+        10
+    }
+
+    /// Copy events write the run's clipboard.
+    fn write_clipboard(&self, text: &str, html: Option<&str>) -> bool {
+        *self.clipboard.borrow_mut() = rustomium_bindings::editing::ClipboardData {
+            text: Some(text.to_owned()),
+            html: html.map(str::to_owned),
+            png: None,
+            custom: Vec::new(),
+        };
+        true
+    }
+
+    /// `navigator.clipboard.write()`: images are kept as PNG encoded from
+    /// the decoded pixels (as the browser does).
+    fn write_clipboard_items(&self, data: rustomium_bindings::editing::ClipboardWrite) -> bool {
+        let png = data.image.and_then(|(width, height, data)| {
+            rustomium_gfx::RgbaImage {
+                width,
+                height,
+                data,
+            }
+            .to_png()
+            .ok()
+        });
+        *self.clipboard.borrow_mut() = rustomium_bindings::editing::ClipboardData {
+            text: data.text,
+            html: data.html,
+            png,
+            custom: data.custom,
+        };
+        true
+    }
+
+    fn read_clipboard(&self, id: u64) -> bool {
+        self.clipboard_reads.borrow_mut().push(id);
+        true
+    }
+
     /// WPT runs with the autoplay policy off (as browsers run it).
     fn autoplay_allowed(&self, _origin: &str) -> bool {
         true
@@ -1280,8 +1344,10 @@ impl ViewHost for WptView {
         if let Some(&state) = self.permissions.borrow().get(name) {
             return state;
         }
-        if name == "camera" || name == "microphone" {
+        if name == "camera" || name == "microphone" || name == "clipboard-write" {
             rustomium_bindings::browser::PermissionState::Granted
+        } else if name == "clipboard-read" {
+            rustomium_bindings::browser::PermissionState::Prompt
         } else {
             rustomium_bindings::browser::PermissionState::Denied
         }
@@ -1434,6 +1500,10 @@ impl ViewHost for WptView {
     fn hit_test(&self, dom: &Dom, document: NodeId, x: f64, y: f64) -> Option<NodeId> {
         self.sync(dom, document);
         self.layout.hit_test(dom, document, x, y)
+    }
+
+    fn pointer_state(&self) -> (Option<NodeId>, Option<NodeId>) {
+        self.layout.pointer_state()
     }
 
     fn computed_style(

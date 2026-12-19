@@ -346,6 +346,7 @@ fn site_settings_html(list: &[(String, String, String)]) -> String {
             "notifications" => "Notifications",
             "popups" => "Pop-ups and redirects",
             "autoplay" => "Sound (autoplay)",
+            "clipboard-read" => "Clipboard",
             other => other,
         };
         let setting = if state == "granted" {

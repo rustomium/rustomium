@@ -148,6 +148,12 @@ pub struct MatchingContext<'a> {
     /// the document's): its host is featureless and the top of the
     /// ancestor chain for combinators.
     scope: Cell<Option<NodeId>>,
+    /// The scoping root `:scope` matches while an `@scope` rule's
+    /// selectors are matched (`None`: the root element).
+    scope_root: Cell<Option<NodeId>>,
+    /// Whether an element is a scoping root of an `@scope` rule (by the
+    /// rule's address): nested scopes ask about the same ancestors again.
+    scope_roots: RefCell<FxHashMap<(usize, NodeId), bool>>,
 }
 
 fn is_html(e: &ElementData) -> bool {
@@ -377,6 +383,138 @@ impl<'a> MatchingContext<'a> {
             has_budget: Cell::new(HAS_BUDGET),
             has_stats: rustomium_base::trace::enabled().then(RefCell::default),
             scope: Cell::new(None),
+            scope_root: Cell::new(None),
+            scope_roots: RefCell::new(FxHashMap::default()),
+        }
+    }
+
+    /// Runs `f` with `root` as the element `:scope` matches.
+    fn with_scope_root<R>(&self, root: Option<NodeId>, f: impl FnOnce() -> R) -> R {
+        let saved = self.scope_root.replace(root);
+        let r = f();
+        self.scope_root.set(saved);
+        r
+    }
+
+    /// Matches a rule of the `@scope` rules `scopes` (outermost first)
+    /// against `el` (CSS Cascade 6 §2.5): `f` matches its selector, with
+    /// `:scope` standing for a scoping root of the innermost rule that is
+    /// an inclusive ancestor of `el`, `el` not being in or below one of
+    /// that root's scoping limits. Returns the hops between the nearest
+    /// such root and `el` (the scope proximity).
+    pub(crate) fn match_in_scopes(
+        &self,
+        scopes: &[std::sync::Arc<crate::stylesheet::ScopeRule>],
+        el: NodeId,
+        f: &dyn Fn() -> bool,
+    ) -> Option<u32> {
+        let (scope, outer) = scopes.split_last()?;
+        let implicit = scope
+            .start
+            .is_none()
+            .then(|| self.implicit_scope_root(scope.owner, el));
+        if implicit == Some(None) {
+            return None;
+        }
+        let mut hops = 0u32;
+        let mut at = Some(el);
+        let key = std::sync::Arc::as_ptr(scope) as usize;
+        while let Some(root) = at {
+            let known = self.scope_roots.borrow().get(&(key, root)).copied();
+            let is_root = if let Some(known) = known {
+                known
+            } else {
+                let is_root = match (&scope.start, implicit) {
+                    (_, Some(r)) => {
+                        r == Some(root)
+                            && (outer.is_empty()
+                                || self.match_in_scopes(outer, root, &|| true).is_some())
+                    }
+                    (Some(start), None) => {
+                        if outer.is_empty() {
+                            self.with_scope_root(None, || self.matches_any(start, root))
+                        } else {
+                            self.match_in_scopes(outer, root, &|| self.matches_any(start, root))
+                                .is_some()
+                        }
+                    }
+                    (None, None) => false,
+                };
+                self.scope_roots.borrow_mut().insert((key, root), is_root);
+                is_root
+            };
+            if is_root && !self.limited(scope, root, el) && self.with_scope_root(Some(root), f) {
+                return Some(hops);
+            }
+            if implicit.is_some_and(|r| r == Some(root)) {
+                return None;
+            }
+            hops += 1;
+            at = self.scope_parent(root);
+        }
+        None
+    }
+
+    /// The parent element of `n`, the host of its shadow root, or its
+    /// document (an implicit scope's root).
+    fn scope_parent(&self, n: NodeId) -> Option<NodeId> {
+        self.dom.parent_element(n).or_else(|| {
+            let p = self.dom.parent(n)?;
+            match self.dom.data(p) {
+                NodeData::Document(_) => Some(p),
+                _ => self.dom.shadow_host(p),
+            }
+        })
+    }
+
+    /// The scoping root above the root element when it is a document
+    /// (a featureless ancestor that only `:scope` matches).
+    fn document_scope_root(&self, el: NodeId) -> Option<NodeId> {
+        let root = self.scope_root.get()?;
+        (self.dom.element(root).is_none() && self.dom.parent(el) == Some(root)).then_some(root)
+    }
+
+    /// Whether `el` is in or below a scoping limit of the scope rooted at
+    /// `root` (which may be a limit itself).
+    fn limited(&self, scope: &crate::stylesheet::ScopeRule, root: NodeId, el: NodeId) -> bool {
+        let Some(end) = &scope.end else {
+            return false;
+        };
+        self.with_scope_root(Some(root), || {
+            let mut at = Some(el);
+            while let Some(n) = at {
+                if self.matches_any(end, n) {
+                    return true;
+                }
+                if n == root {
+                    return false;
+                }
+                at = self.scope_parent(n);
+            }
+            false
+        })
+    }
+
+    /// The root of an implicit scope: the parent element of the sheet's
+    /// owner (the host when its parent is a shadow root); without an owner,
+    /// the root of `el`'s tree (its root element, or its shadow host).
+    fn implicit_scope_root(&self, owner: Option<NodeId>, el: NodeId) -> Option<NodeId> {
+        let parent = match owner.filter(|&o| self.dom.contains(o)) {
+            Some(owner) => self.dom.parent(owner)?,
+            None => {
+                // (A constructed sheet: the shadow host for a shadow
+                // root's; the document node for a document's.)
+                let mut top = el;
+                while let Some(p) = self.dom.parent(top) {
+                    top = p;
+                }
+                top
+            }
+        };
+        match self.dom.data(parent) {
+            NodeData::Element(_) => Some(parent),
+            NodeData::Document(_) => Some(parent),
+            _ => self.dom.shadow_host(parent),
         }
     }
 
@@ -576,7 +714,10 @@ impl<'a> MatchingContext<'a> {
         let scoped = self.scope.get().is_some();
         let step = |e: NodeId| match comb {
             Combinator::Child | Combinator::Descendant if scoped => self.parent_for_matching(e),
-            Combinator::Child | Combinator::Descendant => self.dom.parent_element(e),
+            Combinator::Child | Combinator::Descendant => self
+                .dom
+                .parent_element(e)
+                .or_else(|| self.document_scope_root(e)),
             Combinator::NextSibling | Combinator::LaterSibling => {
                 if self.featureless(e) {
                     None
@@ -701,7 +842,13 @@ impl<'a> MatchingContext<'a> {
 
     fn matches_simple(&self, c: &Component, el: NodeId, anchor: Option<NodeId>) -> bool {
         let Some(e) = self.element(el) else {
-            return false;
+            // A document as an `@scope` root: only `:scope` matches it.
+            return self.scope_root.get() == Some(el)
+                && match c {
+                    Component::Scope => true,
+                    Component::Is(l) | Component::Where(l) => self.matches_any(l, el),
+                    _ => false,
+                };
         };
         match c {
             Component::Combinator(_) => false,
@@ -715,10 +862,13 @@ impl<'a> MatchingContext<'a> {
                 .dom
                 .parent(el)
                 .is_some_and(|p| matches!(self.dom.data(p), NodeData::Document(_))),
-            Component::Scope => self
-                .dom
-                .parent(el)
-                .is_some_and(|p| matches!(self.dom.data(p), NodeData::Document(_))),
+            Component::Scope => match self.scope_root.get() {
+                Some(root) => el == root,
+                None => self
+                    .dom
+                    .parent(el)
+                    .is_some_and(|p| matches!(self.dom.data(p), NodeData::Document(_))),
+            },
             Component::Empty => self.dom.children(el).all(|c| match self.dom.data(c) {
                 NodeData::Element(_) => false,
                 NodeData::Text(t) => t.is_empty(),
@@ -781,6 +931,7 @@ impl<'a> MatchingContext<'a> {
                 .is_none_or(|v| v == ConstraintValidity::Valid),
             Component::Invalid => self.state.validity(el) == Some(ConstraintValidity::Invalid),
             Component::Default => self.is_checked(el, e),
+            Component::State(name) => self.dom.has_custom_state(el, name),
             Component::Defined => self
                 .state
                 .defined(el)

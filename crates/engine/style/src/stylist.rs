@@ -1632,6 +1632,7 @@ impl CompiledSheet {
             media,
             quirks,
             containers: Vec::new(),
+            scopes: Vec::new(),
         };
         c.add_sheet(sheet, origin, 0, 0);
         let mut out = c.out;
@@ -1641,6 +1642,26 @@ impl CompiledSheet {
                 f.scan(entry.selector());
                 f.deps.scan(entry.selector());
                 f.inv.scan(entry.selector());
+                // The roots and limits of scoped rules: what an element of
+                // them, or below them, matches depends on them.
+                for s in entry.scopes.iter().flat_map(|s| s.iter()) {
+                    for sel in s.start.iter().chain(&s.end).flat_map(|l| l.iter()) {
+                        let mut below = vec![Component::Combinator(
+                            crate::selectors::Combinator::Descendant,
+                        )];
+                        below.extend(sel.components.iter().cloned());
+                        let below = Selector {
+                            components: below,
+                            specificity: sel.specificity,
+                            pseudo_element: None,
+                        };
+                        for x in [sel, &below] {
+                            f.scan(x);
+                            f.deps.scan(x);
+                            f.inv.scan(x);
+                        }
+                    }
+                }
             }
         }
         out.features = f;
@@ -1654,6 +1675,8 @@ struct Collector<'a> {
     quirks: bool,
     /// The `@container` rules enclosing the rules being added.
     containers: Vec<Arc<crate::container::ContainerCondition>>,
+    /// The `@scope` rules enclosing them (outermost first).
+    scopes: Vec<Arc<crate::stylesheet::ScopeRule>>,
 }
 
 impl Collector<'_> {
@@ -1682,7 +1705,12 @@ impl Collector<'_> {
                                 Some(PseudoElement::Before) => MAP_BEFORE,
                                 Some(PseudoElement::After) => MAP_AFTER,
                                 Some(PseudoElement::Marker) => MAP_MARKER,
-                                Some(PseudoElement::Selection) => MAP_SELECTION,
+                                // Custom highlights are kept with
+                                // `::selection` (both highlight
+                                // pseudo-elements, matched by kind).
+                                Some(PseudoElement::Selection | PseudoElement::Highlight(_)) => {
+                                    MAP_SELECTION
+                                }
                                 Some(PseudoElement::Backdrop) => MAP_BACKDROP,
                                 Some(PseudoElement::Unsupported) => continue,
                             };
@@ -1696,6 +1724,8 @@ impl Collector<'_> {
                                     order: self.out.rules,
                                     containers: (!self.containers.is_empty())
                                         .then(|| self.containers.clone().into()),
+                                    scopes: (!self.scopes.is_empty())
+                                        .then(|| self.scopes.clone().into()),
                                     revalidate: false,
                                     revalidate_siblings: false,
                                     ancestor_memo: false,
@@ -1721,6 +1751,11 @@ impl Collector<'_> {
                     if *ok {
                         self.add_rules(rules, sheet, origin, layer, depth);
                     }
+                }
+                CssRule::Scope(scope, rules) => {
+                    self.scopes.push(scope.clone());
+                    self.add_rules(rules, sheet, origin, layer, depth);
+                    self.scopes.pop();
                 }
                 CssRule::LayerBlock(name, rules) => {
                     let l = self.out.layers.resolve(layer, name);
@@ -1902,6 +1937,11 @@ impl Stylist {
     /// (e.g. after attaching its imports with [`Stylesheet::set_import`]).
     pub fn set_external_stylesheet_parsed(&mut self, owner: NodeId, sheet: Arc<Stylesheet>) {
         self.sheet_lists.clear();
+        let sheet = if sheet.has_implicit_scope() {
+            Arc::new(sheet.with_scope_owner(owner))
+        } else {
+            sheet
+        };
         match self.external.iter_mut().find(|e| e.owner == owner) {
             Some(e) => e.sheet = sheet,
             None => self.external.push(ExternalSheet { owner, sheet }),
@@ -2146,6 +2186,12 @@ impl Stylist {
             Some((t, sheet)) if t.as_str() == text => sheet.clone(),
             _ => {
                 let sheet = self.style_sheet_for_text(text);
+                // (A sheet with implicit scopes is the owner's own.)
+                let sheet = if sheet.has_implicit_scope() {
+                    Arc::new(sheet.with_scope_owner(n))
+                } else {
+                    sheet
+                };
                 self.owner_sheets
                     .insert(n, (text.to_owned(), sheet.clone()));
                 sheet
@@ -2638,6 +2684,7 @@ impl Stylist {
         let inv = merged.as_ref().map_or(&data.features.inv, |m| &m.inv);
         let mctx = MatchingContext::new(dom, quirks, options.state);
         let mut resolver = Resolver {
+            highlight_kind: None,
             stylist: self,
             shadow: &shadow,
             data: &data,
@@ -2739,9 +2786,10 @@ pub(crate) fn drop_repeated_sheets(sheets: &mut Vec<Arc<Stylesheet>>) {
 fn declares_layers(rules: &[CssRule]) -> bool {
     rules.iter().any(|r| match r {
         CssRule::LayerBlock(..) | CssRule::LayerStatement(_) | CssRule::Import(_) => true,
-        CssRule::Media(_, inner) | CssRule::Container(_, inner) | CssRule::Supports(_, inner) => {
-            declares_layers(inner)
-        }
+        CssRule::Media(_, inner)
+        | CssRule::Container(_, inner)
+        | CssRule::Supports(_, inner)
+        | CssRule::Scope(_, inner) => declares_layers(inner),
         CssRule::Style(r) => declares_layers(&r.children),
         CssRule::FontFace(_)
         | CssRule::Keyframes(_)
@@ -5218,6 +5266,7 @@ impl Stylist {
             root_style.line_height_px(root_font * 1.2) / rz,
         );
         let mut resolver = Resolver {
+            highlight_kind: None,
             stylist: self,
             shadow: &shadow,
             data: &data,
@@ -5862,6 +5911,7 @@ const POSITION_TRY_KEY: CascadeKey = CascadeKey {
     attached: true,
     layer: u32::MAX,
     specificity: u32::MAX,
+    proximity: 0,
     order: u32::MAX,
 };
 
@@ -5873,6 +5923,7 @@ const HINTS_KEY: CascadeKey = CascadeKey {
     attached: false,
     layer: 0,
     specificity: 0,
+    proximity: 0,
     order: 0,
 };
 
@@ -5882,6 +5933,7 @@ const STYLE_ATTRIBUTE: CascadeKey = CascadeKey {
     attached: true,
     layer: u32::MAX,
     specificity: 0,
+    proximity: 0,
     order: u32::MAX,
 };
 
@@ -5892,6 +5944,7 @@ const STYLE_ATTRIBUTE_IMPORTANT: CascadeKey = CascadeKey {
     attached: true,
     layer: u32::MAX,
     specificity: 0,
+    proximity: 0,
     order: u32::MAX,
 };
 
@@ -6324,6 +6377,9 @@ type GeometryPatched = (
 
 struct Resolver<'a, 'd> {
     stylist: &'a mut Stylist,
+    /// While matching a highlight pseudo-element (whose rules share a
+    /// map): only rules for it.
+    highlight_kind: Option<PseudoElement>,
     data: &'a CascadeData,
     /// The features the elements' tokens are computed with.
     inv: &'a InvalidationMap,
@@ -7179,6 +7235,11 @@ impl<'a> Resolver<'a, '_> {
             if ua_user_only && entry.origin == Origin::Author {
                 continue;
             }
+            if let Some(k) = self.highlight_kind
+                && entry.selectors[entry.index].pseudo_element != Some(k)
+            {
+                continue;
+            }
             // (Revalidation rules already matched for the style sharing
             // cache: as they did.)
             let known = match &self.known_revalidation {
@@ -7192,13 +7253,20 @@ impl<'a> Resolver<'a, '_> {
                 }
                 _ => None,
             };
+            let mut proximity = 0;
             match known {
                 Some(false) => continue,
-                Some(true) => matched += 1,
-                None => {
-                    if !self.matches_entry(entry, element) {
-                        continue;
+                Some(true) => {
+                    matched += 1;
+                    if entry.scopes.is_some() {
+                        proximity = self.entry_proximity(entry, element).unwrap_or(0);
                     }
+                }
+                None => {
+                    let Some(p) = self.entry_proximity(entry, element) else {
+                        continue;
+                    };
+                    proximity = p;
                     matched += 1;
                     if let Some(cs) = &entry.containers
                         && !cs.iter().all(|c| c.matches(&self.containers))
@@ -7231,6 +7299,7 @@ impl<'a> Resolver<'a, '_> {
                     attached: false,
                     layer: rank,
                     specificity: spec,
+                    proximity,
                     order: entry.order,
                 },
                 block: &entry.block,
@@ -7244,6 +7313,7 @@ impl<'a> Resolver<'a, '_> {
                         attached: false,
                         layer: u32::MAX - rank,
                         specificity: spec,
+                        proximity,
                         order: entry.order,
                     },
                     block: &entry.block,
@@ -7340,7 +7410,7 @@ impl<'a> Resolver<'a, '_> {
             match kind {
                 PseudoElement::Before => &d.before,
                 PseudoElement::After => &d.after,
-                PseudoElement::Selection => &d.selection,
+                PseudoElement::Selection | PseudoElement::Highlight(_) => &d.selection,
                 PseudoElement::Backdrop => &d.backdrop,
                 _ => &d.marker,
             }
@@ -7424,6 +7494,7 @@ impl<'a> Resolver<'a, '_> {
                         attached: true,
                         layer: u32::MAX,
                         specificity: u32::MAX,
+                        proximity: 0,
                         order: u32::MAX - n + i as u32,
                     },
                     block: x,
@@ -7783,6 +7854,23 @@ impl<'a> Resolver<'a, '_> {
     /// memo where the entry asks for it, unless this is a reference
     /// resolve).
     fn matches_entry(&self, entry: &RuleEntry, element: NodeId) -> bool {
+        self.entry_proximity(entry, element).is_some()
+    }
+
+    /// Whether `entry` matches `element`, with its scope proximity's
+    /// cascade weight (0 for unscoped rules: fewer hops between the
+    /// scoping root and the element weigh more).
+    fn entry_proximity(&self, entry: &RuleEntry, element: NodeId) -> Option<u8> {
+        if let Some(scopes) = &entry.scopes {
+            let hops = self.mctx.match_in_scopes(scopes, element, &|| {
+                self.mctx.matches(entry.selector(), element)
+            })?;
+            return Some(255 - u8::try_from(hops.min(254)).unwrap_or(254));
+        }
+        self.matches_entry_unscoped(entry, element).then_some(0)
+    }
+
+    fn matches_entry_unscoped(&self, entry: &RuleEntry, element: NodeId) -> bool {
         if entry.ancestor_memo && !self.reference && ancestor_memo_enabled() {
             self.mctx.matches_memo(entry.selector(), element)
         } else {
@@ -7920,6 +8008,7 @@ impl<'a> Resolver<'a, '_> {
                     marker: None,
                     selection: None,
                     backdrop: None,
+                    highlights: Vec::new(),
                 },
                 parent_custom.clone(),
             );
@@ -8380,6 +8469,7 @@ impl<'a> Resolver<'a, '_> {
                             attached: true,
                             layer: u32::MAX,
                             specificity: u32::MAX,
+                            proximity: 0,
                             order: u32::MAX - n + i as u32,
                         },
                         block: b,
@@ -8408,15 +8498,18 @@ impl<'a> Resolver<'a, '_> {
                 return None;
             }
             let mut pb: Vec<ApplicableBlock<'_>> = Vec::new();
-            match reuse.as_ref().and_then(|m| m.pseudo[slot].as_ref()) {
+            // (Custom highlights, slot 5 and up, are matched afresh: the
+            // matched blocks keep the fixed pseudo-elements only.)
+            let matched_list = match reuse.as_ref().and_then(|m| m.pseudo.get(slot)?.as_ref()) {
                 Some(list) => {
                     pb.extend(list.iter().map(OwnedBlock::applicable));
                     pseudo_matched[slot] = Some(list.clone());
+                    list.clone()
                 }
                 None => {
                     me.collect_pseudo_blocks(map, kind, element, e, &mut pb);
                     pb.sort_by_key(|b| b.key);
-                    pseudo_matched[slot] = Some(if pb.is_empty() {
+                    let list = if pb.is_empty() {
                         me.no_blocks.clone()
                     } else {
                         // (Interned: elements that match the same share
@@ -8437,10 +8530,14 @@ impl<'a> Resolver<'a, '_> {
                         };
                         me.block_keys = keys;
                         list
-                    });
-                    fresh = true;
+                    };
+                    if let Some(m) = pseudo_matched.get_mut(slot) {
+                        *m = Some(list.clone());
+                        fresh = true;
+                    }
+                    list
                 }
-            }
+            };
             if pb.is_empty() && kind != PseudoElement::Marker {
                 return None;
             }
@@ -8480,7 +8577,7 @@ impl<'a> Resolver<'a, '_> {
             };
             // Elements that share their primary style (and what they
             // matched) have the same pseudo-element styles: computed once.
-            let list = pseudo_matched[slot].clone().expect("collected above");
+            let list = matched_list;
             let key: PseudoShareKey = (
                 Arc::as_ptr(&primary) as usize,
                 Arc::as_ptr(&custom) as *const () as usize,
@@ -8536,7 +8633,33 @@ impl<'a> Resolver<'a, '_> {
         } else {
             None
         };
+        self.highlight_kind = Some(PseudoElement::Selection);
         let selection = pseudo(self, &data.selection, PseudoElement::Selection, 3);
+        // Custom highlights (`::highlight(name)`, in the same map), for
+        // the names that have rules.
+        let mut highlights = Vec::new();
+        if !data.selection.entries.is_empty() || !self.shadow.is_empty() {
+            let mut names: Vec<u16> = Vec::new();
+            let shadow_maps = self.shadow.values().map(|d| &d.selection);
+            for m in std::iter::once(&data.selection).chain(shadow_maps) {
+                for entry in &m.entries {
+                    if let Some(PseudoElement::Highlight(id)) =
+                        entry.selectors[entry.index].pseudo_element
+                        && !names.contains(&id)
+                    {
+                        names.push(id);
+                    }
+                }
+            }
+            for id in names {
+                let kind = PseudoElement::Highlight(id);
+                self.highlight_kind = Some(kind);
+                if let Some(cv) = pseudo(self, &data.selection, kind, 5) {
+                    highlights.push((id, cv));
+                }
+            }
+        }
+        self.highlight_kind = None;
         let backdrop = if dom.in_top_layer(element) {
             pseudo(self, &data.backdrop, PseudoElement::Backdrop, 4)
                 .filter(|s| s.display != Display::None)
@@ -8603,6 +8726,7 @@ impl<'a> Resolver<'a, '_> {
                 marker,
                 selection,
                 backdrop,
+                highlights,
             },
             custom,
         )

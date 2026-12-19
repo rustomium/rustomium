@@ -158,6 +158,62 @@ accname/name/comp_text_node.html#span[role=button] with text node, with deeply n
 accname/name/comp_tooltip.tentative.html#img with tooltip label with empty alt
 accname/name/shadowdom/slot.html#aria-labelledby reference to element with default slotted text content and aria-label on slot
 accname/name/shadowdom/slot.html#aria-labelledby reference to element with slotted text content and aria-label on slot
+clipboard-apis/async-navigator-clipboard-change-event.tentative.https.html
+clipboard-apis/async-navigator-clipboard-change-event.tentative.https.html#clipboardchange event exposes all standard MIME types and filters non-standard ones
+clipboard-apis/async-navigator-clipboard-change-event.tentative.https.html#clipboardchange event is invoked
+clipboard-apis/async-navigator-clipboard-change-event.tentative.https.html#clipboardchange event is invoked even when only custom MIME types are set
+clipboard-apis/async-navigator-clipboard-change-event.tentative.https.html#clipboardchange event is invoked using onclipboardchange attribute
+clipboard-apis/async-navigator-clipboard-change-event.tentative.https.html#clipboardchange event is invoked with async clipboard API
+clipboard-apis/async-navigator-clipboard-change-event.tentative.https.html#clipboardchange event listener behavior when adding, removing, and re-adding
+clipboard-apis/async-navigator-clipboard-change-event.tentative.https.html#clipboardchange event should only fire in the focused context
+clipboard-apis/async-navigator-clipboard-write-multiple.tentative.https.sub.html
+clipboard-apis/async-navigator-clipboard-write-multiple.tentative.https.sub.html#clipboard.write() should cancel the prior pending one (cross-origin iframe)
+clipboard-apis/async-navigator-clipboard-write-multiple.tentative.https.sub.html#clipboard.write() should cancel the prior pending one (same document)
+clipboard-apis/async-navigator-clipboard-write-multiple.tentative.https.sub.html#clipboard.write() should cancel the prior pending one (same-origin iframe)
+clipboard-apis/async-navigator-clipboard-write-multiple.tentative.https.sub.html#copy action should cancel the prior pending clipboard.write() request
+clipboard-apis/async-svg-read-write.tentative.https.html#Verify read and write of some image/svg+xml content
+clipboard-apis/async-unsanitized-html-formats-write-read.tentative.https.html#Verify write and read unsanitized content to the clipboard given text/html format as input
+clipboard-apis/clipboard-copy-selection-line-break.https.html#test preformatted text with line breaks: "\n \r"
+clipboard-apis/clipboard-copy-selection-line-break.https.html#test preformatted text with line breaks: "\n"
+clipboard-apis/clipboard-copy-selection-line-break.https.html#test preformatted text with line breaks: "\n\n"
+clipboard-apis/clipboard-copy-selection-line-break.https.html#test preformatted text with line breaks: "\n\n\n"
+clipboard-apis/clipboard-copy-selection-line-break.https.html#test preformatted text with line breaks: "\n\n\r"
+clipboard-apis/clipboard-copy-selection-line-break.https.html#test preformatted text with line breaks: "\n\r"
+clipboard-apis/clipboard-copy-selection-line-break.https.html#test preformatted text with line breaks: "\n\r\n"
+clipboard-apis/clipboard-copy-selection-line-break.https.html#test preformatted text with line breaks: "\n\r\r"
+clipboard-apis/clipboard-copy-selection-line-break.https.html#test preformatted text with line breaks: "\r \n"
+clipboard-apis/clipboard-copy-selection-line-break.https.html#test preformatted text with line breaks: "\r"
+clipboard-apis/clipboard-copy-selection-line-break.https.html#test preformatted text with line breaks: "\r\n"
+clipboard-apis/clipboard-copy-selection-line-break.https.html#test preformatted text with line breaks: "\r\n\n"
+clipboard-apis/clipboard-copy-selection-line-break.https.html#test preformatted text with line breaks: "\r\n\r"
+clipboard-apis/clipboard-copy-selection-line-break.https.html#test preformatted text with line breaks: "\r\r"
+clipboard-apis/clipboard-copy-selection-line-break.https.html#test preformatted text with line breaks: "\r\r\n"
+clipboard-apis/clipboard-copy-selection-line-break.https.html#test preformatted text with line breaks: "\r\r\r"
+clipboard-apis/clipboard-copy-selection-style-opacity.tentative.https.html#Copying an element with important opacity in the inline style should drop opacity
+clipboard-apis/clipboard-copy-selection-style-opacity.tentative.https.html#Copying an element with opacity as the only property in the inline style should drop opacity
+clipboard-apis/clipboard-copy-selection-style-opacity.tentative.https.html#Copying an element with opacity in the inline style should drop opacity
+clipboard-apis/detached-iframe/paste-on-detaching-iframe.https.html
+clipboard-apis/detached-iframe/paste-on-detaching-iframe.https.html#Detaching an iframe during its paste event must not crash
+clipboard-apis/downloadurl-list-custom-clipboard-data.tentative.https.html#DownloadURL-list is not exposed as custom clipboard data
+clipboard-apis/idlharness.https.window.html#idl_test setup
+clipboard-apis/permissions-policy/clipboard-read/clipboard-read-disabled-by-permissions-policy.tentative.https.sub.html#Permissions-Policy header clipboard-read=() disallows cross-origin iframes.
+clipboard-apis/permissions-policy/clipboard-read/clipboard-read-disabled-by-permissions-policy.tentative.https.sub.html#Permissions-Policy header clipboard-read=() disallows same-origin iframes.
+clipboard-apis/permissions-policy/clipboard-read/clipboard-read-disabled-by-permissions-policy.tentative.https.sub.html#Permissions-Policy header clipboard-read=() disallows the top-level document.
+clipboard-apis/permissions-policy/clipboard-read/clipboard-read-enabled-by-permissions-policy-attribute-cross-origin-tentative.https.sub.html#Permissions policy "clipboard-read" can be enabled in cross-origin iframe using allow="clipboard-read" attribute
+clipboard-apis/permissions-policy/clipboard-read/clipboard-read-enabled-by-permissions-policy-attribute-tentative.https.sub.html#Permissions policy "clipboard-read" can be enabled in same-origin iframe using allow="clipboard-read" attribute
+clipboard-apis/permissions-policy/clipboard-read/clipboard-read-enabled-by-permissions-policy-cross-origin-tentative.https.sub.html#Permissions-Policy header clipboard-read=* allows cross-origin iframes.
+clipboard-apis/permissions-policy/clipboard-read/clipboard-read-enabled-by-permissions-policy.tentative.https.sub.html#Permissions-Policy header clipboard-read=* allows same-origin iframes.
+clipboard-apis/permissions-policy/clipboard-read/clipboard-read-enabled-on-self-origin-by-permissions-policy.tentative.https.sub.html#Permissions-Policy header clipboard-read=self allows same-origin iframes.
+clipboard-apis/permissions-policy/clipboard-read/clipboard-read-enabled-on-self-origin-by-permissions-policy.tentative.https.sub.html#Permissions-Policy header clipboard-read=self disallows cross-origin iframes.
+clipboard-apis/permissions-policy/clipboard-write/clipboard-write-disabled-by-permissions-policy.tentative.https.sub.html#Permissions-Policy header clipboard-write=() disallows cross-origin iframes.
+clipboard-apis/permissions-policy/clipboard-write/clipboard-write-disabled-by-permissions-policy.tentative.https.sub.html#Permissions-Policy header clipboard-write=() disallows same-origin iframes.
+clipboard-apis/permissions-policy/clipboard-write/clipboard-write-disabled-by-permissions-policy.tentative.https.sub.html#Permissions-Policy header clipboard-write=() disallows the top-level document.
+clipboard-apis/permissions-policy/clipboard-write/clipboard-write-enabled-by-permissions-policy-attribute-cross-origin-tentative.https.sub.html#Permissions policy "clipboard-write" can be enabled in cross-origin iframe using allow="clipboard-write" attribute
+clipboard-apis/permissions-policy/clipboard-write/clipboard-write-enabled-by-permissions-policy-attribute-tentative.https.sub.html#Permissions policy "clipboard-write" can be enabled in same-origin iframe using allow="clipboard-write" attribute
+clipboard-apis/permissions-policy/clipboard-write/clipboard-write-enabled-by-permissions-policy-cross-origin-tentative.https.sub.html#Permissions-Policy header clipboard-write=* allows cross-origin iframes.
+clipboard-apis/permissions-policy/clipboard-write/clipboard-write-enabled-by-permissions-policy.tentative.https.sub.html#Permissions-Policy header clipboard-write=* allows same-origin iframes.
+clipboard-apis/permissions-policy/clipboard-write/clipboard-write-enabled-on-self-origin-by-permissions-policy.tentative.https.sub.html#Permissions-Policy header clipboard-write=self allows same-origin iframes.
+clipboard-apis/permissions-policy/clipboard-write/clipboard-write-enabled-on-self-origin-by-permissions-policy.tentative.https.sub.html#Permissions-Policy header clipboard-write=self disallows cross-origin iframes.
 css/CSS2/abspos/abspos-in-block-in-inline-in-relpos-inline-002.html#Block-in-inline alone should not contribute to inline containing block width
 css/CSS2/abspos/abspos-in-block-in-inline-in-relpos-inline-002.html#Block-in-inline at the end should not contribute to inline containing block width
 css/CSS2/abspos/abspos-in-block-in-inline-in-relpos-inline.html#position:absolute should be sized by the right ancestor
@@ -9389,49 +9445,6 @@ css/css-break/table/table-parts-offsets.tentative.html#table
 css/css-break/transform-010.html#Changing a transformed element should update overflow area.
 css/css-cascade/all-prop-revert-layer-noop.html#body
 css/css-cascade/all-prop-revert-noop.html#body
-css/css-cascade/at-scope-parsing.html#@scope ( is not valid
-css/css-cascade/at-scope-parsing.html#@scope ( to (.b) is not valid
-css/css-cascade/at-scope-parsing.html#@scope ( {} is not valid
-css/css-cascade/at-scope-parsing.html#@scope () is not valid
-css/css-cascade/at-scope-parsing.html#@scope () to () is not valid
-css/css-cascade/at-scope-parsing.html#@scope (.a + .b) is valid
-css/css-cascade/at-scope-parsing.html#@scope (.a <> .b, .c) is not valid
-css/css-cascade/at-scope-parsing.html#@scope (.a is not valid
-css/css-cascade/at-scope-parsing.html#@scope (.a to (.b) is not valid
-css/css-cascade/at-scope-parsing.html#@scope (.a) 1px (.c) is not valid
-css/css-cascade/at-scope-parsing.html#@scope (.a) from (.c) is not valid
-css/css-cascade/at-scope-parsing.html#@scope (.a) is valid
-css/css-cascade/at-scope-parsing.html#@scope (.a) to (& > &) is valid
-css/css-cascade/at-scope-parsing.html#@scope (.a) to (&) is valid
-css/css-cascade/at-scope-parsing.html#@scope (.a) to (+ .b) is valid
-css/css-cascade/at-scope-parsing.html#@scope (.a) to (.b) is valid
-css/css-cascade/at-scope-parsing.html#@scope (.a) to (.b:hover, #c, div) is valid
-css/css-cascade/at-scope-parsing.html#@scope (.a) to (> .b) is valid
-css/css-cascade/at-scope-parsing.html#@scope (.a) to (div::before) is not valid
-css/css-cascade/at-scope-parsing.html#@scope (.a) to (~ .b) is valid
-css/css-cascade/at-scope-parsing.html#@scope (.a) to unknown (.c) is not valid
-css/css-cascade/at-scope-parsing.html#@scope (.a) to unknown(c) is not valid
-css/css-cascade/at-scope-parsing.html#@scope (.a) unknown (.c) is not valid
-css/css-cascade/at-scope-parsing.html#@scope (.a)to (.b) is valid
-css/css-cascade/at-scope-parsing.html#@scope (.a, .c <> .d) is not valid
-css/css-cascade/at-scope-parsing.html#@scope (.a:hover) is valid
-css/css-cascade/at-scope-parsing.html#@scope (.a:hover, #b, div) is valid
-css/css-cascade/at-scope-parsing.html#@scope (.c <> .d) is not valid
-css/css-cascade/at-scope-parsing.html#@scope (:is(div, span)) is valid
-css/css-cascade/at-scope-parsing.html#@scope (> &) to (>>) is not valid
-css/css-cascade/at-scope-parsing.html#@scope (div::after) is not valid
-css/css-cascade/at-scope-parsing.html#@scope (div::before) is not valid
-css/css-cascade/at-scope-parsing.html#@scope (slotted(div)) is not valid
-css/css-cascade/at-scope-parsing.html#@scope ))) is not valid
-css/css-cascade/at-scope-parsing.html#@scope 1px is not valid
-css/css-cascade/at-scope-parsing.html#@scope creep is not valid
-css/css-cascade/at-scope-parsing.html#@scope div is not valid
-css/css-cascade/at-scope-parsing.html#@scope is valid
-css/css-cascade/at-scope-parsing.html#@scope to () is not valid
-css/css-cascade/at-scope-parsing.html#@scope to (.a) is valid
-css/css-cascade/at-scope-parsing.html#@scope to is not valid
-css/css-cascade/at-scope-parsing.html#@scope unknown(.a) is not valid
-css/css-cascade/at-scope-parsing.html#@scope } is not valid
 css/css-cascade/at-scope-relative-syntax.html#> .foo in .nest,@scope created by insertRule valid
 css/css-cascade/at-scope-relative-syntax.html#> .foo in .nest,@scope created by string valid
 css/css-cascade/at-scope-relative-syntax.html#> .foo in .nest,@scope,@media screen created by insertRule valid
@@ -9448,8 +9461,6 @@ css/css-cascade/declaration-context.html#Bare declarations inside @scope vs. in 
 css/css-cascade/declaration-context.html#Bare declarations inside @scope vs. in a style rule parses the same declarations
 css/css-cascade/declaration-context.html#Declarations after a nested @page inside @scope are not restricted
 css/css-cascade/declaration-context.html#Ordinary declarations inserted into a scoped group retain their context
-css/css-cascade/duplicate-stylesheets.html#A nested implicitly scoped rule keeps each sheet's own scope root
-css/css-cascade/duplicate-stylesheets.html#Identical implicitly scoped sheets keep their own scope roots
 css/css-cascade/idlharness.html#idl_test setup
 css/css-cascade/import-conditions.html
 css/css-cascade/import-conditions.html#(width >= 0px) supports(display:block) is not a valid import condition
@@ -9603,76 +9614,14 @@ css/css-cascade/revert-rule-shadow.html#revert-rule in shadow-internal rule has 
 css/css-cascade/revert-rule-shadow.html#revert-rule in third ::part() rule falls back to second ::part() rule
 css/css-cascade/revert-rule-shadow.html#revert-rule on host and ::part() rule on part are independent
 css/css-cascade/revert-rule-shadow.html#revert-rule with no shadow fallback falls through to unset (inherited)
-css/css-cascade/scope-container.html#Style rules within @container are scoped
-css/css-cascade/scope-cssom.html#CSSScopeRule.cssText, implicit scope
-css/css-cascade/scope-cssom.html#CSSScopeRule.cssText, limit only
-css/css-cascade/scope-cssom.html#CSSScopeRule.cssText, root and limit
-css/css-cascade/scope-cssom.html#CSSScopeRule.cssText, root only
-css/css-cascade/scope-cssom.html#CSSScopeRule.end, implicit scope
-css/css-cascade/scope-cssom.html#CSSScopeRule.end, limit only
-css/css-cascade/scope-cssom.html#CSSScopeRule.end, root and limit
-css/css-cascade/scope-cssom.html#CSSScopeRule.end, root only
-css/css-cascade/scope-cssom.html#CSSScopeRule.start, implicit scope
-css/css-cascade/scope-cssom.html#CSSScopeRule.start, limit only
-css/css-cascade/scope-cssom.html#CSSScopeRule.start, root and limit
-css/css-cascade/scope-cssom.html#CSSScopeRule.start, root only
 css/css-cascade/scope-declarations.html#Declarations are parsed into CSSNestedDeclarations, prelude=
 css/css-cascade/scope-declarations.html#Declarations are parsed into CSSNestedDeclarations, prelude=(.a)
-css/css-cascade/scope-declarations.html#Scoped declarations apply to implicit scoping root
-css/css-cascade/scope-declarations.html#Scoped declarations apply to the scoping root
 css/css-cascade/scope-declarations.html#Scoped declarations apply with zero specificity
-css/css-cascade/scope-deep.html#Deep @scope nesting
-css/css-cascade/scope-evaluation.html#:scope selecting itself
-css/css-cascade/scope-evaluation.html#Any scope limit makes the element out of scope
-css/css-cascade/scope-evaluation.html#Inner @scope with :scope in from-selector
-css/css-cascade/scope-evaluation.html#Multiple scopes from same @scope-rule, only one limited
-css/css-cascade/scope-evaluation.html#Multiple scopes, :scope pseudo in to-selector
-css/css-cascade/scope-evaluation.html#Nested scopes
-css/css-cascade/scope-evaluation.html#Nested scopes, inner scoping root may be the outer scoping root
-css/css-cascade/scope-evaluation.html#Nested scopes, with to-selector
-css/css-cascade/scope-evaluation.html#Relative selector inside @scope
-css/css-cascade/scope-evaluation.html#Scope root with :has()
-css/css-cascade/scope-evaluation.html#Selecting self with :scope
-css/css-cascade/scope-evaluation.html#Simulated inclusive scoping limit
-css/css-cascade/scope-evaluation.html#Single scope
-css/css-cascade/scope-evaluation.html#Single scope with limit
-css/css-cascade/scope-evaluation.html#Single scope, :scope pseudo in main selector
-css/css-cascade/scope-evaluation.html#Single scope, :scope pseudo in to-selector
-css/css-cascade/scope-evaluation.html#The scoping limit is not in scope
-css/css-cascade/scope-focus.html#:focus in intermediate limit, :scope in subject
-css/css-cascade/scope-focus.html#:focus in limit, :scope in subject
-css/css-cascade/scope-focus.html#:focus via :scope in non-subject
-css/css-cascade/scope-focus.html#:focus via :scope in subject
-css/css-cascade/scope-hover.html#:hover in intermediate limit, :scope in subject
-css/css-cascade/scope-hover.html#:hover in limit, :scope in subject
-css/css-cascade/scope-hover.html#:hover via :scope in non-subject
-css/css-cascade/scope-hover.html#:hover via :scope in subject
-css/css-cascade/scope-implicit-constructed-document.html#& with a descendant combinator in implicit @scope in a constructed stylesheet adopted by a document
-css/css-cascade/scope-implicit-constructed-document.html#Child combinator in implicit @scope in a constructed stylesheet adopted by a document matches only the root element
-css/css-cascade/scope-implicit-constructed-document.html#Explicit :scope with a descendant combinator in implicit @scope in a constructed stylesheet adopted by a document
-css/css-cascade/scope-implicit-constructed-document.html#Implicit @scope in a constructed stylesheet adopted by a document does not match in shadow trees
-css/css-cascade/scope-implicit-constructed-document.html#Implicit @scope in a constructed stylesheet adopted by a document loses to a closer scoping root by proximity
-css/css-cascade/scope-implicit-constructed-document.html#Implicit @scope in a constructed stylesheet adopted by a document matches descendants
-css/css-cascade/scope-implicit-constructed-document.html#Implicit @scope in a constructed stylesheet adopted by a document matches the root element
-css/css-cascade/scope-implicit-constructed-document.html#Implicit @scope in a constructed stylesheet adopted by a document wins over unscoped rules by proximity
 css/css-cascade/scope-implicit-constructed-document.html#Implicit @scope in a constructed stylesheet adopted by both a document and a shadow root
-css/css-cascade/scope-implicit-constructed-document.html#Implicit @scope in a constructed stylesheet stops matching once the document no longer adopts it
-css/css-cascade/scope-implicit-constructed-document.html#Implicit @scope with a scope end in a constructed stylesheet adopted by a document
-css/css-cascade/scope-implicit-constructed-document.html#Nested @scope inside implicit @scope in a constructed stylesheet adopted by a document
 css/css-cascade/scope-implicit-external.html
 css/css-cascade/scope-implicit-external.html#@scope with external stylesheet through @import
 css/css-cascade/scope-implicit-external.html#@scope with external stylesheet through link element
-css/css-cascade/scope-implicit-remove-sheet.html#Implicit @scope rule initially matches
 css/css-cascade/scope-implicit-sibling-mutations.html#Sibling implicit scopes update independently when sheets move or disappear
-css/css-cascade/scope-implicit.html#:scope can style implicit root
-css/css-cascade/scope-implicit.html#@scope without prelude implicitly scopes to parent of owner node
-css/css-cascade/scope-implicit.html#@scope works with two identical stylesheets
-css/css-cascade/scope-implicit.html#Implicit @scope sandwiched between non-implicit scopes
-css/css-cascade/scope-implicit.html#Implicit @scope sandwiched right under an explicit scope
-css/css-cascade/scope-implicit.html#Implicit @scope with inner nesting selector
-css/css-cascade/scope-implicit.html#Implicit @scope with inner relative selector
-css/css-cascade/scope-implicit.html#Implicit @scope with limit
-css/css-cascade/scope-implicit.html#Proximity calculation of multiple implicit @scope
 css/css-cascade/scope-import-implicit.html#Scope-imported rule applies within implicit scope
 css/css-cascade/scope-import-inner-scope.html#@scope within scope-imported stylesheet matches
 css/css-cascade/scope-import-multiple.html#A stylesheet may be imported multiple times, and scoped differently
@@ -9681,44 +9630,8 @@ css/css-cascade/scope-import-parent-pseudo.html#The & selector matches the scopi
 css/css-cascade/scope-import-scope-end.html#Scope-imported rule applies within scope, above limit
 css/css-cascade/scope-import-scope-pseudo.html#The :scope pseudo-class works in imported stylesheets
 css/css-cascade/scope-import-scope-start.html#Scope-imported rule applies within scope
-css/css-cascade/scope-insert-rule.html#Existing implicit @scope rule keeps working after the stylesheet is mutated
-css/css-cascade/scope-insert-rule.html#Inserted implicit @scope rule can use :scope and be removed
-css/css-cascade/scope-insert-rule.html#Inserting a @scope rule with a prelude
-css/css-cascade/scope-insert-rule.html#Inserting an implicit @scope rule applies to the parent of the owner node
-css/css-cascade/scope-insert-rule.html#Inserting an implicit @scope rule into a grouping rule
-css/css-cascade/scope-invalidation.html#:empty in scope root, invalidated by child insertion/removal
-css/css-cascade/scope-invalidation.html#:not(scope) in ancestor
 css/css-cascade/scope-invalidation.html#:not(scope) in limit ancestor
 css/css-cascade/scope-invalidation.html#:not(scope) in limit subject
-css/css-cascade/scope-invalidation.html#:not(scope) in subject
-css/css-cascade/scope-invalidation.html#:nth-child() in scope limit
-css/css-cascade/scope-invalidation.html#:nth-child() in scope root
-css/css-cascade/scope-invalidation.html#:nth-child() in scope root, invalidated by sibling insertion/removal
-css/css-cascade/scope-invalidation.html#Ancestor element affecting nested scope root (Through latter selector in list)
-css/css-cascade/scope-invalidation.html#Element becoming root via + combinator
-css/css-cascade/scope-invalidation.html#Element becoming root via ~ combinator
-css/css-cascade/scope-invalidation.html#Element becoming root, with :scope in subject
-css/css-cascade/scope-invalidation.html#Element becoming root, with :scope selected by ~ combinator
-css/css-cascade/scope-invalidation.html#Element becoming scope root
-css/css-cascade/scope-invalidation.html#Element becoming scope root (selector list)
-css/css-cascade/scope-invalidation.html#Element becoming scope root, with inner :scope rule
-css/css-cascade/scope-invalidation.html#Modifying selectorText invalidates affected elements
-css/css-cascade/scope-invalidation.html#Modifying selectorText invalidates affected elements (>)
-css/css-cascade/scope-invalidation.html#Parent element affecting scope limit
-css/css-cascade/scope-invalidation.html#Parent element becoming scope limit
-css/css-cascade/scope-invalidation.html#Parent element becoming scope limit (selector list)
-css/css-cascade/scope-invalidation.html#Parent element of subject affecting scope limit
-css/css-cascade/scope-invalidation.html#Relative selectors set with selectorText are relative to :scope and &
-css/css-cascade/scope-invalidation.html#Sandwiched deep implicit scope root, :scope in subject
-css/css-cascade/scope-invalidation.html#Scope limit with :has()
-css/css-cascade/scope-invalidation.html#Scope root with :has()
-css/css-cascade/scope-invalidation.html#Scope root with :has(), :scope both subject and non-subject
-css/css-cascade/scope-invalidation.html#Scope root with :has(), :scope subject
-css/css-cascade/scope-invalidation.html#Sibling element affecting scope limit
-css/css-cascade/scope-invalidation.html#Subject element becoming scope limit
-css/css-cascade/scope-invalidation.html#Toggling inner/outer scope roots
-css/css-cascade/scope-layer.html#Style rules within @layer are scoped
-css/css-cascade/scope-media.html#Style rules within @media are scoped
 css/css-cascade/scope-name-defining-rules.html#@keyframes is unaffected by @scope
 css/css-cascade/scope-name-defining-rules.html#@keyframes is unaffected by non-matching @scope
 css/css-cascade/scope-name-defining-rules.html#@property is unaffected by @scope
@@ -9726,27 +9639,9 @@ css/css-cascade/scope-name-defining-rules.html#@property is unaffected by non-ma
 css/css-cascade/scope-nesting.html#:scope within nested and scoped rule
 css/css-cascade/scope-nesting.html#:scope within nested and scoped rule (implied &)
 css/css-cascade/scope-nesting.html#:scope within nested and scoped rule (relative)
-css/css-cascade/scope-nesting.html#@scope nested within style rule
-css/css-cascade/scope-nesting.html#Implicit (prelude-less) @scope as a nested group rule
-css/css-cascade/scope-nesting.html#Implicit :scope in <scope-end>
-css/css-cascade/scope-nesting.html#Implicit rule within nested @scope 
-css/css-cascade/scope-nesting.html#Implicit rule within nested @scope (proximity)
 css/css-cascade/scope-nesting.html#Insert a CSSNestedDeclarations rule directly in top-level @scope
 css/css-cascade/scope-nesting.html#Insert a nested style rule within @scope, &
 css/css-cascade/scope-nesting.html#Insert a nested style rule within @scope, :scope
-css/css-cascade/scope-nesting.html#Modifying selectorText invalidates inner scoped rules
-css/css-cascade/scope-nesting.html#Modifying selectorText invalidates inner scoped rules (nested declarations)
-css/css-cascade/scope-nesting.html#Mutating selectorText on outer style rule causes correct inner specificity
-css/css-cascade/scope-nesting.html#Nested :scope inside an :is
-css/css-cascade/scope-nesting.html#Nested nesting-selectors within scope's <stylesheet> select inclusive descendants of the scope root
-css/css-cascade/scope-nesting.html#Nesting-selector in <scope-end>
-css/css-cascade/scope-nesting.html#Nesting-selector within :scope rule
-css/css-cascade/scope-nesting.html#Nesting-selector within :scope rule (double nested)
-css/css-cascade/scope-nesting.html#Parent pseudo class within body of nested @scope
-css/css-cascade/scope-nesting.html#Parent pseudo class within scope-start
-css/css-cascade/scope-nesting.html#Relative selectors in <scope-end>
-css/css-cascade/scope-nesting.html#Scoped nested group rule
-css/css-cascade/scope-nesting.html#Scoped nested within another scope
 css/css-cascade/scope-overlapping-has.html#:has() with inner :scope works when scopes overlap
 css/css-cascade/scope-proximity.html#Alternating light/dark
 css/css-cascade/scope-proximity.html#Identical root with further proximity is not ignored
@@ -9763,57 +9658,7 @@ css/css-cascade/scope-shadow.html#Implicit @scope in construted stylesheet
 css/css-cascade/scope-shadow.html#Matching :host via &, :scope (non-subject)
 css/css-cascade/scope-shadow.html#Matching :host via &, :scope (non-subject, >)
 css/css-cascade/scope-shadow.html#Matching :host via &, :scope (subject)
-css/css-cascade/scope-specificity.html#@scope (#main) to (.b) { .a {  } } and .a
-css/css-cascade/scope-specificity.html#@scope (#main) { & .b {  } } and :where(#main) .b
-css/css-cascade/scope-specificity.html#@scope (#main) { .b {  } } and .b
-css/css-cascade/scope-specificity.html#@scope (#main) { :scope .b {  } } and .a .b
-css/css-cascade/scope-specificity.html#@scope (#main) { :scope .b {  } } and :scope .b
-css/css-cascade/scope-specificity.html#@scope (#main) { > .a {  } } and :where(#main) > .a
-css/css-cascade/scope-specificity.html#@scope (#main) { @scope (.a) { .b {  } } } and .b
-css/css-cascade/scope-specificity.html#@scope (#main) { div .b {  } } and div .b
-css/css-cascade/scope-specificity.html#@scope (#main) { div.b {  } } and div.b
-css/css-cascade/scope-specificity.html#@scope (#main, .foo, .bar) { #a {  } } and #a
-css/css-cascade/scope-specificity.html#@scope { & .b {  } } and :where(:scope) .b
 css/css-cascade/scope-starting-style.html#Style rules within @starting-style are scoped
-css/css-cascade/scope-style-sharing-001.html#@scope with sibling style sharing, first sibling enters scope
-css/css-cascade/scope-style-sharing-001.html#@scope with sibling style sharing, first sibling enters scope with :has
-css/css-cascade/scope-style-sharing-001.html#@scope with sibling style sharing, first sibling enters scope with ID selector
-css/css-cascade/scope-style-sharing-001.html#@scope with sibling style sharing, first sibling exits implicit scope
-css/css-cascade/scope-style-sharing-001.html#@scope with sibling style sharing, first sibling has implicit scope
-css/css-cascade/scope-style-sharing-001.html#@scope with sibling style sharing, first sibling matches scope
-css/css-cascade/scope-style-sharing-001.html#@scope with sibling style sharing, second sibling enters scope
-css/css-cascade/scope-style-sharing-001.html#@scope with sibling style sharing, second sibling enters scope with :has
-css/css-cascade/scope-style-sharing-001.html#@scope with sibling style sharing, second sibling enters scope with ID selector
-css/css-cascade/scope-style-sharing-001.html#@scope with sibling style sharing, second sibling exits implicit scope
-css/css-cascade/scope-style-sharing-001.html#@scope with sibling style sharing, second sibling exits scope
-css/css-cascade/scope-style-sharing-001.html#@scope with sibling style sharing, second sibling has implicit scope
-css/css-cascade/scope-style-sharing-001.html#@scope with sibling style sharing, with child relative implicit scope selector
-css/css-cascade/scope-style-sharing-002.html#@scope with cousin style sharing, first sibling does not have implicit scope
-css/css-cascade/scope-style-sharing-002.html#@scope with cousin style sharing, first sibling enters scope
-css/css-cascade/scope-style-sharing-002.html#@scope with cousin style sharing, first sibling enters scope ID selector
-css/css-cascade/scope-style-sharing-002.html#@scope with cousin style sharing, first sibling enters scope attribute selector
-css/css-cascade/scope-style-sharing-002.html#@scope with cousin style sharing, first sibling enters scope trivial attribute selector
-css/css-cascade/scope-style-sharing-002.html#@scope with cousin style sharing, first sibling enters scope with :has
-css/css-cascade/scope-style-sharing-002.html#@scope with cousin style sharing, first sibling exits scope
-css/css-cascade/scope-style-sharing-002.html#@scope with cousin style sharing, first sibling parent does not have implicit scope
-css/css-cascade/scope-style-sharing-002.html#@scope with cousin style sharing, second sibling does not have implicit scope
-css/css-cascade/scope-style-sharing-002.html#@scope with cousin style sharing, second sibling enters scope
-css/css-cascade/scope-style-sharing-002.html#@scope with cousin style sharing, second sibling enters scope ID selector
-css/css-cascade/scope-style-sharing-002.html#@scope with cousin style sharing, second sibling enters scope attribute selector
-css/css-cascade/scope-style-sharing-002.html#@scope with cousin style sharing, second sibling enters scope trivial attribute selector
-css/css-cascade/scope-style-sharing-002.html#@scope with cousin style sharing, second sibling enters scope with :has
-css/css-cascade/scope-style-sharing-002.html#@scope with cousin style sharing, second sibling exits scope
-css/css-cascade/scope-style-sharing-002.html#@scope with cousin style sharing, second sibling parent does not have implicit scope
-css/css-cascade/scope-style-sharing-002.html#@scope with cousin style sharing, with child relative implicit scope selector
-css/css-cascade/scope-supports.html#Style rules within @supports are scoped
-css/css-cascade/scope-visited-cssom.html#:link as scoped selector
-css/css-cascade/scope-visited-cssom.html#:link as scoping root
-css/css-cascade/scope-visited-cssom.html#:link as scoping root, :scope
-css/css-cascade/scope-visited-cssom.html#:not(:link) as scoping limit
-css/css-cascade/scope-visited-cssom.html#:not(:visited) as scoped selector
-css/css-cascade/scope-visited-cssom.html#:not(:visited) as scoping root
-css/css-cascade/scope-visited-cssom.html#:not(:visited) as scoping root, :scope
-css/css-cascade/scope-visited-cssom.html#:visited as scoping limit
 css/css-cascade/unset-value-storage.html#Storage of "unset" value
 css/css-color-adjust/animation/forced-color-adjust-no-interpolation.html#CSS Animations: property <forced-color-adjust> from [initial] to [none] at (-0.3) should be [initial]
 css/css-color-adjust/animation/forced-color-adjust-no-interpolation.html#CSS Animations: property <forced-color-adjust> from [initial] to [none] at (0) should be [initial]
@@ -24422,98 +24267,83 @@ css/css-grid/subgrid/subgridded-axis-content-distribution-001.html#.grid 7: colu
 css/css-grid/subgrid/subgridded-axis-content-distribution-001.html#.grid 8: columns, subgrid's own justify-content is ignored
 css/css-grid/table-grid-item-005.html#<table> grid items should fill their grid area
 css/css-grid/test-plan/index.html
-css/css-highlight-api/Highlight-iteration-with-modifications.html#Highlight iteration includes ranges added after starting the iteration (Set-like behavior)
-css/css-highlight-api/Highlight-iteration-with-modifications.html#Highlight iteration includes ranges added after starting the iteration when there were already ranges (Set-like behavior)
-css/css-highlight-api/Highlight-iteration-with-modifications.html#Highlight iteration is not modified when a range that was already visited is deleted and there are still ranges to visit
-css/css-highlight-api/Highlight-iteration-with-modifications.html#Highlight iteration skips all ranges when .clear() is called before visiting them (Set-like behavior)
-css/css-highlight-api/Highlight-iteration-with-modifications.html#Highlight iteration skips ranges deleted before being visited (Set-like behavior)
-css/css-highlight-api/Highlight-iteration-with-modifications.html#Highlight iteration skips ranges deleted before being visited even when other ranges remain (Set-like behavior)
-css/css-highlight-api/Highlight-iteration.html#Highlight can be iterated over all of its ranges initializing the iterator with .entries() and adding a range by passing it to the add function
-css/css-highlight-api/Highlight-iteration.html#Highlight can be iterated over all of its ranges initializing the iterator with .entries() and adding a range by passing it to the constructor
-css/css-highlight-api/Highlight-iteration.html#Highlight can be iterated over all of its ranges initializing the iterator with .entries() and adding two ranges by passing them to the add function
-css/css-highlight-api/Highlight-iteration.html#Highlight can be iterated over all of its ranges initializing the iterator with .entries() and adding two ranges by passing them to the constructor
-css/css-highlight-api/Highlight-iteration.html#Highlight can be iterated over all of its ranges initializing the iterator with customHighlight.keys() and adding a range by passing it to the add function
-css/css-highlight-api/Highlight-iteration.html#Highlight can be iterated over all of its ranges initializing the iterator with customHighlight.keys() and adding a range by passing it to the constructor
-css/css-highlight-api/Highlight-iteration.html#Highlight can be iterated over all of its ranges initializing the iterator with customHighlight.keys() and adding two ranges by passing them to the add function
-css/css-highlight-api/Highlight-iteration.html#Highlight can be iterated over all of its ranges initializing the iterator with customHighlight.keys() and adding two ranges by passing them to the constructor
-css/css-highlight-api/Highlight-iteration.html#Highlight can be iterated over all of its ranges initializing the iterator with customHighlight.values() and adding a range by passing it to the add function
-css/css-highlight-api/Highlight-iteration.html#Highlight can be iterated over all of its ranges initializing the iterator with customHighlight.values() and adding a range by passing it to the constructor
-css/css-highlight-api/Highlight-iteration.html#Highlight can be iterated over all of its ranges initializing the iterator with customHighlight.values() and adding two ranges by passing them to the add function
-css/css-highlight-api/Highlight-iteration.html#Highlight can be iterated over all of its ranges initializing the iterator with customHighlight.values() and adding two ranges by passing them to the constructor
-css/css-highlight-api/Highlight-iteration.html#Highlight can be iterated over all of its ranges initializing the iterator with customHighlight[Symbol.iterator]() and adding a range by passing it to the add function
-css/css-highlight-api/Highlight-iteration.html#Highlight can be iterated over all of its ranges initializing the iterator with customHighlight[Symbol.iterator]() and adding a range by passing it to the constructor
-css/css-highlight-api/Highlight-iteration.html#Highlight can be iterated over all of its ranges initializing the iterator with customHighlight[Symbol.iterator]() and adding two ranges by passing them to the add function
-css/css-highlight-api/Highlight-iteration.html#Highlight can be iterated over all of its ranges initializing the iterator with customHighlight[Symbol.iterator]() and adding two ranges by passing them to the constructor
-css/css-highlight-api/Highlight-iteration.html#Highlight can be iterated through using forEach when it has one range that was added by passing it to the add function
-css/css-highlight-api/Highlight-iteration.html#Highlight can be iterated through using forEach when it has one range that was added by passing it to the constructor
-css/css-highlight-api/Highlight-iteration.html#Highlight can be iterated through using forEach when it has two ranges that were added by passing them to the add function
-css/css-highlight-api/Highlight-iteration.html#Highlight can be iterated through using forEach when it has two ranges that were added by passing them to the constructor
-css/css-highlight-api/Highlight-iteration.html#Highlight can be iterated through when it's empty using forEach.
-css/css-highlight-api/Highlight-iteration.html#Highlight can be iterated when it's empty initializing the iterator with .entries()
-css/css-highlight-api/Highlight-iteration.html#Highlight can be iterated when it's empty initializing the iterator with customHighlight.keys()
-css/css-highlight-api/Highlight-iteration.html#Highlight can be iterated when it's empty initializing the iterator with customHighlight.values()
-css/css-highlight-api/Highlight-iteration.html#Highlight can be iterated when it's empty initializing the iterator with customHighlight[Symbol.iterator]()
-css/css-highlight-api/Highlight-multiple-type-attribute.html#Highlight type has a limited set of types
 css/css-highlight-api/Highlight-setlike-tampered-Set-prototype.html
-css/css-highlight-api/Highlight-setlike-tampered-Set-prototype.html#Highlight is a setlike interface that works as expected even if Set.prototype is tampered.
-css/css-highlight-api/Highlight-setlike.html#Highlight add and has methods work as expected (using the following combination of ranges [[object Range], [object Range], [object Range]])
-css/css-highlight-api/Highlight-setlike.html#Highlight add and has methods work as expected (using the following combination of ranges [[object Range], [object StaticRange], [object Range]])
-css/css-highlight-api/Highlight-setlike.html#Highlight add and has methods work as expected (using the following combination of ranges [[object StaticRange], [object Range], [object StaticRange]])
-css/css-highlight-api/Highlight-setlike.html#Highlight add and has methods work as expected (using the following combination of ranges [[object StaticRange], [object StaticRange], [object StaticRange]])
-css/css-highlight-api/Highlight-setlike.html#Highlight add method is chainable (using the following combination of ranges [[object Range], [object Range], [object Range]])
-css/css-highlight-api/Highlight-setlike.html#Highlight add method is chainable (using the following combination of ranges [[object Range], [object StaticRange], [object Range]])
-css/css-highlight-api/Highlight-setlike.html#Highlight add method is chainable (using the following combination of ranges [[object StaticRange], [object Range], [object StaticRange]])
-css/css-highlight-api/Highlight-setlike.html#Highlight add method is chainable (using the following combination of ranges [[object StaticRange], [object StaticRange], [object StaticRange]])
-css/css-highlight-api/Highlight-setlike.html#Highlight clear method works as expected (using the following combination of ranges [[object Range], [object Range], [object Range]])
-css/css-highlight-api/Highlight-setlike.html#Highlight clear method works as expected (using the following combination of ranges [[object Range], [object StaticRange], [object Range]])
-css/css-highlight-api/Highlight-setlike.html#Highlight clear method works as expected (using the following combination of ranges [[object StaticRange], [object Range], [object StaticRange]])
-css/css-highlight-api/Highlight-setlike.html#Highlight clear method works as expected (using the following combination of ranges [[object StaticRange], [object StaticRange], [object StaticRange]])
-css/css-highlight-api/Highlight-setlike.html#Highlight constructor behaves like a set when using equal ranges (using the following combination of ranges [[object Range], [object Range], [object Range]])
-css/css-highlight-api/Highlight-setlike.html#Highlight constructor behaves like a set when using equal ranges (using the following combination of ranges [[object Range], [object StaticRange], [object Range]])
-css/css-highlight-api/Highlight-setlike.html#Highlight constructor behaves like a set when using equal ranges (using the following combination of ranges [[object StaticRange], [object Range], [object StaticRange]])
-css/css-highlight-api/Highlight-setlike.html#Highlight constructor behaves like a set when using equal ranges (using the following combination of ranges [[object StaticRange], [object StaticRange], [object StaticRange]])
-css/css-highlight-api/Highlight-setlike.html#Highlight constructor works as expected when called with one range (using the following combination of ranges [[object Range], [object Range], [object Range]])
-css/css-highlight-api/Highlight-setlike.html#Highlight constructor works as expected when called with one range (using the following combination of ranges [[object Range], [object StaticRange], [object Range]])
-css/css-highlight-api/Highlight-setlike.html#Highlight constructor works as expected when called with one range (using the following combination of ranges [[object StaticRange], [object Range], [object StaticRange]])
-css/css-highlight-api/Highlight-setlike.html#Highlight constructor works as expected when called with one range (using the following combination of ranges [[object StaticRange], [object StaticRange], [object StaticRange]])
-css/css-highlight-api/Highlight-setlike.html#Highlight constructor works as expected when called with two ranges (using the following combination of ranges [[object Range], [object Range], [object Range]])
-css/css-highlight-api/Highlight-setlike.html#Highlight constructor works as expected when called with two ranges (using the following combination of ranges [[object Range], [object StaticRange], [object Range]])
-css/css-highlight-api/Highlight-setlike.html#Highlight constructor works as expected when called with two ranges (using the following combination of ranges [[object StaticRange], [object Range], [object StaticRange]])
-css/css-highlight-api/Highlight-setlike.html#Highlight constructor works as expected when called with two ranges (using the following combination of ranges [[object StaticRange], [object StaticRange], [object StaticRange]])
-css/css-highlight-api/Highlight-setlike.html#Highlight delete method works as expected (using the following combination of ranges [[object Range], [object Range], [object Range]])
-css/css-highlight-api/Highlight-setlike.html#Highlight delete method works as expected (using the following combination of ranges [[object Range], [object StaticRange], [object Range]])
-css/css-highlight-api/Highlight-setlike.html#Highlight delete method works as expected (using the following combination of ranges [[object StaticRange], [object Range], [object StaticRange]])
-css/css-highlight-api/Highlight-setlike.html#Highlight delete method works as expected (using the following combination of ranges [[object StaticRange], [object StaticRange], [object StaticRange]])
-css/css-highlight-api/Highlight-setlike.html#Highlight initializes empty (if no ranges are provided) and with priority 0.
-css/css-highlight-api/Highlight-type-attribute.tentative.html#Highlight has a mutable 'type' attribute that is a HighlightType enum.
-css/css-highlight-api/HighlightRegistry-highlightsFromPoint-ranges.html#CSS.highlights.highlightsFromPoint() returns HighlightHitResults with the Highlights and their corresponding Ranges and StaticRanges present at the given point in the right order on multi-line text.
-css/css-highlight-api/HighlightRegistry-highlightsFromPoint.html#CSS.highlights.highlightsFromPoint() does not return highlights with only collapsed ranges.
-css/css-highlight-api/HighlightRegistry-highlightsFromPoint.html#CSS.highlights.highlightsFromPoint() returns all overlapping ranges within the same highlight.
-css/css-highlight-api/HighlightRegistry-highlightsFromPoint.html#CSS.highlights.highlightsFromPoint() returns empty array for coordinates outside the viewport.
-css/css-highlight-api/HighlightRegistry-highlightsFromPoint.html#CSS.highlights.highlightsFromPoint() returns empty array when called on a display:none iframe document.
-css/css-highlight-api/HighlightRegistry-highlightsFromPoint.html#CSS.highlights.highlightsFromPoint() returns the Highlights with their corresponding ranges present at the given point in the right order.
-css/css-highlight-api/HighlightRegistry-highlightsFromPoint.html#CSS.highlights.highlightsFromPoint() should return an empty array when called with a point outside the document.
-css/css-highlight-api/HighlightRegistry-highlightsFromPoint.html#CSS.highlights.highlightsFromPoint() skips invalid StaticRanges.
 css/css-highlight-api/HighlightRegistry-iteration-with-modifications.html
 css/css-highlight-api/HighlightRegistry-iteration.html
-css/css-highlight-api/HighlightRegistry-maplike-tampered-Map-prototype.html#HighlightRegistry is a maplike interface that works as expected even if Map.prototype is tampered.
-css/css-highlight-api/HighlightRegistry-maplike.html#HighlightRegistry has a maplike interface.
-css/css-highlight-api/HighlightRegistry-maplike.html#HighlightRegistry initializes as it should.
-css/css-highlight-api/HighlightRegistry-maplike.html#HighlightRegistry.set() with an existing name preserves the insertion order (Map-like behavior)
 css/css-highlight-api/custom-highlight-animation-properties.tentative.html
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::grammar-error accepts animation-delay
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::grammar-error accepts animation-direction
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::grammar-error accepts animation-duration
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::grammar-error accepts animation-fill-mode
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::grammar-error accepts animation-iteration-count
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::grammar-error accepts animation-name
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::grammar-error accepts animation-play-state
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::grammar-error accepts opacity
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::grammar-error accepts transition-delay
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::grammar-error accepts transition-duration
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::grammar-error accepts transition-property
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::highlight(test) accepts animation-delay
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::highlight(test) accepts animation-direction
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::highlight(test) accepts animation-duration
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::highlight(test) accepts animation-fill-mode
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::highlight(test) accepts animation-iteration-count
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::highlight(test) accepts animation-name
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::highlight(test) accepts animation-play-state
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::highlight(test) accepts opacity
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::highlight(test) accepts transition-delay
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::highlight(test) accepts transition-duration
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::highlight(test) accepts transition-property
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::search-text accepts animation-delay
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::search-text accepts animation-direction
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::search-text accepts animation-duration
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::search-text accepts animation-fill-mode
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::search-text accepts animation-iteration-count
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::search-text accepts animation-name
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::search-text accepts animation-play-state
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::search-text accepts opacity
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::search-text accepts transition-delay
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::search-text accepts transition-duration
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::search-text accepts transition-property
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::selection accepts animation-delay
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::selection accepts animation-direction
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::selection accepts animation-duration
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::selection accepts animation-fill-mode
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::selection accepts animation-iteration-count
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::selection accepts animation-name
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::selection accepts animation-play-state
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::selection accepts opacity
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::selection accepts transition-delay
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::selection accepts transition-duration
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::selection accepts transition-property
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::spelling-error accepts animation-delay
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::spelling-error accepts animation-direction
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::spelling-error accepts animation-duration
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::spelling-error accepts animation-fill-mode
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::spelling-error accepts animation-iteration-count
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::spelling-error accepts animation-name
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::spelling-error accepts animation-play-state
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::spelling-error accepts opacity
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::spelling-error accepts transition-delay
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::spelling-error accepts transition-duration
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::spelling-error accepts transition-property
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::target-text accepts animation-delay
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::target-text accepts animation-direction
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::target-text accepts animation-duration
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::target-text accepts animation-fill-mode
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::target-text accepts animation-iteration-count
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::target-text accepts animation-name
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::target-text accepts animation-play-state
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::target-text accepts opacity
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::target-text accepts transition-delay
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::target-text accepts transition-duration
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::target-text accepts transition-property
 css/css-highlight-api/custom-highlight-universal-escaped-star.html#::highlight(\*) computed style is the escaped literal name's rule, merged with the universal base
 css/css-highlight-api/custom-highlight-universal-inheritance-computed.html#Registered highlight inherits from the named parent highlight
 css/css-highlight-api/custom-highlight-universal-inheritance-computed.html#Registered highlight inherits from the universal parent highlight
-css/css-highlight-api/custom-highlight-universal-parsing-and-computed-style.html#"::highlight()" should be an invalid selector
-css/css-highlight-api/custom-highlight-universal-parsing-and-computed-style.html#"::highlight(* foo)" should be an invalid selector
-css/css-highlight-api/custom-highlight-universal-parsing-and-computed-style.html#"::highlight(**)" should be an invalid selector
-css/css-highlight-api/custom-highlight-universal-parsing-and-computed-style.html#"::highlight(*.class)" should be an invalid selector
-css/css-highlight-api/custom-highlight-universal-parsing-and-computed-style.html#"::highlight(foo*)" should be an invalid selector
 css/css-highlight-api/custom-highlight-universal-parsing-and-computed-style.html#named highlight merges with the universal base on the same element
 css/css-highlight-api/custom-highlight-universal-parsing-and-computed-style.html#named highlight without its own rule falls back to the universal style
 css/css-highlight-api/highlight-opacity-computed.tentative.html#Explicit auto opacity on a highlight computes to auto
 css/css-highlight-api/highlight-opacity-computed.tentative.html#Omitted author opacity on a highlight computes to auto
-css/css-highlight-api/highlight-priority.html#Highlight priority attribute is mutable
 css/css-highlight-api/highlight-pseudo-computed.html#Different getComputedStyle() for ::highlight(bar) and same element
 css/css-highlight-api/highlight-pseudo-computed.html#getComputedStyle() for :::highlight(foo) should not return a style.
 css/css-highlight-api/highlight-pseudo-computed.html#getComputedStyle() for ::highlight should not return a style.
@@ -24527,6 +24357,9 @@ css/css-highlight-api/highlight-pseudo-computed.html#getComputedStyle() for ::hi
 css/css-highlight-api/highlight-pseudo-computed.html#getComputedStyle() for ::highlight(foo): should not return a style.
 css/css-highlight-api/highlight-pseudo-computed.html#getComputedStyle() for ::highlight(foo,bar) should not return a style.
 css/css-highlight-api/highlight-pseudo-from-font-computed.html
+css/css-highlight-api/highlight-pseudo-from-font-computed.html#getComputedStyle() for div specific highlight
+css/css-highlight-api/highlight-pseudo-from-font-computed.html#getComputedStyle() for root element
+css/css-highlight-api/highlight-pseudo-from-font-computed.html#getComputedStyle() for root highlight applied to div
 css/css-highlight-api/highlight-pseudo-parsing.html#"::highlight(foo):hover" should be an invalid selector
 css/css-highlight-api/highlight-pseudo-parsing.html#"::part(my-part)::highlight(foo)" should be a valid selector
 css/css-highlight-api/idlharness.window.html#idl_test setup
@@ -31073,8 +30906,6 @@ css/css-overflow/inheritance.html#Property overflow-block does not inherit
 css/css-overflow/inheritance.html#Property overflow-block has initial value visible
 css/css-overflow/inheritance.html#Property overflow-inline does not inherit
 css/css-overflow/inheritance.html#Property overflow-inline has initial value visible
-css/css-overflow/inheritance.html#Property scrollbar-gutter does not inherit
-css/css-overflow/inheritance.html#Property scrollbar-gutter has initial value auto
 css/css-overflow/keyboard-scroll.html
 css/css-overflow/keyboard-scroll.html#Keyboard scrolling scrolls the next nearest scroller if the clicked scroller is removed
 css/css-overflow/keyboard-scroll.html#Keyboard scrolling scrolls the scroller when clicked children are removed
@@ -31352,13 +31183,9 @@ css/css-overflow/parsing/scroll-target-group-valid.html#e.style['scroll-target-g
 css/css-overflow/parsing/scroll-target-group-valid.html#e.style['scroll-target-group'] = "none" should set the property value
 css/css-overflow/parsing/scroll-target-group-valid.html#e.style['scroll-target-group'] = "revert" should set the property value
 css/css-overflow/parsing/scroll-target-group-valid.html#e.style['scroll-target-group'] = "unset" should set the property value
-css/css-overflow/parsing/scrollbar-gutter-valid.html#e.style['scrollbar-gutter'] = "auto" should set the property value
 css/css-overflow/parsing/scrollbar-gutter-valid.html#e.style['scrollbar-gutter'] = "both-edges stable" should set the property value
-css/css-overflow/parsing/scrollbar-gutter-valid.html#e.style['scrollbar-gutter'] = "stable both-edges" should set the property value
-css/css-overflow/parsing/scrollbar-gutter-valid.html#e.style['scrollbar-gutter'] = "stable" should set the property value
 css/css-overflow/resizer-transform.tentative.html#Resizer should account for transforms to decide resize direction
 css/css-overflow/scroll-axis-lock-dynamic-change.html
-css/css-overflow/scroll-axis-lock-dynamic-change.html#Dynamically setting to scroll-axis-lock between none and auto values works for touch scroll.
 css/css-overflow/scroll-axis-lock-dynamic-change.html#Dynamically setting to scroll-axis-lock between none and auto values works for wheel scroll.
 css/css-overflow/scroll-axis-lock-inheritance.html#Property scroll-axis-lock does not inherit
 css/css-overflow/scroll-axis-lock-inheritance.html#Property scroll-axis-lock has initial value auto
@@ -31408,11 +31235,7 @@ css/css-overflow/scroll-axis-lock-none-touch-subframe.html
 css/css-overflow/scroll-axis-lock-none-touch-subframe.html#scroll-axis-lock: none on iframe.contentDocument.scrollingElement allows free diagonal touch scroll even with steep angle (no railing to X)
 css/css-overflow/scroll-axis-lock-none-touch-subframe.html#scroll-axis-lock: none on iframe.contentDocument.scrollingElement allows free diagonal touch scroll even with steep angle (no railing to Y)
 css/css-overflow/scroll-axis-lock-none-touch-viewport.html
-css/css-overflow/scroll-axis-lock-none-touch-viewport.html#scroll-axis-lock: none on scrollingElement allows free diagonal touch scroll of the viewport even with steep angle (no railing to X)
-css/css-overflow/scroll-axis-lock-none-touch-viewport.html#scroll-axis-lock: none on scrollingElement allows free diagonal touch scroll of the viewport even with steep angle (no railing to Y)
 css/css-overflow/scroll-axis-lock-none-touch.html
-css/css-overflow/scroll-axis-lock-none-touch.html#scroll-axis-lock: none allows free diagonal touch scroll even with steep angle (no railing to X)
-css/css-overflow/scroll-axis-lock-none-touch.html#scroll-axis-lock: none allows free diagonal touch scroll even with steep angle (no railing to Y)
 css/css-overflow/scroll-axis-lock-none-wheel-subframe.html
 css/css-overflow/scroll-axis-lock-none-wheel-subframe.html#scroll-axis-lock: none on iframe.contentDocument.scrollingElement allows free diagonal wheel scroll even with steep angle (no railing to X)
 css/css-overflow/scroll-axis-lock-none-wheel-subframe.html#scroll-axis-lock: none on iframe.contentDocument.scrollingElement allows free diagonal wheel scroll even with steep angle (no railing to Y)
@@ -31423,7 +31246,6 @@ css/css-overflow/scroll-axis-lock-none-wheel.html
 css/css-overflow/scroll-axis-lock-none-wheel.html#scroll-axis-lock: none allows free diagonal wheel scroll even with steep angle (no railing to X)
 css/css-overflow/scroll-axis-lock-none-wheel.html#scroll-axis-lock: none allows free diagonal wheel scroll even with steep angle (no railing to Y)
 css/css-overflow/scroll-axis-lock-not-propagated-from-body-quirks.html
-css/css-overflow/scroll-axis-lock-not-propagated-from-body-quirks.html#scroll-axis-lock: none on body does not propagate to viewport (touch scroll)
 css/css-overflow/scroll-axis-lock-not-propagated-from-body-quirks.html#scroll-axis-lock: none on body does not propagate to viewport (wheel scroll)
 css/css-overflow/scroll-inside-with-border-radius.html
 css/css-overflow/scroll-inside-with-border-radius.html#Wheel scrolling inside a box with a rounded border scrolls beyond content rectangle
@@ -32972,7 +32794,6 @@ css/css-pseudo/CSSPseudoElement-view-transitions.tentative.html#CSSPseudoElement
 css/css-pseudo/CSSPseudoElement-view-transitions.tentative.html#CSSPseudoElement hierarchy is correctly built when querying sub-pseudo-elements
 css/css-pseudo/CSSPseudoElement-view-transitions.tentative.html#CSSPseudoElement isolates view transitions with different names and validates them during traversal
 css/css-pseudo/CSSPseudoElement-view-transitions.tentative.html#selectorText of view transition pseudo-elements includes the name
-css/css-pseudo/backdrop-animate.html#'backgroundColor' animation
 css/css-pseudo/backdrop-pseudo-element-click.html#Clicking on dialog's ::backdrop sets pseudoTarget to the CSSPseudoElement
 css/css-pseudo/events-on-after-before-marker.tentative.html#click exiting ::after gives LCA as target and null pseudoTarget
 css/css-pseudo/events-on-after-before-marker.tentative.html#click from ::after::marker to ::after fires on ::after with pseudoTarget
@@ -33030,7 +32851,6 @@ css/css-pseudo/first-letter-allowed-properties.html#textUnderlinePosition should
 css/css-pseudo/first-letter-allowed-properties.html#verticalAlign should be applied to first-letter pseudo elements.
 css/css-pseudo/first-letter-allowed-properties.html#wordSpacing should be applied to first-letter pseudo elements.
 css/css-pseudo/first-letter-animate.html#'color' + 'transform' animation
-css/css-pseudo/first-letter-animate.html#'color' animation
 css/css-pseudo/first-letter-animate.html#'transform' animation
 css/css-pseudo/first-letter-punctuation-and-space.html
 css/css-pseudo/first-letter-punctuation-and-space.html#Following punctuation ! (\u+0021) of category Po should be included
@@ -33188,7 +33008,6 @@ css/css-pseudo/first-line-allowed-properties.html#wordSpacing should be applied 
 css/css-pseudo/first-line-allowed-properties.html#wordSpacing should be applied to first-line pseudo elements (display:flex)
 css/css-pseudo/first-line-allowed-properties.html#wordSpacing should be applied to first-line pseudo elements (display:inline)
 css/css-pseudo/first-line-animate.html#'color' + 'transform' animation
-css/css-pseudo/first-line-animate.html#'color' animation
 css/css-pseudo/first-line-animate.html#'transform' animation
 css/css-pseudo/highlight-cascade/highlight-cascade-007.html#M span::selection’s inherited text-shadow respects M’s font-size
 css/css-pseudo/highlight-cascade/highlight-cascade-007.html#M::selection’s own text-shadow respects M’s font-size
@@ -33313,7 +33132,6 @@ css/css-pseudo/input-element-pseudo-open.optional.html#CSS :open for <input type
 css/css-pseudo/input-element-pseudo-open.optional.html#CSS :open for <input type=time>
 css/css-pseudo/input-element-pseudo-open.optional.html#CSS :open for <input type=week>
 css/css-pseudo/marker-animate.html#'color' + 'opacity' animation
-css/css-pseudo/marker-animate.html#'color' animation
 css/css-pseudo/marker-animate.html#'opacity' animation
 css/css-pseudo/marker-computed-content.html#Computed 'content' for list-item ::marker, variant default
 css/css-pseudo/marker-computed-content.html#Computed 'content' for list-item ::marker, variant image
@@ -52905,10 +52723,6 @@ css/css-ui/parsing/cursor-valid.html#e.style['cursor'] = "light-dark(url(\"https
 css/css-ui/parsing/cursor-valid.html#e.style['cursor'] = "light-dark(url(\"https://example.com/light\"), url(\"https://example.com/dark\")), pointer" should set the property value
 css/css-ui/parsing/cursor-valid.html#e.style['cursor'] = "url(\"https://example.com/\") 1 calc(2 + 0), copy" should set the property value
 css/css-ui/parsing/cursor-valid.html#e.style['cursor'] = "url(\"https://example.com/\"), light-dark(url(\"https://example.com/light\"), url(\"https://example.com/dark\")) 3 4, move" should set the property value
-css/css-ui/parsing/field-sizing-computed.html#Property field-sizing value 'content'
-css/css-ui/parsing/field-sizing-computed.html#Property field-sizing value 'fixed'
-css/css-ui/parsing/field-sizing-valid.html#e.style['field-sizing'] = "content" should set the property value
-css/css-ui/parsing/field-sizing-valid.html#e.style['field-sizing'] = "fixed" should set the property value
 css/css-ui/parsing/interactivity-computed.html#CSS Animations: property <interactivity> from [auto] to [inert] at (-0.3) should be [auto]
 css/css-ui/parsing/interactivity-computed.html#CSS Animations: property <interactivity> from [auto] to [inert] at (0) should be [auto]
 css/css-ui/parsing/interactivity-computed.html#CSS Animations: property <interactivity> from [auto] to [inert] at (0.3) should be [auto]
@@ -68991,25 +68805,10 @@ css/motion/parsing/offset-shorthand.html#e.style['offset'] = "top right / top le
 css/motion/parsing/offset-shorthand.html#e.style['offset'] = "top right / top left" should set offset-path
 css/motion/parsing/offset-shorthand.html#e.style['offset'] = "top right / top left" should set offset-position
 css/motion/parsing/offset-shorthand.html#e.style['offset'] = "top right / top left" should set offset-rotate
-css/selectors/active-after-relayouts.html#:active pseudo-class works properly when triggering a layout that changes the target's position
-css/selectors/active-display-none-001.html#:active on ancestor with display:none does not prevent click from bubbling
 css/selectors/active-inside-link.html
-css/selectors/active-inside-link.html#element clicked inside a link matches :active
 css/selectors/active-observable.html
-css/selectors/active-observable.html#:active applies on press and clears on release with preventDefault() on mousedown
-css/selectors/active-observable.html#:active applies on press and clears on release with preventDefault() on pointerdown
-css/selectors/active-observable.html#:active is cleared on release even when mouseup listener calls preventDefault()
-css/selectors/active-observable.html#:active is cleared on release even when pointerup listener calls preventDefault()
-css/selectors/active-observable.html#:active is set while held and cleared after the pointer is released
-css/selectors/active-observable.html#:active persists while the held pointer moves within the target
-css/selectors/active-observable.html#Ancestor of clicked element matches :active within mousedown listener
-css/selectors/active-observable.html#Ancestor of clicked element matches :active within pointerdown listener
-css/selectors/active-observable.html#Clicked element matches :active within its mousedown listener
-css/selectors/active-observable.html#Clicked element matches :active within its pointerdown listener
 css/selectors/active-observable.html#Non-primary (middle) button press activates :active
 css/selectors/active-observable.html#Non-primary (right) button press activates :active
-css/selectors/active-observable.html#Text node press target activates its parent element (mousedown)
-css/selectors/active-observable.html#Text node press target activates its parent element (pointerdown)
 css/selectors/active-toplayer-001.html#Clicking inside a modal dialog should not propagate :active beyond the dialog.
 css/selectors/active-toplayer-001.html#Clicking inside a popover should not propagate :active beyond the popover.
 css/selectors/active-toplayer-001.html#With nested top layer elements, :active should stop at the innermost top layer boundary.
@@ -69291,9 +69090,6 @@ css/selectors/focus-within-toplayer-001.html#Focusing inside a modal dialog shou
 css/selectors/focus-within-toplayer-001.html#Focusing inside a popover should not propagate :focus-within beyond the popover.
 css/selectors/focus-within-toplayer-001.html#With nested top layer elements, :focus-within should stop at the innermost top layer boundary.
 css/selectors/hover-002.html
-css/selectors/hover-002.html#Hover #hovered element should make it go green
-css/selectors/hover-002.html#Hover #hoveredContents child should make it go green
-css/selectors/hover-boundary-events.html#Boundary events for a move from #a to #b observe the new :hover state
 css/selectors/hover-toplayer-001.html#Hovering inside a modal dialog should not propagate :hover beyond the dialog.
 css/selectors/hover-toplayer-001.html#Hovering inside a popover should not propagate :hover beyond the popover.
 css/selectors/hover-toplayer-001.html#With nested top layer elements, :hover should stop at the innermost top layer boundary.
@@ -69379,7 +69175,6 @@ css/selectors/invalidation/host-has-shadow-tree-element-at-subject-position.html
 css/selectors/invalidation/host-has-shadow-tree-element-at-subject-position.html#Remove .descendant from #shadow_descendant.grand_child
 css/selectors/invalidation/host-has-shadow-tree-element-at-subject-position.html#Remove .grand_child from #shadow_descendant
 css/selectors/invalidation/hover-active-pseudo-classes-when-ancestor-changes.html
-css/selectors/invalidation/hover-active-pseudo-classes-when-ancestor-changes.html#Descendant :hover and :hover:active when an ancestor class changes
 css/selectors/invalidation/input-in-range-in-has-with-readonly.html#:in-range in :has() invalidation when removing readonly
 css/selectors/invalidation/input-in-range-in-has-with-readonly.html#:in-range in :has() invalidation when setting readonly
 css/selectors/invalidation/input-in-range-in-has-with-readonly.html#:out-of-range in :has() invalidation when removing readonly
@@ -69428,7 +69223,6 @@ css/selectors/invalidation/part-dir.html#::part():dir() invalidation
 css/selectors/invalidation/part-dir.html#::part():dir() invalidation from setAttribute
 css/selectors/invalidation/part-lang.html#::part():lang() invalidation
 css/selectors/invalidation/part-lang.html#::part():lang() invalidation from setAttribute
-css/selectors/invalidation/state-in-has.html#Test :has() invalidation with :state() pseudo-classes
 css/selectors/invalidation/target-pseudo-in-has.html#CSS Selectors Invalidation: :target pseudo-class in :has() argument
 css/selectors/invalidation/user-action-pseudo-classes-in-has.html#CSS Selectors Invalidation: user-action pseudo classes in :has() argument
 css/selectors/invalidation/user-valid-user-invalid.html#:user-valid and :user-invalid should invalidate after user input.
@@ -69934,32 +69728,9 @@ custom-elements/reactions/HTMLTableElement.html#tHead on HTMLTableElement must e
 custom-elements/reactions/Node.html#replaceChild on ChildNode must enqueue a disconnected reaction, an adopted reaction, and a connected reaction when the custom element was in another document
 custom-elements/reactions/Range.html#createContextualFragment on Range must construct a custom element
 custom-elements/reactions/ShadowRoot.html#innerHTML on ShadowRoot must upgrade a custom element
-custom-elements/state/ElementInternals-states.html#CustomStateSet behavior of ElementInternals.states: Exceptions
-custom-elements/state/ElementInternals-states.html#CustomStateSet behavior of ElementInternals.states: Initial state
-custom-elements/state/ElementInternals-states.html#CustomStateSet behavior of ElementInternals.states: Modifications
-custom-elements/state/ElementInternals-states.html#Updating a CustomStateSet while iterating it should work
-custom-elements/state/custom-state-set-strong-ref.html#customstateset doesn't crash after GC on detached node
 custom-elements/state/state-css-selector-nth-of.html
-custom-elements/state/state-css-selector-nth-of.html#state selector has influence on nth-of when state is applied
-custom-elements/state/state-css-selector-nth-of.html#state selector only applies on given ident
-custom-elements/state/state-css-selector-nth-of.html#style is invalided on clear()
-custom-elements/state/state-css-selector-shadow-dom.html#state selector has influence when state is applied
-custom-elements/state/state-css-selector-shadow-dom.html#state selector has no influence when state is not applied
-custom-elements/state/state-css-selector-shadow-dom.html#state selector only applies on given ident
-custom-elements/state/state-css-selector.html#state selector has influence when state is applied
-custom-elements/state/state-css-selector.html#state selector has no influence on sibling selectors when not applied
-custom-elements/state/state-css-selector.html#state selector has no influence when state is not applied
-custom-elements/state/state-css-selector.html#state selector influences has() when state is applied
-custom-elements/state/state-css-selector.html#state selector influences siblings when state is applied
-custom-elements/state/state-css-selector.html#state selector only applies on given ident
-custom-elements/state/state-css-selector.html#state selector only applies to has() on given ident
-custom-elements/state/state-css-selector.html#state selector only applies to siblings on given ident
-custom-elements/state/state-css-selector.html#states added multiple times counts as one
-custom-elements/state/state-css-selector.html#style is invalided on clear()
 custom-elements/state/state-pseudo-class.html#:state(foo) and ::part()
 custom-elements/state/state-pseudo-class.html#:state(foo) and :host()
-custom-elements/state/state-pseudo-class.html#:state(foo) and other pseudo classes
-custom-elements/state/state-pseudo-class.html#:state(foo) in simple cases
 custom-elements/throw-on-dynamic-markup-insertion-counter-construct-xml-parser.xhtml#document.close() must throw an InvalidStateError when synchronously constructing a custom element
 custom-elements/throw-on-dynamic-markup-insertion-counter-construct-xml-parser.xhtml#document.close() of another document must not throw an InvalidStateError when synchronously constructing a custom element
 custom-elements/throw-on-dynamic-markup-insertion-counter-construct-xml-parser.xhtml#document.open("text/html") must throw an InvalidStateError when synchronously constructing a custom element
@@ -70079,16 +69850,6 @@ dom/events/non-cancelable-when-passive/non-passive-mousewheel-event-listener-on-
 dom/events/non-cancelable-when-passive/non-passive-mousewheel-event-listener-on-document.html#non-passive mousewheel event listener on document
 dom/events/non-cancelable-when-passive/non-passive-mousewheel-event-listener-on-root.html#non-passive mousewheel event listener on root
 dom/events/non-cancelable-when-passive/non-passive-mousewheel-event-listener-on-window.html#non-passive mousewheel event listener on window
-dom/events/non-cancelable-when-passive/non-passive-touchmove-event-listener-on-body.html#non-passive touchmove event listener on body
-dom/events/non-cancelable-when-passive/non-passive-touchmove-event-listener-on-div.html#non-passive touchmove event listener on div
-dom/events/non-cancelable-when-passive/non-passive-touchmove-event-listener-on-document.html#non-passive touchmove event listener on document
-dom/events/non-cancelable-when-passive/non-passive-touchmove-event-listener-on-root.html#non-passive touchmove event listener on root
-dom/events/non-cancelable-when-passive/non-passive-touchmove-event-listener-on-window.html#non-passive-touchmove-event-listener-on-window
-dom/events/non-cancelable-when-passive/non-passive-touchstart-event-listener-on-body.html#non-passive touchstart event listener on body
-dom/events/non-cancelable-when-passive/non-passive-touchstart-event-listener-on-div.html#non-passive touchstart event listener on div
-dom/events/non-cancelable-when-passive/non-passive-touchstart-event-listener-on-document.html#non-passive touchstart event listener on document
-dom/events/non-cancelable-when-passive/non-passive-touchstart-event-listener-on-root.html#non-passive touchstart event listener on root
-dom/events/non-cancelable-when-passive/non-passive-touchstart-event-listener-on-window.html#non-passive touchstart event listener on window
 dom/events/non-cancelable-when-passive/passive-mousewheel-event-listener-on-body.html#passive mousewheel event listener on body
 dom/events/non-cancelable-when-passive/passive-mousewheel-event-listener-on-div.html#passive mousewheel event listener on div
 dom/events/non-cancelable-when-passive/passive-mousewheel-event-listener-on-document.html#passive mousewheel event listener on document
@@ -70109,10 +69870,6 @@ dom/events/non-cancelable-when-passive/passive-wheel-event-listener-on-div.html#
 dom/events/non-cancelable-when-passive/passive-wheel-event-listener-on-document.html#passive wheel event listener on document
 dom/events/non-cancelable-when-passive/passive-wheel-event-listener-on-root.html#passive wheel event listener on root
 dom/events/non-cancelable-when-passive/passive-wheel-event-listener-on-window.html#passive wheel event listener on window
-dom/events/non-cancelable-when-passive/synthetic-events-cancelable.html#Synthetic touchcancel event with interface TouchEvent is not cancelable
-dom/events/non-cancelable-when-passive/synthetic-events-cancelable.html#Synthetic touchend event with interface TouchEvent is not cancelable
-dom/events/non-cancelable-when-passive/synthetic-events-cancelable.html#Synthetic touchmove event with interface TouchEvent is not cancelable
-dom/events/non-cancelable-when-passive/synthetic-events-cancelable.html#Synthetic touchstart event with interface TouchEvent is not cancelable
 dom/events/relatedTarget.window.html#Reset targets before activation behavior
 dom/events/relatedTarget.window.html#Retarget a shadow-tree relatedTarget
 dom/events/scrolling/input-text-scroll-event-when-using-arrow-keys.html
@@ -70157,7 +69914,6 @@ dom/events/scrolling/scrollend-event-fired-to-document.html
 dom/events/scrolling/scrollend-event-fired-to-document.html#testing, horizontal
 dom/events/scrolling/scrollend-event-fired-to-document.html#testing, vertical
 dom/events/scrolling/scrollend-event-fired-to-element-with-overscroll-behavior.html
-dom/events/scrolling/scrollend-event-fired-to-element-with-overscroll-behavior.html#Tests that the scroll is not propagated beyond div with non-auto overscroll-behavior.
 dom/events/scrolling/scrollend-event-fired-to-window.html
 dom/events/scrolling/scrollend-event-fired-to-window.html#testing, vertical
 dom/events/scrolling/scrollend-event-fires-for-repeat-key-ending-after-scroll-container-end-is-reached.html
@@ -70171,8 +69927,6 @@ dom/events/scrolling/scrollend-event-fires-to-iframe-window.html#Tests that the 
 dom/events/scrolling/scrollend-event-fires-to-iframe-window.html#Tests that the target_div within iframe gets scrollend event when touch dragging.
 dom/events/scrolling/scrollend-event-fires-to-iframe-window.html#scrollend fires to iframe window on mousewheelscroll
 dom/events/scrolling/scrollend-event-for-user-scroll.html
-dom/events/scrolling/scrollend-event-for-user-scroll.html#Tests that the target_div gets scrollend event when clicking scrollbar.
-dom/events/scrolling/scrollend-event-for-user-scroll.html#Tests that the target_div gets scrollend event when dragging the scrollbar thumb.
 dom/events/scrolling/scrollend-event-for-user-scroll.html#Tests that the target_div gets scrollend event when mouse wheel scrolling.
 dom/events/scrolling/scrollend-event-for-user-scroll.html#Tests that the target_div gets scrollend event when sending DOWN key to the target.
 dom/events/scrolling/scrollend-event-for-user-scroll.html#Tests that the target_div gets scrollend event when touch dragging.
@@ -70307,9 +70061,7 @@ dom/nodes/Document-createEvent.https.html#MessageEvent should be an alias for Me
 dom/nodes/Document-createEvent.https.html#STORAGEEVENT should be an alias for StorageEvent.
 dom/nodes/Document-createEvent.https.html#StorageEvent should be an alias for StorageEvent.
 dom/nodes/Document-createEvent.https.html#TEXTEVENT should be an alias for TextEvent.
-dom/nodes/Document-createEvent.https.html#TOUCHEVENT should be an alias for TouchEvent.
 dom/nodes/Document-createEvent.https.html#TextEvent should be an alias for TextEvent.
-dom/nodes/Document-createEvent.https.html#TouchEvent should be an alias for TouchEvent.
 dom/nodes/Document-createEvent.https.html#createEvent('DEVICEMOTIONEVENT') should be initialized correctly.
 dom/nodes/Document-createEvent.https.html#createEvent('DEVICEORIENTATIONEVENT') should be initialized correctly.
 dom/nodes/Document-createEvent.https.html#createEvent('DRAGEVENT') should be initialized correctly.
@@ -70320,21 +70072,17 @@ dom/nodes/Document-createEvent.https.html#createEvent('MESSAGEEVENT') should be 
 dom/nodes/Document-createEvent.https.html#createEvent('MessageEvent') should be initialized correctly.
 dom/nodes/Document-createEvent.https.html#createEvent('STORAGEEVENT') should be initialized correctly.
 dom/nodes/Document-createEvent.https.html#createEvent('StorageEvent') should be initialized correctly.
-dom/nodes/Document-createEvent.https.html#createEvent('TOUCHEVENT') should be initialized correctly.
-dom/nodes/Document-createEvent.https.html#createEvent('TouchEvent') should be initialized correctly.
 dom/nodes/Document-createEvent.https.html#createEvent('devicemotionevent') should be initialized correctly.
 dom/nodes/Document-createEvent.https.html#createEvent('deviceorientationevent') should be initialized correctly.
 dom/nodes/Document-createEvent.https.html#createEvent('dragevent') should be initialized correctly.
 dom/nodes/Document-createEvent.https.html#createEvent('messageevent') should be initialized correctly.
 dom/nodes/Document-createEvent.https.html#createEvent('storageevent') should be initialized correctly.
-dom/nodes/Document-createEvent.https.html#createEvent('touchevent') should be initialized correctly.
 dom/nodes/Document-createEvent.https.html#devicemotionevent should be an alias for DeviceMotionEvent.
 dom/nodes/Document-createEvent.https.html#deviceorientationevent should be an alias for DeviceOrientationEvent.
 dom/nodes/Document-createEvent.https.html#dragevent should be an alias for DragEvent.
 dom/nodes/Document-createEvent.https.html#messageevent should be an alias for MessageEvent.
 dom/nodes/Document-createEvent.https.html#storageevent should be an alias for StorageEvent.
 dom/nodes/Document-createEvent.https.html#textevent should be an alias for TextEvent.
-dom/nodes/Document-createEvent.https.html#touchevent should be an alias for TouchEvent.
 dom/nodes/Document-createProcessingInstruction-xhtml.xhtml#Should throw an INVALID_CHARACTER_ERR for target "U+d800" and data "x".
 dom/nodes/Document-createProcessingInstruction.html#Should throw an INVALID_CHARACTER_ERR for target "U+d800" and data "x".
 dom/nodes/Element-classlist.html#classList.replace(" ", "") with attribute value null (HTML node)
@@ -70444,7 +70192,6 @@ dom/nodes/moveBefore/form-associated-custom-element-reset.html#Moving a non-form
 dom/nodes/moveBefore/form-associated-custom-element-reset.html#Moving an ancestor of an ID match across a shadow boundary updates custom control form owners in both trees
 dom/nodes/moveBefore/fullscreen-preserve.html#Document#fullscreenElement
 dom/nodes/moveBefore/hover-style-update.html#Element loses hover when moved to different position
-dom/nodes/moveBefore/hover-style-update.html#Hover works immediately after moved
 dom/nodes/moveBefore/iframe-document-preserve.window.html#moveBefore(): about:blank iframe's document is preserved
 dom/nodes/moveBefore/iframe-document-preserve.window.html#moveBefore(): cross-origin iframe is preserved: remove new parent
 dom/nodes/moveBefore/iframe-document-preserve.window.html#moveBefore(): cross-origin iframe is preserved: remove self
@@ -71039,7 +70786,6 @@ editing/other/cefalse-boundaries-deletion.html#cE=false elements can be removed 
 editing/other/cefalse-boundaries-deletion.html#cE=false elements can be removed from the end of the cE=true elements
 editing/other/copy-elements-with-css-vars.tentative.html#Test for resolving css variables on copy
 editing/other/copy-paste-before-non-editable.html#Copy pasting in editable area should not lose data in non-editable area
-editing/other/copy-paste-in-styled-inline-editing-host.https.html#Copying text in styled inline editing host should not duplicate the editing host
 editing/other/copy-table-selection-ending-at-row-end-in-contenteditable.html#Test for copying a table in a contenteditable with the selection ending at the end of a row
 editing/other/copy-table-selection-ending-at-row-end.html#Test for copying a table with the selection ending at the end of a row
 editing/other/delete-at-end-boundary-of-div-followed-by-inline-element-containing-hidden-select-element-with-non-editable-node.html#waiting for command to execute
@@ -71665,22 +71411,6 @@ editing/other/trailing-linebreak-of-inline-editing-host.tentative.html#"paste", 
 editing/other/trailing-linebreak-of-inline-editing-host.tentative.html#"paste", "<br>" should make the editing host has 2 lines (XYZ<span contenteditable></span><br>)
 editing/other/trailing-linebreak-of-inline-editing-host.tentative.html#"paste", "<br>" should make the editing host has 2 lines (XYZ<span contenteditable></span><div>child block</div>)
 editing/other/trailing-linebreak-of-inline-editing-host.tentative.html#"paste", "<br>" should make the editing host has 2 lines (XYZ<span contenteditable></span>XYZ)
-editing/other/trailing-linebreak-of-inline-editing-host.tentative.html#"paste", "abc" should work (<br><span contenteditable></span>)
-editing/other/trailing-linebreak-of-inline-editing-host.tentative.html#"paste", "abc" should work (<br><span contenteditable></span><br>)
-editing/other/trailing-linebreak-of-inline-editing-host.tentative.html#"paste", "abc" should work (<br><span contenteditable></span><div>child block</div>)
-editing/other/trailing-linebreak-of-inline-editing-host.tentative.html#"paste", "abc" should work (<br><span contenteditable></span>XYZ)
-editing/other/trailing-linebreak-of-inline-editing-host.tentative.html#"paste", "abc" should work (<div>child block</div><span contenteditable></span>)
-editing/other/trailing-linebreak-of-inline-editing-host.tentative.html#"paste", "abc" should work (<div>child block</div><span contenteditable></span><br>)
-editing/other/trailing-linebreak-of-inline-editing-host.tentative.html#"paste", "abc" should work (<div>child block</div><span contenteditable></span><div>child block</div>)
-editing/other/trailing-linebreak-of-inline-editing-host.tentative.html#"paste", "abc" should work (<div>child block</div><span contenteditable></span>XYZ)
-editing/other/trailing-linebreak-of-inline-editing-host.tentative.html#"paste", "abc" should work (<span contenteditable></span>)
-editing/other/trailing-linebreak-of-inline-editing-host.tentative.html#"paste", "abc" should work (<span contenteditable></span><br>)
-editing/other/trailing-linebreak-of-inline-editing-host.tentative.html#"paste", "abc" should work (<span contenteditable></span><div>child block</div>)
-editing/other/trailing-linebreak-of-inline-editing-host.tentative.html#"paste", "abc" should work (<span contenteditable></span>XYZ)
-editing/other/trailing-linebreak-of-inline-editing-host.tentative.html#"paste", "abc" should work (XYZ<span contenteditable></span>)
-editing/other/trailing-linebreak-of-inline-editing-host.tentative.html#"paste", "abc" should work (XYZ<span contenteditable></span><br>)
-editing/other/trailing-linebreak-of-inline-editing-host.tentative.html#"paste", "abc" should work (XYZ<span contenteditable></span><div>child block</div>)
-editing/other/trailing-linebreak-of-inline-editing-host.tentative.html#"paste", "abc" should work (XYZ<span contenteditable></span>XYZ)
 editing/other/typing-around-link-element-after-joining-paragraphs.html#Delete in "<a href="about:blank" style="color:rgb(0, 0, 255)"><b>foo[]</b></a><br><p><span style="color:rgb(255, 0, 0)">bar</span></p>"
 editing/other/typing-around-link-element-after-joining-paragraphs.html#Delete in "<a href="about:blank" style="color:rgb(0, 0, 255)"><b>foo[]</b><br></a><p><span style="color:rgb(255, 0, 0)">bar</span></p>"
 editing/other/typing-around-link-element-after-joining-paragraphs.html#Delete in "<b><a href="about:blank" style="color:rgb(0, 0, 255)">foo[]</a></b><br><p><span style="color:rgb(255, 0, 0)">bar</span></p>"
@@ -71925,12 +71655,8 @@ editing/plaintext-only/nested-with-contenteditable-true.html#styling end boundar
 editing/plaintext-only/nested-with-contenteditable-true.html#styling end boundary of contenteditable="true" in contenteditable="plaintext-only" should not apply the style
 editing/plaintext-only/nested-with-contenteditable-true.html#styling end boundary of contenteditable="true" in contenteditable="plaintext-only" should not apply the style (explicitly setting focus to the nested one)
 editing/plaintext-only/paste-when-nested-with-contenteditable-true.https.html#pasting in contenteditable="plaintext-only" in contenteditable="true" and contenteditable="false": beforeinput
-editing/plaintext-only/paste-when-nested-with-contenteditable-true.https.html#pasting in contenteditable="plaintext-only" in contenteditable="true" and contenteditable="false": innerHTML
 editing/plaintext-only/paste-when-nested-with-contenteditable-true.https.html#pasting in contenteditable="plaintext-only" in contenteditable="true": beforeinput
 editing/plaintext-only/paste-when-nested-with-contenteditable-true.https.html#pasting in contenteditable="plaintext-only" in contenteditable="true": innerHTML
-editing/plaintext-only/paste-when-nested-with-contenteditable-true.https.html#pasting in contenteditable="true" in contenteditable="plaintext-only" and contenteditable="false": beforeinput
-editing/plaintext-only/paste-when-nested-with-contenteditable-true.https.html#pasting in contenteditable="true" in contenteditable="plaintext-only" and contenteditable="false": innerHTML
-editing/plaintext-only/paste-when-nested-with-contenteditable-true.https.html#pasting in contenteditable="true" in contenteditable="plaintext-only": beforeinput
 editing/plaintext-only/paste-when-nested-with-contenteditable-true.https.html#pasting in contenteditable="true" in contenteditable="plaintext-only": innerHTML
 editing/plaintext-only/paste.https.html#Pasting 2 paragraphs into <b>: beforeinput
 editing/plaintext-only/paste.https.html#Pasting 2 paragraphs into <b>: pasted result
@@ -71939,13 +71665,9 @@ editing/plaintext-only/paste.https.html#Pasting 2 paragraphs whose text is bold:
 editing/plaintext-only/paste.https.html#Pasting 2 paragraphs: beforeinput
 editing/plaintext-only/paste.https.html#Pasting 2 paragraphs: pasted result
 editing/plaintext-only/paste.https.html#Pasting text in <b>: beforeinput
-editing/plaintext-only/paste.https.html#Pasting text in <b>: pasted result
 editing/plaintext-only/paste.https.html#Pasting text in <i> into editable <b>: beforeinput
-editing/plaintext-only/paste.https.html#Pasting text in <i> into editable <b>: pasted result
 editing/plaintext-only/paste.https.html#Pasting text in <span>: beforeinput
-editing/plaintext-only/paste.https.html#Pasting text in <span>: pasted result
 editing/plaintext-only/paste.https.html#Pasting text into editable <b>: beforeinput
-editing/plaintext-only/paste.https.html#Pasting text into editable <b>: pasted result
 editing/run/bold.html#[["bold",""]] "<b>foo</b>[bar]<strong>baz</strong>" compare innerHTML
 editing/run/bold.html#[["bold",""]] "<strong>foo</strong>[bar]<strong>baz</strong>" compare innerHTML
 editing/run/bold.html#[["bold",""]] "[foo]<strong>bar</strong>baz" compare innerHTML
@@ -75502,7 +75224,6 @@ html/browsers/windows/browsing-context-names/choose-_parent-003.html
 html/browsers/windows/browsing-context-names/choose-_parent-003.html#_parent should reuse window.parent context
 html/browsers/windows/browsing-context-names/choose-_parent-004.html
 html/browsers/windows/browsing-context-names/choose-_self-001.html
-html/browsers/windows/browsing-context-names/choose-_self-001.html#The current browsing context must be chosen if the given name is "_self"
 html/browsers/windows/browsing-context-names/choose-_self-002.html
 html/browsers/windows/browsing-context-names/choose-_top-001.html
 html/browsers/windows/browsing-context-names/choose-_top-001.html#Should choose current browsing context for "_top" if current is top
@@ -82426,6 +82147,791 @@ permissions/revocation.https.html#Transition "granted" -> "denied" fires a "chan
 permissions/revocation.https.html#Transition "granted" -> "prompt" fires a "change" event
 permissions/worker.https.html
 permissions/worker.https.html#Worker can query the 'geolocation' permission and detect a transition to 'granted'
+pointerevents/bugs/drag_on_added_range_input.html#Drag on an added range input element.
+pointerevents/bugs/events_after_lostpointercapture_remove_setcapture_node.html#setPointerCapture target removed by lostpointercapture
+pointerevents/coalesced_events_attributes.https.html#Coalesced list in pointerdown/move/up events
+pointerevents/coalesced_events_attributes_on_redispatch.https.html#Coalesced list in pointerdown/move/up events
+pointerevents/coalesced_events_attributes_under_load.https.optional.html#Coalesced pointermoves under load
+pointerevents/compat/pointerevent_compat-mouse-events-when-removing-nodes.html#Compat mouse events with node removal on pointerdown
+pointerevents/compat/pointerevent_compat-mouse-events-when-removing-nodes.html#Compat mouse events with node removal on pointermove
+pointerevents/compat/pointerevent_compat-mouse-events-when-removing-nodes.html#Compat mouse events with node removal on pointerup
+pointerevents/compat/pointerevent_mouse-on-object.html#Click and drag outside of object event sequence
+pointerevents/compat/pointerevent_mouse-pointer-on-scrollbar.html#Test point (103,140.8800048828125) is on the scrollbar
+pointerevents/compat/pointerevent_mouse_target_after_pointer_target_host_of_shadow_removed.html#mousedown event should be fired on the host parent when pointerdown event listener removes the shadow DOM
+pointerevents/compat/pointerevent_mouse_target_after_pointer_target_host_of_shadow_removed.html#mousemove event should be fired on the host parent when pointermove event listener removes the shadow DOM
+pointerevents/compat/pointerevent_mouse_target_after_pointer_target_host_of_shadow_removed.html#mouseup event should be fired on the host parent when pointerup event listener removes the shadow DOM
+pointerevents/compat/pointerevent_mouse_target_after_pointer_target_root_element_in_shadow_removed.html#mousedown event should be fired on the host when pointerdown event listener removes the root element in the shadow DOM
+pointerevents/compat/pointerevent_mouse_target_after_pointer_target_root_element_in_shadow_removed.html#mousemove event should be fired on the host when pointermove event listener removes the root element in the shadow DOM
+pointerevents/compat/pointerevent_mouse_target_after_pointer_target_root_element_in_shadow_removed.html#mouseup event should be fired on the host when pointerup event listener removes the root element in the shadow DOM
+pointerevents/compat/pointerevent_mouse_target_after_pointer_target_slot_removed.html#mousedown event should be fired on the slot parent when pointerdown event listener removes the slot
+pointerevents/compat/pointerevent_mouse_target_after_pointer_target_slot_removed.html#mousemove event should be fired on the slot parent when pointermove event listener removes the slot
+pointerevents/compat/pointerevent_mouse_target_after_pointer_target_slot_removed.html#mouseup event should be fired on the slot parent when pointerup event listener removes the slot
+pointerevents/compat/pointerevent_preventdefault_pointerdown_dblclick.html
+pointerevents/compat/pointerevent_touch-action_two-finger_interaction.html#touch two-finger pan on 'touch-action: pan-x pan-y'
+pointerevents/compat/pointerevent_touch-action_two-finger_interaction.html#touch two-finger pan on 'touch-action: pinch-zoom'
+pointerevents/compat/pointerevent_touch_target_after_pointerdown_target_removed.tentative.html#After a pointerdown listener moves the target to different position, click event should be fired on the pointerdown target parent
+pointerevents/compat/pointerevent_touch_target_after_pointerdown_target_removed.tentative.html#After a pointerdown listener moves the target to different position, touch events should be fired on the pointerdown target, but pointer events should be fired on the pointerdown target parent
+pointerevents/compat/pointerevent_touch_target_after_pointerdown_target_removed.tentative.html#After a pointerdown listener removes its target, click event should be fired on the pointerdown target parent
+pointerevents/compat/pointerevent_touch_target_after_pointerdown_target_removed.tentative.html#After a pointerdown listener removes its target, touch events should be fired on the touchstart target even though an orphan and pointer events should be fired on the parent
+pointerevents/compat/pointerevent_touch_target_after_pointerdown_target_removed.tentative.html#After a touchstart listener moves the target to different position, click event should be fired on the pointerdown target parent
+pointerevents/compat/pointerevent_touch_target_after_pointerdown_target_removed.tentative.html#After a touchstart listener moves the target to different position, touch events should be fired on the pointerdown target, but pointer events should be fired on the pointerdown target parent
+pointerevents/compat/pointerevent_touch_target_after_pointerdown_target_removed.tentative.html#After a touchstart listener removes its target, click event should be fired on the pointerdown target parent
+pointerevents/compat/pointerevent_touch_target_after_pointerdown_target_removed.tentative.html#After a touchstart listener removes its target, touch events should be fired on the touchstart target even though an orphan and pointer events should be fired on the parent
+pointerevents/idlharness.https.window.html#idl_test setup
+pointerevents/parsing/touch-action-valid.html#e.style['touch-action'] = "pan-y pan-x" should set the property value
+pointerevents/persistentDeviceId/get-persistendeviceid-from-pointer-event.tentative.html
+pointerevents/persistentDeviceId/get-persistendeviceid-from-pointer-event.tentative.html#PointerEvent.persistentDeviceId
+pointerevents/persistentDeviceId/get-persistendeviceid-from-pointer-mouse-event.tentative.html
+pointerevents/persistentDeviceId/pointer-event-has-persistentdeviceid-from-pointer-event-init.tentative.html#No persistentDeviceId in PointerEventInit
+pointerevents/persistentDeviceId/pointer-event-has-persistentdeviceid-from-pointer-event-init.tentative.html#PointerEvent.persistentDeviceId via PointerEventInit
+pointerevents/pointer_boundary_events_after_removing_last_over_element_through_innerhtml.html#mouse boundary events fired
+pointerevents/pointer_boundary_events_after_removing_last_over_element_through_innerhtml.html#pointer boundary events fired
+pointerevents/pointerevent-drag-interaction.html
+pointerevents/pointerevent-drag-interaction.html#Pointercancel and lostpointercapture should be fired with the expected order when drag operation starts (capture on mousedown)
+pointerevents/pointerevent-drag-interaction.html#Pointercancel and lostpointercapture should be fired with the expected order when drag operation starts (capture on pointerdown)
+pointerevents/pointerevent-drag-interaction.html#Pointercancel should be fired with the expected order when drag operation starts
+pointerevents/pointerevent-drag-interaction.html#Pointerevent stream should not get interrupted when drag is prevented.
+pointerevents/pointerevent_after_target_appended.html#mouse events from  received before/after child moved at mousedown
+pointerevents/pointerevent_after_target_appended.html#mouse events from  received before/after child moved at mouseup
+pointerevents/pointerevent_after_target_appended.html#pointer events from  received before/after child moved at pointerdown
+pointerevents/pointerevent_after_target_appended.html#pointer events from  received before/after child moved at pointerup
+pointerevents/pointerevent_after_target_appended_interleaved.tentative.html#mouse events from  received before/after child attached at pointerdown
+pointerevents/pointerevent_after_target_appended_interleaved.tentative.html#mouse events from  received before/after child attached at pointerup
+pointerevents/pointerevent_after_target_appended_interleaved.tentative.html#mouse events from  received before/after child moved at pointerdown
+pointerevents/pointerevent_after_target_appended_interleaved.tentative.html#mouse events from  received before/after child moved at pointerup
+pointerevents/pointerevent_after_target_removed.html#mouse events from  received before/after child removal at mousedown
+pointerevents/pointerevent_after_target_removed.html#mouse events from  received before/after child removal at mouseup
+pointerevents/pointerevent_after_target_removed.html#pointer events from  received before/after child removal at pointerdown
+pointerevents/pointerevent_after_target_removed.html#pointer events from  received before/after child removal at pointerup
+pointerevents/pointerevent_after_target_removed_from_slot.html# events with change-slotname at pointerdown
+pointerevents/pointerevent_after_target_removed_from_slot.html# events with change-slotname at pointerup
+pointerevents/pointerevent_after_target_removed_from_slot.html# events with remove-filler at pointerdown
+pointerevents/pointerevent_after_target_removed_from_slot.html# events with remove-filler at pointerup
+pointerevents/pointerevent_after_target_removed_from_slot.html# events with remove-slot at pointerdown
+pointerevents/pointerevent_after_target_removed_from_slot.html# events with remove-slot at pointerup
+pointerevents/pointerevent_after_target_removed_interleaved.tentative.html#mouse events from  received before/after child removal at pointerdown
+pointerevents/pointerevent_after_target_removed_interleaved.tentative.html#mouse events from  received before/after child removal at pointerup
+pointerevents/pointerevent_attributes.html
+pointerevents/pointerevent_attributes.optional.html
+pointerevents/pointerevent_auxclick_is_a_pointerevent.html#auxclick using  is a PointerEvent with correct properties
+pointerevents/pointerevent_auxclick_is_a_pointerevent.html#auxclick using  is a PointerEvent with correct properties when no other PointerEvent listeners are present
+pointerevents/pointerevent_boundary_events_at_implicit_release_hoverable_pointers.html#mouse Event sequence at implicit release on click
+pointerevents/pointerevent_boundary_events_attributes_during_drag.html#Attributes of boundary events during dragging mouse
+pointerevents/pointerevent_boundary_events_attributes_during_drag.html#Attributes of boundary events during dragging mouse 1
+pointerevents/pointerevent_boundary_events_before_pointerrawupdate.https.html#Pointer boundary events should be fired before `pointerrawupdate`
+pointerevents/pointerevent_boundary_events_cross_document_same_origin.tentative.html#Nested same-origin iframes: relatedTarget is not exposed across documents
+pointerevents/pointerevent_boundary_events_cross_document_same_origin.tentative.html#Parent to same-origin iframe: relatedTarget is not exposed across documents
+pointerevents/pointerevent_boundary_events_cross_document_same_origin.tentative.html#Same-origin iframe to parent with iframe removed: relatedTarget is null
+pointerevents/pointerevent_boundary_events_cross_document_same_origin.tentative.html#Same-origin iframe to parent: relatedTarget is not exposed across documents
+pointerevents/pointerevent_boundary_events_cross_document_same_origin.tentative.html#Sibling same-origin iframes: relatedTarget is not exposed across documents
+pointerevents/pointerevent_boundary_events_cross_origin.html
+pointerevents/pointerevent_boundary_events_cross_origin.html#Iframe to parent with iframe removed: relatedTarget in outer document is null
+pointerevents/pointerevent_boundary_events_cross_origin.html#Iframe to parent: relatedTarget in inner document is null, outer document is iframe
+pointerevents/pointerevent_boundary_events_cross_origin.html#Nested iframes: relatedTarget in outer document is outermost iframe, inner document is null
+pointerevents/pointerevent_boundary_events_cross_origin.html#Parent to iframe: relatedTarget in outer document is iframe, inner document is null
+pointerevents/pointerevent_boundary_events_cross_origin.html#Sibling iframes: relatedTarget is null for both documents
+pointerevents/pointerevent_boundary_events_in_capturing.html#Boundary events around pointer capture and release
+pointerevents/pointerevent_boundary_events_modifier_no_pointer_movement.html#Test undefined of pointer boundary events (modifiers are changed after move): undefined of pointerout should be true
+pointerevents/pointerevent_boundary_events_modifier_no_pointer_movement.html#Test undefined of pointer boundary events (modifiers are changed after move): undefined of pointerover should be true
+pointerevents/pointerevent_boundary_events_modifier_no_pointer_movement.html#Test undefined of pointer boundary events (modifiers are changed before move): undefined of pointerout should be true
+pointerevents/pointerevent_boundary_events_modifier_no_pointer_movement.html#Test undefined of pointer boundary events (modifiers are changed before move): undefined of pointerover should be true
+pointerevents/pointerevent_boundary_events_on_image_map.html#pointer boundary events when both <area> and <img> are resized
+pointerevents/pointerevent_boundary_events_on_image_map.html#pointer boundary events when moved from an <area> to the same <area> shared by another <img>
+pointerevents/pointerevent_boundary_events_on_image_map.html#pointer boundary events when new <area> is available
+pointerevents/pointerevent_boundary_events_on_image_map.html#pointer boundary events when new <area> is available and the <img> is resized
+pointerevents/pointerevent_boundary_events_on_image_map.html#pointer boundary events when simple over/out
+pointerevents/pointerevent_boundary_events_on_image_map.html#pointer boundary events when the <area> is resized
+pointerevents/pointerevent_boundary_events_on_image_map.html#pointer boundary events when usemap is modified
+pointerevents/pointerevent_boundary_events_on_image_map.html#pointer boundary events when usemap is modified and <img> is resized
+pointerevents/pointerevent_capture_mouse_and_release_and_capture_again.html#A pointerout should be fired on the capturing element after losing the capture
+pointerevents/pointerevent_capture_suppressing_mouse.html#Test pointer capture.
+pointerevents/pointerevent_click_during_capture.html
+pointerevents/pointerevent_click_during_parent_capture.html#Test in the iframe
+pointerevents/pointerevent_click_during_parent_capture.html#Test in the topmost document: "mouseup" event should be fired on expected target
+pointerevents/pointerevent_click_during_parent_capture.html#Test in the topmost document: all expected events should be fired
+pointerevents/pointerevent_click_is_a_pointerevent.html#click using  is a PointerEvent with correct properties
+pointerevents/pointerevent_click_is_a_pointerevent.html#click using  is a PointerEvent with correct properties in a subframe
+pointerevents/pointerevent_click_is_a_pointerevent.html#click using  is a PointerEvent with correct properties when no other PointerEvent listeners are present
+pointerevents/pointerevent_click_is_a_pointerevent_multiple_clicks.html#click using  is a PointerEvent
+pointerevents/pointerevent_click_on_chorded_mouse_button.tentative.html#Chorded button sequence L-down M-down M-up L-up
+pointerevents/pointerevent_click_on_chorded_mouse_button.tentative.html#Chorded button sequence M-down L-down L-up M-up
+pointerevents/pointerevent_constructor.html#PointerEvent: Constructor test
+pointerevents/pointerevent_constructor.https.html#PointerEvent: Constructor test
+pointerevents/pointerevent_contextmenu_is_a_pointerevent.html#contextmenu using  is a PointerEvent with correct properties
+pointerevents/pointerevent_contextmenu_is_a_pointerevent.html#contextmenu using  is a PointerEvent with correct properties when no other PointerEvent listeners are present
+pointerevents/pointerevent_disabled_form_control.html
+pointerevents/pointerevent_disabled_form_control.html# pointerevent attributes
+pointerevents/pointerevent_element_haspointercapture.html#hasPointerCapture
+pointerevents/pointerevent_fractional_coordinates.html
+pointerevents/pointerevent_fractional_coordinates.html# pointerevent events in capturing
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: DragEvent.dragend.clientX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: DragEvent.dragend.clientY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: DragEvent.dragend.offsetX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: DragEvent.dragend.offsetY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: DragEvent.dragend.pageX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: DragEvent.dragend.pageY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: DragEvent.dragend.screenX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: DragEvent.dragend.screenY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: DragEvent.dragover.clientX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: DragEvent.dragover.clientY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: DragEvent.dragover.offsetX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: DragEvent.dragover.offsetY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: DragEvent.dragover.pageX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: DragEvent.dragover.pageY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: DragEvent.dragover.screenX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: DragEvent.dragover.screenY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: DragEvent.dragstart.clientX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: DragEvent.dragstart.clientY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: DragEvent.dragstart.offsetX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: DragEvent.dragstart.offsetY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: DragEvent.dragstart.pageX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: DragEvent.dragstart.pageY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: DragEvent.dragstart.screenX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: DragEvent.dragstart.screenY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: DragEvent.drop.clientX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: DragEvent.drop.clientY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: DragEvent.drop.offsetX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: DragEvent.drop.offsetY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: DragEvent.drop.pageX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: DragEvent.drop.pageY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: DragEvent.drop.screenX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: DragEvent.drop.screenY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: MouseEvent.auxclick.clientX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: MouseEvent.auxclick.clientY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: MouseEvent.auxclick.offsetX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: MouseEvent.auxclick.offsetY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: MouseEvent.auxclick.pageX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: MouseEvent.auxclick.pageY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: MouseEvent.auxclick.screenX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: MouseEvent.auxclick.screenY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: MouseEvent.click.clientX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: MouseEvent.click.clientY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: MouseEvent.click.offsetX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: MouseEvent.click.offsetY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: MouseEvent.click.pageX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: MouseEvent.click.pageY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: MouseEvent.click.screenX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: MouseEvent.click.screenY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: MouseEvent.contextmenu.clientX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: MouseEvent.contextmenu.clientY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: MouseEvent.contextmenu.offsetX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: MouseEvent.contextmenu.offsetY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: MouseEvent.contextmenu.pageX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: MouseEvent.contextmenu.pageY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: MouseEvent.contextmenu.screenX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: MouseEvent.contextmenu.screenY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: MouseEvent.dblclick.clientX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: MouseEvent.dblclick.clientY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: MouseEvent.dblclick.offsetX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: MouseEvent.dblclick.offsetY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: MouseEvent.dblclick.pageX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: MouseEvent.dblclick.pageY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: MouseEvent.dblclick.screenX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: MouseEvent.dblclick.screenY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: MouseEvent.mousedown.clientX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: MouseEvent.mousedown.clientY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: MouseEvent.mousedown.offsetX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: MouseEvent.mousedown.offsetY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: MouseEvent.mousedown.pageX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: MouseEvent.mousedown.pageY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: MouseEvent.mousedown.screenX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: MouseEvent.mousedown.screenY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: MouseEvent.mouseenter.clientX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: MouseEvent.mouseenter.clientY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: MouseEvent.mouseenter.offsetX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: MouseEvent.mouseenter.offsetY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: MouseEvent.mouseenter.pageX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: MouseEvent.mouseenter.pageY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: MouseEvent.mouseenter.screenX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: MouseEvent.mouseenter.screenY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: MouseEvent.mouseleave.clientX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: MouseEvent.mouseleave.clientY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: MouseEvent.mouseleave.offsetX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: MouseEvent.mouseleave.offsetY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: MouseEvent.mouseleave.pageX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: MouseEvent.mouseleave.pageY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: MouseEvent.mouseleave.screenX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: MouseEvent.mouseleave.screenY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: MouseEvent.mousemove.clientX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: MouseEvent.mousemove.clientY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: MouseEvent.mousemove.offsetX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: MouseEvent.mousemove.offsetY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: MouseEvent.mousemove.pageX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: MouseEvent.mousemove.pageY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: MouseEvent.mousemove.screenX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: MouseEvent.mousemove.screenY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: MouseEvent.mouseout.clientX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: MouseEvent.mouseout.clientY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: MouseEvent.mouseout.offsetX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: MouseEvent.mouseout.offsetY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: MouseEvent.mouseout.pageX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: MouseEvent.mouseout.pageY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: MouseEvent.mouseout.screenX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: MouseEvent.mouseout.screenY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: MouseEvent.mouseover.clientX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: MouseEvent.mouseover.clientY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: MouseEvent.mouseover.offsetX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: MouseEvent.mouseover.offsetY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: MouseEvent.mouseover.pageX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: MouseEvent.mouseover.pageY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: MouseEvent.mouseover.screenX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: MouseEvent.mouseover.screenY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: MouseEvent.mouseup.clientX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: MouseEvent.mouseup.clientY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: MouseEvent.mouseup.offsetX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: MouseEvent.mouseup.offsetY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: MouseEvent.mouseup.pageX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: MouseEvent.mouseup.pageY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: MouseEvent.mouseup.screenX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: MouseEvent.mouseup.screenY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: PointerEvent.auxclick.clientX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: PointerEvent.auxclick.clientY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: PointerEvent.auxclick.offsetX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: PointerEvent.auxclick.offsetY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: PointerEvent.auxclick.pageX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: PointerEvent.auxclick.pageY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: PointerEvent.auxclick.screenX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: PointerEvent.auxclick.screenY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: PointerEvent.click.clientX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: PointerEvent.click.clientY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: PointerEvent.click.offsetX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: PointerEvent.click.offsetY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: PointerEvent.click.pageX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: PointerEvent.click.pageY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: PointerEvent.click.screenX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: PointerEvent.click.screenY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: PointerEvent.contextmenu.clientX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: PointerEvent.contextmenu.clientY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: PointerEvent.contextmenu.offsetX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: PointerEvent.contextmenu.offsetY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: PointerEvent.contextmenu.pageX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: PointerEvent.contextmenu.pageY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: PointerEvent.contextmenu.screenX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: PointerEvent.contextmenu.screenY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: WheelEvent.wheel.clientX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: WheelEvent.wheel.clientY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: WheelEvent.wheel.offsetX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: WheelEvent.wheel.offsetY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: WheelEvent.wheel.pageX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: WheelEvent.wheel.pageY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: WheelEvent.wheel.screenX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-0.5 - 0.0: WheelEvent.wheel.screenY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: DragEvent.dragend.clientX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: DragEvent.dragend.clientY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: DragEvent.dragend.offsetX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: DragEvent.dragend.offsetY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: DragEvent.dragend.pageX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: DragEvent.dragend.pageY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: DragEvent.dragend.screenX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: DragEvent.dragend.screenY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: DragEvent.dragover.clientX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: DragEvent.dragover.clientY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: DragEvent.dragover.offsetX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: DragEvent.dragover.offsetY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: DragEvent.dragover.pageX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: DragEvent.dragover.pageY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: DragEvent.dragover.screenX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: DragEvent.dragover.screenY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: DragEvent.dragstart.clientX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: DragEvent.dragstart.clientY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: DragEvent.dragstart.offsetX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: DragEvent.dragstart.offsetY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: DragEvent.dragstart.pageX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: DragEvent.dragstart.pageY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: DragEvent.dragstart.screenX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: DragEvent.dragstart.screenY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: DragEvent.drop.clientX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: DragEvent.drop.clientY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: DragEvent.drop.offsetX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: DragEvent.drop.offsetY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: DragEvent.drop.pageX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: DragEvent.drop.pageY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: DragEvent.drop.screenX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: DragEvent.drop.screenY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: MouseEvent.auxclick.clientX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: MouseEvent.auxclick.clientY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: MouseEvent.auxclick.offsetX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: MouseEvent.auxclick.offsetY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: MouseEvent.auxclick.pageX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: MouseEvent.auxclick.pageY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: MouseEvent.auxclick.screenX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: MouseEvent.auxclick.screenY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: MouseEvent.click.clientX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: MouseEvent.click.clientY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: MouseEvent.click.offsetX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: MouseEvent.click.offsetY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: MouseEvent.click.pageX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: MouseEvent.click.pageY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: MouseEvent.click.screenX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: MouseEvent.click.screenY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: MouseEvent.contextmenu.clientX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: MouseEvent.contextmenu.clientY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: MouseEvent.contextmenu.offsetX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: MouseEvent.contextmenu.offsetY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: MouseEvent.contextmenu.pageX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: MouseEvent.contextmenu.pageY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: MouseEvent.contextmenu.screenX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: MouseEvent.contextmenu.screenY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: MouseEvent.dblclick.clientX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: MouseEvent.dblclick.clientY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: MouseEvent.dblclick.offsetX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: MouseEvent.dblclick.offsetY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: MouseEvent.dblclick.pageX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: MouseEvent.dblclick.pageY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: MouseEvent.dblclick.screenX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: MouseEvent.dblclick.screenY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: MouseEvent.mousedown.clientX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: MouseEvent.mousedown.clientY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: MouseEvent.mousedown.offsetX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: MouseEvent.mousedown.offsetY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: MouseEvent.mousedown.pageX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: MouseEvent.mousedown.pageY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: MouseEvent.mousedown.screenX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: MouseEvent.mousedown.screenY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: MouseEvent.mouseenter.clientX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: MouseEvent.mouseenter.clientY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: MouseEvent.mouseenter.offsetX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: MouseEvent.mouseenter.offsetY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: MouseEvent.mouseenter.pageX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: MouseEvent.mouseenter.pageY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: MouseEvent.mouseenter.screenX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: MouseEvent.mouseenter.screenY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: MouseEvent.mouseleave.clientX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: MouseEvent.mouseleave.clientY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: MouseEvent.mouseleave.offsetX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: MouseEvent.mouseleave.offsetY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: MouseEvent.mouseleave.pageX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: MouseEvent.mouseleave.pageY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: MouseEvent.mouseleave.screenX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: MouseEvent.mouseleave.screenY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: MouseEvent.mousemove.clientX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: MouseEvent.mousemove.clientY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: MouseEvent.mousemove.offsetX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: MouseEvent.mousemove.offsetY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: MouseEvent.mousemove.pageX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: MouseEvent.mousemove.pageY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: MouseEvent.mousemove.screenX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: MouseEvent.mousemove.screenY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: MouseEvent.mouseout.clientX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: MouseEvent.mouseout.clientY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: MouseEvent.mouseout.offsetX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: MouseEvent.mouseout.offsetY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: MouseEvent.mouseout.pageX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: MouseEvent.mouseout.pageY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: MouseEvent.mouseout.screenX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: MouseEvent.mouseout.screenY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: MouseEvent.mouseover.clientX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: MouseEvent.mouseover.clientY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: MouseEvent.mouseover.offsetX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: MouseEvent.mouseover.offsetY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: MouseEvent.mouseover.pageX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: MouseEvent.mouseover.pageY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: MouseEvent.mouseover.screenX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: MouseEvent.mouseover.screenY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: MouseEvent.mouseup.clientX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: MouseEvent.mouseup.clientY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: MouseEvent.mouseup.offsetX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: MouseEvent.mouseup.offsetY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: MouseEvent.mouseup.pageX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: MouseEvent.mouseup.pageY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: MouseEvent.mouseup.screenX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: MouseEvent.mouseup.screenY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: PointerEvent.auxclick.clientX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: PointerEvent.auxclick.clientY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: PointerEvent.auxclick.offsetX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: PointerEvent.auxclick.offsetY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: PointerEvent.auxclick.pageX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: PointerEvent.auxclick.pageY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: PointerEvent.auxclick.screenX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: PointerEvent.auxclick.screenY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: PointerEvent.click.clientX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: PointerEvent.click.clientY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: PointerEvent.click.offsetX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: PointerEvent.click.offsetY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: PointerEvent.click.pageX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: PointerEvent.click.pageY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: PointerEvent.click.screenX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: PointerEvent.click.screenY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: PointerEvent.contextmenu.clientX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: PointerEvent.contextmenu.clientY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: PointerEvent.contextmenu.offsetX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: PointerEvent.contextmenu.offsetY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: PointerEvent.contextmenu.pageX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: PointerEvent.contextmenu.pageY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: PointerEvent.contextmenu.screenX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: PointerEvent.contextmenu.screenY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: WheelEvent.wheel.clientX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: WheelEvent.wheel.clientY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: WheelEvent.wheel.offsetX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: WheelEvent.wheel.offsetY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: WheelEvent.wheel.pageX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: WheelEvent.wheel.pageY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: WheelEvent.wheel.screenX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.0 - -0.5: WheelEvent.wheel.screenY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: DragEvent.dragend.clientX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: DragEvent.dragend.clientY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: DragEvent.dragend.offsetX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: DragEvent.dragend.offsetY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: DragEvent.dragend.pageX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: DragEvent.dragend.pageY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: DragEvent.dragend.screenX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: DragEvent.dragend.screenY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: DragEvent.dragover.clientX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: DragEvent.dragover.clientY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: DragEvent.dragover.offsetX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: DragEvent.dragover.offsetY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: DragEvent.dragover.pageX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: DragEvent.dragover.pageY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: DragEvent.dragover.screenX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: DragEvent.dragover.screenY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: DragEvent.dragstart.clientX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: DragEvent.dragstart.clientY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: DragEvent.dragstart.offsetX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: DragEvent.dragstart.offsetY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: DragEvent.dragstart.pageX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: DragEvent.dragstart.pageY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: DragEvent.dragstart.screenX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: DragEvent.dragstart.screenY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: DragEvent.drop.clientX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: DragEvent.drop.clientY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: DragEvent.drop.offsetX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: DragEvent.drop.offsetY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: DragEvent.drop.pageX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: DragEvent.drop.pageY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: DragEvent.drop.screenX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: DragEvent.drop.screenY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: MouseEvent.auxclick.clientX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: MouseEvent.auxclick.clientY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: MouseEvent.auxclick.offsetX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: MouseEvent.auxclick.offsetY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: MouseEvent.auxclick.pageX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: MouseEvent.auxclick.pageY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: MouseEvent.auxclick.screenX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: MouseEvent.auxclick.screenY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: MouseEvent.click.clientX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: MouseEvent.click.clientY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: MouseEvent.click.offsetX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: MouseEvent.click.offsetY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: MouseEvent.click.pageX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: MouseEvent.click.pageY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: MouseEvent.click.screenX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: MouseEvent.click.screenY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: MouseEvent.contextmenu.clientX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: MouseEvent.contextmenu.clientY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: MouseEvent.contextmenu.offsetX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: MouseEvent.contextmenu.offsetY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: MouseEvent.contextmenu.pageX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: MouseEvent.contextmenu.pageY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: MouseEvent.contextmenu.screenX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: MouseEvent.contextmenu.screenY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: MouseEvent.dblclick.clientX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: MouseEvent.dblclick.clientY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: MouseEvent.dblclick.offsetX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: MouseEvent.dblclick.offsetY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: MouseEvent.dblclick.pageX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: MouseEvent.dblclick.pageY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: MouseEvent.dblclick.screenX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: MouseEvent.dblclick.screenY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: MouseEvent.mousedown.clientX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: MouseEvent.mousedown.clientY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: MouseEvent.mousedown.offsetX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: MouseEvent.mousedown.offsetY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: MouseEvent.mousedown.pageX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: MouseEvent.mousedown.pageY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: MouseEvent.mousedown.screenX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: MouseEvent.mousedown.screenY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: MouseEvent.mouseenter.clientX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: MouseEvent.mouseenter.clientY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: MouseEvent.mouseenter.offsetX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: MouseEvent.mouseenter.offsetY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: MouseEvent.mouseenter.pageX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: MouseEvent.mouseenter.pageY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: MouseEvent.mouseenter.screenX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: MouseEvent.mouseenter.screenY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: MouseEvent.mouseleave.clientX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: MouseEvent.mouseleave.clientY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: MouseEvent.mouseleave.offsetX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: MouseEvent.mouseleave.offsetY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: MouseEvent.mouseleave.pageX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: MouseEvent.mouseleave.pageY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: MouseEvent.mouseleave.screenX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: MouseEvent.mouseleave.screenY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: MouseEvent.mousemove.clientX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: MouseEvent.mousemove.clientY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: MouseEvent.mousemove.offsetX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: MouseEvent.mousemove.offsetY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: MouseEvent.mousemove.pageX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: MouseEvent.mousemove.pageY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: MouseEvent.mousemove.screenX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: MouseEvent.mousemove.screenY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: MouseEvent.mouseout.clientX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: MouseEvent.mouseout.clientY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: MouseEvent.mouseout.offsetX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: MouseEvent.mouseout.offsetY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: MouseEvent.mouseout.pageX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: MouseEvent.mouseout.pageY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: MouseEvent.mouseout.screenX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: MouseEvent.mouseout.screenY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: MouseEvent.mouseover.clientX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: MouseEvent.mouseover.clientY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: MouseEvent.mouseover.offsetX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: MouseEvent.mouseover.offsetY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: MouseEvent.mouseover.pageX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: MouseEvent.mouseover.pageY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: MouseEvent.mouseover.screenX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: MouseEvent.mouseover.screenY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: MouseEvent.mouseup.clientX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: MouseEvent.mouseup.clientY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: MouseEvent.mouseup.offsetX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: MouseEvent.mouseup.offsetY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: MouseEvent.mouseup.pageX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: MouseEvent.mouseup.pageY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: MouseEvent.mouseup.screenX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: MouseEvent.mouseup.screenY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: PointerEvent.auxclick.clientX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: PointerEvent.auxclick.clientY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: PointerEvent.auxclick.offsetX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: PointerEvent.auxclick.offsetY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: PointerEvent.auxclick.pageX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: PointerEvent.auxclick.pageY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: PointerEvent.auxclick.screenX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: PointerEvent.auxclick.screenY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: PointerEvent.click.clientX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: PointerEvent.click.clientY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: PointerEvent.click.offsetX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: PointerEvent.click.offsetY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: PointerEvent.click.pageX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: PointerEvent.click.pageY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: PointerEvent.click.screenX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: PointerEvent.click.screenY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: PointerEvent.contextmenu.clientX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: PointerEvent.contextmenu.clientY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: PointerEvent.contextmenu.offsetX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: PointerEvent.contextmenu.offsetY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: PointerEvent.contextmenu.pageX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: PointerEvent.contextmenu.pageY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: PointerEvent.contextmenu.screenX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: PointerEvent.contextmenu.screenY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: WheelEvent.wheel.clientX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: WheelEvent.wheel.clientY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: WheelEvent.wheel.offsetX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: WheelEvent.wheel.offsetY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: WheelEvent.wheel.pageX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: WheelEvent.wheel.pageY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: WheelEvent.wheel.screenX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#-1.5 - -1.0: WheelEvent.wheel.screenY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#PointerEvent.foo.clientX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#PointerEvent.foo.clientY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#PointerEvent.foo.offsetX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#PointerEvent.foo.offsetY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#PointerEvent.foo.pageX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#PointerEvent.foo.pageY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#PointerEvent.foo.screenX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#PointerEvent.foo.screenY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#PointerEvent.gotpointercapture.clientX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#PointerEvent.gotpointercapture.clientY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#PointerEvent.gotpointercapture.offsetX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#PointerEvent.gotpointercapture.offsetY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#PointerEvent.gotpointercapture.pageX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#PointerEvent.gotpointercapture.pageY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#PointerEvent.gotpointercapture.screenX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#PointerEvent.gotpointercapture.screenY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#PointerEvent.lostpointercapture.clientX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#PointerEvent.lostpointercapture.clientY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#PointerEvent.lostpointercapture.offsetX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#PointerEvent.lostpointercapture.offsetY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#PointerEvent.lostpointercapture.pageX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#PointerEvent.lostpointercapture.pageY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#PointerEvent.lostpointercapture.screenX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#PointerEvent.lostpointercapture.screenY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#PointerEvent.pointercancel.clientX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#PointerEvent.pointercancel.clientY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#PointerEvent.pointercancel.offsetX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#PointerEvent.pointercancel.offsetY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#PointerEvent.pointercancel.pageX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#PointerEvent.pointercancel.pageY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#PointerEvent.pointercancel.screenX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#PointerEvent.pointercancel.screenY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#PointerEvent.pointerdown.clientX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#PointerEvent.pointerdown.clientY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#PointerEvent.pointerdown.offsetX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#PointerEvent.pointerdown.offsetY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#PointerEvent.pointerdown.pageX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#PointerEvent.pointerdown.pageY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#PointerEvent.pointerdown.screenX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#PointerEvent.pointerdown.screenY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#PointerEvent.pointerenter.clientX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#PointerEvent.pointerenter.clientY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#PointerEvent.pointerenter.offsetX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#PointerEvent.pointerenter.offsetY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#PointerEvent.pointerenter.pageX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#PointerEvent.pointerenter.pageY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#PointerEvent.pointerenter.screenX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#PointerEvent.pointerenter.screenY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#PointerEvent.pointerleave.clientX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#PointerEvent.pointerleave.clientY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#PointerEvent.pointerleave.offsetX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#PointerEvent.pointerleave.offsetY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#PointerEvent.pointerleave.pageX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#PointerEvent.pointerleave.pageY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#PointerEvent.pointerleave.screenX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#PointerEvent.pointerleave.screenY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#PointerEvent.pointermove.clientX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#PointerEvent.pointermove.clientY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#PointerEvent.pointermove.offsetX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#PointerEvent.pointermove.offsetY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#PointerEvent.pointermove.pageX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#PointerEvent.pointermove.pageY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#PointerEvent.pointermove.screenX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#PointerEvent.pointermove.screenY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#PointerEvent.pointerout.clientX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#PointerEvent.pointerout.clientY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#PointerEvent.pointerout.offsetX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#PointerEvent.pointerout.offsetY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#PointerEvent.pointerout.pageX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#PointerEvent.pointerout.pageY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#PointerEvent.pointerout.screenX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#PointerEvent.pointerout.screenY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#PointerEvent.pointerover.clientX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#PointerEvent.pointerover.clientY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#PointerEvent.pointerover.offsetX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#PointerEvent.pointerover.offsetY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#PointerEvent.pointerover.pageX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#PointerEvent.pointerover.pageY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#PointerEvent.pointerover.screenX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#PointerEvent.pointerover.screenY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#PointerEvent.pointerrawupdate.clientX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#PointerEvent.pointerrawupdate.clientY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#PointerEvent.pointerrawupdate.offsetX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#PointerEvent.pointerrawupdate.offsetY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#PointerEvent.pointerrawupdate.pageX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#PointerEvent.pointerrawupdate.pageY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#PointerEvent.pointerrawupdate.screenX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#PointerEvent.pointerrawupdate.screenY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#PointerEvent.pointerup.clientX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#PointerEvent.pointerup.clientY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#PointerEvent.pointerup.offsetX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#PointerEvent.pointerup.offsetY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#PointerEvent.pointerup.pageX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#PointerEvent.pointerup.pageY
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#PointerEvent.pointerup.screenX
+pointerevents/pointerevent_fractional_coordinates_untrusted.html#PointerEvent.pointerup.screenY
+pointerevents/pointerevent_iframe-touch-action-none_touch.html
+pointerevents/pointerevent_iframe-touch-action-none_touch.html#touch iframe received pointercancel
+pointerevents/pointerevent_lostpointercapture_for_disconnected_node.html#lostpointercapture must be received before the next pointerevent after the node is disconnected
+pointerevents/pointerevent_lostpointercapture_remove_setcapture_node.html#setPointerCapture target removed by lostpointercapture
+pointerevents/pointerevent_mouse_capture_change_hover.html#Mouse down and capture to green, move to blue and release capture
+pointerevents/pointerevent_mouse_capture_change_hover.html#Mouse down at green and capture to blue.
+pointerevents/pointerevent_mouse_pointercapture_inactivate_pointer.html
+pointerevents/pointerevent_mouse_pointercapture_inactivate_pointer.html#setPointerCapture: pointer active in inner frame, set capture to outer frame
+pointerevents/pointerevent_movementxy.html# pointerevent attributes
+pointerevents/pointerevent_multiple_pointerover_no_pointer_movement.html#Pointer boundary events should be fired per pointer
+pointerevents/pointerevent_on_event_handlers.html#The default value of ongotpointercapture is always null
+pointerevents/pointerevent_on_event_handlers.html#The default value of onlostpointercapture is always null
+pointerevents/pointerevent_on_event_handlers.html#The default value of onpointercancel is always null
+pointerevents/pointerevent_on_event_handlers.html#The default value of onpointerdown is always null
+pointerevents/pointerevent_on_event_handlers.html#The default value of onpointerenter is always null
+pointerevents/pointerevent_on_event_handlers.html#The default value of onpointerleave is always null
+pointerevents/pointerevent_on_event_handlers.html#The default value of onpointermove is always null
+pointerevents/pointerevent_on_event_handlers.html#The default value of onpointerout is always null
+pointerevents/pointerevent_on_event_handlers.html#The default value of onpointerover is always null
+pointerevents/pointerevent_on_event_handlers.html#The default value of onpointerup is always null
+pointerevents/pointerevent_on_event_handlers.html#The ongotpointercapture content attribute must be compiled into the ongotpointercapture property
+pointerevents/pointerevent_on_event_handlers.html#The onlostpointercapture content attribute must be compiled into the onlostpointercapture property
+pointerevents/pointerevent_on_event_handlers.html#The onpointercancel content attribute must be compiled into the onpointercancel property
+pointerevents/pointerevent_on_event_handlers.html#The onpointerdown content attribute must be compiled into the onpointerdown property
+pointerevents/pointerevent_on_event_handlers.html#The onpointerenter content attribute must be compiled into the onpointerenter property
+pointerevents/pointerevent_on_event_handlers.html#The onpointerleave content attribute must be compiled into the onpointerleave property
+pointerevents/pointerevent_on_event_handlers.html#The onpointermove content attribute must be compiled into the onpointermove property
+pointerevents/pointerevent_on_event_handlers.html#The onpointerout content attribute must be compiled into the onpointerout property
+pointerevents/pointerevent_on_event_handlers.html#The onpointerover content attribute must be compiled into the onpointerover property
+pointerevents/pointerevent_on_event_handlers.html#The onpointerup content attribute must be compiled into the onpointerup property
+pointerevents/pointerevent_pointer_boundary_events_after_reappending_last_over_target.html#After re-appending the last over element after pointerover, pointer boundary events should be fired on the original target again
+pointerevents/pointerevent_pointer_boundary_events_after_reappending_last_over_target.html#After re-appending the last over element at pointerenter, pointer boundary events should be fired on the original target again
+pointerevents/pointerevent_pointer_boundary_events_after_reappending_last_over_target.html#After re-appending the last over element at pointerover, pointer boundary events should be fired on the original target again
+pointerevents/pointerevent_pointer_boundary_events_after_removing_last_over_element.html#After removing the last over element, redundant pointerenter events should not be fired on the ancestors
+pointerevents/pointerevent_pointer_boundary_events_after_removing_last_over_element.html#After removing the root element in the shadow under the cursor, pointerleave events should be targeted outside the shadow, but redundant pointerenter events should not be fired
+pointerevents/pointerevent_pointercapture-not-lost-in-chorded-buttons.html#Pointer Events Capture Test - capture not lost due to chorded buttons interaction
+pointerevents/pointerevent_pointercapture-not-lost-in-chorded-buttons.html#Pointer Events Capture Test - capture not lost due to combination of left and right chorded buttons interaction.
+pointerevents/pointerevent_pointercapture_in_frame.html
+pointerevents/pointerevent_pointercapture_in_frame.html#Test pointer capture in same-origin frame: Pointer down at inner frame and set pointer capture to outer frame should not capture.
+pointerevents/pointerevent_pointercapture_in_frame.html#Test pointer capture in same-origin frame: Pointer down at inner frame and set pointer capture.
+pointerevents/pointerevent_pointercapture_in_frame.html#Test pointer capture in same-origin frame: Pointer down at outer frame body and set pointer capture in inner frame should not capture.
+pointerevents/pointerevent_pointercapture_in_frame.html#Test pointer capture in same-origin frame: Pointer down at outer frame body and set pointer capture.
+pointerevents/pointerevent_pointercapture_in_frame.html#Test pointer capture in same-origin frame: Pointerdown with set capture at inner frame, then release on next pointermove.
+pointerevents/pointerevent_pointercapture_in_frame.html#Test pointer capture in same-origin frame: Pointerdown with set capture at outer frame, then release on next pointermove.
+pointerevents/pointerevent_pointermove_isprimary_same_as_pointerdown.html
+pointerevents/pointerevent_pointermove_isprimary_same_as_pointerdown.html#pointermove has same isPrimary as last pointerdown
+pointerevents/pointerevent_pointermove_on_chorded_mouse_button.html#pointermove events received for button state changes
+pointerevents/pointerevent_pointerout_no_pointer_movement.html
+pointerevents/pointerevent_pointerout_no_pointer_movement.html#Layout change under a stationary pointer (a new element appears) fires boundary events and no pointermove event
+pointerevents/pointerevent_pointerout_no_pointer_movement.html#Layout change under a stationary pointer (the element disappears) fires boundary events and no pointermove event
+pointerevents/pointerevent_pointerrawupdate.html#onpointerrawupdate is not exposed
+pointerevents/pointerevent_pointerrawupdate.html#pointerrawupdate event is not fired
+pointerevents/pointerevent_pointerrawupdate.https.html#pointerrawupdate event is fired
+pointerevents/pointerevent_pointerrawupdate_after_adoption_from_child.https.html#`pointerrawupdate` events should be fired after the element is moved from the parent doc to a child doc
+pointerevents/pointerevent_pointerrawupdate_after_adoption_from_parent.https.html#`pointerrawupdate` events should be fired after the element is moved from a child doc to the parent doc
+pointerevents/pointerevent_pointerrawupdate_changes_pointer_capture.https.html#Setting pointer capture at `lostpointercapture`
+pointerevents/pointerevent_pointerrawupdate_changes_pointer_capture.https.html#Setting pointer capture at `pointerdown` and releasing pointer capture at `gotpointercapture`
+pointerevents/pointerevent_pointerrawupdate_changes_pointer_capture.https.html#Setting pointer capture at `pointerdown` and releasing pointer capture at `pointerrawupdate`
+pointerevents/pointerevent_pointerrawupdate_changes_pointer_capture.https.html#Setting pointer capture at `pointerrawupdate`
+pointerevents/pointerevent_pointerrawupdate_coalesced_events_attributes.https.html
+pointerevents/pointerevent_pointerrawupdate_coalesced_events_attributes.https.html#Simple test for getCoalescedEvents() of `pointerrawupdate`
+pointerevents/pointerevent_pointerrawupdate_flush_pointercapture.https.html#Pointer capture state should be updated before `pointerrawupdate`
+pointerevents/pointerevent_pointerrawupdate_remove_target.https.html#"pointermove" and its preceding boundary events should be fired on ancestor if "pointerrawupdate" event listener removes its target parent
+pointerevents/pointerevent_pointerrawupdate_remove_target.https.html#"pointermove" and its preceding boundary events should be fired on parent if "pointerrawupdate" event listener removes its document
+pointerevents/pointerevent_pointerrawupdate_remove_target.https.html#"pointermove" and its preceding boundary events should be fired on parent if "pointerrawupdate" event listener removes its target
+pointerevents/pointerevent_range_input.html#Horizontal drag on a horizontal slider.
+pointerevents/pointerevent_range_input.html#Vertical drag on a vertical slider.
+pointerevents/pointerevent_releasepointercapture_events_to_original_target.html# gotpointercapture.pointerType is correct.
+pointerevents/pointerevent_releasepointercapture_events_to_original_target.html# lostpointercapture.pointerType is correct.
+pointerevents/pointerevent_releasepointercapture_events_to_original_target.html# pointerover/enter should be received before the target receives gotpointercapture even when the pointer is not over it.
+pointerevents/pointerevent_root_computed_style.html#pointerevent_root_computed_style
+pointerevents/pointerevent_target_at_clicking_link_in_image_map.html#Event targets of clicking a link in an image map
+pointerevents/pointerevent_tiltX_tiltY_to_azimuth_altitude.html#If only one of the values (tiltX, tiltY) or (azimuthAngle, altitudeAngle) is available the other one is set to the default value
+pointerevents/pointerevent_tiltX_tiltY_to_azimuth_altitude.html#azimuth/altitude to tiltX/tiltY when azimuth=0 and altitude=0
+pointerevents/pointerevent_tiltX_tiltY_to_azimuth_altitude.html#azimuth/altitude to tiltX/tiltY when azimuth=0 and altitude=0.7853981633974483
+pointerevents/pointerevent_tiltX_tiltY_to_azimuth_altitude.html#azimuth/altitude to tiltX/tiltY when azimuth=1.5707963267948966 and altitude=0
+pointerevents/pointerevent_tiltX_tiltY_to_azimuth_altitude.html#azimuth/altitude to tiltX/tiltY when azimuth=1.5707963267948966 and altitude=0.7853981633974483
+pointerevents/pointerevent_tiltX_tiltY_to_azimuth_altitude.html#azimuth/altitude to tiltX/tiltY when azimuth=3.141592653589793 and altitude=0
+pointerevents/pointerevent_tiltX_tiltY_to_azimuth_altitude.html#azimuth/altitude to tiltX/tiltY when azimuth=3.141592653589793 and altitude=0.7853981633974483
+pointerevents/pointerevent_tiltX_tiltY_to_azimuth_altitude.html#azimuth/altitude to tiltX/tiltY when azimuth=4.71238898038469 and altitude=0
+pointerevents/pointerevent_tiltX_tiltY_to_azimuth_altitude.html#azimuth/altitude to tiltX/tiltY when azimuth=4.71238898038469 and altitude=0.7853981633974483
+pointerevents/pointerevent_tiltX_tiltY_to_azimuth_altitude.html#tiltX,tiltY to azimuth/altitude when tiltX=-45 and tiltY=0
+pointerevents/pointerevent_tiltX_tiltY_to_azimuth_altitude.html#tiltX,tiltY to azimuth/altitude when tiltX=-90 and tiltY=-90
+pointerevents/pointerevent_tiltX_tiltY_to_azimuth_altitude.html#tiltX,tiltY to azimuth/altitude when tiltX=-90 and tiltY=0
+pointerevents/pointerevent_tiltX_tiltY_to_azimuth_altitude.html#tiltX,tiltY to azimuth/altitude when tiltX=-90 and tiltY=90
+pointerevents/pointerevent_tiltX_tiltY_to_azimuth_altitude.html#tiltX,tiltY to azimuth/altitude when tiltX=0 and tiltY=-45
+pointerevents/pointerevent_tiltX_tiltY_to_azimuth_altitude.html#tiltX,tiltY to azimuth/altitude when tiltX=0 and tiltY=-90
+pointerevents/pointerevent_tiltX_tiltY_to_azimuth_altitude.html#tiltX,tiltY to azimuth/altitude when tiltX=0 and tiltY=45
+pointerevents/pointerevent_tiltX_tiltY_to_azimuth_altitude.html#tiltX,tiltY to azimuth/altitude when tiltX=0 and tiltY=90
+pointerevents/pointerevent_tiltX_tiltY_to_azimuth_altitude.html#tiltX,tiltY to azimuth/altitude when tiltX=45 and tiltY=0
+pointerevents/pointerevent_tiltX_tiltY_to_azimuth_altitude.html#tiltX,tiltY to azimuth/altitude when tiltX=90 and tiltY=-90
+pointerevents/pointerevent_tiltX_tiltY_to_azimuth_altitude.html#tiltX,tiltY to azimuth/altitude when tiltX=90 and tiltY=0
+pointerevents/pointerevent_tiltX_tiltY_to_azimuth_altitude.html#tiltX,tiltY to azimuth/altitude when tiltX=90 and tiltY=90
+pointerevents/pointerevent_to_slotted_target.html#Pointer events from  to slotted element and shadow-host
+pointerevents/pointerevent_touch-action-inherit_parent-none_touch.html#touch-action attribute test
+pointerevents/pointerevent_touch-action-keyboard.html
+pointerevents/pointerevent_touch-action-keyboard.html#touch-action attribute test
+pointerevents/pointerlock/pointerevent_coordinates_when_locked.html
+pointerevents/pointerlock/pointerevent_coordinates_when_locked.html#mouse Test pointerevent coordinates when pointer is locked
+pointerevents/pointerlock/pointerevent_getCoalescedEvents_when_pointerlocked.https.html
+pointerevents/pointerlock/pointerevent_getCoalescedEvents_when_pointerlocked.https.html#mouse pointermove getCoalescedEvents when lock test
+pointerevents/pointerlock/pointerevent_movementxy_with_pointerlock.html#mouse pointerevent movementX/Y with pointerlock test
+pointerevents/pointerlock/pointerevent_pointerlock_after_pointercapture.html#mouse no pointercapture while pointerlock
+pointerevents/pointerlock/pointerevent_pointerlock_supercedes_capture.html
+pointerevents/pointerlock/pointerevent_pointerlock_supercedes_capture.html#mouse no pointercapture while pointerlock
+pointerevents/pointerlock/pointerevent_pointermove_in_pointerlock.html
+pointerevents/pointerlock/pointerevent_pointermove_in_pointerlock.html#pointermove event received
+pointerevents/pointerlock/pointerevent_pointermove_in_pointerlock.html#pointermove event received inner frame
+pointerevents/pointerlock/pointerevent_pointermove_on_chorded_mouse_button_when_locked.html
+pointerevents/pointerlock/pointerevent_pointermove_on_chorded_mouse_button_when_locked.html#pointer locked pointermove events received for button state changes
+pointerevents/pointerlock/pointerevent_pointerrawupdate_in_pointerlock.https.html
+pointerevents/pointerlock/pointerevent_pointerrawupdate_in_pointerlock.https.html#pointerrawupdate event received
+pointerevents/pointermove_after_pointerover_target_removed.tentative.html#"pointermove" should not be fired when the preceding "pointerover" caused removing its target
+pointerevents/predicted_events_attributes.html
+pointerevents/touch-action-with-swipe-dir-change.html
+pointerevents/touch-scroll-axis-lock-with-scroll-chain.html
 resize-observer/callback-cross-realm-report-exception.html#ResizeObserver reports the exception from its callback in the callback's global object
 resize-observer/fragments.html#Adding 2nd fragment
 resize-observer/fragments.html#Removing 2nd fragment
@@ -86918,9 +87424,6 @@ shadow-dom/DocumentOrShadowRoot-prototype-elementFromPoint.html#document.element
 shadow-dom/DocumentOrShadowRoot-prototype-elementFromPoint.html#document.elementsFromPoint must return the shadow host and its ancestors of the hit-tested element under a shadow root andshadowRoot.elementsFromPoint must return the element parent and its non-shadow ancestors of the hit-tested text node under the point when the shadow host has display: inline-block
 shadow-dom/DocumentOrShadowRoot-prototype-elementFromPoint.html#elementsFromPoint should return all elements under a point, even when context object is not connected
 shadow-dom/DocumentOrShadowRoot-prototype-elementFromPoint.html#shadowRoot.elementsFromPoint must behave the same with document.elementsFromPoint regarding HTML element
-shadow-dom/HighlightRegistry-highlightsFromPoint.html#CSS.highlights.highlightsFromPoint() doesn't return Highlights that are not painted at the given coordinates even when they fall inside the Highlights' ranges
-shadow-dom/HighlightRegistry-highlightsFromPoint.html#CSS.highlights.highlightsFromPoint() handles slotted light DOM content correctly.
-shadow-dom/HighlightRegistry-highlightsFromPoint.html#CSS.highlights.highlightsFromPoint() returns Highlights present at a given point inside a shadow tree in the right order.
 shadow-dom/MouseEvent-prototype-offsetX-offsetY.html#MouseEvent's offsetX and offsetY attributes must be relative to the shadow host when an event is dispatched inside its shadow tree.
 shadow-dom/MouseEvent-prototype-offsetX-offsetY.html#MouseEvent's offsetX and offsetY attributes must be relative to the target.
 shadow-dom/ShadowRoot-interface.html#ShadowRoot.activeElement must return the focused element of the context object when shadow root is closed.
@@ -94248,6 +94751,10 @@ svg/types/scripted/event-handler-all-document-element-events.svg#oncut: the defa
 svg/types/scripted/event-handler-all-document-element-events.svg#onpaste: property must be on SVGElement not Element
 svg/types/scripted/event-handler-all-document-element-events.svg#onpaste: the content attribute must be compiled into a function as the corresponding property
 svg/types/scripted/event-handler-all-document-element-events.svg#onpaste: the default value must be null
+touch-events/hover-state-caused-by-compatibility-mouse-events.tentative.html#The compatibility mouse events should set :hover, but shouldn't be preserved after the target is replaced
+touch-events/idlharness.window.html#idl_test setup
+touch-events/mouseevents-after-touchend.tentative.html#Multi tap should not cause mouse events
+touch-events/pinch-zoom-change.html#Pinch-zoom immediately followed by touch-up stability
 uievents/idlharness.window.html#idl_test setup
 uievents/interface/click-event.htm#synthetic click event is a PointerEvent
 uievents/interface/keyboard-accesskey-click-event.html

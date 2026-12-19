@@ -297,6 +297,10 @@ pub(crate) struct WidgetCache {
     measured_with: HashMap<NodeId, std::sync::Arc<ComputedValues>>,
     /// Bumped whenever a size changes, comes or goes.
     version: u64,
+    /// The `field-sizing: content` controls and the text they were
+    /// measured with (their size follows their value, which the DOM's
+    /// change log does not record).
+    content_sized: HashMap<NodeId, String>,
 }
 
 impl WidgetCache {
@@ -352,6 +356,39 @@ impl WidgetCache {
         self.dom_version = dom.version();
         self.styles_epoch = epoch;
         self.font_generation = generation;
+        self.content_sized = self
+            .measured_with
+            .iter()
+            .filter(|(_, v)| v.field_sizing == rustomium_style::ui::FieldSizing::Content)
+            .map(|(&n, _)| (n, content_text(dom, n)))
+            .collect();
+    }
+
+    /// Notes the `field-sizing: content` controls among `sizes` (a full
+    /// measurement, without the cache).
+    pub(crate) fn remember_content_sized(
+        &mut self,
+        dom: &Dom,
+        sizes: &HashMap<NodeId, WidgetSize>,
+        styles: &ComputedStyles,
+    ) {
+        self.content_sized = sizes
+            .keys()
+            .filter(|&&n| {
+                styles.element_styles(n).is_some_and(|es| {
+                    es.primary.field_sizing == rustomium_style::ui::FieldSizing::Content
+                })
+            })
+            .map(|&n| (n, content_text(dom, n)))
+            .collect();
+    }
+
+    /// Whether a `field-sizing: content` control's value (or placeholder)
+    /// changed since it was measured.
+    pub(crate) fn content_changed(&self, dom: &Dom) -> bool {
+        self.content_sized
+            .iter()
+            .any(|(&n, t)| dom.contains(n) && content_text(dom, n) != *t)
     }
 
     /// The sizes of the last [`WidgetCache::update`].
@@ -383,6 +420,12 @@ impl WidgetCache {
             return None;
         }
         let touched = styles.touched_since(self.styles_epoch?)?;
+        let content_changed: Vec<NodeId> = self
+            .content_sized
+            .iter()
+            .filter(|(n, t)| dom.contains(**n) && content_text(dom, **n) != **t)
+            .map(|(n, _)| *n)
+            .collect();
         // (In this document's tree: not another document of the arena, not
         // a shadow tree, as the full walk.)
         let in_document = |n: NodeId| {
@@ -436,6 +479,9 @@ impl WidgetCache {
                 }
             }
         }
+        for n in content_changed {
+            add(n, &mut out);
+        }
         for n in touched {
             if dom.contains(n)
                 && (self.sizes.contains_key(&n) || widget::widget_for(dom, n).is_some())
@@ -464,6 +510,16 @@ impl WidgetCache {
         }
         Some(keep)
     }
+}
+
+/// What a `field-sizing: content` control's size follows.
+fn content_text(dom: &Dom, n: NodeId) -> String {
+    let mut s = value::raw_value(dom, n);
+    if s.is_empty() {
+        s.push('\u{0}');
+        s.push_str(dom.get_attribute(n, "placeholder").unwrap_or(""));
+    }
+    s
 }
 
 /// The layout hooks: image sizes from the engine plus widget sizes and

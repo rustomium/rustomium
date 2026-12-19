@@ -18,7 +18,7 @@
 //! a block joins it with the previous one) rather than the full
 //! execCommand draft.
 
-use oxide_js::vm::{CallCtx, JsResult, Value, Vm};
+use oxide_js::vm::{CallCtx, JsResult, PropertyKey, Value, Vm};
 use rustomium_dom::{BoundaryPoint, Dom, NodeData, NodeId, RangeBounds, SelectionDirection};
 
 use crate::dom::node::{with_dom, with_dom_mut};
@@ -1716,8 +1716,99 @@ fn n_clipboard_write(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     }))
 }
 
-/// `N.clipboardRead(callback)`: asks the embedder for the clipboard text;
-/// `callback(text | null)` runs later. Returns false if unsupported.
+/// What `navigator.clipboard.write()` puts on the system clipboard.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ClipboardWrite {
+    /// `text/plain`.
+    pub text: Option<String>,
+    /// `text/html`.
+    pub html: Option<String>,
+    /// `image/png`, decoded and checked: (width, height, straight RGBA).
+    pub image: Option<(u32, u32, Vec<u8>)>,
+    /// Web custom formats: (`web <MIME type>`, bytes).
+    pub custom: Vec<(String, Vec<u8>)>,
+}
+
+/// The system clipboard's contents (`navigator.clipboard.read()`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ClipboardData {
+    /// `text/plain`.
+    pub text: Option<String>,
+    /// `text/html`, as on the clipboard (`read()` sanitizes it).
+    pub html: Option<String>,
+    /// `image/png`.
+    pub png: Option<Vec<u8>>,
+    /// Web custom formats: (`web <MIME type>`, bytes).
+    pub custom: Vec<(String, Vec<u8>)>,
+}
+
+/// Largest decoded clipboard image (straight RGBA bytes).
+pub const MAX_CLIPBOARD_IMAGE: usize = 48 * 1024 * 1024;
+
+fn array_buffer_bytes(vm: &Vm, v: &Value) -> Option<Vec<u8>> {
+    let Value::Object(o) = v else { return None };
+    match &vm.obj_for_kind(*o).kind {
+        oxide_js::vm::object::ObjectKind::ArrayBuffer(b) => {
+            Some(b.bytes.get().map(<[u8]>::to_vec).unwrap_or_default())
+        }
+        _ => None,
+    }
+}
+
+/// `N.clipboardWriteItems(text, html, png, custom)`: `navigator.clipboard
+/// .write()`. `png` is an ArrayBuffer (decoded and checked here), `custom`
+/// an array of `[name, ArrayBuffer]`. Returns `true`, `false` (no
+/// clipboard) or `"DataError"` (the image is not a PNG).
+fn n_clipboard_write_items(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let opt_string = |vm: &mut Vm, v: Value| -> JsResult<Option<String>> {
+        match v {
+            Value::Undefined | Value::Null => Ok(None),
+            v => Ok(Some(string(vm, &v)?)),
+        }
+    };
+    let text = opt_string(vm, c.arg(0))?;
+    let html = opt_string(vm, c.arg(1))?;
+    let image = match c.arg(2) {
+        Value::Undefined | Value::Null => None,
+        v => {
+            let bytes = array_buffer_bytes(vm, &v).unwrap_or_default();
+            match rustomium_canvas::decode_png(&bytes, MAX_CLIPBOARD_IMAGE) {
+                Some(i) => Some(i),
+                None => return Ok(js_str("DataError")),
+            }
+        }
+    };
+    let mut custom = Vec::new();
+    if let Value::Object(list) = c.arg(3) {
+        let lv = Value::Object(list);
+        let len = vm.get(list, &PropertyKey::from_static("length"), &lv)?;
+        let len = vm.to_number(&len)?;
+        let len = if len.is_finite() { len as u32 } else { 0 };
+        for i in 0..len {
+            let pair = vm.get(list, &PropertyKey::from(i), &lv)?;
+            let Value::Object(p) = pair else { continue };
+            let name = vm.get(p, &PropertyKey::from(0u32), &pair)?;
+            let name = string(vm, &name)?;
+            let data = vm.get(p, &PropertyKey::from(1u32), &pair)?;
+            custom.push((name, array_buffer_bytes(vm, &data).unwrap_or_default()));
+        }
+    }
+    let data = ClipboardWrite {
+        text,
+        html,
+        image,
+        custom,
+    };
+    Ok(Value::Bool(match crate::view::host_of(vm) {
+        Some(h) => h.write_clipboard_items(data),
+        None => false,
+    }))
+}
+
+/// `N.clipboardRead(callback)`: asks the embedder for the clipboard's
+/// contents; `callback(data | null)` runs later with `data` =
+/// `{ text, html, png, custom }` (`png` an ArrayBuffer, `custom` an array
+/// of `[name, ArrayBuffer]`). Returns false if unsupported.
 fn n_clipboard_read(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     let cb = c.arg(0);
     let Some(h) = crate::view::host_of(vm) else {
@@ -1740,6 +1831,38 @@ fn n_clipboard_read(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     Ok(Value::Bool(true))
 }
 
+/// The clipboard's contents as a script object (see `N.clipboardRead`).
+pub(crate) fn clipboard_data_value(vm: &mut Vm, data: &ClipboardData) -> Value {
+    let o = vm.new_object();
+    let ov = Value::Object(o);
+    vm.root(&ov);
+    let text = data.text.as_deref().map_or(Value::Null, js_str);
+    let html = data.html.as_deref().map_or(Value::Null, js_str);
+    // Other programs' PNGs reach the page decoded and encoded again.
+    let png = data
+        .png
+        .as_deref()
+        .and_then(|p| rustomium_canvas::decode_png(p, MAX_CLIPBOARD_IMAGE))
+        .and_then(|(w, h, rgba)| rustomium_canvas::encode_png(w, h, rgba));
+    let png = match png {
+        Some(p) => crate::workers::clone::new_array_buffer(vm, p),
+        None => Value::Null,
+    };
+    let mut custom = Vec::new();
+    for (name, bytes) in &data.custom {
+        let b = crate::workers::clone::new_array_buffer(vm, bytes.clone());
+        let pair = vm.new_array(vec![js_str(name), b]);
+        custom.push(Value::Object(pair));
+    }
+    let custom = Value::Object(vm.new_array(custom));
+    let attrs = oxide_js::vm::shape::attrs::WEC;
+    vm.define_value(o, PropertyKey::from_static("text"), text, attrs);
+    vm.define_value(o, PropertyKey::from_static("html"), html, attrs);
+    vm.define_value(o, PropertyKey::from_static("png"), png, attrs);
+    vm.define_value(o, PropertyKey::from_static("custom"), custom, attrs);
+    ov
+}
+
 /// `N.userActivation()`: consumes transient user activation.
 fn n_user_activation(vm: &mut Vm, _c: &CallCtx<'_>) -> JsResult<Value> {
     Ok(Value::Bool(
@@ -1756,8 +1879,9 @@ fn n_notify_selection(vm: &mut Vm, _c: &CallCtx<'_>) -> JsResult<Value> {
     Ok(Value::Undefined)
 }
 
-/// Delivers clipboard text requested with `N.clipboardRead`.
-pub fn deliver_clipboard_text(vm: &mut Vm, id: u64, text: Option<&str>) {
+/// Delivers the clipboard's contents requested with `N.clipboardRead`
+/// (`None`: denied or unavailable).
+pub fn deliver_clipboard(vm: &mut Vm, id: u64, data: Option<&ClipboardData>) {
     let cb = {
         let env = env(vm);
         let mut st = env.state.borrow_mut();
@@ -1765,8 +1889,8 @@ pub fn deliver_clipboard_text(vm: &mut Vm, id: u64, text: Option<&str>) {
         i.map(|i| st.net_callbacks.remove(i).1)
     };
     let Some(cb) = cb else { return };
-    let arg = match text {
-        Some(t) => js_str(t),
+    let arg = match data {
+        Some(d) => clipboard_data_value(vm, d),
         None => Value::Null,
     };
     if let Err(t) = vm.call(&cb, Value::Undefined, &[arg]) {
@@ -1798,6 +1922,10 @@ const NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
     ("rangeRects", 1, n_range_rects),
     ("clipboardWrite", 2, n_clipboard_write),
     ("clipboardRead", 1, n_clipboard_read),
+    ("clipboardWriteItems", 4, n_clipboard_write_items),
+    ("permission", 1, crate::browser::n_permission),
+    ("request", 3, crate::browser::n_request),
+    ("navState", 0, crate::navigation::n_state),
     ("userActivation", 0, n_user_activation),
     ("notifySelection", 0, n_notify_selection),
     ("trusted", 1, crate::view::n_trusted),

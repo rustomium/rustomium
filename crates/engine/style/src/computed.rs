@@ -2221,6 +2221,12 @@ pub struct ComputedValues {
     pub user_select: crate::ui::UserSelect,
     /// `pointer-events` *(inherited)*.
     pub pointer_events: crate::ui::PointerEvents,
+    /// `touch-action`.
+    pub touch_action: crate::ui::TouchAction,
+    /// `scrollbar-gutter`.
+    pub scrollbar_gutter: crate::ui::ScrollbarGutter,
+    /// `field-sizing`.
+    pub field_sizing: crate::ui::FieldSizing,
 
     // --- SVG ---
     /// SVG painting, marker, stop and geometry properties (shared; see
@@ -2388,6 +2394,9 @@ impl ComputedValues {
             clamp_lines: 0,
             scrollbar_color: None,
             user_select: crate::ui::UserSelect::Auto,
+            touch_action: crate::ui::TouchAction::AUTO,
+            scrollbar_gutter: crate::ui::ScrollbarGutter::Auto,
+            field_sizing: crate::ui::FieldSizing::Fixed,
             pointer_events: crate::ui::PointerEvents::Auto,
             svg: crate::svg::initial_svg(),
             animations: crate::animation::initial_animations(),
@@ -2754,6 +2763,10 @@ pub struct ElementStyles {
     pub selection: Option<Arc<ComputedValues>>,
     /// `::backdrop` of a top-layer element.
     pub backdrop: Option<Arc<ComputedValues>>,
+    /// `::highlight(name)` styles by name id
+    /// ([`crate::selectors::highlight_name_id`]), for the names that rules
+    /// style.
+    pub highlights: Vec<(u16, Arc<ComputedValues>)>,
 }
 
 /// Equal values, the same allocation first (comparing every computed value
@@ -2776,6 +2789,12 @@ impl PartialEq for ElementStyles {
             && opt(&self.marker, &o.marker)
             && opt(&self.selection, &o.selection)
             && opt(&self.backdrop, &o.backdrop)
+            && self.highlights.len() == o.highlights.len()
+            && self
+                .highlights
+                .iter()
+                .zip(&o.highlights)
+                .all(|(a, b)| a.0 == b.0 && same_values(&a.1, &b.1))
     }
 }
 

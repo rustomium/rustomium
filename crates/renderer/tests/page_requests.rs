@@ -2,7 +2,8 @@
 //! local HTTP server: the file chooser of `<input type=file>` (`files`,
 //! `change`, multipart form submission and `FormData` uploads, dropped
 //! files), permissions and notifications, the popup blocker, the
-//! Fullscreen API, `window.print()`, HTTP authentication challenges, and
+//! Fullscreen API, `window.print()`, the Async Clipboard API and pasted
+//! images, HTTP authentication challenges, and
 //! the OS state the browser supplies: the keyboard layout map
 //! (`navigator.keyboard`) and the battery status (`navigator.getBattery()`).
 
@@ -15,7 +16,8 @@ use std::time::{Duration, Instant};
 use rustomium_ipc::{ThreadLauncher, Transport};
 use rustomium_net::{NetClient, NetConfig};
 use rustomium_renderer::protocol::{
-    BatteryInfo, ChosenFile, PageReply, PageRequest, PermissionEntry,
+    BatteryInfo, ChosenFile, ClipboardContents, EditCommand, PageReply, PageRequest,
+    PermissionEntry,
 };
 use rustomium_renderer::{
     ClickModifiers, FromRenderer, LoadState, MouseButton, NavigationId, RendererHandle,
@@ -28,6 +30,27 @@ const VIEWPORT: Viewport = Viewport {
     scale: 1.0,
     dark: false,
 };
+
+const CLIPBOARD: &str = "<!doctype html><title>clip</title>\
+<style>body{margin:0} button{position:absolute;left:10px;top:10px;width:100px;height:40px}</style>\
+<button id=b>go</button><div id=e contenteditable style=margin-top:80px>x</div>\
+<script>\
+const c = document.createElement('canvas'); c.width = 2; c.height = 3;\
+c.getContext('2d').fillRect(0, 0, 2, 3);\
+b.onclick = async () => {\
+  try {\
+    const png = await new Promise((r) => c.toBlob(r, 'image/png'));\
+    await navigator.clipboard.write([new ClipboardItem({ 'text/plain': 'hi', 'image/png': png })]);\
+    const [item] = await navigator.clipboard.read();\
+    const img = await createImageBitmap(await item.getType('image/png'));\
+    document.title = 'read:' + item.types.join(',') + ':' + (await navigator.clipboard.readText()) + ':' + img.width + 'x' + img.height;\
+  } catch (err) { document.title = 'error:' + err.name + ':' + err.message; }\
+};\
+document.addEventListener('paste', (ev) => {\
+  const d = ev.clipboardData;\
+  document.title = 'paste:' + d.types.join(',') + ':' + d.files.length + ':' + d.files[0].name + ':' + d.items[1].kind + ':' + d.items[1].type;\
+});\
+</script>";
 
 const UPLOAD: &str = "<!doctype html><title>upload</title>\
 <style>body{margin:0} input,button{position:absolute;left:20px;width:200px;height:30px}</style>\
@@ -204,6 +227,7 @@ fn server() -> (String, Hits) {
                     "/upload" => ("200 OK", "text/html", "", UPLOAD.as_bytes().to_vec()),
                     "/scripted" => ("200 OK", "text/html", "", SCRIPTED.as_bytes().to_vec()),
                     "/perms" => ("200 OK", "text/html", "", PERMS.as_bytes().to_vec()),
+                    "/clipboard" => ("200 OK", "text/html", "", CLIPBOARD.as_bytes().to_vec()),
                     "/popup" => ("200 OK", "text/html", "", POPUP.as_bytes().to_vec()),
                     "/fullscreen" => ("200 OK", "text/html", "", FULLSCREEN.as_bytes().to_vec()),
                     "/print" => ("200 OK", "text/html", "", PRINT.as_bytes().to_vec()),
@@ -526,6 +550,81 @@ fn permissions_follow_the_browser_store_and_prompt_on_activation() {
     assert!(
         matches!(msgs.last(), Some(FromRenderer::Title(t)) if t == "asked:granted:shown"),
         "{msgs:?}"
+    );
+    r.shutdown();
+}
+
+#[test]
+fn async_clipboard_writes_reads_with_permission_and_pastes_images() {
+    let (base, _hits) = server();
+    let r = renderer(net());
+    load(&r, 1, &format!("{base}/clipboard"));
+    click(&r, 40.0, 30.0);
+    // The write: text, and the image decoded (the browser never sees the
+    // page's PNG bytes).
+    let msgs = wait_for(&r, |m| matches!(m, FromRenderer::WriteClipboard(_)));
+    let Some(FromRenderer::WriteClipboard(w)) = msgs.last() else {
+        unreachable!()
+    };
+    assert_eq!(w.text.as_deref(), Some("hi"));
+    let image = w.image.as_ref().expect("image");
+    assert_eq!((image.width, image.height, image.rgba.len()), (2, 3, 24));
+    assert_eq!(&image.rgba[..4], &[0, 0, 0, 255]);
+    // Reading asks for `clipboard-read` (with the click's activation).
+    let (id, request) = chooser(&r);
+    assert_eq!(
+        request,
+        PageRequest::Permission {
+            name: "clipboard-read".into(),
+            origin: base.clone(),
+        }
+    );
+    r.send(ToRenderer::Permissions(vec![PermissionEntry {
+        origin: base.clone(),
+        name: "clipboard-read".into(),
+        state: "granted".into(),
+    }]));
+    r.send(ToRenderer::PageReply {
+        id,
+        reply: PageReply::Permission("granted".into()),
+    });
+    let png = rustomium_gfx::RgbaImage {
+        width: 4,
+        height: 5,
+        data: vec![255; 4 * 5 * 4],
+    }
+    .to_png()
+    .unwrap();
+    let contents = ClipboardContents {
+        text: Some("pasted".into()),
+        html: None,
+        png: Some(png.clone()),
+        custom: Vec::new(),
+    };
+    for _ in 0..2 {
+        let msgs = wait_for(&r, |m| matches!(m, FromRenderer::ReadClipboard { .. }));
+        let Some(FromRenderer::ReadClipboard { id }) = msgs.last() else {
+            unreachable!()
+        };
+        r.send(ToRenderer::ClipboardData {
+            id: *id,
+            data: Some(contents.clone()),
+        });
+    }
+    assert_eq!(
+        title_starting(&r, "read:"),
+        "read:text/plain,image/png:pasted:4x5"
+    );
+    // Pasting an image: a file of the `paste` event's DataTransfer.
+    click(&r, 20.0, 90.0);
+    r.send(ToRenderer::Edit(EditCommand::Paste {
+        text: "t".into(),
+        html: None,
+        png: Some(png),
+    }));
+    assert_eq!(
+        title_starting(&r, "paste:"),
+        "paste:text/plain,Files:1:image.png:file:image/png"
     );
     r.shutdown();
 }

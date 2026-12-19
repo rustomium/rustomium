@@ -217,6 +217,11 @@ impl ViewHost for LayoutHost {
         (f64::from(x), f64::from(y))
     }
 
+    fn pointer_state(&self) -> (Option<NodeId>, Option<NodeId>) {
+        let s = self.engine.borrow().element_state;
+        (s.hover, s.active)
+    }
+
     fn scroll_to(&self, dom: &Dom, document: NodeId, x: f64, y: f64, snap: ScrollSnap) {
         let mut engine = self.engine.borrow_mut();
         let pos = engine.document_scroll_target(dom, document, x as f32, y as f32, snap);

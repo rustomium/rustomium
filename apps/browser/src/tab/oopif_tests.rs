@@ -774,6 +774,7 @@ fn frames_see_the_tabs_screen_and_window() {
         window_y: 50.0,
         window_width: 1024.0,
         window_height: 768.0,
+        max_touch_points: 0,
     }));
     tab.navigate(
         &format!("http://127.0.0.1:{port}/top.html"),

@@ -100,6 +100,186 @@ pub fn parse_pointer_events(input: &mut Input<'_>) -> Option<UiValue> {
     }))
 }
 
+/// `touch-action` (Pointer Events 3 §11.1, with the `pan-left` /
+/// `pan-right` / `pan-up` / `pan-down` directions of Compat): the
+/// gestures the browser may handle itself. A set of bits; `auto` is all
+/// of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TouchAction(pub u8);
+
+impl Default for TouchAction {
+    fn default() -> Self {
+        TouchAction::AUTO
+    }
+}
+
+impl TouchAction {
+    /// Panning to the left (a finger moving right).
+    pub const PAN_LEFT: u8 = 1;
+    /// Panning to the right.
+    pub const PAN_RIGHT: u8 = 2;
+    /// Panning up.
+    pub const PAN_UP: u8 = 4;
+    /// Panning down.
+    pub const PAN_DOWN: u8 = 8;
+    /// Pinch zoom.
+    pub const PINCH_ZOOM: u8 = 16;
+    /// Double-tap zoom (only `auto` allows it).
+    pub const DOUBLE_TAP_ZOOM: u8 = 32;
+    /// `auto` (the initial value).
+    pub const AUTO: TouchAction = TouchAction(63);
+    /// `none`.
+    pub const NONE: TouchAction = TouchAction(0);
+    /// `manipulation`: panning and pinch zoom.
+    pub const MANIPULATION: TouchAction = TouchAction(31);
+    const PAN_X: u8 = Self::PAN_LEFT | Self::PAN_RIGHT;
+    const PAN_Y: u8 = Self::PAN_UP | Self::PAN_DOWN;
+
+    /// The computed value, serialized.
+    pub fn to_css(self) -> String {
+        match self {
+            Self::AUTO => return "auto".into(),
+            Self::NONE => return "none".into(),
+            Self::MANIPULATION => return "manipulation".into(),
+            _ => {}
+        }
+        let bits = self.0;
+        let mut out = Vec::new();
+        match bits & Self::PAN_X {
+            Self::PAN_X => out.push("pan-x"),
+            Self::PAN_LEFT => out.push("pan-left"),
+            Self::PAN_RIGHT => out.push("pan-right"),
+            _ => {}
+        }
+        match bits & Self::PAN_Y {
+            Self::PAN_Y => out.push("pan-y"),
+            Self::PAN_UP => out.push("pan-up"),
+            Self::PAN_DOWN => out.push("pan-down"),
+            _ => {}
+        }
+        if bits & Self::PINCH_ZOOM != 0 {
+            out.push("pinch-zoom");
+        }
+        out.join(" ")
+    }
+}
+
+/// Parses `touch-action`: `auto | none | [ [ pan-x | pan-left | pan-right
+/// ] || [ pan-y | pan-up | pan-down ] || pinch-zoom ] | manipulation`.
+pub fn parse_touch_action(input: &mut Input<'_>) -> Option<UiValue> {
+    let first = input.ident()?.to_ascii_lowercase();
+    let single = match first.as_str() {
+        "auto" => Some(TouchAction::AUTO),
+        "none" => Some(TouchAction::NONE),
+        "manipulation" => Some(TouchAction::MANIPULATION),
+        _ => None,
+    };
+    if let Some(v) = single {
+        return input.is_exhausted().then_some(UiValue::TouchAction(v));
+    }
+    // (bits, group): one keyword of each group at most.
+    let kw = |name: &str| -> Option<(u8, u8)> {
+        Some(match name {
+            "pan-x" => (TouchAction::PAN_X, 1),
+            "pan-left" => (TouchAction::PAN_LEFT, 1),
+            "pan-right" => (TouchAction::PAN_RIGHT, 1),
+            "pan-y" => (TouchAction::PAN_Y, 2),
+            "pan-up" => (TouchAction::PAN_UP, 2),
+            "pan-down" => (TouchAction::PAN_DOWN, 2),
+            "pinch-zoom" => (TouchAction::PINCH_ZOOM, 4),
+            _ => return None,
+        })
+    };
+    let (mut bits, mut groups) = kw(&first)?;
+    while !input.is_exhausted() {
+        let (b, g) = kw(&input.ident()?.to_ascii_lowercase())?;
+        if groups & g != 0 {
+            return None;
+        }
+        bits |= b;
+        groups |= g;
+    }
+    Some(UiValue::TouchAction(TouchAction(bits)))
+}
+
+/// `scrollbar-gutter` (CSS Overflow 4): space kept for a classic
+/// scrollbar. Scrollbars here overlay the content, so no gutter is
+/// reserved (as the specification says for overlay scrollbars).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ScrollbarGutter {
+    /// `auto`
+    #[default]
+    Auto,
+    /// `stable`
+    Stable,
+    /// `stable both-edges`
+    StableBothEdges,
+}
+
+impl ScrollbarGutter {
+    /// The CSS keywords.
+    pub fn to_css(self) -> &'static str {
+        match self {
+            ScrollbarGutter::Auto => "auto",
+            ScrollbarGutter::Stable => "stable",
+            ScrollbarGutter::StableBothEdges => "stable both-edges",
+        }
+    }
+}
+
+/// Parses `scrollbar-gutter`: `auto | stable && both-edges?`.
+pub fn parse_scrollbar_gutter(input: &mut Input<'_>) -> Option<UiValue> {
+    let first = input.ident()?.to_ascii_lowercase();
+    let v = match first.as_str() {
+        "auto" => ScrollbarGutter::Auto,
+        "stable" => {
+            if input.is_exhausted() {
+                ScrollbarGutter::Stable
+            } else if input.ident()?.eq_ignore_ascii_case("both-edges") {
+                ScrollbarGutter::StableBothEdges
+            } else {
+                return None;
+            }
+        }
+        "both-edges" if input.ident()?.eq_ignore_ascii_case("stable") => {
+            ScrollbarGutter::StableBothEdges
+        }
+        _ => return None,
+    };
+    input.is_exhausted().then_some(UiValue::ScrollbarGutter(v))
+}
+
+/// `field-sizing` (CSS UI 4): whether form controls size to their
+/// contents.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FieldSizing {
+    /// `fixed`: the default sizes (`size`, `cols`/`rows`, …).
+    #[default]
+    Fixed,
+    /// `content`: the size of the value (or placeholder).
+    Content,
+}
+
+impl FieldSizing {
+    /// The CSS keyword.
+    pub fn to_css(self) -> &'static str {
+        match self {
+            FieldSizing::Fixed => "fixed",
+            FieldSizing::Content => "content",
+        }
+    }
+}
+
+/// Parses `field-sizing`: `fixed | content`.
+pub fn parse_field_sizing(input: &mut Input<'_>) -> Option<UiValue> {
+    let v = match input.ident()?.to_ascii_lowercase().as_str() {
+        "fixed" => FieldSizing::Fixed,
+        "content" => FieldSizing::Content,
+        _ => return None,
+    };
+    input.is_exhausted().then_some(UiValue::FieldSizing(v))
+}
+
 /// A specified value of one of the properties of this module.
 #[derive(Debug, Clone, PartialEq)]
 pub enum UiValue {
@@ -107,6 +287,12 @@ pub enum UiValue {
     UserSelect(UserSelect),
     /// `pointer-events`.
     PointerEvents(PointerEvents),
+    /// `touch-action`.
+    TouchAction(TouchAction),
+    /// `scrollbar-gutter`.
+    ScrollbarGutter(ScrollbarGutter),
+    /// `field-sizing`.
+    FieldSizing(FieldSizing),
     /// `appearance`.
     Appearance(Appearance),
     /// `accent-color` / `caret-color`: `None` is `auto`.

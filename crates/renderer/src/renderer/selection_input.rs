@@ -579,7 +579,7 @@ impl Renderer {
                     self.select_all();
                 }
             }
-            EditCommand::Paste { text, html } => {
+            EditCommand::Paste { text, html, png } => {
                 let mut go = true;
                 if self.has_page()
                     && let Some(doc) = self.doc.as_mut()
@@ -589,6 +589,15 @@ impl Renderer {
                         InitValue::Str(text.clone()),
                         match &html {
                             Some(h) => InitValue::Str(h.clone()),
+                            None => InitValue::Node(None),
+                        },
+                        // Decoded and encoded again before the page sees it.
+                        match png
+                            .filter(|p| png_size_ok(p))
+                            .and_then(|p| rustomium_gfx::RgbaImage::from_png(&p).ok())
+                            .and_then(|i| i.to_png().ok())
+                        {
+                            Some(p) => InitValue::Bytes(p),
                             None => InitValue::Node(None),
                         },
                     ];
@@ -605,10 +614,21 @@ impl Renderer {
         }
     }
 
-    /// The answer to a `navigator.clipboard.readText()` request.
-    pub(super) fn clipboard_text(&mut self, id: u64, text: Option<String>) {
+    /// The answer to a `navigator.clipboard.read()` / `readText()`
+    /// request.
+    pub(super) fn clipboard_data(
+        &mut self,
+        id: u64,
+        data: Option<crate::protocol::ClipboardContents>,
+    ) {
         let Some(doc) = self.doc.as_mut() else { return };
-        doc.with_page(|p| p.deliver_clipboard_text(id, text.as_deref()));
+        let data = data.map(|d| rustomium_bindings::editing::ClipboardData {
+            text: d.text,
+            html: d.html,
+            png: d.png,
+            custom: d.custom,
+        });
+        doc.with_page(|p| p.deliver_clipboard(id, data));
         doc.after_script();
     }
 
@@ -746,4 +766,14 @@ fn editing_root(dom: &Dom, node: NodeId) -> Option<NodeId> {
         cur = dom.parent(n);
     }
     host
+}
+
+/// Whether a PNG's declared size decodes within the clipboard's image
+/// limit (checked before decoding).
+fn png_size_ok(p: &[u8]) -> bool {
+    if p.len() < 24 || &p[12..16] != b"IHDR" {
+        return false;
+    }
+    let dim = |i: usize| u64::from(u32::from_be_bytes([p[i], p[i + 1], p[i + 2], p[i + 3]]));
+    dim(16) * dim(20) * 4 <= crate::protocol::MAX_CLIPBOARD_IMAGE_LEN as u64
 }

@@ -36,7 +36,7 @@ use crate::loader::{DocEvent, Event, Loader};
 use crate::pages;
 use crate::protocol::{
     ClickModifiers, Disposition, FromRenderer, LoadState, MouseButton, NavigationId,
-    RendererOptions, ToRenderer, Viewport,
+    RendererOptions, ToRenderer, TouchPhase, Viewport,
 };
 use crate::{Frame, Resources};
 
@@ -139,6 +139,7 @@ fn is_user_input_message(msg: &ToRenderer) -> bool {
         ToRenderer::PointerMove(_)
             | ToRenderer::MouseButton { .. }
             | ToRenderer::Click { .. }
+            | ToRenderer::Touch { .. }
             | ToRenderer::Key { .. }
             | ToRenderer::Wheel { .. }
     )
@@ -366,6 +367,10 @@ struct InputState {
     /// Input changed the `:hover` / `:active` state since the last frame:
     /// the next one goes out before the page's tasks run.
     restyled: bool,
+    /// The compatibility mouse events of a touch tap are being dispatched:
+    /// no pointer events (the touch contact had its own) and no pointer
+    /// capture.
+    compat_mouse: bool,
 }
 
 /// Deadlines nearer than this ask for fine OS timers...
@@ -1036,6 +1041,16 @@ impl Renderer {
                 self.flush_pointer_move();
                 self.mouse_button(down, x, y, button, modifiers);
             }
+            ToRenderer::Touch {
+                phase,
+                id,
+                x,
+                y,
+                modifiers,
+            } => {
+                self.flush_pointer_move();
+                self.touch(phase, id, x, y, modifiers);
+            }
             ToRenderer::Click {
                 x,
                 y,
@@ -1066,8 +1081,8 @@ impl Renderer {
                 self.edit_command(cmd);
                 self.process_outbox();
             }
-            ToRenderer::ClipboardText { id, text } => {
-                self.clipboard_text(id, text);
+            ToRenderer::ClipboardData { id, data } => {
+                self.clipboard_data(id, data);
                 self.process_outbox();
             }
             ToRenderer::Find {
@@ -1258,6 +1273,9 @@ impl Renderer {
 
     /// Dispatches `type_` at `target`; returns `false` if canceled.
     fn dispatch(&mut self, target: NodeId, type_: &str, init: &[(&str, InitValue)]) -> bool {
+        if self.input.compat_mouse && type_.starts_with("pointer") {
+            return true;
+        }
         let Some(doc) = self.doc.as_mut() else {
             return true;
         };
@@ -1367,6 +1385,9 @@ impl Renderer {
         y: f32,
         release: bool,
     ) -> Option<NodeId> {
+        if self.input.compat_mouse {
+            return None;
+        }
         let probe = hit.or(self.input.hover)?;
         let init = self.mouse_init(probe, x, y, 0, 0, None);
         let doc = self.doc.as_mut()?;
@@ -1420,6 +1441,74 @@ impl Renderer {
             self.input.hover = target;
         }
         self.update_element_state();
+    }
+
+    /// A touch contact (see `ToRenderer::Touch`): the page's `touchInput`
+    /// hook dispatches the pointer and touch events and pans; a tap then
+    /// gets the compatibility mouse events and `click` (Touch Events §8,
+    /// Pointer Events §11.2), as a mouse click there would.
+    fn touch(&mut self, phase: TouchPhase, id: u64, x: f32, y: f32, modifiers: ClickModifiers) {
+        self.input.modifiers = modifiers;
+        let tap = if self.has_page() {
+            // A touch's end is activation-triggering (HTML §6.4.1).
+            if phase == TouchPhase::End {
+                self.activate();
+            }
+            let hit = self.element_at(x, y);
+            let ((px, py), (cx, cy)) = match (hit, self.doc.as_ref()) {
+                (Some(h), Some(doc)) => doc.local_point(h, x, y),
+                (None, Some(doc)) => {
+                    let root = doc
+                        .dom()
+                        .and_then(|(d, document)| d.document_element(document));
+                    match root {
+                        Some(r) => doc.local_point(r, x, y),
+                        None => ((x, y), (x, y)),
+                    }
+                }
+                _ => ((x, y), (x, y)),
+            };
+            let n = |v: f32| InitValue::Number(f64::from(v));
+            let m = modifiers;
+            let args = [
+                InitValue::Str(phase.as_str().into()),
+                InitValue::Number(id as f64),
+                InitValue::Node(hit),
+                n(cx),
+                n(cy),
+                n(px),
+                n(py),
+                InitValue::Bool(m.ctrl),
+                InitValue::Bool(m.shift),
+                InitValue::Bool(m.alt),
+                InitValue::Bool(m.meta),
+            ];
+            let Some(doc) = self.doc.as_mut() else { return };
+            let tap = doc
+                .with_page(|p| {
+                    let tap = p.call_hook("touchInput", &args).unwrap_or(false);
+                    tap.then(|| p.call_hook("touchTapMouse", &[]).unwrap_or(true))
+                })
+                .flatten();
+            doc.after_script();
+            tap
+        } else {
+            // Pages without scripts: a tap clicks.
+            (phase == TouchPhase::End).then_some(true)
+        };
+        let Some(mouse) = tap else { return };
+        self.input.compat_mouse = true;
+        // Taps are single clicks (no `dblclick`).
+        let last_click = self.input.last_click.take();
+        if mouse {
+            self.input.pending_move = Some(Some((x, y)));
+            self.flush_pointer_move();
+            self.mouse_button(true, x, y, MouseButton::Primary, modifiers);
+            self.mouse_button(false, x, y, MouseButton::Primary, modifiers);
+        }
+        self.click(x, y, MouseButton::Primary, modifiers);
+        self.input.compat_mouse = false;
+        self.input.last_click = last_click;
     }
 
     fn activate(&mut self) {
@@ -2128,7 +2217,23 @@ impl Renderer {
         }
     }
 
-    fn commit(&mut self, doc: Document, error: bool) {
+    fn commit(&mut self, mut doc: Document, error: bool) {
+        // The navigable's target name (`window.name`) stays for the next
+        // document of the same site; a cross-site navigation clears it.
+        let name = self.doc.as_mut().and_then(|old| {
+            let same_site = match (old.url.origin().site(), doc.url.origin().site()) {
+                (Some(a), Some(b)) => a == b,
+                _ => old.url.scheme() == "file" && doc.url.scheme() == "file",
+            };
+            if !same_site {
+                return None;
+            }
+            old.with_page(|p| rustomium_bindings::frames::top_name(p.env()))
+                .flatten()
+        });
+        if name.is_some() {
+            doc.with_page(|p| rustomium_bindings::frames::set_top_name(p.env(), name));
+        }
         self.send(FromRenderer::Committed {
             id: doc.navigation,
             url: doc.url.href(),
@@ -2303,18 +2408,22 @@ impl Renderer {
             self.forms_show_bubble(el, message);
         }
         // Clipboard requests from the page (selection_input.rs).
-        let (clipboard, reads) = match self.doc.as_ref() {
+        let (clipboard, items, reads) = match self.doc.as_ref() {
             Some(doc) => {
                 let mut out = doc.outbox.borrow_mut();
                 (
                     out.clipboard_write.take(),
+                    out.clipboard_items.take(),
                     std::mem::take(&mut out.clipboard_reads),
                 )
             }
-            None => (None, Vec::new()),
+            None => (None, None, Vec::new()),
         };
         if let Some((text, html)) = clipboard {
             self.send(FromRenderer::SetClipboard { text, html });
+        }
+        if let Some(items) = items {
+            self.send(FromRenderer::WriteClipboard(items));
         }
         self.send_page_requests();
         self.send_media();

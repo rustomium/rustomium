@@ -46,9 +46,40 @@ pub enum PseudoElement {
     Selection,
     /// `::backdrop` (behind top-layer elements)
     Backdrop,
+    /// `::highlight(name)` (a custom highlight, CSS Custom Highlight API):
+    /// the name's id (see [`highlight_name_id`]).
+    Highlight(u16),
     /// A pseudo-element we parse but never generate (`::placeholder`,
     /// `::first-line`, …); rules using it never apply.
     Unsupported,
+}
+
+/// The names of `::highlight()` pseudo-elements, by id.
+static HIGHLIGHT_NAMES: std::sync::Mutex<Vec<Box<str>>> = std::sync::Mutex::new(Vec::new());
+
+/// The id of the custom highlight name `name` (`::highlight(name)`);
+/// `None` once too many names were seen.
+pub fn highlight_name_id(name: &str) -> Option<u16> {
+    let mut names = HIGHLIGHT_NAMES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(i) = names.iter().position(|n| &**n == name) {
+        return u16::try_from(i).ok();
+    }
+    let id = u16::try_from(names.len()).ok()?;
+    names.push(name.into());
+    Some(id)
+}
+
+/// The id of `name` if a `::highlight(name)` selector was parsed.
+pub fn known_highlight_name(name: &str) -> Option<u16> {
+    let names = HIGHLIGHT_NAMES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    names
+        .iter()
+        .position(|n| &**n == name)
+        .and_then(|i| u16::try_from(i).ok())
 }
 
 /// An attribute selector operator.
@@ -247,6 +278,9 @@ pub enum Component {
     Default,
     /// `:defined`
     Defined,
+    /// `:state(<custom-ident>)`: the custom element's `CustomStateSet`
+    /// holds the identifier.
+    State(Box<str>),
     /// `:lang(…)`
     Lang(Box<[Box<str>]>),
     /// `:dir(…)`
@@ -550,6 +584,22 @@ pub struct SelectorContext {
     pub default_namespace: Option<Namespace>,
     /// The parent rule's selectors, inside a nested style rule.
     pub parent: Option<Box<[Selector]>>,
+    /// Whether the parent is an `@scope` rule's scoping root
+    /// ([`scope_parent_selector`]): a selector with `:scope` is then not
+    /// made relative to it.
+    pub scoped: bool,
+}
+
+/// `:where(:scope)`: what the rules of an `@scope` rule are relative to
+/// (and what `&` stands for in them).
+pub fn scope_parent_selector() -> Selector {
+    finish(
+        vec![Component::Where(Box::new([finish(
+            vec![Component::Scope],
+            None,
+        )]))],
+        None,
+    )
 }
 
 struct Parser<'a> {
@@ -705,6 +755,10 @@ impl Parser<'_> {
                 components.push(Component::Combinator(c));
             }
         }
+        // (In an `@scope` rule, `:scope` marks the selector as relative
+        // to the root as `&` does.)
+        let uses_nesting = uses_nesting
+            || (self.ctx.scoped && components.iter().any(|c| matches!(c, Component::Scope)));
         if nest_relative && (!uses_nesting || leading.is_some()) {
             // Implicit `&` (or `& <leading>`) on the left.
             components.push(Component::Combinator(
@@ -843,6 +897,7 @@ impl Parser<'_> {
                                     | Component::FocusVisible
                                     | Component::FocusWithin
                                     | Component::Never
+                                    | Component::State(_)
                                     | Component::Is(_)
                                     | Component::Where(_)
                                     | Component::Not(_)
@@ -1015,11 +1070,30 @@ impl Parser<'_> {
             ComponentValue::Function(f) => {
                 // `::part()`, `::slotted()`, `::highlight()`, `::picker()`…
                 let n = f.name.to_ascii_lowercase();
+                if n == "highlight" {
+                    let mut t = Toks::new(&f.arguments);
+                    t.skip_ws();
+                    // `::highlight(*)` (every highlight): parsed, not
+                    // painted.
+                    let tok = t.bump()?;
+                    if matches!(tok, ComponentValue::Token(Token::Delim('*'), _)) {
+                        t.skip_ws();
+                        return t.at_end().then_some(PseudoElement::Unsupported);
+                    }
+                    let name = tok.ident()?;
+                    t.skip_ws();
+                    if !t.at_end() {
+                        return None;
+                    }
+                    return Some(
+                        highlight_name_id(name)
+                            .map_or(PseudoElement::Unsupported, PseudoElement::Highlight),
+                    );
+                }
                 return matches!(
                     n.as_str(),
                     "part"
                         | "slotted"
-                        | "highlight"
                         | "picker"
                         | "view-transition-group"
                         | "view-transition-image-pair"
@@ -1261,12 +1335,12 @@ impl Parser<'_> {
                 // `:state(<custom-ident>)`
                 let mut t = Toks::new(args);
                 t.skip_ws();
-                t.bump()?.ident()?;
+                let name = t.bump()?.ident()?;
                 t.skip_ws();
                 if !t.at_end() {
                     return None;
                 }
-                Component::Never
+                Component::State(name.into())
             }
             "active-view-transition-type" => Component::Never,
             _ => return None,
@@ -1286,6 +1360,7 @@ impl Parser<'_> {
         // Parse the remainder as an ordinary complex selector (no nesting).
         let ctx = SelectorContext {
             parent: None,
+            scoped: false,
             ..self.ctx.clone()
         };
         let inner = Parser {

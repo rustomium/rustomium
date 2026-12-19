@@ -46,7 +46,9 @@ winit.workspace = true
 accesskit.workspace = true
 accesskit_winit.workspace = true
 rustomium-accessibility.workspace = true
-arboard.workspace = true
+# `image-data`: images on the clipboard (`navigator.clipboard`, pasting
+# images; the `image` crate is already in the tree through hayro).
+arboard = { workspace = true, features = ["image-data"] }
 # The file chooser of <input type=file>.
 rfd.workspace = true
 rustomium-url.workspace = true
@@ -81,6 +83,9 @@ media-no-asm = ["media", "rustomium-media/no-asm"]
 [target.'cfg(windows)'.dependencies]
 # Console attachment and message boxes for the GUI-subsystem executable (src/console.rs).
 windows-sys.workspace = true
+# Several clipboard formats in one write (text, CF_HTML, PNG, CF_DIBV5, web
+# custom formats; src/clipboard.rs). Already in the tree through arboard; BSL-1.0.
+clipboard-win.workspace = true
 # The System Media Transport Controls for Media Session (src/media_session/smtc.rs;
 # WinRT, already in the tree through wgpu and cpal).
 # The share sheet for Web Share (src/share.rs).

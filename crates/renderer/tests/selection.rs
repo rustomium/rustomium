@@ -272,6 +272,7 @@ fn content_editable_typing() {
     r.send(ToRenderer::Edit(EditCommand::Paste {
         text: "XY".into(),
         html: None,
+        png: None,
     }));
     assert_eq!(
         wait_title(&r, "v:insertFromPaste:<div>abcXY</div>"),

@@ -594,7 +594,7 @@ pub(crate) fn n_activation(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
 /// `N.request(kind, arg, callback)`: a request answered through
 /// `callback(value)`: `permission` (arg: the name), `fullscreen` (arg:
 /// enter), `print`. Returns whether it went to the browser.
-fn n_request(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+pub(crate) fn n_request(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     let kind = vm.to_string(&c.arg(0))?.to_rust_string();
     let cb = c.arg(2);
     let Some(host) = crate::view::host_of(vm) else {

@@ -554,6 +554,66 @@ impl Highlights {
         }
     }
 
+    /// Adds the custom highlights `ranges` (name and range, in painting
+    /// order) with their `::highlight()` colours, which `style` gives for
+    /// an element and a highlight name id (with the element's own colour).
+    /// A highlight without such a style (on the text's element or an
+    /// ancestor) is not painted.
+    pub(crate) fn add_custom(
+        &mut self,
+        tree: &FragmentTree,
+        dom: &Dom,
+        ranges: &[(Box<str>, RangeBounds)],
+        style: impl Fn(
+            NodeId,
+            u16,
+        ) -> Option<(
+            std::sync::Arc<ComputedValues>,
+            rustomium_style::computed::Rgba,
+        )>,
+    ) {
+        let boxes = text_boxes(tree);
+        for (name, b) in ranges {
+            let Some(id) = rustomium_style::selectors::known_highlight_name(name) else {
+                continue;
+            };
+            let texts = selected_texts(dom, b);
+            if texts.is_empty() {
+                continue;
+            }
+            let mut seen: std::collections::HashSet<NodeId> = std::collections::HashSet::new();
+            for tb in &boxes {
+                let Some(&(s, e)) = texts.get(&tb.node) else {
+                    continue;
+                };
+                if !seen.insert(tb.node) {
+                    continue;
+                }
+                // The nearest element (from the text's) with the style.
+                let mut el = dom.parent_element(tb.node);
+                let mut found = None;
+                while let Some(x) = el {
+                    if let Some(v) = style(x, id) {
+                        found = Some(v);
+                        break;
+                    }
+                    el = dom.parent_element(x);
+                }
+                let Some((cv, own)) = found else { continue };
+                let c = |r: rustomium_style::computed::Rgba| {
+                    let ch = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+                    Color::rgba(ch(r.r), ch(r.g), ch(r.b), ch(r.a))
+                };
+                self.map.entry(tb.node).or_default().push(TextHighlight {
+                    start: s,
+                    end: e,
+                    background: c(cv.background_color),
+                    color: (cv.color != own).then(|| c(cv.color)),
+                });
+            }
+        }
+    }
+
     /// Adds find-in-page matches.
     pub(crate) fn add_matches(&mut self, matches: &[FindMatch], current: Option<usize>) {
         for (i, m) in matches.iter().enumerate() {
@@ -692,6 +752,8 @@ pub(crate) struct FindState {
 pub(crate) struct EngineSelection {
     /// The selection as last painted (change detection).
     pub(crate) painted: Option<RangeBounds>,
+    /// The custom highlights as last painted (change detection).
+    pub(crate) painted_highlights: Vec<(Box<str>, RangeBounds)>,
     /// The caret blink phase as last painted (`None`: no caret).
     pub(crate) painted_caret: Option<bool>,
     /// When the caret last became visible.
@@ -704,6 +766,7 @@ impl Default for EngineSelection {
     fn default() -> Self {
         EngineSelection {
             painted: None,
+            painted_highlights: Vec::new(),
             painted_caret: None,
             caret_epoch: std::time::Instant::now(),
             find: None,
@@ -738,6 +801,21 @@ pub(crate) fn current_selection(dom: &Dom, document: NodeId) -> Option<RangeBoun
         .and_then(|s| s.range.as_ref())
         .map(|r| r.get())
         .filter(|b| dom.contains(b.start.node) && dom.contains(b.end.node))
+}
+
+/// The ranges of `document`'s custom highlights in painting order, with
+/// their names (lowest priority first).
+pub(crate) fn custom_highlights(dom: &Dom, document: NodeId) -> Vec<(Box<str>, RangeBounds)> {
+    let mut out = Vec::new();
+    for h in dom.highlights(document) {
+        for r in &h.ranges {
+            let b = r.bounds();
+            if dom.contains(b.start.node) && dom.contains(b.end.node) && !b.is_collapsed() {
+                out.push((h.name.clone(), b));
+            }
+        }
+    }
+    out
 }
 
 /// Whether `node` is editable (`contenteditable` / `designMode`).
@@ -785,6 +863,17 @@ pub(crate) fn highlights(
 ) -> Highlights {
     use rustomium_style::computed::StyleLookup;
     let mut h = Highlights::default();
+    // Custom highlights (CSS Custom Highlight API) under the selection.
+    state.painted_highlights = custom_highlights(dom, document);
+    if !state.painted_highlights.is_empty() {
+        h.add_custom(tree, dom, &state.painted_highlights, |el, id| {
+            let s = styles.as_ref()?.element_styles(el)?;
+            s.highlights
+                .iter()
+                .find(|(n, _)| *n == id)
+                .map(|(_, cv)| (cv.clone(), s.primary.color))
+        });
+    }
     let sel = current_selection(dom, document);
     state.painted = sel;
     if let Some(b) = sel {

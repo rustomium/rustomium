@@ -93,6 +93,11 @@ pub struct ScreenInfo {
     pub window_width: f32,
     /// The browser window's outer height.
     pub window_height: f32,
+    /// The number of simultaneous touch contacts the device supports
+    /// (`navigator.maxTouchPoints`; 0: no touch input, and no
+    /// `ontouchstart` handlers, as in Chrome on desktops).
+    #[serde(default)]
+    pub max_touch_points: u8,
 }
 
 impl ScreenInfo {
@@ -114,6 +119,7 @@ impl ScreenInfo {
             window_y: 0.0,
             window_width: w,
             window_height: h,
+            max_touch_points: 0,
         }
     }
 
@@ -151,6 +157,7 @@ impl ScreenInfo {
             window_y: pos(self.window_y),
             window_width: size(self.window_width),
             window_height: size(self.window_height),
+            max_touch_points: self.max_touch_points.min(32),
         }
     }
 }
@@ -223,6 +230,31 @@ impl MouseButton {
     }
 }
 
+/// What happened to a touch contact ([`ToRenderer::Touch`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TouchPhase {
+    /// It touched the surface.
+    Start,
+    /// It moved.
+    Move,
+    /// It was lifted.
+    End,
+    /// The system canceled it.
+    Cancel,
+}
+
+impl TouchPhase {
+    /// The phase's name for the page's `touchInput` hook.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TouchPhase::Start => "start",
+            TouchPhase::Move => "move",
+            TouchPhase::End => "end",
+            TouchPhase::Cancel => "cancel",
+        }
+    }
+}
+
 /// Modifier keys held during an input event.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClickModifiers {
@@ -267,9 +299,107 @@ pub enum EditCommand {
         text: String,
         /// `text/html`, if the clipboard has it.
         html: Option<String>,
+        /// The clipboard's image as PNG, if it has one (a file of the
+        /// `paste` event's `clipboardData`).
+        png: Option<Vec<u8>>,
     },
     /// Select all.
     SelectAll,
+}
+
+/// An image for the system clipboard: straight (not premultiplied) RGBA,
+/// rows top to bottom.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClipboardImage {
+    /// Width in pixels.
+    pub width: u32,
+    /// Height in pixels.
+    pub height: u32,
+    /// `width * height * 4` bytes.
+    pub rgba: Vec<u8>,
+}
+
+/// What `navigator.clipboard.write()` puts on the clipboard (the renderer
+/// decoded and checked the image: the browser never parses page PNGs).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClipboardWrite {
+    /// `text/plain`.
+    pub text: Option<String>,
+    /// `text/html`.
+    pub html: Option<String>,
+    /// `image/png`, decoded.
+    pub image: Option<ClipboardImage>,
+    /// Web custom formats: (`web <MIME type>`, bytes).
+    pub custom: Vec<(String, Vec<u8>)>,
+}
+
+impl ClipboardWrite {
+    /// Checks sizes and format names (as [`Validate`] does).
+    pub fn check(&self) -> Result<(), ValidationError> {
+        let text_ok = |t: &Option<String>| t.as_ref().is_none_or(|t| t.len() <= MAX_CLIPBOARD_LEN);
+        if !text_ok(&self.text) || !text_ok(&self.html) {
+            return Err(ValidationError::new("clipboard data too large"));
+        }
+        if let Some(i) = &self.image {
+            let len = u64::from(i.width) * u64::from(i.height) * 4;
+            if i.width == 0
+                || i.height == 0
+                || len != i.rgba.len() as u64
+                || i.rgba.len() > MAX_CLIPBOARD_IMAGE_LEN
+            {
+                return Err(ValidationError::new("bad clipboard image"));
+            }
+        }
+        check_custom(&self.custom)
+    }
+}
+
+/// The system clipboard's contents, as the browser read them.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClipboardContents {
+    /// `text/plain`.
+    pub text: Option<String>,
+    /// `text/html` (not sanitized: the renderer does).
+    pub html: Option<String>,
+    /// `image/png` (encoded by the browser).
+    pub png: Option<Vec<u8>>,
+    /// Web custom formats: (`web <MIME type>`, bytes).
+    pub custom: Vec<(String, Vec<u8>)>,
+}
+
+impl ClipboardContents {
+    fn check(&self) -> Result<(), ValidationError> {
+        let text_ok = |t: &Option<String>| t.as_ref().is_none_or(|t| t.len() <= MAX_CLIPBOARD_LEN);
+        if !text_ok(&self.text)
+            || !text_ok(&self.html)
+            || self
+                .png
+                .as_ref()
+                .is_some_and(|p| p.len() > MAX_CLIPBOARD_IMAGE_LEN)
+        {
+            return Err(ValidationError::new("clipboard data too large"));
+        }
+        check_custom(&self.custom)
+    }
+}
+
+/// A format carried as bytes: a web custom format (`web <type>`) or one
+/// of the optional types `image/svg+xml` and `text/uri-list`.
+pub fn custom_name_ok(name: &str) -> bool {
+    name.starts_with("web ") || name == "image/svg+xml" || name == "text/uri-list"
+}
+
+/// Formats carried as bytes: at most [`MAX_CLIPBOARD_CUSTOM`], short names
+/// (see [`custom_name_ok`]), each within [`MAX_CLIPBOARD_LEN`].
+fn check_custom(custom: &[(String, Vec<u8>)]) -> Result<(), ValidationError> {
+    if custom.len() > MAX_CLIPBOARD_CUSTOM
+        || custom
+            .iter()
+            .any(|(n, d)| n.len() > 256 || !custom_name_ok(n) || d.len() > MAX_CLIPBOARD_LEN)
+    {
+        return Err(ValidationError::new("bad clipboard custom format"));
+    }
+    Ok(())
 }
 
 /// A command of the PDF viewer's toolbar ([`ToRenderer::Pdf`]).
@@ -397,6 +527,23 @@ pub enum ToRenderer {
         /// Modifiers.
         modifiers: ClickModifiers,
     },
+    /// A touch contact over the content (document position): touch
+    /// input (Touch Events, Pointer Events of `pointerType` `touch`,
+    /// `touch-action` panning, and the compatibility mouse events of a
+    /// tap). The browser does not also send the mouse events the system
+    /// synthesizes from touches.
+    Touch {
+        /// What happened to the contact.
+        phase: TouchPhase,
+        /// The contact (unique while it touches).
+        id: u64,
+        /// X.
+        x: f32,
+        /// Y.
+        y: f32,
+        /// Modifiers.
+        modifiers: ClickModifiers,
+    },
     /// A key was pressed or released while the content had focus.
     Key {
         /// Pressed (`true`) or released.
@@ -437,11 +584,11 @@ pub enum ToRenderer {
     /// An editing command (copy, cut, paste, select all).
     Edit(EditCommand),
     /// The answer to [`FromRenderer::ReadClipboard`] (`None`: denied).
-    ClipboardText {
+    ClipboardData {
         /// The request id.
         id: u64,
-        /// The clipboard text.
-        text: Option<String>,
+        /// The clipboard's contents.
+        data: Option<ClipboardContents>,
     },
     /// Find in page: highlight the matches of `query` and move to the
     /// next (`forward`) or previous match (`next == false` starts a new
@@ -1143,8 +1290,11 @@ pub enum FromRenderer {
         /// `text/html`.
         html: Option<String>,
     },
-    /// `navigator.clipboard.readText()`: the browser answers with
-    /// [`ToRenderer::ClipboardText`] (only for the focused page).
+    /// `navigator.clipboard.write()` (with user activation): replaces the
+    /// clipboard's contents with these formats.
+    WriteClipboard(ClipboardWrite),
+    /// `navigator.clipboard.read()` / `readText()`: the browser answers
+    /// with [`ToRenderer::ClipboardData`] (only for the focused page).
     ReadClipboard {
         /// Request id echoed in the answer.
         id: u64,
@@ -1574,6 +1724,11 @@ fn check_post(url: &str, body: &[u8], content_type: &str) -> Result<(), Validati
 pub const MAX_TITLE_LEN: usize = 4096;
 /// Largest clipboard text / HTML accepted in either direction.
 pub const MAX_CLIPBOARD_LEN: usize = 16 * 1024 * 1024;
+/// Largest clipboard image accepted: straight RGBA from a renderer, PNG
+/// from the browser.
+pub const MAX_CLIPBOARD_IMAGE_LEN: usize = 48 * 1024 * 1024;
+/// Most web custom formats (`web <type>`) in one clipboard write or read.
+pub const MAX_CLIPBOARD_CUSTOM: usize = 100;
 /// Longest find-in-page query.
 pub const MAX_FIND_LEN: usize = 1024;
 /// Most scrollers in a frame's scroll tree or a scroll update.
@@ -1738,6 +1893,7 @@ impl Validate for FromRenderer {
                 body,
                 content_type,
             } => check_post(url, body, content_type),
+            FromRenderer::WriteClipboard(w) => w.check(),
             FromRenderer::SetClipboard { text, html }
                 if text.len() > MAX_CLIPBOARD_LEN
                     || html.as_ref().is_some_and(|h| h.len() > MAX_CLIPBOARD_LEN) =>
@@ -1872,6 +2028,7 @@ impl ToRenderer {
             ToRenderer::PointerMove(_)
                 | ToRenderer::Click { .. }
                 | ToRenderer::MouseButton { .. }
+                | ToRenderer::Touch { .. }
                 | ToRenderer::Key { .. }
                 | ToRenderer::Wheel { .. }
                 | ToRenderer::Scroll { .. }
@@ -1895,10 +2052,11 @@ impl ToRenderer {
             ToRenderer::PointerMove { .. } => "PointerMove",
             ToRenderer::Click { .. } => "Click",
             ToRenderer::MouseButton { .. } => "MouseButton",
+            ToRenderer::Touch { .. } => "Touch",
             ToRenderer::Key { .. } => "Key",
             ToRenderer::Wheel { .. } => "Wheel",
             ToRenderer::Edit { .. } => "Edit",
-            ToRenderer::ClipboardText { .. } => "ClipboardText",
+            ToRenderer::ClipboardData { .. } => "ClipboardData",
             ToRenderer::Find { .. } => "Find",
             ToRenderer::StopFind => "StopFind",
             ToRenderer::Pdf(_) => "Pdf",
@@ -1957,6 +2115,7 @@ impl Validate for ToRenderer {
             ToRenderer::Scroll { x, y }
             | ToRenderer::Click { x, y, .. }
             | ToRenderer::MouseButton { x, y, .. }
+            | ToRenderer::Touch { x, y, .. }
                 if !x.is_finite() || !y.is_finite() =>
             {
                 Err(ValidationError::new("non-finite coordinate"))
@@ -1982,15 +2141,16 @@ impl Validate for ToRenderer {
             {
                 Err(ValidationError::new("key event too long"))
             }
-            ToRenderer::Edit(EditCommand::Paste { text, html })
+            ToRenderer::Edit(EditCommand::Paste { text, html, png })
                 if text.len() > MAX_CLIPBOARD_LEN
-                    || html.as_ref().is_some_and(|h| h.len() > MAX_CLIPBOARD_LEN) =>
+                    || html.as_ref().is_some_and(|h| h.len() > MAX_CLIPBOARD_LEN)
+                    || png
+                        .as_ref()
+                        .is_some_and(|p| p.len() > MAX_CLIPBOARD_IMAGE_LEN) =>
             {
                 Err(ValidationError::new("clipboard data too large"))
             }
-            ToRenderer::ClipboardText { text: Some(t), .. } if t.len() > MAX_CLIPBOARD_LEN => {
-                Err(ValidationError::new("clipboard data too large"))
-            }
+            ToRenderer::ClipboardData { data: Some(d), .. } => d.check(),
             ToRenderer::Find { query, .. } if query.len() > MAX_FIND_LEN => {
                 Err(ValidationError::new("find query too long"))
             }
@@ -2076,6 +2236,7 @@ mod tests {
 b"
                 .into(),
                 html: Some("<b>a</b>".into()),
+                png: None,
             }),
             ToRenderer::Find {
                 query: "needle".into(),
@@ -2084,7 +2245,16 @@ b"
             },
             ToRenderer::Pdf(PdfCommand::GoToPage(3)),
             ToRenderer::Pdf(PdfCommand::FitWidth),
-            ToRenderer::ClipboardText { id: 7, text: None },
+            ToRenderer::ClipboardData { id: 7, data: None },
+            ToRenderer::ClipboardData {
+                id: 8,
+                data: Some(ClipboardContents {
+                    text: Some("a".into()),
+                    html: None,
+                    png: Some(vec![1, 2, 3]),
+                    custom: vec![("web text/x".into(), vec![4])],
+                }),
+            },
         ];
         for m in msgs {
             let bytes = rustomium_ipc::wire::encode(&m).expect("encode");

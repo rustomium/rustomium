@@ -40,8 +40,8 @@ pub use shell::{
     Favicon, FieldMenuAction, MAX_SUGGESTIONS, MenuCommand, OMNIBOX_DEBOUNCE, OmniboxQuery,
     OmniboxSuggestion, PagePromptView, PasswordPromptCommand, PasswordPromptView, PdfAction,
     PdfState, PromptAnswer, PromptButton, PromptField, ResizeEdge, ScreenshotOptions,
-    ShellAccessTree, ShellCommand, ShellOptions, SuggestionKind, TabAudio, TabInfo, WindowRegion,
-    render_screenshot, render_shell, render_shell_with_videos,
+    ShellAccessTree, ShellCommand, ShellOptions, SuggestionKind, TabAudio, TabInfo, TouchPhase,
+    WindowRegion, render_screenshot, render_shell, render_shell_with_videos,
 };
 pub use theme::{Theme, ThemeMode};
 pub use tree::Ui;

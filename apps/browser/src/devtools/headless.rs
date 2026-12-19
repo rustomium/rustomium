@@ -128,7 +128,7 @@ impl Headless {
                         tab.go(delta, scroll);
                     }
                     TabUpdate::ScrollTo(x, y) => tab.scrolled(x, y),
-                    TabUpdate::ReadClipboard(id) => tab.clipboard_text(id, None),
+                    TabUpdate::ReadClipboard(id) => tab.clipboard_data(id, None),
                     TabUpdate::PageRequest(id, request, _) if id != 0 => {
                         let reply = match request {
                             PageRequest::ChooseFiles { .. } => PageReply::Files(Vec::new()),

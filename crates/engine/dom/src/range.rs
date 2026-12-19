@@ -146,11 +146,42 @@ impl SelectionData {
     }
 }
 
+/// A range of a custom highlight (CSS Custom Highlight API): a live
+/// `Range` (following DOM mutations) or a `StaticRange`.
+#[derive(Debug, Clone)]
+pub enum HighlightRange {
+    /// A `Range`.
+    Live(LiveRange),
+    /// A `StaticRange`.
+    Static(RangeBounds),
+}
+
+impl HighlightRange {
+    /// The current boundary points.
+    pub fn bounds(&self) -> RangeBounds {
+        match self {
+            HighlightRange::Live(l) => l.get(),
+            HighlightRange::Static(b) => *b,
+        }
+    }
+}
+
+/// A custom highlight registered in a document's `CSS.highlights`.
+#[derive(Debug, Clone)]
+pub struct HighlightEntry {
+    /// The name it is registered under (`::highlight(name)`).
+    pub name: Box<str>,
+    /// Its ranges.
+    pub ranges: Vec<HighlightRange>,
+}
+
 /// The arena's registry of live ranges and selections.
 #[derive(Debug, Default)]
 pub(crate) struct RangeRegistry {
     live: Vec<Weak<Mutex<RangeBounds>>>,
     selections: HashMap<NodeId, SelectionData>,
+    /// Custom highlights by document, in painting order (lowest first).
+    highlights: HashMap<NodeId, Vec<HighlightEntry>>,
     iterators: Vec<Weak<Mutex<IteratorState>>>,
 }
 
@@ -330,6 +361,25 @@ impl Dom {
 
     fn has_live_ranges(&self) -> bool {
         self.ranges.live.iter().any(|w| w.strong_count() > 0)
+    }
+
+    /// Replaces the custom highlights of `document` (`CSS.highlights`), in
+    /// painting order: lowest priority first, the same priority in
+    /// registration order.
+    pub fn set_highlights(&mut self, document: NodeId, highlights: Vec<HighlightEntry>) {
+        if highlights.is_empty() {
+            self.ranges.highlights.remove(&document);
+        } else {
+            self.ranges.highlights.insert(document, highlights);
+        }
+    }
+
+    /// The custom highlights of `document`, in painting order.
+    pub fn highlights(&self, document: NodeId) -> &[HighlightEntry] {
+        self.ranges
+            .highlights
+            .get(&document)
+            .map_or(&[], Vec::as_slice)
     }
 
     /// The selection of `document` (created empty on first use).

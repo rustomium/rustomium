@@ -46,6 +46,8 @@ pub struct ScreenInfo {
     pub color_depth: u8,
     /// The browser window's outer rectangle.
     pub window: RectF,
+    /// Simultaneous touch contacts the device supports (0: no touch).
+    pub max_touch_points: u8,
 }
 
 /// A rectangle in CSS px.
@@ -558,6 +560,17 @@ pub trait ViewHost: std::fmt::Debug {
     fn screen(&self) -> Option<ScreenInfo> {
         None
     }
+    /// The element under the pointer and the one being pressed (`:hover`
+    /// and `:active` in `matches()` / `querySelector()`).
+    fn pointer_state(&self) -> (Option<NodeId>, Option<NodeId>) {
+        (None, None)
+    }
+    /// `navigator.maxTouchPoints`: the touch contacts the device supports
+    /// (0: none; the `ontouch*` event handler attributes are exposed only
+    /// otherwise, as in Chrome).
+    fn max_touch_points(&self) -> u32 {
+        self.screen().map_or(0, |s| u32::from(s.max_touch_points))
+    }
     /// The document's scroll offset.
     fn scroll_offset(&self) -> (f64, f64) {
         (0.0, 0.0)
@@ -815,8 +828,13 @@ pub trait ViewHost: std::fmt::Debug {
     fn write_clipboard(&self, _text: &str, _html: Option<&str>) -> bool {
         false
     }
-    /// Starts reading the clipboard text; the result is delivered with
-    /// [`crate::editing::deliver_clipboard_text`]. `false` if unavailable.
+    /// Replaces the system clipboard's contents (`navigator.clipboard
+    /// .write()`); `false` if unavailable.
+    fn write_clipboard_items(&self, _data: crate::editing::ClipboardWrite) -> bool {
+        false
+    }
+    /// Starts reading the clipboard's contents; the result is delivered
+    /// with [`crate::editing::deliver_clipboard`]. `false` if unavailable.
     fn read_clipboard(&self, _id: u64) -> bool {
         false
     }
@@ -1189,6 +1207,105 @@ fn n_screen(vm: &mut Vm, _c: &CallCtx<'_>) -> JsResult<Value> {
     v.push(f64::from(s.color_depth));
     v.extend(r(s.window));
     Ok(numbers(vm, &v))
+}
+
+/// `N.touchPoints()`: `navigator.maxTouchPoints`.
+fn n_touch_points(vm: &mut Vm, _c: &CallCtx<'_>) -> JsResult<Value> {
+    Ok(Value::Number(f64::from(
+        host(vm).map_or(0, |h| h.max_touch_points()),
+    )))
+}
+
+/// `N.setCustomStates(element, states)`: the custom states of `element`'s
+/// `CustomStateSet` (matched by `:state()`).
+fn n_set_custom_states(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let Some(el) = node_arg(vm, &c.arg(0)) else {
+        return Ok(Value::Undefined);
+    };
+    let Value::Object(list) = c.arg(1) else {
+        return Ok(Value::Undefined);
+    };
+    let this = Value::Object(list);
+    let len = vm.get(list, &PropertyKey::from_static("length"), &this)?;
+    let len = vm.to_number(&len)?;
+    let len = if len.is_finite() { len as u32 } else { 0 };
+    let mut states = Vec::new();
+    for i in 0..len {
+        let v = vm.get(list, &PropertyKey::from(i), &this)?;
+        states.push(vm.to_string(&v)?.to_rust_string().into_boxed_str());
+    }
+    crate::dom::node::with_dom_mut(vm, |d| d.set_custom_states(el, states));
+    Ok(Value::Undefined)
+}
+
+/// `N.setHighlights(list)`: the custom highlights of the current document
+/// (`CSS.highlights`) in painting order, each `[name, ...ranges]`.
+fn n_set_highlights(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let Value::Object(list) = c.arg(0) else {
+        return Ok(Value::Undefined);
+    };
+    let doc = crate::dom::window::current_document(vm)?;
+    let array = |vm: &mut Vm, o: ObjRef| -> JsResult<Vec<Value>> {
+        let this = Value::Object(o);
+        let len = vm.get(o, &PropertyKey::from_static("length"), &this)?;
+        let len = vm.to_number(&len)?;
+        let len = if len.is_finite() { len as u32 } else { 0 };
+        let mut out = Vec::new();
+        for i in 0..len {
+            out.push(vm.get(o, &PropertyKey::from(i), &this)?);
+        }
+        Ok(out)
+    };
+    let mut entries = Vec::new();
+    for item in array(vm, list)? {
+        let Value::Object(item) = item else { continue };
+        let values = array(vm, item)?;
+        let Some((name, ranges)) = values.split_first() else {
+            continue;
+        };
+        let name = vm.to_string(name)?.to_rust_string().into_boxed_str();
+        let ranges = ranges
+            .iter()
+            .filter_map(|r| match r {
+                Value::Object(o) => crate::dom::range::highlight_range(vm, *o),
+                _ => None,
+            })
+            .collect();
+        entries.push(rustomium_dom::HighlightEntry { name, ranges });
+    }
+    crate::dom::node::with_dom_mut(vm, |d| d.set_highlights(doc, entries));
+    Ok(Value::Undefined)
+}
+
+/// `N.handlerGet(target, type)`: the event handler of an event target
+/// (event handler IDL attributes the preludes define).
+fn n_handler_get(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let Value::Object(o) = c.arg(0) else {
+        return Ok(Value::Null);
+    };
+    if !crate::dom::events::is_event_target(vm, o) {
+        return Err(vm.type_error("Illegal invocation"));
+    }
+    let event = string(vm, &c.arg(1))?;
+    let o = crate::dom::events::forwarded_handler_target(vm, o, &event);
+    Ok(crate::dom::events::get_event_handler(vm, o, &event))
+}
+
+/// `N.handlerSet(target, type, value)`: sets an event handler (non-objects
+/// clear it).
+fn n_handler_set(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let Value::Object(o) = c.arg(0) else {
+        return Ok(Value::Undefined);
+    };
+    if !crate::dom::events::is_event_target(vm, o) {
+        return Err(vm.type_error("Illegal invocation"));
+    }
+    let event = string(vm, &c.arg(1))?;
+    let o = crate::dom::events::forwarded_handler_target(vm, o, &event);
+    let v = c.arg(2);
+    let handler = if v.is_object() { v } else { Value::Null };
+    crate::dom::events::set_event_handler(vm, o, &event, handler);
+    Ok(Value::Undefined)
 }
 
 fn n_scroll(vm: &mut Vm, _c: &CallCtx<'_>) -> JsResult<Value> {
@@ -2303,6 +2420,11 @@ fn n_focused(vm: &mut Vm, _c: &CallCtx<'_>) -> JsResult<Value> {
 /// The focused element of the main document, if it is still connected
 /// and not inert (the focus fixup rule: an element that became inert, or
 /// is outside a modal dialog shown since, loses the focus).
+/// The host's `:hover` and `:active` elements.
+pub fn pointer_state(vm: &Vm) -> (Option<NodeId>, Option<NodeId>) {
+    host(vm).map_or((None, None), |h| h.pointer_state())
+}
+
 pub fn focused(vm: &Vm) -> Option<NodeId> {
     let env = env(vm);
     let f = env.state.borrow().focused?;
@@ -2436,6 +2558,11 @@ const NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
     ("viewport", 0, n_viewport),
     ("screen", 0, n_screen),
     ("scroll", 0, n_scroll),
+    ("touchPoints", 0, n_touch_points),
+    ("setCustomStates", 2, n_set_custom_states),
+    ("setHighlights", 1, n_set_highlights),
+    ("handlerGet", 2, n_handler_get),
+    ("handlerSet", 3, n_handler_set),
     ("scrollTo", 3, n_scroll_to),
     ("snapPosition", 4, n_snap_position),
     ("scrollStyle", 1, n_scroll_style),

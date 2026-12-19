@@ -51,6 +51,8 @@ pub(crate) struct Outbox {
     pub(crate) frames: Vec<(FetchId, String)>,
     /// Text (and HTML) to put on the system clipboard.
     pub(crate) clipboard_write: Option<(String, Option<String>)>,
+    /// `navigator.clipboard.write()` data for the browser.
+    pub(crate) clipboard_items: Option<crate::protocol::ClipboardWrite>,
     /// `navigator.clipboard.readText()` requests.
     pub(crate) clipboard_reads: Vec<u64>,
     /// Calls through the host bridge (embedders).
@@ -134,6 +136,7 @@ fn screen_info() -> Option<rustomium_bindings::ScreenInfo> {
         avail: rect(s.avail_x, s.avail_y, s.avail_width, s.avail_height),
         color_depth: s.color_depth,
         window: rect(s.window_x, s.window_y, s.window_width, s.window_height),
+        max_touch_points: s.max_touch_points,
     })
 }
 
@@ -150,6 +153,7 @@ const PROMPTABLE: &[&str] = &[
     "autoplay",
     "camera",
     "microphone",
+    "clipboard-read",
 ];
 
 /// The state of permission `name` for `origin` in this renderer.
@@ -158,6 +162,11 @@ pub(crate) fn permission_state(
     name: &str,
 ) -> rustomium_bindings::browser::PermissionState {
     use rustomium_bindings::browser::PermissionState;
+    // Writing to the clipboard is granted (as in Chrome); the page still
+    // needs the focus or transient activation.
+    if name == "clipboard-write" {
+        return PermissionState::Granted;
+    }
     if !PROMPTABLE.contains(&name) {
         return PermissionState::Denied;
     }
@@ -361,6 +370,11 @@ impl ViewHost for RendererView {
 
     fn screen(&self) -> Option<rustomium_bindings::ScreenInfo> {
         screen_info()
+    }
+
+    fn pointer_state(&self) -> (Option<NodeId>, Option<NodeId>) {
+        let s = self.engine.borrow().element_state;
+        (s.hover, s.active)
     }
 
     fn scroll_offset(&self) -> (f64, f64) {
@@ -710,7 +724,33 @@ impl ViewHost for RendererView {
         if text.len() > crate::protocol::MAX_CLIPBOARD_LEN {
             return false;
         }
-        self.outbox.borrow_mut().clipboard_write = Some((text.to_owned(), html.map(str::to_owned)));
+        let mut out = self.outbox.borrow_mut();
+        out.clipboard_items = None;
+        out.clipboard_write = Some((text.to_owned(), html.map(str::to_owned)));
+        true
+    }
+
+    fn write_clipboard_items(&self, data: rustomium_bindings::editing::ClipboardWrite) -> bool {
+        let w = crate::protocol::ClipboardWrite {
+            text: data.text,
+            html: data.html,
+            image: data
+                .image
+                .map(|(width, height, rgba)| crate::protocol::ClipboardImage {
+                    width,
+                    height,
+                    rgba,
+                }),
+            custom: data.custom,
+        };
+        // Checked like the browser will (sizes, custom format names).
+        if w.check().is_err() {
+            return false;
+        }
+        let mut out = self.outbox.borrow_mut();
+        // A newer write replaces a copy not yet sent, and the other way.
+        out.clipboard_write = None;
+        out.clipboard_items = Some(w);
         true
     }
 

@@ -118,6 +118,7 @@ const EXPOSE: &[&str] = &[
     "HTMLSlotElement",
     "CustomElementRegistry",
     "ElementInternals",
+    "CustomStateSet",
     "HTMLCanvasElement",
     "HTMLFrameSetElement",
     "HTMLFrameElement",

@@ -242,7 +242,12 @@
     const v = value === undefined ? '' : String(value);
     if (l === 'copy' || l === 'cut') {
       if (!N.userActivation()) return false;
-      return clipboardAction(l) !== null;
+      const r = clipboardAction(l);
+      if (Array.isArray(r)) {
+        clipboardGen++;
+        N.clipboardWrite(r[0], r[1]);
+      }
+      return r !== null;
     }
     if (l === 'paste') return false;
     if (l === 'selectall') return N.exec('selectAll', '', this);
@@ -316,32 +321,104 @@
 
   // ------------------------------------------------------------ clipboard
 
+  // https://html.spec.whatwg.org/multipage/dnd.html#the-datatransferitem-interface
+  class DataTransferItem {
+    constructor(token, dt, kind, type, file) {
+      if (token !== TOKEN) throw new TypeError('Illegal constructor');
+      hidden.set(this, { dt, kind, type, file });
+    }
+    get kind() { return hidden.get(this).kind; }
+    get type() { return hidden.get(this).type; }
+    getAsString(callback) {
+      const it = hidden.get(this);
+      if (typeof callback !== 'function' || it.kind !== 'string') return;
+      const v = it.dt.getData(it.type);
+      setTimeout(() => callback(v), 0);
+    }
+    getAsFile() {
+      const it = hidden.get(this);
+      return it.kind === 'file' ? it.file : null;
+    }
+  }
   class DataTransferItemList {
     constructor(token, dt) {
       if (token !== TOKEN) throw new TypeError('Illegal constructor');
       hidden.set(this, dt);
+      itemsSync(this);
     }
     get length() {
       const st = hidden.get(hidden.get(this));
       return st.order.length + st.files.length;
     }
     add(data, type) {
-      const st = hidden.get(hidden.get(this));
+      const dt = hidden.get(this);
+      const st = hidden.get(dt);
       if (st.readOnly) return null;
       // A File item (what `input.files = dt.files` assigns).
       if (typeof G.File === 'function' && data instanceof G.File) {
         st.files.push(data);
-        return null;
+        itemsSync(this);
+        return this[this.length - 1];
       }
       if (typeof data === 'string') {
         const t = String(type).toLowerCase();
         if (st.data.has(t)) throw domError('The item already exists.', 'NotSupportedError');
-        hidden.get(this).setData(t, data);
-        return null;
+        dt.setData(t, data);
+        return this[st.order.indexOf(t)];
       }
       return null;
     }
-    clear() { hidden.get(this).clearData(); }
+    remove(i) {
+      const dt = hidden.get(this);
+      const st = hidden.get(dt);
+      if (st.readOnly) throw domError('The list is read-only.', 'InvalidStateError');
+      i = Number(i) >>> 0;
+      if (i < st.order.length) dt.clearData(st.order[i]);
+      else if (i - st.order.length < st.files.length) {
+        st.files.splice(i - st.order.length, 1);
+        itemsSync(this);
+      }
+    }
+    clear() {
+      const dt = hidden.get(this);
+      const st = hidden.get(dt);
+      if (st.readOnly) return;
+      st.data.clear();
+      st.order.length = 0;
+      st.files.length = 0;
+      itemsSync(this);
+    }
+  }
+  // The list's indexed properties: one DataTransferItem per string type,
+  // then per file (kept while the item stays in the list).
+  function itemsSync(list) {
+    const dt = hidden.get(list);
+    const st = hidden.get(dt);
+    if (!st.itemCache) st.itemCache = new Map();
+    const want = st.order.map((t) => ['s:' + t, 'string', t, null])
+      .concat(st.files.map((f) => ['f', 'file', f.type, f]));
+    const items = want.map(([key, kind, type, file]) => {
+      const k = kind === 'file' ? file : key;
+      let it = st.itemCache.get(k);
+      if (!it) {
+        it = new DataTransferItem(TOKEN, dt, kind, type, file);
+        st.itemCache.set(k, it);
+      }
+      return it;
+    });
+    let i = 0;
+    for (; i < items.length; i++) {
+      Object.defineProperty(list, i, { value: items[i], configurable: true, enumerable: true, writable: false });
+    }
+    while (Object.prototype.hasOwnProperty.call(list, i)) delete list[i++];
+    // The live FileList's indexed properties.
+    if (st.fileList) {
+      let j = 0;
+      for (; j < st.files.length; j++) {
+        Object.defineProperty(st.fileList, j, { value: st.files[j], configurable: true, enumerable: true });
+      }
+      while (Object.prototype.hasOwnProperty.call(st.fileList, j)) delete st.fileList[j++];
+    }
   }
   class DataTransfer {
     constructor() {
@@ -356,12 +433,18 @@
       if (!st.items) st.items = new DataTransferItemList(TOKEN, this);
       return st.items;
     }
-    get types() { return Object.freeze(hidden.get(this).order.slice()); }
+    get types() {
+      const st = hidden.get(this);
+      const t = st.order.slice();
+      if (st.files.length) t.push('Files');
+      return Object.freeze(t);
+    }
     get files() {
       const st = hidden.get(this);
       const fl = G.__rustomiumFileList;
       if (!fl) return Object.freeze(st.files.slice());
-      if (!st.fileList || fl.items(st.fileList).length !== st.files.length) st.fileList = fl.make(st.files.slice());
+      // One live list over the files (it follows `items` changes).
+      if (!st.fileList) st.fileList = fl.make(st.files);
       return st.fileList;
     }
     getData(format) {
@@ -379,6 +462,7 @@
       if (f === 'url') f = 'text/uri-list';
       if (!st.data.has(f)) st.order.push(f);
       st.data.set(f, String(data));
+      if (st.items) itemsSync(st.items);
     }
     clearData(format) {
       const st = hidden.get(this);
@@ -386,16 +470,18 @@
       if (format === undefined) {
         st.data.clear();
         st.order.length = 0;
-        return;
+      } else {
+        const f = String(format).toLowerCase();
+        st.data.delete(f);
+        st.order = st.order.filter((x) => x !== f);
       }
-      const f = String(format).toLowerCase();
-      st.data.delete(f);
-      st.order = st.order.filter((x) => x !== f);
+      if (st.items) itemsSync(st.items);
     }
     setDragImage() {}
   }
   global('DataTransfer', DataTransfer);
   global('DataTransferItemList', DataTransferItemList);
+  global('DataTransferItem', DataTransferItem);
 
   const clipData = new WeakMap();
   class ClipboardEvent extends Event {
@@ -416,13 +502,17 @@
   // copy / cut / paste with events (called by the embedder for user
   // actions). copy/cut return [text, html|null] to put on the clipboard,
   // or null; paste returns true if handled.
-  function clipboardAction(type, text, html) {
+  function clipboardAction(type, text, html, png) {
     const target = clipboardTarget();
     if (!target) return null;
     const dt = new DataTransfer();
     if (type === 'paste') {
       if (text) dt.setData('text/plain', text);
       if (html) dt.setData('text/html', html);
+      // An image on the clipboard is a file (as Chrome names it).
+      if (png && typeof G.File === 'function') {
+        hidden.get(dt).files.push(new G.File([png], 'image.png', { type: 'image/png' }));
+      }
       hidden.get(dt).readOnly = true;
     }
     const e = trusted(new ClipboardEvent(type, { bubbles: true, cancelable: true, composed: true, clipboardData: dt }));
@@ -445,10 +535,11 @@
   }
   // copy / cut: true if data went to the clipboard; paste: true unless
   // the paste event was canceled.
-  N.setHook('clipboardAction', function (type, text, html) {
-    const r = clipboardAction(type, text, html);
+  N.setHook('clipboardAction', function (type, text, html, png) {
+    const r = clipboardAction(type, text, html, png);
     if (type === 'copy' || type === 'cut') {
       if (!Array.isArray(r)) return false;
+      clipboardGen++;
       N.clipboardWrite(r[0], r[1]);
       return true;
     }
@@ -461,51 +552,313 @@
     return true;
   });
 
-  // navigator.clipboard: writeText needs transient user activation;
-  // readText is answered by the embedder only for the focused page.
+  // ------------------------------------------------------------ async clipboard
+  // https://w3c.github.io/clipboard-apis/#async-clipboard-api
+  // Writing needs transient user activation; reading needs the
+  // `clipboard-read` permission (asked for with transient activation), and
+  // the browser answers only the focused page. `text/plain`, `text/html`
+  // (sanitized on read), `image/png` (decoded and re-encoded both ways),
+  // `image/svg+xml`, `text/uri-list` and web custom formats (`web <type>`).
+
+  const MIME_TOKEN = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
+  // https://mimesniff.spec.whatwg.org/#parse-a-mime-type (validity, the
+  // essence and whether parameters follow).
+  function parseMime(s) {
+    s = String(s).replace(/^[\t\n\r ]+|[\t\n\r ]+$/g, '');
+    const slash = s.indexOf('/');
+    if (slash <= 0) return null;
+    const type = s.slice(0, slash);
+    const semi = s.indexOf(';', slash);
+    const sub = (semi < 0 ? s.slice(slash + 1) : s.slice(slash + 1, semi)).replace(/[\t\n\r ]+$/, '');
+    if (!MIME_TOKEN.test(type) || !MIME_TOKEN.test(sub)) return null;
+    return { essence: (type + '/' + sub).toLowerCase(), params: semi >= 0 };
+  }
+  const MANDATORY_TYPES = ['text/plain', 'text/html', 'image/png'];
+  const OPTIONAL_TYPES = ['text/uri-list', 'image/svg+xml'];
+  // A web custom format's MIME type part (`web <type>`), or null.
+  function customType(t) {
+    if (!t.startsWith('web ')) return null;
+    const m = parseMime(t.slice(4));
+    return m && !m.params && t.slice(4) === t.slice(4).trim() ? m : null;
+  }
+  // https://w3c.github.io/clipboard-apis/#dom-clipboarditem-supports
+  function supportsType(t) {
+    t = String(t);
+    if (MANDATORY_TYPES.includes(t) || OPTIONAL_TYPES.includes(t)) return true;
+    return customType(t) !== null;
+  }
+  // A type a ClipboardItem may hold: a MIME type, or `web ` and one.
+  function validItemType(t) {
+    return t.startsWith('web ') ? parseMime(t.slice(4)) !== null : parseMime(t) !== null;
+  }
+
+  // Writes by this page: a ClipboardItem that read() returned is stale
+  // once the clipboard changed (`getType()` rejects).
+  let clipboardGen = 0;
+  const isBlob = (v) => !!v && typeof v === 'object' && typeof v.arrayBuffer === 'function' &&
+    typeof v.type === 'string' && typeof v.size === 'number';
+  const itemSlots = new WeakMap();
+  const itemSlot = (o) => {
+    const s = itemSlots.get(o);
+    if (!s) throw new TypeError('Illegal invocation');
+    return s;
+  };
+  class ClipboardItem {
+    constructor(items, options) {
+      if (items === null || (typeof items !== 'object' && typeof items !== 'function')) {
+        throw new TypeError("Failed to construct 'ClipboardItem': The provided value is not of type 'record<DOMString, (DOMString or Blob or Promise<(DOMString or Blob)>)>'.");
+      }
+      const reps = [];
+      for (const key of Reflect.ownKeys(items)) {
+        if (typeof key !== 'string') continue;
+        const d = Reflect.getOwnPropertyDescriptor(items, key);
+        if (!d || !d.enumerable) continue;
+        let v = items[key];
+        // DOMString or Blob or Promise: anything else becomes a string.
+        if (!(v && typeof v.then === 'function') && !isBlob(v)) v = String(v);
+        reps.push([key, v]);
+      }
+      if (reps.length === 0) {
+        throw new TypeError("Failed to construct 'ClipboardItem': Empty dictionary argument");
+      }
+      for (const [t] of reps) {
+        if (!validItemType(t)) {
+          throw new TypeError(`Failed to construct 'ClipboardItem': Invalid type: ${t}`);
+        }
+      }
+      let style = 'unspecified';
+      if (options !== undefined && options !== null) {
+        if (typeof options !== 'object') throw new TypeError("Failed to construct 'ClipboardItem': The provided value is not of type 'ClipboardItemOptions'.");
+        if (options.presentationStyle !== undefined) {
+          style = String(options.presentationStyle);
+          if (!['unspecified', 'inline', 'attachment'].includes(style)) {
+            throw new TypeError(`Failed to construct 'ClipboardItem': The provided value '${style}' is not a valid enum value of type PresentationStyle.`);
+          }
+        }
+      }
+      itemSlots.set(this, { reps, style, types: Object.freeze(reps.map((r) => r[0])) });
+    }
+    get presentationStyle() { return itemSlot(this).style; }
+    get types() { return itemSlot(this).types; }
+    getType(type) {
+      let slot;
+      try {
+        slot = itemSlot(this);
+      } catch (e) {
+        return Promise.reject(e);
+      }
+      type = String(type);
+      if (!validItemType(type)) {
+        return Promise.reject(new TypeError(`Failed to execute 'getType' on 'ClipboardItem': Invalid type: ${type}`));
+      }
+      const rep = slot.reps.find((r) => r[0] === type);
+      if (!rep) {
+        return Promise.reject(domError(`Failed to execute 'getType' on 'ClipboardItem': The type '${type}' was not found`, 'NotFoundError'));
+      }
+      if (slot.gen !== undefined && slot.gen !== clipboardGen) {
+        return Promise.reject(domError("Failed to execute 'getType' on 'ClipboardItem': The clipboard contents changed.", 'InvalidStateError'));
+      }
+      return Promise.resolve(rep[1]).then((v) => {
+        if (isBlob(v)) return v;
+        return new G.Blob([String(v)], { type });
+      });
+    }
+    static supports(type) { return supportsType(type); }
+  }
+  Object.defineProperty(ClipboardItem.prototype, Symbol.toStringTag, { value: 'ClipboardItem', configurable: true });
+  global('ClipboardItem', ClipboardItem);
+
+  const fullyActive = () => N.navState()[0];
+  // https://w3c.github.io/clipboard-apis/#check-clipboard-write-permission
+  // Granted (as in Chrome: the browser takes writes only from the focused
+  // page); with the permission at "prompt", only with transient
+  // activation.
+  function writePermission() {
+    const p = G.isSecureContext === false ? 'denied' : N.permission('clipboard-write');
+    return p === 'granted' || (p === 'prompt' && N.userActivation());
+  }
+  // https://w3c.github.io/clipboard-apis/#check-clipboard-read-permission
+  // Granted (once asked with transient activation: the browser prompts).
+  function readPermission() {
+    const now = G.isSecureContext === false ? 'denied' : N.permission('clipboard-read');
+    if (now === 'granted') return Promise.resolve(true);
+    if (now !== 'prompt' || !N.userActivation()) return Promise.resolve(false);
+    return new Promise((resolve) => {
+      if (!N.request('permission', 'clipboard-read', (s) => resolve(String(s) === 'granted'))) resolve(false);
+    });
+  }
+  // The clipboard's contents ({ text, html, png, custom }), after the
+  // permission check.
+  function readClipboard() {
+    if (!fullyActive()) return Promise.reject(domError('Document is not fully active.', 'NotAllowedError'));
+    return readPermission().then((ok) => new Promise((resolve, reject) => {
+      const denied = () => reject(domError('Read permission denied.', 'NotAllowedError'));
+      if (!ok) return denied();
+      const asked = N.clipboardRead((data) => {
+        if (data === null) denied();
+        else resolve(data);
+      });
+      if (!asked) denied();
+    }));
+  }
+  // Clipboard HTML for a page: parsed in an inert document, without
+  // scripts, event handler attributes, `javascript:` URLs and the other
+  // elements that run code or load (stable when parsed again: markup
+  // that changes when re-parsed is parsed until it does not).
+  const UNSAFE = 'script,iframe,frame,frameset,object,embed,applet,noscript,template,base,meta,link,style';
+  function sanitizeHtml(html) {
+    if (typeof G.DOMParser !== 'function') return '';
+    let out = String(html);
+    for (let round = 0; round < 4; round++) {
+      const d = new G.DOMParser().parseFromString(out, 'text/html');
+      const root = d.body || d.documentElement;
+      if (!root) return '';
+      for (const el of Array.from(d.querySelectorAll(UNSAFE))) el.remove();
+      for (const el of Array.from(d.querySelectorAll('*'))) {
+        for (const a of Array.from(el.attributes)) {
+          const n = a.name.toLowerCase();
+          const v = a.value.replace(/[\u0000- ]+/g, '').toLowerCase();
+          if (n.startsWith('on') || n === 'srcdoc' || n === 'formaction' ||
+              (/^(href|src|action|xlink:href|data|poster|background)$/.test(n) && /^(javascript|vbscript|data:text\/html)/.test(v))) {
+            el.removeAttribute(a.name);
+          }
+        }
+      }
+      const next = root.innerHTML;
+      if (next === out) break;
+      out = next;
+    }
+    return out;
+  }
+
   class Clipboard extends EventTarget {
     constructor(token) {
       if (token !== TOKEN) throw new TypeError('Illegal constructor');
       super();
     }
     writeText(data) {
+      if (arguments.length < 1) {
+        return Promise.reject(new TypeError("Failed to execute 'writeText' on 'Clipboard': 1 argument required, but only 0 present."));
+      }
       const s = String(data);
+      // A detached document's clipboard does nothing (as in Chrome).
+      if (!fullyActive()) return Promise.resolve(undefined);
       return new Promise((resolve, reject) => {
-        if (!N.userActivation() || !N.clipboardWrite(s, null)) {
+        if (!writePermission() || !N.clipboardWriteItems(s, null, null, [])) {
           reject(domError('Write permission denied.', 'NotAllowedError'));
-        } else resolve();
+        } else {
+          clipboardGen++;
+          resolve();
+        }
       });
     }
-    write(items) {
-      return new Promise((resolve, reject) => {
-        const list = Array.from(items || []);
-        const item = list[0];
-        if (!item || !N.userActivation()) {
-          reject(domError('Write permission denied.', 'NotAllowedError'));
-          return;
+    write(data) {
+      let items;
+      try {
+        if (data === null || typeof data !== 'object' || typeof data[Symbol.iterator] !== 'function') {
+          throw new TypeError("Failed to execute 'write' on 'Clipboard': The provided value cannot be converted to a sequence.");
         }
-        Promise.resolve(item.getType ? item.getType('text/plain') : '').then((blob) =>
-          typeof blob === 'string' ? blob : blob && blob.text ? blob.text() : String(blob)
-        ).then((t) => {
-          if (N.clipboardWrite(t, null)) resolve();
-          else reject(domError('Write permission denied.', 'NotAllowedError'));
-        }, reject);
+        items = Array.from(data);
+        for (const it of items) {
+          // ClipboardItems of other windows (same-origin frames) too.
+          const foreign = it && typeof it === 'object' && !itemSlots.has(it) &&
+            Object.prototype.toString.call(it) === '[object ClipboardItem]';
+          if (!itemSlots.has(it) && !foreign) throw new TypeError("Failed to execute 'write' on 'Clipboard': Failed to convert value to 'ClipboardItem'.");
+        }
+      } catch (e) {
+        return Promise.reject(e);
+      }
+      if (!fullyActive()) return Promise.resolve(undefined);
+      const denied = (msg) => Promise.reject(domError(msg || 'Write permission denied.', 'NotAllowedError'));
+      if (!writePermission()) return denied();
+      // As in Chrome: one item.
+      if (items.length > 1) return denied('Support for multiple ClipboardItems is not implemented.');
+      const it = items[0];
+      const reps = !it ? [] : itemSlots.has(it) ? itemSlot(it).reps : Array.from(it.types, (t) => [t, it.getType(t)]);
+      let customCount = 0;
+      for (const [t] of reps) {
+        if (!supportsType(t)) return denied(`Type ${t} not supported on write.`);
+        if (t.startsWith('web ') && ++customCount > 100) return denied('Too many custom formats.');
+      }
+      return Promise.all(reps.map(([t, v]) => Promise.resolve(v).then((value) => {
+        const blob = isBlob(value);
+        // A custom format's Blob is of that type (with or without `web `).
+        if (blob && t.startsWith('web ') && value.type !== '' && value.type !== t && value.type !== t.slice(4)) {
+          throw domError(`Blob type ${value.type} does not match ${t}.`, 'NotAllowedError');
+        }
+        if (t === 'image/png') {
+          if (!blob) throw new TypeError('Failed to write image/png: not a Blob.');
+          return value.arrayBuffer().then((b) => [t, b]);
+        }
+        if (t === 'text/plain' || t === 'text/html' || t === 'text/uri-list' || t === 'image/svg+xml') {
+          return blob ? value.text().then((s) => [t, s]) : [t, String(value)];
+        }
+        // Web custom formats keep their bytes.
+        return (blob ? value : new G.Blob([String(value)])).arrayBuffer().then((b) => [t, b]);
+      }))).then((resolved) => {
+        let text = null;
+        let html = null;
+        let png = null;
+        const custom = [];
+        const enc = new G.TextEncoder();
+        for (const [t, v] of resolved) {
+          if (t === 'text/plain') text = v;
+          else if (t === 'text/html') html = v;
+          else if (t === 'image/png') png = v;
+          else if (typeof v === 'string') custom.push([t, enc.encode(v).buffer]);
+          else custom.push([t, v]);
+        }
+        const r = N.clipboardWriteItems(text, html, png, custom);
+        if (r === 'DataError') throw domError('Failed to decode the image/png data.', 'DataError');
+        if (r !== true) throw domError('Write permission denied.', 'NotAllowedError');
+        clipboardGen++;
       });
     }
     readText() {
-      return new Promise((resolve, reject) => {
-        const ok = N.clipboardRead((text) => {
-          if (text === null) reject(domError('Read permission denied.', 'NotAllowedError'));
-          else resolve(text);
-        });
-        if (!ok) reject(domError('Read permission denied.', 'NotAllowedError'));
-      });
+      if (!fullyActive()) return Promise.resolve(undefined);
+      return readClipboard().then((data) => (data.text === null ? '' : data.text));
     }
-    read() {
-      return this.readText().then((t) => [{
-        types: ['text/plain'],
-        getType: () => Promise.resolve(G.Blob ? new G.Blob([t], { type: 'text/plain' }) : t),
-      }]);
+    read(options) {
+      let unsanitized = [];
+      try {
+        if (options !== undefined && options !== null && typeof options !== 'object') {
+          throw new TypeError("Failed to execute 'read' on 'Clipboard': The provided value is not of type 'ClipboardUnsanitizedFormats'.");
+        }
+        if (options && options.unsanitized !== undefined) {
+          const u = options.unsanitized;
+          if (u === null || typeof u !== 'object' || typeof u[Symbol.iterator] !== 'function') {
+            throw new TypeError("Failed to execute 'read' on 'Clipboard': The provided value cannot be converted to a sequence.");
+          }
+          unsanitized = Array.from(u, String);
+        }
+      } catch (e) {
+        return Promise.reject(e);
+      }
+      if (!fullyActive()) return Promise.resolve(undefined);
+      // Only `text/html` may be read unsanitized (as in Chrome).
+      if (unsanitized.length > 1 || (unsanitized.length === 1 && unsanitized[0] !== 'text/html')) {
+        return Promise.reject(domError('Reading unsanitized formats other than text/html is not supported.', 'NotAllowedError'));
+      }
+      const gen = clipboardGen;
+      return readClipboard().then((data) => {
+        const reps = {};
+        if (data.text !== null) reps['text/plain'] = new G.Blob([data.text], { type: 'text/plain' });
+        if (data.html !== null) {
+          const html = unsanitized.includes('text/html') ? data.html : sanitizeHtml(data.html);
+          reps['text/html'] = new G.Blob([html], { type: 'text/html' });
+        }
+        if (data.png !== null) reps['image/png'] = new G.Blob([data.png], { type: 'image/png' });
+        for (const [t, b] of data.custom) {
+          // SVG is markup: sanitized like HTML.
+          reps[t] = t === 'image/svg+xml'
+            ? new G.Blob([sanitizeHtml(new G.TextDecoder().decode(b))], { type: t })
+            : new G.Blob([b], { type: t });
+        }
+        if (Object.keys(reps).length === 0) return [];
+        const item = new ClipboardItem(reps);
+        itemSlot(item).gen = gen;
+        return [item];
+      });
     }
   }
   global('Clipboard', Clipboard);

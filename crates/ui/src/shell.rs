@@ -177,6 +177,18 @@ pub enum ShellCommand {
         /// left to its main thread).
         scrolled: bool,
     },
+    /// A touch contact over the page (document coordinates). A contact
+    /// that started on the page sends all its phases here.
+    ContentTouch {
+        /// The contact's phase.
+        phase: TouchPhase,
+        /// The contact (stable while it touches).
+        id: u64,
+        /// Position in document coordinates.
+        pos: Point,
+        /// Modifiers held.
+        mods: Modifiers,
+    },
     /// Open a new browser window (Ctrl+N).
     NewWindow,
     /// A tab was dragged out of the strip (or a window's only tab was
@@ -323,6 +335,19 @@ impl TabInfo {
             favicon: None,
         }
     }
+}
+
+/// The phase of a touch contact ([`BrowserShell::touch`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TouchPhase {
+    /// The finger went down.
+    Start,
+    /// The finger moved.
+    Move,
+    /// The finger was lifted.
+    End,
+    /// The system took the contact away.
+    Cancel,
 }
 
 /// Options for [`BrowserShell::new`].
@@ -546,6 +571,8 @@ pub struct BrowserShell {
     content_press: Option<(Point, PointerButton)>,
     /// The pointer was over the page at the last move.
     pointer_in_content: bool,
+    /// Touch contacts that started on the page.
+    content_touches: Vec<u64>,
     /// Scrollbar drag: pointer y and scroll y at its start.
     thumb_drag: Option<(f32, f32)>,
     /// The find bar.
@@ -779,6 +806,7 @@ impl BrowserShell {
             can_go_forward: false,
             content_press: None,
             pointer_in_content: false,
+            content_touches: Vec::new(),
             thumb_drag: None,
             find: FindBar {
                 row: find_row,
@@ -1036,6 +1064,35 @@ impl BrowserShell {
     }
 
     /// Handles an input event.
+    /// A touch contact at window position `pos`. A contact that starts on
+    /// the page (not under a browser widget or popup) goes to the page
+    /// with all its phases, as [`ShellCommand::ContentTouch`]; returns
+    /// `false` for others, which the caller turns into pointer input for
+    /// the browser UI.
+    pub fn touch(&mut self, phase: TouchPhase, id: u64, pos: Point) -> bool {
+        let known = self.content_touches.contains(&id);
+        if phase == TouchPhase::Start && !known {
+            if !self.content_rect().contains(pos) || self.ui.hit_test(pos) != Some(self.content) {
+                return false;
+            }
+            self.content_touches.push(id);
+        } else if !known {
+            return false;
+        }
+        if matches!(phase, TouchPhase::End | TouchPhase::Cancel) {
+            self.content_touches.retain(|&t| t != id);
+        }
+        let doc = self.document_point(pos);
+        let mods = self.ui.modifiers();
+        self.commands.push(ShellCommand::ContentTouch {
+            phase,
+            id,
+            pos: doc,
+            mods,
+        });
+        true
+    }
+
     pub fn handle_input(&mut self, event: &InputEvent) {
         if self.drag_input(event) {
             self.ui.request_redraw();

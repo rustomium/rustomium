@@ -5777,6 +5777,9 @@ css/css-cascade/revert-layer-015.html
 css/css-cascade/revert-val-001.html
 css/css-cascade/revert-val-002.html
 css/css-cascade/scope-featureless.html
+css/css-cascade/scope-pseudo-element.html
+css/css-cascade/scope-slotted.html
+css/css-cascade/scope-ua-shadow-host.html
 css/css-cascade/unset-val-001.html
 css/css-cascade/unset-val-002.html
 css/css-color-adjust/rendering/dark-color-scheme/color-scheme-iframe-background-about-blank.tentative.html

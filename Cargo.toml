@@ -101,6 +101,7 @@ raw-window-handle = "0.6.2"
 softbuffer = { version = "0.4.8", default-features = false, features = ["x11", "x11-dlopen", "wayland", "wayland-dlopen"] }
 # System clipboard (browser process only).
 arboard = { version = "3.7.0", default-features = false }
+clipboard-win = { version = "5.5.0", default-features = false, features = ["std"] }
 # Audio output of the media audio service (browser process only; Apache-2.0).
 cpal = { version = "0.18.2", default-features = false }
 # Media decoding (rustomium-media, media process): symphonia (MPL-2.0, used

@@ -162,6 +162,132 @@ pub enum CssRule {
     PositionTry(Arc<PositionTryRule>),
     /// `@page` (CSS Paged Media 3; see [`crate::page`]).
     Page(Arc<crate::page::PageRule>),
+    /// `@scope` (CSS Cascade 6 §2.5): its rules apply in the scopes it
+    /// defines.
+    Scope(Arc<ScopeRule>, Vec<CssRule>),
+}
+
+/// The prelude of an `@scope` rule.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ScopeRule {
+    /// `(<scope-start>)`: the scoping roots; `None`: the implicit scope
+    /// (the owner node's parent element, see [`ScopeRule::owner`]).
+    pub start: Option<Arc<[Selector]>>,
+    /// `to (<scope-end>)`: the scoping limits (relative to the root).
+    pub end: Option<Arc<[Selector]>>,
+    /// For the implicit scope: the `<style>` or `<link>` element whose
+    /// sheet has the rule (`None`: a sheet without one, whose scope is the
+    /// whole document).
+    pub owner: Option<rustomium_dom::NodeId>,
+}
+
+impl Stylesheet {
+    /// Whether the sheet has an `@scope` rule without `<scope-start>`
+    /// (whose scope depends on the sheet's owner).
+    pub fn has_implicit_scope(&self) -> bool {
+        fn any(rules: &[CssRule]) -> bool {
+            rules.iter().any(|r| match r {
+                CssRule::Scope(s, inner) => s.start.is_none() || any(inner),
+                CssRule::Style(r) => any(&r.children),
+                CssRule::Media(_, inner)
+                | CssRule::Container(_, inner)
+                | CssRule::Supports(_, inner)
+                | CssRule::LayerBlock(_, inner) => any(inner),
+                _ => false,
+            })
+        }
+        any(&self.rules)
+    }
+
+    /// This sheet with `owner` as the owner of its implicit scopes.
+    pub fn with_scope_owner(&self, owner: rustomium_dom::NodeId) -> Stylesheet {
+        fn set(rules: &mut [CssRule], owner: rustomium_dom::NodeId) {
+            for r in rules {
+                match r {
+                    CssRule::Scope(s, inner) => {
+                        if s.start.is_none() {
+                            Arc::make_mut(s).owner = Some(owner);
+                        }
+                        set(inner, owner);
+                    }
+                    CssRule::Style(r) => set(&mut r.children, owner),
+                    CssRule::Media(_, inner)
+                    | CssRule::Container(_, inner)
+                    | CssRule::Supports(_, inner)
+                    | CssRule::LayerBlock(_, inner) => set(inner, owner),
+                    _ => {}
+                }
+            }
+        }
+        let mut out = self.clone();
+        set(&mut out.rules, owner);
+        out
+    }
+}
+
+/// Parses an `@scope` prelude: `[(<scope-start>)]? [to (<scope-end>)]?`;
+/// `parent` is the selectors the start is relative to.
+fn parse_scope_prelude(
+    prelude: &[ComponentValue],
+    ns: &SelectorContext,
+    parent: Option<&Arc<[Selector]>>,
+) -> Option<ScopeRule> {
+    let mut items = prelude.iter().filter(|v| !v.is_whitespace()).peekable();
+    let paren = |v: &ComponentValue| match v {
+        ComponentValue::Block(b) if b.kind == rustomium_css_parser::BlockKind::Paren => {
+            Some(b.contents.clone())
+        }
+        _ => None,
+    };
+    // (No pseudo-elements: roots and limits are elements.)
+    let list = |values: &[ComponentValue], parent: Option<Box<[Selector]>>, scoped: bool| {
+        let ctx = SelectorContext {
+            parent,
+            scoped,
+            ..ns.clone()
+        };
+        let l = parse_selector_list(values, &ctx)?;
+        if l.iter().any(|s| s.pseudo_element.is_some()) {
+            return None;
+        }
+        Some(Arc::<[Selector]>::from(l))
+    };
+    let mut start = None;
+    if let Some(v) = items.peek()
+        && let Some(values) = paren(v)
+    {
+        items.next();
+        start = Some(list(
+            &values,
+            parent.map(|p| p.iter().cloned().collect()),
+            parent.is_some_and(|p| is_scope_parent(p)),
+        )?);
+    }
+    let mut end = None;
+    if let Some(v) = items.next() {
+        if !v.is_ident("to") {
+            return None;
+        }
+        let values = paren(items.next()?)?;
+        end = Some(list(
+            &values,
+            Some(Box::new([crate::selectors::scope_parent_selector()])),
+            true,
+        )?);
+    }
+    if items.next().is_some() {
+        return None;
+    }
+    Some(ScopeRule {
+        start,
+        end,
+        owner: None,
+    })
+}
+
+/// Whether `p` is an `@scope` rule's [`crate::selectors::scope_parent_selector`].
+fn is_scope_parent(p: &[Selector]) -> bool {
+    p.len() == 1 && p[0] == crate::selectors::scope_parent_selector()
 }
 
 /// A `@position-try` rule: the declarations of a position option.
@@ -370,6 +496,7 @@ fn resolve_rule_urls(rules: &mut [CssRule], base: &rustomium_url::Url, depth: u3
             CssRule::Media(_, children)
             | CssRule::Container(_, children)
             | CssRule::Supports(_, children)
+            | CssRule::Scope(_, children)
             | CssRule::LayerBlock(_, children) => resolve_rule_urls(children, base, depth + 1),
             _ => {}
         }
@@ -819,6 +946,7 @@ fn supported_at_rule(name: &str) -> bool {
     [
         "media",
         "container",
+        "scope",
         "supports",
         "layer",
         "font-face",
@@ -896,6 +1024,7 @@ fn convert_style_rule(
 ) {
     let ctx = SelectorContext {
         parent: parent.map(|p| p.iter().cloned().collect()),
+        scoped: parent.is_some_and(|p| is_scope_parent(p)),
         ..state.ns.clone()
     };
     let Some(selectors) = parse_selector_list(&q.prelude, &ctx) else {
@@ -1020,6 +1149,16 @@ fn convert_at_rule(
             };
             let rules = convert_group_body(block, state, parent);
             out.push(CssRule::Container(Arc::new(cond), rules));
+        }
+        "scope" => {
+            let Some(block) = at.block else { return };
+            let Some(scope) = parse_scope_prelude(&at.prelude, &state.ns, parent) else {
+                state.errors += 1;
+                return;
+            };
+            let root: Arc<[Selector]> = Arc::new([crate::selectors::scope_parent_selector()]);
+            let rules = convert_group_body(block, state, Some(&root));
+            out.push(CssRule::Scope(Arc::new(scope), rules));
         }
         "supports" => {
             let Some(block) = at.block else { return };

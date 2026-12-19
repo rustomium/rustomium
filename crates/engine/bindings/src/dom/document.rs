@@ -958,6 +958,18 @@ impl DocumentMethods for Imp {
             "mouseevent" | "mouseevents" => &g::MOUSE_EVENT_SPEC,
             "uievent" | "uievents" => &g::UI_EVENT_SPEC,
             "textevent" => &g::COMPOSITION_EVENT_SPEC,
+            // With a touch screen ("expose legacy touch event APIs").
+            "touchevent" if crate::view::host(vm).is_some_and(|h| h.max_touch_points() > 0) => {
+                if let Some(Value::Object(o)) = crate::view::call_hook(vm, "createTouchEvent", &[])?
+                {
+                    return Ok(o);
+                }
+                return Err(rt::dom_exception(
+                    vm,
+                    "NotSupportedError",
+                    &format!("The provided event type ('{interface}') is invalid."),
+                ));
+            }
             _ => {
                 return Err(rt::dom_exception(
                     vm,

@@ -129,7 +129,8 @@ pub use headless::{
 pub use layout_host::LayoutHost;
 pub use protocol::{
     ClickModifiers, Disposition, EmbedderSettings, FromRenderer, LoadState, MouseButton,
-    NavigationId, PageCursor, PdfCommand, RendererOptions, ScreenInfo, ToRenderer, Viewport,
+    NavigationId, PageCursor, PdfCommand, RendererOptions, ScreenInfo, ToRenderer, TouchPhase,
+    Viewport,
 };
 pub use remote::FrameStats;
 pub use renderer::{AUTOPLAY_POLICY_ENV, renderer_main};

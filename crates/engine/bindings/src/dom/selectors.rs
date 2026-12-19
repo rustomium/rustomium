@@ -132,10 +132,17 @@ fn with_scope<R>(
         });
     }
     let focused = crate::view::focused(vm);
+    let (hover, active) = crate::view::pointer_state(vm);
     let r = with_dom(vm, |d| {
         let quirks = d.document_mode(d.node_document(scope)) == DocumentMode::Quirks;
-        // Form state (`:checked`, `:valid`, …) and focus (`:focus`).
-        let state = crate::dom::forms::ScriptElementState { dom: d, focused };
+        // Form state (`:checked`, `:valid`, …), focus (`:focus`) and the
+        // pointer (`:hover`, `:active`).
+        let state = crate::dom::forms::ScriptElementState {
+            dom: d,
+            focused,
+            hover,
+            active,
+        };
         let cx = MatchingContext::new(d, quirks, &state);
         f(d, &cx, &selectors)
     });

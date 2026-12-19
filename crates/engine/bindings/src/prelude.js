@@ -741,6 +741,217 @@
   };
   global('CSS', CSSNS);
 
+  // ----------------------------------------- CSS Custom Highlight API
+  // (https://drafts.csswg.org/css-highlight-api-1/): Highlight (a setlike
+  // of ranges with a priority and a type) and the document's
+  // HighlightRegistry (`CSS.highlights`, a maplike of names), whose
+  // contents the engine paints with the `::highlight(name)` styles
+  // (`N.setHighlights`, lowest priority first).
+  // Set and Map intrinsics (the setlike / maplike members work even if a
+  // page tampered with Set.prototype or Map.prototype).
+  const SetP = Set.prototype, MapP = Map.prototype;
+  const SET_ = {
+    add: SetP.add, has: SetP.has, delete: SetP.delete, clear: SetP.clear,
+    values: SetP.values, entries: SetP.entries,
+    size: Object.getOwnPropertyDescriptor(SetP, 'size').get,
+  };
+  const MAP_ = {
+    get: MapP.get, set: MapP.set, has: MapP.has, delete: MapP.delete, clear: MapP.clear,
+    keys: MapP.keys, values: MapP.values, entries: MapP.entries,
+    size: Object.getOwnPropertyDescriptor(MapP, 'size').get,
+  };
+  const setList = (set) => Array.from(SET_.values.call(set));
+  const mapList = (map) => Array.from(MAP_.entries.call(map));
+  const isAbstractRange = (r) => (G.Range && r instanceof G.Range) || (G.StaticRange && r instanceof G.StaticRange);
+  const HIGHLIGHT_TYPES = ['highlight', 'spelling-error', 'grammar-error'];
+  const highlightData = new WeakMap();
+  const highlightOf = (h) => {
+    const d = highlightData.get(h);
+    if (!d) throw new TypeError('Illegal invocation');
+    return d;
+  };
+  // `long` conversion.
+  const toLong = (v) => {
+    const n = Number(v);
+    if (!Number.isFinite(n)) return 0;
+    return Number(BigInt.asIntN(32, BigInt(Math.trunc(n))));
+  };
+  let registry = null;
+  const syncHighlights = () => {
+    if (!registry) return;
+    const list = mapList(registryData.get(registry).map).map(([name, h], order) => ({ name, h, order }));
+    list.sort((a, b) => highlightOf(a.h).priority - highlightOf(b.h).priority || a.order - b.order);
+    N.setHighlights(list.map(({ name, h }) => [name, ...setList(highlightOf(h).set)]));
+  };
+  class Highlight {
+    constructor(...initialRanges) {
+      const d = { set: new Set(), priority: 0, type: 'highlight' };
+      highlightData.set(this, d);
+      for (const r of initialRanges) {
+        if (!isAbstractRange(r)) {
+          throw new TypeError("Failed to construct 'Highlight': parameter is not of type 'AbstractRange'.");
+        }
+        SET_.add.call(d.set, r);
+      }
+    }
+    get priority() { return highlightOf(this).priority; }
+    set priority(v) {
+      highlightOf(this).priority = toLong(v);
+      syncHighlights();
+    }
+    get type() { return highlightOf(this).type; }
+    set type(v) {
+      const t = String(v);
+      // Invalid enumeration values are ignored.
+      if (HIGHLIGHT_TYPES.includes(t)) highlightOf(this).type = t;
+    }
+    get size() { return SET_.size.call(highlightOf(this).set); }
+    has(range) { return SET_.has.call(highlightOf(this).set, range); }
+    add(range) {
+      const d = highlightOf(this);
+      if (!isAbstractRange(range)) {
+        throw new TypeError("Failed to execute 'add' on 'Highlight': parameter 1 is not of type 'AbstractRange'.");
+      }
+      if (!SET_.has.call(d.set, range)) {
+        SET_.add.call(d.set, range);
+        syncHighlights();
+      }
+      return this;
+    }
+    delete(range) {
+      const r = SET_.delete.call(highlightOf(this).set, range);
+      if (r) syncHighlights();
+      return r;
+    }
+    clear() {
+      const d = highlightOf(this);
+      if (SET_.size.call(d.set)) {
+        SET_.clear.call(d.set);
+        syncHighlights();
+      }
+    }
+    forEach(callback, thisArg) {
+      const d = highlightOf(this);
+      if (typeof callback !== 'function') throw new TypeError("Failed to execute 'forEach' on 'Highlight': The callback provided as parameter 1 is not a function.");
+      for (const r of setList(d.set)) callback.call(thisArg, r, r, this);
+    }
+    values() { return SET_.values.call(highlightOf(this).set); }
+    entries() { return SET_.entries.call(highlightOf(this).set); }
+  }
+  Object.defineProperty(Highlight.prototype, 'keys', { value: Highlight.prototype.values, writable: true, configurable: true });
+  Object.defineProperty(Highlight.prototype, Symbol.iterator, { value: Highlight.prototype.values, writable: true, configurable: true });
+  Object.defineProperty(Highlight.prototype, Symbol.toStringTag, { value: 'Highlight', configurable: true });
+  global('Highlight', Highlight);
+
+  const registryData = new WeakMap();
+  const registryOf = (r) => {
+    const d = registryData.get(r);
+    if (!d) throw new TypeError('Illegal invocation');
+    return d;
+  };
+  class HighlightRegistry {
+    constructor(token) {
+      if (token !== TOKEN) illegal();
+      registryData.set(this, { map: new Map() });
+    }
+    get size() { return MAP_.size.call(registryOf(this).map); }
+    has(name) { return MAP_.has.call(registryOf(this).map, String(name)); }
+    get(name) { return MAP_.get.call(registryOf(this).map, String(name)); }
+    set(name, highlight) {
+      const d = registryOf(this);
+      const key = String(name);
+      if (!highlightData.has(highlight)) {
+        throw new TypeError("Failed to execute 'set' on 'HighlightRegistry': parameter 2 is not of type 'Highlight'.");
+      }
+      MAP_.set.call(d.map, key, highlight);
+      syncHighlights();
+      return this;
+    }
+    delete(name) {
+      const r = MAP_.delete.call(registryOf(this).map, String(name));
+      if (r) syncHighlights();
+      return r;
+    }
+    clear() {
+      const d = registryOf(this);
+      if (MAP_.size.call(d.map)) {
+        MAP_.clear.call(d.map);
+        syncHighlights();
+      }
+    }
+    forEach(callback, thisArg) {
+      const d = registryOf(this);
+      if (typeof callback !== 'function') throw new TypeError("Failed to execute 'forEach' on 'HighlightRegistry': The callback provided as parameter 1 is not a function.");
+      for (const [k, v] of mapList(d.map)) callback.call(thisArg, v, k, this);
+    }
+    entries() { return MAP_.entries.call(registryOf(this).map); }
+    keys() { return MAP_.keys.call(registryOf(this).map); }
+    values() { return MAP_.values.call(registryOf(this).map); }
+    // The highlights over the viewport point (x, y), topmost first, with
+    // their ranges there.
+    highlightsFromPoint(x, y, options) {
+      const d = registryOf(this);
+      if (arguments.length < 2) throw new TypeError(`Failed to execute 'highlightsFromPoint' on 'HighlightRegistry': 2 arguments required, but only ${arguments.length} present.`);
+      const px = Number(x), py = Number(y);
+      if (!Number.isFinite(px) || !Number.isFinite(py)) {
+        throw new TypeError("Failed to execute 'highlightsFromPoint' on 'HighlightRegistry': The provided float value is non-finite.");
+      }
+      if (options !== undefined && options !== null && typeof options !== 'object' && typeof options !== 'function') {
+        throw new TypeError("Failed to execute 'highlightsFromPoint' on 'HighlightRegistry': The provided value is not of type 'HighlightsFromPointOptions'.");
+      }
+      const roots = (options && options.shadowRoots) ? Array.from(options.shadowRoots) : [];
+      for (const r of roots) {
+        if (!(G.ShadowRoot && r instanceof G.ShadowRoot)) {
+          throw new TypeError("Failed to execute 'highlightsFromPoint' on 'HighlightRegistry': Failed to read the 'shadowRoots' property from 'HighlightsFromPointOptions': Failed to convert value to 'ShadowRoot'.");
+        }
+      }
+      const doc = G.document;
+      const inScope = (node) => {
+        const root = node.getRootNode();
+        return root === doc || roots.includes(root);
+      };
+      const hits = (r) => {
+        if (!inScope(r.startContainer) || !inScope(r.endContainer)) return false;
+        let live = r;
+        if (!(G.Range && r instanceof G.Range)) {
+          try {
+            live = doc.createRange();
+            live.setStart(r.startContainer, r.startOffset);
+            live.setEnd(r.endContainer, r.endOffset);
+          } catch (e) {
+            return false;
+          }
+        }
+        for (const rect of live.getClientRects()) {
+          if (px >= rect.left && px < rect.right && py >= rect.top && py < rect.bottom) return true;
+        }
+        return false;
+      };
+      const list = mapList(d.map).map(([, h], order) => ({ h, order }));
+      list.sort((a, b) => highlightOf(b.h).priority - highlightOf(a.h).priority || b.order - a.order);
+      const out = [];
+      const seen = [];
+      for (const { h } of list) {
+        if (seen.includes(h)) continue;
+        seen.push(h);
+        const ranges = setList(highlightOf(h).set).filter(hits);
+        if (ranges.length) out.push({ highlight: h, ranges });
+      }
+      return out;
+    }
+  }
+  Object.defineProperty(HighlightRegistry.prototype, Symbol.iterator, { value: HighlightRegistry.prototype.entries, writable: true, configurable: true });
+  Object.defineProperty(HighlightRegistry.prototype, Symbol.toStringTag, { value: 'HighlightRegistry', configurable: true });
+  global('HighlightRegistry', HighlightRegistry);
+  Object.defineProperty(CSSNS, 'highlights', {
+    get() {
+      if (!registry) registry = new HighlightRegistry(TOKEN);
+      return registry;
+    },
+    enumerable: true,
+    configurable: true,
+  });
+
   // ------------------------------------------------------------ matchMedia
 
   const watchedQueries = new Set();
@@ -846,41 +1057,52 @@
     const e = trusted(new Ctor(type, init));
     return N.dispatch(target, e);
   });
-  // Pointer capture (https://w3c.github.io/pointerevents/#pointer-capture).
-  // The one active pointer is the mouse, pointerId 1 (as the embedder
-  // dispatches it). Its pending and current capture target overrides:
-  const capture = { pending: null, current: null, buttons: 0 };
+  // Pointer capture (https://w3c.github.io/pointerevents/#pointer-capture),
+  // per pointer: the mouse, pointerId 1 (as the embedder dispatches it),
+  // and the active touch contacts (`touchInput` below). Their pending and
+  // current capture target overrides:
+  const captures = new Map();
   const MOUSE_POINTER = 1;
+  // pointerId -> touch contact (see `touchInput`).
+  const touchPointers = new Map();
+  const captureOf = (id) => {
+    let c = captures.get(id);
+    if (!c) {
+      c = { pending: null, current: null, buttons: 0 };
+      captures.set(id, c);
+    }
+    return c;
+  };
   const capturedPointer = (pointerId, what) => {
     // `long pointerId`.
     const id = Number(pointerId) | 0;
-    if (id !== MOUSE_POINTER) {
+    if (id !== MOUSE_POINTER && !touchPointers.has(id)) {
       throw domError(`Failed to execute '${what}' on 'Element': No active pointer with the given id is found.`, 'NotFoundError');
     }
     return id;
   };
   // A pending target that left its document is cleared.
-  const pendingCapture = () => {
-    if (capture.pending && !capture.pending.isConnected) capture.pending = null;
-    return capture.pending;
+  const pendingCapture = (c) => {
+    if (c.pending && !c.pending.isConnected) c.pending = null;
+    return c.pending;
   };
   method(EP, 'setPointerCapture', function setPointerCapture(pointerId) {
-    capturedPointer(pointerId, 'setPointerCapture');
+    const c = captureOf(capturedPointer(pointerId, 'setPointerCapture'));
     if (!this.isConnected) {
       throw domError("Failed to execute 'setPointerCapture' on 'Element': InvalidStateError", 'InvalidStateError');
     }
     // Only while a button is pressed; otherwise it fails silently.
-    if (capture.buttons === 0) return;
-    capture.pending = this;
+    if (c.buttons === 0) return;
+    c.pending = this;
   });
   method(EP, 'releasePointerCapture', function releasePointerCapture(pointerId) {
-    capturedPointer(pointerId, 'releasePointerCapture');
-    if (pendingCapture() !== this) return;
-    capture.pending = null;
+    const c = captureOf(capturedPointer(pointerId, 'releasePointerCapture'));
+    if (pendingCapture(c) !== this) return;
+    c.pending = null;
   });
   method(EP, 'hasPointerCapture', function hasPointerCapture(pointerId) {
-    if ((Number(pointerId) | 0) !== MOUSE_POINTER) return false;
-    return pendingCapture() === this;
+    const c = captures.get(Number(pointerId) | 0);
+    return !!c && pendingCapture(c) === this;
   });
   const fireCapture = (target, type, init) => {
     const e = trusted(new (G.PointerEvent || MouseEvent)(type, Object.assign({}, init, {
@@ -891,25 +1113,520 @@
   // "Process pending pointer capture" before a pointer event with these
   // init members (`release`: after `pointerup` / `pointercancel`, the
   // implicit release first). Returns the capture target (null: none).
-  N.setHook('processPointerCapture', function (init, release) {
-    if (typeof init.buttons === 'number') capture.buttons = init.buttons;
-    if (release) capture.pending = null;
+  function processPointerCapture(init, release) {
+    const id = typeof init.pointerId === 'number' ? init.pointerId : MOUSE_POINTER;
+    const c = captureOf(id);
+    if (typeof init.buttons === 'number') c.buttons = init.buttons;
+    if (release) c.pending = null;
     // A capture target that left its document hands over to the document.
-    if (capture.current && !capture.current.isConnected) {
-      capture.current = capture.current.ownerDocument || doc();
+    if (c.current && !c.current.isConnected) {
+      c.current = c.current.ownerDocument || doc();
     }
-    const pending = pendingCapture();
-    if (capture.current && capture.current !== pending) {
-      const lost = capture.current;
-      capture.current = null;
+    const pending = pendingCapture(c);
+    if (c.current && c.current !== pending) {
+      const lost = c.current;
+      c.current = null;
       fireCapture(lost, 'lostpointercapture', init);
     }
-    if (pending && pending !== capture.current) fireCapture(pending, 'gotpointercapture', init);
-    capture.current = pendingCapture();
-    // Listeners of the capture events may have changed it again: that is
-    // processed with the next pointer event.
-    return capture.current && capture.current.isConnected ? capture.current : null;
+    const got = pending && pending !== c.current;
+    // Listeners of `gotpointercapture` may change the pending target again:
+    // that is processed with the next pointer event.
+    c.current = pending;
+    if (got) fireCapture(pending, 'gotpointercapture', init);
+    return c.current && c.current.isConnected ? c.current : null;
+  }
+  N.setHook('processPointerCapture', processPointerCapture);
+
+  // ------------------------------------------------------------ touch
+
+  // Touch Events (https://w3c.github.io/touch-events/): Touch, TouchList
+  // and TouchEvent (always exposed, as in Chrome), the `ontouch*` event
+  // handlers (only with a touch screen: `navigator.maxTouchPoints`).
+  const TOUCH_FIELDS = ['clientX', 'clientY', 'screenX', 'screenY', 'pageX', 'pageY',
+    'radiusX', 'radiusY', 'rotationAngle', 'force', 'altitudeAngle', 'azimuthAngle'];
+  const touchData = new WeakMap();
+  class Touch {
+    constructor(init) {
+      if (arguments.length < 1) throw new TypeError("Failed to construct 'Touch': 1 argument required, but only 0 present.");
+      if (init === null || typeof init !== 'object') {
+        throw new TypeError("Failed to construct 'Touch': The provided value is not of type 'TouchInit'.");
+      }
+      if (init.identifier === undefined) {
+        throw new TypeError("Failed to construct 'Touch': Failed to read the 'identifier' property from 'TouchInit': Required member is undefined.");
+      }
+      const identifier = Number(init.identifier) | 0;
+      const target = init.target;
+      if (target === undefined) {
+        throw new TypeError("Failed to construct 'Touch': Failed to read the 'target' property from 'TouchInit': Required member is undefined.");
+      }
+      if (!(target instanceof EventTarget)) {
+        throw new TypeError("Failed to construct 'Touch': Failed to read the 'target' property from 'TouchInit': Failed to convert value to 'EventTarget'.");
+      }
+      const d = { identifier, target, touchType: init.touchType === 'stylus' ? 'stylus' : 'direct' };
+      if (init.touchType !== undefined && init.touchType !== 'direct' && init.touchType !== 'stylus') {
+        throw new TypeError(`Failed to construct 'Touch': The provided value '${init.touchType}' is not a valid enum value of type TouchType.`);
+      }
+      for (const k of TOUCH_FIELDS) {
+        const v = init[k] === undefined ? 0 : Number(init[k]);
+        if (!Number.isFinite(v)) throw new TypeError(`Failed to construct 'Touch': The provided double value is non-finite.`);
+        d[k] = v;
+      }
+      touchData.set(this, d);
+    }
+  }
+  // The TouchEvents being dispatched by the user agent (innermost last).
+  const touchDispatch = [];
+  // Retargets `a` against `b` (DOM "retarget"): out of the shadow trees
+  // that are not shadow-including ancestors of `b`.
+  function retargetNode(a, b) {
+    const isAncestor = (root, n) => {
+      while (n) {
+        if (n === root) return true;
+        n = n.parentNode || (G.ShadowRoot && n instanceof G.ShadowRoot ? n.host : null);
+      }
+      return false;
+    };
+    for (;;) {
+      if (!(a instanceof Node)) return a;
+      const root = a.getRootNode();
+      if (!(G.ShadowRoot && root instanceof G.ShadowRoot)) return a;
+      if (b instanceof Node && isAncestor(root, b)) return a;
+      a = root.host;
+    }
+  }
+  for (const k of ['identifier', 'target', ...TOUCH_FIELDS, 'touchType']) {
+    getter(Touch.prototype, k, function () {
+      const d = touchData.get(this);
+      if (!d) throw new TypeError('Illegal invocation');
+      // The touches of the user agent's events are retargeted like the
+      // event's target: against the current target while the event is
+      // dispatched, and out of every shadow tree afterwards.
+      if (k === 'target' && d.trusted) {
+        const e = touchDispatch[touchDispatch.length - 1];
+        return retargetNode(d.target, e ? e.currentTarget : null);
+      }
+      return d[k];
+    });
+  }
+  Object.defineProperty(Touch.prototype, Symbol.toStringTag, { value: 'Touch', configurable: true });
+  const touchLists = new WeakMap();
+  class TouchList {
+    constructor(token, items) {
+      if (token !== TOKEN) illegal();
+      touchLists.set(this, items);
+      items.forEach((t, i) => Object.defineProperty(this, i, { value: t, enumerable: true, configurable: true }));
+    }
+    get length() { return touchLists.get(this).length; }
+    item(index) {
+      const t = touchLists.get(this)[index >>> 0];
+      return t === undefined ? null : t;
+    }
+    *[Symbol.iterator]() { yield* touchLists.get(this); }
+  }
+  Object.defineProperty(TouchList.prototype, Symbol.toStringTag, { value: 'TouchList', configurable: true });
+  const touchList = (items, what) => {
+    if (items === undefined) return new TouchList(TOKEN, []);
+    if (items === null || typeof items !== 'object' || typeof items[Symbol.iterator] !== 'function') {
+      throw new TypeError(`Failed to construct 'TouchEvent': Failed to read the '${what}' property from 'TouchEventInit': The provided value cannot be converted to a sequence.`);
+    }
+    const list = Array.from(items);
+    for (const t of list) {
+      if (!touchData.has(t)) throw new TypeError(`Failed to construct 'TouchEvent': Failed to read the '${what}' property from 'TouchEventInit': Failed to convert value to 'Touch'.`);
+    }
+    return new TouchList(TOKEN, list);
+  };
+  const touchEvents = new WeakMap();
+  const MODIFIER_KEYS = { Alt: 'altKey', Control: 'ctrlKey', Meta: 'metaKey', Shift: 'shiftKey' };
+  class TouchEvent extends UIEvent {
+    constructor(type, init) {
+      if (arguments.length < 1) throw new TypeError("Failed to construct 'TouchEvent': 1 argument required, but only 0 present.");
+      const o = init === undefined || init === null ? {} : init;
+      super(type, o);
+      touchEvents.set(this, {
+        touches: touchList(o.touches, 'touches'),
+        targetTouches: touchList(o.targetTouches, 'targetTouches'),
+        changedTouches: touchList(o.changedTouches, 'changedTouches'),
+        altKey: !!o.altKey, metaKey: !!o.metaKey, ctrlKey: !!o.ctrlKey, shiftKey: !!o.shiftKey,
+      });
+    }
+    getModifierState(key) {
+      const d = touchEvents.get(this);
+      const k = MODIFIER_KEYS[String(key)];
+      return !!(d && k && d[k]);
+    }
+  }
+  for (const k of ['touches', 'targetTouches', 'changedTouches', 'altKey', 'metaKey', 'ctrlKey', 'shiftKey']) {
+    getter(TouchEvent.prototype, k, function () {
+      const d = touchEvents.get(this);
+      if (!d) throw new TypeError('Illegal invocation');
+      return d[k];
+    });
+  }
+  Object.defineProperty(TouchEvent.prototype, Symbol.toStringTag, { value: 'TouchEvent', configurable: true });
+  global('Touch', Touch);
+  global('TouchList', TouchList);
+  global('TouchEvent', TouchEvent);
+  // With a touch screen: the GlobalEventHandlers members of Touch Events
+  // §8 (hook `exposeTouch`: the embedder's host may come after this).
+  let touchExposed = false;
+  const exposeTouch = () => {
+    if (touchExposed || !(N.touchPoints() > 0)) return;
+    touchExposed = true;
+    const targets = [G, G.HTMLElement && HTMLElement.prototype, G.SVGElement && SVGElement.prototype,
+      G.Document && Document.prototype];
+    for (const type of ['touchstart', 'touchend', 'touchmove', 'touchcancel']) {
+      for (const t of targets) {
+        if (!t) continue;
+        Object.defineProperty(t, 'on' + type, {
+          get: function () { return N.handlerGet(this === undefined || this === null ? G : this, type); },
+          set: function (v) { N.handlerSet(this === undefined || this === null ? G : this, type, v); },
+          enumerable: true, configurable: true,
+        });
+      }
+    }
+  };
+  exposeTouch();
+  N.setHook('exposeTouch', exposeTouch);
+  // `document.createEvent('TouchEvent')` (with the legacy touch APIs).
+  N.setHook('createTouchEvent', () => new TouchEvent(''));
+
+  // ----------------------------------------------------- custom state sets
+  // `ElementInternals.states` (https://html.spec.whatwg.org/#customstateset):
+  // a setlike of strings whose contents `:state()` matches (reported to the
+  // DOM with `N.setCustomStates`).
+  let CustomStateSet = G.CustomStateSet;
+  if (typeof CustomStateSet !== 'function') {
+    CustomStateSet = class CustomStateSet {
+      constructor() { illegal(); }
+    };
+    global('CustomStateSet', CustomStateSet);
+  }
+  const stateSets = new WeakMap();
+  const stateSetOf = new WeakMap();
+  const stateData = (s) => {
+    const d = stateSets.get(s);
+    if (!d) throw new TypeError('Illegal invocation');
+    return d;
+  };
+  const syncStates = (d) => N.setCustomStates(d.el, [...d.set]);
+  {
+    const P = CustomStateSet.prototype;
+    getter(P, 'size', function () { return stateData(this).set.size; });
+    method(P, 'has', function has(value) { return stateData(this).set.has(String(value)); });
+    method(P, 'add', function add(value) {
+      const d = stateData(this);
+      const v = String(value);
+      if (!d.set.has(v)) {
+        d.set.add(v);
+        syncStates(d);
+      }
+      return this;
+    });
+    method(P, 'delete', function (value) {
+      const d = stateData(this);
+      const r = d.set.delete(String(value));
+      if (r) syncStates(d);
+      return r;
+    });
+    method(P, 'clear', function clear() {
+      const d = stateData(this);
+      if (d.set.size) {
+        d.set.clear();
+        syncStates(d);
+      }
+    });
+    method(P, 'forEach', function forEach(callback, thisArg) {
+      const d = stateData(this);
+      if (typeof callback !== 'function') {
+        throw new TypeError("Failed to execute 'forEach' on 'CustomStateSet': The callback provided as parameter 1 is not a function.");
+      }
+      for (const v of d.set) callback.call(thisArg, v, v, this);
+    });
+    method(P, 'values', function values() { return stateData(this).set.values(); });
+    method(P, 'entries', function entries() { return stateData(this).set.entries(); });
+    Object.defineProperty(P, 'keys', { value: P.values, writable: true, configurable: true });
+    Object.defineProperty(P, Symbol.iterator, { value: P.values, writable: true, configurable: true });
+    Object.defineProperty(P, Symbol.toStringTag, { value: 'CustomStateSet', configurable: true });
+  }
+  N.setHook('customStateSet', (internals, el) => {
+    let s = stateSetOf.get(internals);
+    if (!s) {
+      s = Object.create(CustomStateSet.prototype);
+      stateSets.set(s, { el, set: new Set() });
+      stateSetOf.set(internals, s);
+    }
+    return s;
   });
+
+  // Touch input from the embedder (hook `touchInput`): Pointer Events of
+  // `pointerType` "touch" (implicit capture, `pointercancel` when the
+  // browser pans), Touch Events, and `touch-action`
+  // (https://w3c.github.io/pointerevents/#the-touch-action-css-property):
+  // a contact moving more than the slop in a direction the element's
+  // touch-action allows pans the nearest scroller that can move (the
+  // page's own scrolling here) unless `touchstart` or the first
+  // `touchmove` was canceled. Returns whether the contact was a tap: the
+  // embedder then fires `click` there, after the compatibility mouse
+  // events unless `touchTapMouse` says otherwise.
+  const TOUCH_SLOP = 15;
+  const PAN_LEFT = 1, PAN_RIGHT = 2, PAN_UP = 4, PAN_DOWN = 8, PINCH_ZOOM = 16, ALL_TOUCH = 63;
+  const contacts = new Map();
+  let nextTouchPointer = 2;
+  const touchActionBits = (s) => {
+    s = String(s || 'auto').trim();
+    if (s === '' || s === 'auto') return ALL_TOUCH;
+    if (s === 'none') return 0;
+    if (s === 'manipulation') return PAN_LEFT | PAN_RIGHT | PAN_UP | PAN_DOWN | PINCH_ZOOM;
+    let bits = 0;
+    for (const w of s.split(/\s+/)) {
+      bits |= ({ 'pan-x': PAN_LEFT | PAN_RIGHT, 'pan-left': PAN_LEFT, 'pan-right': PAN_RIGHT,
+        'pan-y': PAN_UP | PAN_DOWN, 'pan-up': PAN_UP, 'pan-down': PAN_DOWN, 'pinch-zoom': PINCH_ZOOM })[w] || 0;
+    }
+    return bits;
+  };
+  const NO_TOUCH_ACTION = /^(inline|table-row|table-row-group|table-header-group|table-footer-group|table-column|table-column-group)$/;
+  const REPLACED = /^(IMG|VIDEO|CANVAS|IFRAME|EMBED|OBJECT|INPUT|SELECT|TEXTAREA|BUTTON|svg)$/;
+  const scrollsX = (cs) => /^(auto|scroll)$/.test(cs.overflowX);
+  const scrollsY = (cs) => /^(auto|scroll)$/.test(cs.overflowY);
+  // The touch behaviours allowed for a contact starting on `el`: per axis,
+  // the intersection of the touch-action of `el` and its ancestors up to
+  // the nearest one that scrolls along that axis (inclusive); pinch zoom
+  // up to the root.
+  function allowedTouchAction(el) {
+    let x = ALL_TOUCH, y = ALL_TOUCH, all = ALL_TOUCH;
+    let xDone = false, yDone = false;
+    for (let e = el; e && e.nodeType === 1; e = e.parentElement) {
+      const cs = G.getComputedStyle(e);
+      const applies = !NO_TOUCH_ACTION.test(cs.display) || REPLACED.test(e.localName === 'svg' ? 'svg' : e.tagName);
+      const bits = applies ? touchActionBits(cs.getPropertyValue('touch-action')) : ALL_TOUCH;
+      if (!xDone) x &= bits;
+      if (!yDone) y &= bits;
+      all &= bits;
+      // The root and a body whose overflow propagates to the viewport
+      // scroll the viewport: the whole chain counts.
+      const d = e.ownerDocument;
+      const root = e === d.documentElement || (e === d.body && d.documentElement &&
+        G.getComputedStyle(d.documentElement).overflow === 'visible');
+      if (!root && scrollsX(cs)) xDone = true;
+      if (!root && scrollsY(cs)) yDone = true;
+    }
+    return (x & (PAN_LEFT | PAN_RIGHT)) | (y & (PAN_UP | PAN_DOWN)) | (all & ~(PAN_LEFT | PAN_RIGHT | PAN_UP | PAN_DOWN));
+  }
+  // The scroller a pan moves: the nearest ancestor that can scroll along
+  // the pan, or the page.
+  function panScroller(el, dx, dy) {
+    for (let e = el; e && e.nodeType === 1; e = e.parentElement) {
+      if (e === e.ownerDocument.documentElement || e === e.ownerDocument.body) break;
+      const cs = G.getComputedStyle(e);
+      const canX = dx !== 0 && /^(auto|scroll)$/.test(cs.overflowX) && e.scrollWidth > e.clientWidth;
+      const canY = dy !== 0 && /^(auto|scroll)$/.test(cs.overflowY) && e.scrollHeight > e.clientHeight;
+      if (canX || canY) return e;
+    }
+    return null;
+  }
+  const chainOf = (el) => {
+    const out = [];
+    for (let e = el; e; e = e.parentNode) {
+      if (e.nodeType === 1) out.push(e);
+      else if (e.nodeType === 11 && e.host) e = { parentNode: e.host };
+    }
+    return out;
+  };
+  function pointerInit(c, extra) {
+    return Object.assign({
+      clientX: c.client[0], clientY: c.client[1], screenX: c.client[0], screenY: c.client[1],
+      pageX: c.page[0], pageY: c.page[1],
+      ctrlKey: c.mods[0], shiftKey: c.mods[1], altKey: c.mods[2], metaKey: c.mods[3],
+      button: -1, buttons: 1, pointerId: c.pointerId, pointerType: 'touch', isPrimary: c.primary,
+      width: 1, height: 1, pressure: 0.5, detail: 0, view: G,
+      composed: true,
+    }, extra);
+  }
+  const firePointer = (target, type, c, extra) => {
+    if (!target || !target.isConnected) return true;
+    const noBubble = type === 'pointerenter' || type === 'pointerleave';
+    const init = pointerInit(c, Object.assign({
+      bubbles: !noBubble, composed: !noBubble,
+      cancelable: !(noBubble || type === 'pointercancel'),
+    }, extra));
+    return N.dispatch(target, trusted(new (G.PointerEvent || MouseEvent)(type, init)));
+  };
+  // Boundary events of the touch pointer moving from `c.over` to `to`.
+  function touchBoundary(c, to) {
+    const from = c.over && c.over.isConnected ? c.over : null;
+    if (from === to) return;
+    const oldChain = chainOf(from);
+    const newChain = chainOf(to);
+    if (from) {
+      firePointer(from, 'pointerout', c, { relatedTarget: to });
+      for (const a of oldChain) if (!newChain.includes(a)) firePointer(a, 'pointerleave', c, { relatedTarget: to });
+    }
+    if (to) {
+      firePointer(to, 'pointerover', c, { relatedTarget: from });
+      for (const a of newChain.slice().reverse()) if (!oldChain.includes(a)) firePointer(a, 'pointerenter', c, { relatedTarget: from });
+    }
+    c.over = to;
+  }
+  const makeTouch = (c) => {
+    const t = new Touch({
+      identifier: c.identifier, target: c.target,
+      clientX: c.client[0], clientY: c.client[1], screenX: c.client[0], screenY: c.client[1],
+      pageX: c.page[0], pageY: c.page[1], radiusX: 1, radiusY: 1, force: c.ended ? 0 : 1,
+    });
+    touchData.get(t).trusted = true;
+    return t;
+  };
+  // Dispatches a TouchEvent of `type` for the changed contacts `changed`.
+  function fireTouch(type, changed, cancelable) {
+    const all = [...contacts.values()].filter((c) => !c.ended && c.target.isConnected);
+    const current = new Map(all.map((c) => [c, makeTouch(c)]));
+    const touchOf = (c) => current.get(c) || makeTouch(c);
+    const touches = all.map(touchOf);
+    const changedTouches = changed.map(touchOf);
+    let notCanceled = true;
+    // One event per target of the changed contacts.
+    const targets = [];
+    for (const c of changed) if (!targets.includes(c.target)) targets.push(c.target);
+    for (const target of targets) {
+      if (!target.isConnected) continue;
+      const m = changed[0].mods;
+      const e = trusted(new TouchEvent(type, {
+        bubbles: true, cancelable, composed: true, view: G,
+        touches, changedTouches: changedTouches.filter((t, i) => changed[i].target === target),
+        targetTouches: touches.filter((t) => touchData.get(t).target === target),
+        ctrlKey: m[0], shiftKey: m[1], altKey: m[2], metaKey: m[3],
+      }));
+      touchDispatch.push(e);
+      try {
+        if (!N.dispatch(target, e)) notCanceled = false;
+      } finally {
+        touchDispatch.pop();
+      }
+    }
+    return notCanceled;
+  }
+  // The contact's pointer events stop (the browser pans, or the system
+  // canceled the contact).
+  function cancelPointer(c) {
+    if (c.pointerCanceled) return;
+    c.pointerCanceled = true;
+    const capture = captures.get(c.pointerId);
+    const target = (capture && capture.current) || c.over || c.target;
+    processPointerCapture(pointerInit(c, { buttons: 0 }), false);
+    firePointer(target, 'pointercancel', c, {
+      buttons: 0, pressure: 0, clientX: 0, clientY: 0, screenX: 0, screenY: 0, pageX: 0, pageY: 0,
+    });
+    processPointerCapture(pointerInit(c, { buttons: 0 }), true);
+    firePointer(target, 'pointerout', c, { buttons: 0, pressure: 0 });
+    for (const a of chainOf(target)) firePointer(a, 'pointerleave', c, { buttons: 0, pressure: 0 });
+    c.over = null;
+  }
+  function endContact(c) {
+    contacts.delete(c.id);
+    touchPointers.delete(c.pointerId);
+    captures.delete(c.pointerId);
+  }
+  N.setHook('touchInput', function (phase, id, hit, cx, cy, px, py, ctrl, shift, alt, meta) {
+    const mods = [!!ctrl, !!shift, !!alt, !!meta];
+    let c = contacts.get(id);
+    // Outside every element: the document element (as hit testing the
+    // canvas gives).
+    if (!hit && doc()) hit = doc().documentElement;
+    if (phase === 'start') {
+      if (c || !hit) return false;
+      const others = [...contacts.values()].filter((o) => !o.ended);
+      const primary = others.length === 0;
+      // Multi-finger taps are no clicks.
+      for (const o of others) o.multi = true;
+      c = {
+        id, identifier: nextTouchPointer, pointerId: nextTouchPointer++, target: hit, over: null,
+        client: [cx, cy], page: [px, py], start: [cx, cy], last: [cx, cy], mods, primary,
+        allowed: allowedTouchAction(hit), moved: false, panning: null, prevented: false,
+        pointerCanceled: false, mouseSuppressed: false, ended: false, multi: !primary,
+      };
+      contacts.set(id, c);
+      touchPointers.set(c.pointerId, c);
+      // Implicit pointer capture of direct manipulation pointers.
+      captureOf(c.pointerId).buttons = 1;
+      touchBoundary(c, hit);
+      processPointerCapture(pointerInit(c), false);
+      captureOf(c.pointerId).pending = hit;
+      if (!firePointer(hit, 'pointerdown', c, { button: 0 })) c.mouseSuppressed = true;
+      if (!fireTouch('touchstart', [c], true)) c.prevented = true;
+      return false;
+    }
+    if (!c) return false;
+    c.mods = mods;
+    if (phase === 'move') {
+      if (cx === c.client[0] && cy === c.client[1]) return false;
+      const dx = cx - c.start[0], dy = cy - c.start[1];
+      c.client = [cx, cy];
+      c.page = [px, py];
+      if (!c.moved && Math.hypot(dx, dy) > TOUCH_SLOP) c.moved = true;
+      if (!c.pointerCanceled) {
+        // A new capture target gets the boundary events before
+        // `gotpointercapture`.
+        const cap = captureOf(c.pointerId);
+        const pend = pendingCapture(cap);
+        if (pend && pend !== cap.current) touchBoundary(c, pend);
+        const target = processPointerCapture(pointerInit(c), false) || hit;
+        touchBoundary(c, target);
+        firePointer(target, 'pointermove', c, { button: -1 });
+      }
+      // Touch moves are cancelable until the browser pans; canceling one
+      // (before a pan) keeps the contact for the page.
+      if (!fireTouch('touchmove', [c], !c.panning) && !c.panning) c.prevented = true;
+      // A pan starts once the contact moved past the slop in a direction
+      // its touch-action allows: the browser takes the contact over.
+      if (c.moved && !c.panning && !c.prevented && !c.pointerCanceled) {
+        const horizontal = Math.abs(dx) >= Math.abs(dy);
+        const need = horizontal ? (dx > 0 ? PAN_LEFT : PAN_RIGHT) : (dy > 0 ? PAN_UP : PAN_DOWN);
+        if (c.allowed & need) {
+          const axisX = c.allowed & (PAN_LEFT | PAN_RIGHT) ? 1 : 0;
+          const axisY = c.allowed & (PAN_UP | PAN_DOWN) ? 1 : 0;
+          c.panning = { axisX, axisY, scroller: panScroller(c.target, dx * axisX, dy * axisY) };
+          cancelPointer(c);
+          c.last = c.start;
+        }
+      }
+      if (c.panning) {
+        const mx = (c.last[0] - cx) * c.panning.axisX;
+        const my = (c.last[1] - cy) * c.panning.axisY;
+        if (c.panning.scroller && c.panning.scroller.isConnected) c.panning.scroller.scrollBy(mx, my);
+        else G.scrollBy(mx, my);
+      }
+      c.last = [cx, cy];
+      return false;
+    }
+    // `end` or `cancel`.
+    c.client = [cx, cy];
+    c.page = [px, py];
+    c.ended = true;
+    if (phase === 'cancel') {
+      cancelPointer(c);
+      fireTouch('touchcancel', [c], false);
+      endContact(c);
+      return false;
+    }
+    if (!c.pointerCanceled) {
+      const target = processPointerCapture(pointerInit(c, { buttons: 0 }), false) || hit;
+      touchBoundary(c, target);
+      firePointer(target, 'pointerup', c, { button: 0, buttons: 0, pressure: 0 });
+      processPointerCapture(pointerInit(c, { buttons: 0 }), true);
+      const after = c.over && c.over.isConnected ? c.over : target;
+      firePointer(after, 'pointerout', c, { buttons: 0, pressure: 0 });
+      for (const a of chainOf(after)) firePointer(a, 'pointerleave', c, { buttons: 0, pressure: 0 });
+    }
+    const notCanceled = fireTouch('touchend', [c], true);
+    endContact(c);
+    if (!c.primary || c.multi || c.moved || c.panning || c.prevented || !notCanceled || c.pointerCanceled) return false;
+    tapMouse = !c.mouseSuppressed;
+    return true;
+  });
+  // Whether the last tap fires compatibility mouse events (`pointerdown`
+  // was not canceled), or only `click`.
+  let tapMouse = true;
+  N.setHook('touchTapMouse', () => tapMouse);
   N.setHook('scrolled', function () {
     const d = doc();
     if (d) N.dispatch(d, trusted(new Event('scroll', { bubbles: true })));
