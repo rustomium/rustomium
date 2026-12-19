@@ -900,6 +900,11 @@
         throw new TypeError("Failed to execute 'highlightsFromPoint' on 'HighlightRegistry': The provided value is not of type 'HighlightsFromPointOptions'.");
       }
       const roots = (options && options.shadowRoots) ? Array.from(options.shadowRoots) : [];
+      for (const r of roots) {
+        if (!(G.ShadowRoot && r instanceof G.ShadowRoot)) {
+          throw new TypeError("Failed to execute 'highlightsFromPoint' on 'HighlightRegistry': Failed to read the 'shadowRoots' property from 'HighlightsFromPointOptions': Failed to convert value to 'ShadowRoot'.");
+        }
+      }
       const doc = G.document;
       const inScope = (node) => {
         const root = node.getRootNode();
