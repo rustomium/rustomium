@@ -459,6 +459,101 @@ fn n_sah_close(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     Ok(Value::Undefined)
 }
 
+// ------------------------------------------------------------ pickers
+
+/// The document's origin if it may show a picker: a tuple origin, the
+/// top-level document's (Chrome refuses cross-origin frames).
+fn picker_origin(vm: &Vm) -> Option<String> {
+    let (origin, top) = crate::browser::document_origins(vm);
+    let origin = crate::frames::display_origin(&origin).to_owned();
+    let top = crate::frames::display_origin(&top).to_owned();
+    (origin == top && !origin.starts_with("null") && !origin.is_empty()).then_some(origin)
+}
+
+/// `N.pickAllowed()`: whether this document may show a picker.
+fn n_pick_allowed(vm: &mut Vm, _c: &CallCtx<'_>) -> JsResult<Value> {
+    Ok(Value::Bool(picker_origin(vm).is_some()))
+}
+
+/// `N.pick(kind, json, startRoot, startPath, callback)`: shows a picker
+/// (`open`, `open-multiple`, `save`, `directory`); `json` holds the
+/// validated options (`types`, `acceptAll`, `startIn`, `id`,
+/// `suggestedName`, `write`). `callback(json)` gets `{entries}` or
+/// `{error: [name, message]}`. Returns whether it went to the browser.
+fn n_pick(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    use rustomium_storage::protocol::{PickKind, PickRequest};
+    let Some(origin) = picker_origin(vm) else {
+        return Ok(Value::Bool(false));
+    };
+    let kind = string(vm, &c.arg(0))?;
+    let json = string(vm, &c.arg(1))?;
+    let Ok(o) = serde_json::from_str::<serde_json::Value>(&json) else {
+        return Ok(Value::Bool(false));
+    };
+    let text = |k: &str| o.get(k).and_then(|v| v.as_str()).unwrap_or("").to_owned();
+    let kind = match kind.as_str() {
+        "open" => PickKind::Open { multiple: false },
+        "open-multiple" => PickKind::Open { multiple: true },
+        "save" => PickKind::Save(text("suggestedName")),
+        "directory" => PickKind::Directory,
+        _ => return Ok(Value::Bool(false)),
+    };
+    let types = o
+        .get("types")
+        .and_then(|t| t.as_array())
+        .map(|list| {
+            list.iter()
+                .filter_map(|t| {
+                    let d = t.get(0)?.as_str()?.to_owned();
+                    let a = t
+                        .get(1)?
+                        .as_array()?
+                        .iter()
+                        .filter_map(|x| x.as_str().map(str::to_owned))
+                        .collect();
+                    Some((d, a))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let start_in_entry = match c.arg(2) {
+        Value::Number(n) if n >= 1.0 && n.is_finite() => Some((n as u64, path_arg(vm, &c.arg(3))?)),
+        _ => None,
+    };
+    let request = PickRequest {
+        origin,
+        kind,
+        types,
+        accept_all: o.get("acceptAll").and_then(|v| v.as_bool()).unwrap_or(true),
+        start_in: text("startIn"),
+        start_in_entry,
+        id: text("id"),
+        write: o.get("write").and_then(|v| v.as_bool()).unwrap_or(false),
+    };
+    if !request.valid() {
+        return Ok(Value::Bool(false));
+    }
+    Ok(Value::Bool(crate::browser::request_with_callback(
+        vm,
+        crate::browser::BrowserRequest::PickEntries(request),
+        c.arg(4),
+    )))
+}
+
+/// `N.requestWrite(grant, directory, callback)`: asks the user to let the
+/// page change a picked entry; `callback(state)`. Returns whether it went.
+fn n_request_write(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let Some(origin) = picker_origin(vm) else {
+        return Ok(Value::Bool(false));
+    };
+    let grant = uint(vm, &c.arg(0))?;
+    Ok(Value::Bool(crate::browser::request_with_callback(
+        vm,
+        crate::browser::BrowserRequest::FsWrite { origin, grant },
+        c.arg(2),
+    )))
+}
+
 const NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
     ("available", 0, crate::storage::n_available),
     ("origin", 0, crate::storage::n_origin),
@@ -470,6 +565,10 @@ const NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
     ("sahSize", 1, n_sah_size),
     ("sahFlush", 1, n_sah_flush),
     ("sahClose", 1, n_sah_close),
+    ("activation", 1, crate::browser::n_activation),
+    ("pickAllowed", 0, n_pick_allowed),
+    ("pick", 5, n_pick),
+    ("requestWrite", 3, n_request_write),
 ];
 
 /// Runs [`FS_PRELUDE`] in the current realm.

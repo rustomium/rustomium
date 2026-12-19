@@ -91,7 +91,8 @@
     if (s.root === 0) return;
     const state = unwrap(N.fs('permission', s.root, null, true));
     if (state === 'granted') return;
-    const asked = typeof N.requestWrite === 'function' ? await requestWrite(s) : 'denied';
+    // Asking needs user activation (and a document that may ask).
+    const asked = state === 'prompt' && N.activation(false) ? await requestWrite(s) : 'denied';
     if (asked !== 'granted') throw fail('NotAllowedError', `Failed to execute '${what}': The user did not allow changes.`);
   }
   // Runs `f` now for the origin private file system (so operations take
@@ -150,7 +151,7 @@
         const mode = enumValue(dict(descriptor, 'requestPermission').mode, ['read', 'readwrite'], 'read', 'requestPermission');
         if (s.root === 0) return 'granted';
         const state = unwrap(N.fs('permission', s.root, null, mode === 'readwrite'));
-        if (state !== 'prompt' || mode !== 'readwrite' || typeof N.requestWrite !== 'function') return state;
+        if (state !== 'prompt' || mode !== 'readwrite') return state;
         if (!N.activation(false)) {
           throw fail('SecurityError', "Failed to execute 'requestPermission': User activation is required to request permissions.");
         }
@@ -533,6 +534,130 @@
   global('FileSystemWritableFileStream', FileSystemWritableFileStream);
   if (typeof G.DedicatedWorkerGlobalScope === 'function' && G instanceof G.DedicatedWorkerGlobalScope) {
     global('FileSystemSyncAccessHandle', FileSystemSyncAccessHandle);
+  }
+
+  // ------------------------------------------------------------ pickers (windows)
+
+  const WELL_KNOWN = ['desktop', 'documents', 'downloads', 'music', 'pictures', 'videos'];
+  const TOKEN_CHARS = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+  // https://wicg.github.io/file-system-access/#valid-suffix-code-point
+  const validExtension = (e) => e.length >= 2 && e.length <= 16 && e[0] === '.' && !e.endsWith('.') &&
+    /^[.A-Za-z0-9+]+$/.test(e);
+  const validMime = (m) => {
+    const t = m.replace(/^[\t\n\r ]+|[\t\n\r ]+$/g, '');
+    const i = t.indexOf('/');
+    if (i < 0) return false;
+    const type = t.slice(0, i);
+    const sub = t.slice(i + 1);
+    return TOKEN_CHARS.test(type) && TOKEN_CHARS.test(sub);
+  };
+  const sequence = (v, what) => {
+    if (v === null || (typeof v !== 'object' && typeof v !== 'function') || typeof v[Symbol.iterator] !== 'function') {
+      throw new TypeError(`Failed to execute '${what}': The provided value cannot be converted to a sequence.`);
+    }
+    return Array.from(v);
+  };
+  // https://wicg.github.io/file-system-access/#process-accept-types
+  function acceptTypes(o, what) {
+    const out = [];
+    const types = o.types === undefined ? [] : sequence(o.types, what);
+    for (const t of types) {
+      const d = dict(t, what);
+      const description = d.description === undefined ? '' : String(d.description);
+      const accept = [];
+      if (d.accept !== undefined) {
+        const rec = dict(d.accept, what);
+        for (const mime of Object.keys(rec)) {
+          if (!validMime(mime)) throw new TypeError(`Failed to execute '${what}': Invalid type: ${mime}`);
+          accept.push(mime.trim());
+          const v = rec[mime];
+          const exts = typeof v === 'string' ? [v] : sequence(v, what).map(String);
+          for (const e of exts) {
+            if (!validExtension(e)) throw new TypeError(`Failed to execute '${what}': Invalid extension: ${e}`);
+            accept.push(e);
+          }
+        }
+      }
+      out.push([description, accept]);
+    }
+    const acceptAll = !o.excludeAcceptAllOption;
+    if (!acceptAll && out.every((t) => t[1].length === 0)) {
+      throw new TypeError(`Failed to execute '${what}': Need at least one accepted type.`);
+    }
+    return { types: out, acceptAll };
+  }
+  // Common options: `id` and `startIn`.
+  function commonOptions(o, what, out) {
+    if (o.id !== undefined) {
+      const id = String(o.id);
+      if (id.length > 32 || !/^[A-Za-z0-9_-]*$/.test(id)) throw new TypeError(`Failed to execute '${what}': Invalid id.`);
+      out.id = id;
+    }
+    let start = null;
+    if (o.startIn !== undefined) {
+      const h = o.startIn !== null && typeof o.startIn === 'object' ? S.get(o.startIn) : undefined;
+      if (h && h.handle) {
+        // A picked entry: its directory (a file's: its parent).
+        if (h.root !== 0) start = [h.root, h.kind === 'file' ? h.path.slice(0, -1) : h.path, h.kind === 'file'];
+      } else {
+        const name = String(o.startIn);
+        if (!WELL_KNOWN.includes(name)) throw new TypeError(`Failed to execute '${what}': Invalid startIn.`);
+        out.startIn = name;
+      }
+    }
+    return start;
+  }
+  function showPicker(kind, what, options, multiple) {
+    return new Promise((resolve, reject) => {
+      const o = dict(options, what);
+      const out = {};
+      if (kind !== 'directory') Object.assign(out, acceptTypes(o, what));
+      if (kind === 'save' && o.suggestedName !== undefined && o.suggestedName !== null) out.suggestedName = String(o.suggestedName);
+      if (kind === 'directory') out.write = enumValue(o.mode, ['read', 'readwrite'], 'read', what) === 'readwrite';
+      const start = commonOptions(o, what, out);
+      if (!N.pickAllowed()) throw fail('SecurityError', `Failed to execute '${what}': Cross origin sub frames aren't allowed to show a file picker.`);
+      if (!N.activation(false)) throw fail('SecurityError', `Failed to execute '${what}': Must be handling a user gesture to show a file picker.`);
+      const k = kind === 'open' && multiple ? 'open-multiple' : kind;
+      const sent = N.pick(k, JSON.stringify(out), start ? start[0] : null, start ? start[1] : null, (json) => {
+        let r;
+        try { r = JSON.parse(String(json)); } catch (e) { r = { error: ['AbortError', 'The user aborted a request.'] }; }
+        if (r.error) {
+          reject(fail(String(r.error[0]), String(r.error[1])));
+          return;
+        }
+        const handles = (r.entries || []).map((e) => (e.directory ? makeDir(e.grant, [], String(e.name)) : makeFile(e.grant, [], String(e.name))));
+        if (handles.length === 0) {
+          reject(fail('AbortError', 'The user aborted a request.'));
+          return;
+        }
+        resolve(kind === 'open' ? handles : handles[0]);
+      });
+      if (!sent) reject(fail('AbortError', 'The user aborted a request.'));
+    });
+  }
+  if (typeof G.document === 'object' && G.document !== null) {
+    const def = (name, f) => Object.defineProperty(G, name, { value: f, writable: true, configurable: true, enumerable: true });
+    def('showOpenFilePicker', function showOpenFilePicker(options) {
+      return showPicker('open', 'showOpenFilePicker', options, !!(options && options.multiple));
+    });
+    def('showSaveFilePicker', function showSaveFilePicker(options) {
+      return showPicker('save', 'showSaveFilePicker', options, false);
+    });
+    def('showDirectoryPicker', function showDirectoryPicker(options) {
+      return showPicker('directory', 'showDirectoryPicker', options, false);
+    });
+    // Drag and drop: the entry of a dropped file or directory. Dropped
+    // items carry no entry yet (the browser gives pages dropped files'
+    // contents only), so this answers null.
+    if (typeof G.DataTransferItem === 'function') {
+      Object.defineProperty(G.DataTransferItem.prototype, 'getAsFileSystemHandle', {
+        value: function getAsFileSystemHandle() {
+          if (!(this instanceof G.DataTransferItem)) return Promise.reject(new TypeError('Illegal invocation'));
+          return Promise.resolve(null);
+        },
+        writable: true, configurable: true, enumerable: true,
+      });
+    }
   }
 
   // The hook of storage.js (`getDirectory()`) and of the pickers.

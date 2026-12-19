@@ -101,6 +101,11 @@ pub fn refuse_page_request(request: &PageRequest) -> Option<PageReply> {
         }
         PageRequest::Battery => PageReply::Battery(crate::system_info::battery()),
         PageRequest::Share { .. } => PageReply::Shared(false),
+        PageRequest::PickEntries(_) => PageReply::Entries(Err((
+            "AbortError".into(),
+            "The user aborted a request.".into(),
+        ))),
+        PageRequest::FsWrite { .. } => PageReply::Permission("denied".into()),
         PageRequest::Media { .. } => PageReply::Media(Err(CaptureError::denied())),
         PageRequest::Devices { .. } => PageReply::Devices(Vec::new()),
         PageRequest::StopCapture { .. }

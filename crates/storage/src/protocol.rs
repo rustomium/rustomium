@@ -42,6 +42,83 @@ pub const MAX_ITEMS: usize = 100_000;
 /// Most names on a file system path.
 pub const MAX_PATH_DEPTH: usize = 1024;
 
+/// What a File System Access picker shows
+/// (`showOpenFilePicker()`, `showSaveFilePicker()`, `showDirectoryPicker()`).
+/// The renderer validated the options as the spec says; the browser shows
+/// the dialog, checks what the user picked and makes the grants.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PickRequest {
+    /// The requesting document's origin (the browser checks it is the
+    /// tab's top-level origin).
+    pub origin: String,
+    /// The picker.
+    pub kind: PickKind,
+    /// File types: a description and accepted MIME types and extensions
+    /// (`.txt`).
+    pub types: Vec<(String, Vec<String>)>,
+    /// Offer "All files" too.
+    pub accept_all: bool,
+    /// Where to start: a well-known directory (`documents`), or empty.
+    pub start_in: String,
+    /// Or the entry of a handle (grant, path inside it).
+    pub start_in_entry: Option<(u64, Vec<String>)>,
+    /// The picker's id (remembers its last directory); may be empty.
+    pub id: String,
+    /// A directory picker asks for write access too (`mode: 'readwrite'`).
+    pub write: bool,
+}
+
+/// The kind of picker.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PickKind {
+    /// Open file(s).
+    Open {
+        /// Several files.
+        multiple: bool,
+    },
+    /// Save a file (`suggestedName`, may be empty).
+    Save(String),
+    /// A directory.
+    Directory,
+}
+
+/// Most file types of a picker, and accepted MIME types and extensions
+/// of each.
+pub const MAX_PICK_TYPES: usize = 64;
+
+/// A picked file or directory: its grant and name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PickedEntry {
+    /// The grant ([`FsRoot::Picked`]).
+    pub grant: u64,
+    /// Its name.
+    pub name: String,
+    /// A directory.
+    pub directory: bool,
+}
+
+impl PickRequest {
+    /// Size limits (the renderer validated the contents).
+    pub fn valid(&self) -> bool {
+        let short = |s: &str| s.len() <= 1024;
+        short(&self.origin)
+            && short(&self.start_in)
+            && self.id.len() <= 32
+            && self.types.len() <= MAX_PICK_TYPES
+            && self.types.iter().all(|(d, a)| {
+                short(d) && a.len() <= MAX_PICK_TYPES && a.iter().all(|x| x.len() <= 256)
+            })
+            && self
+                .start_in_entry
+                .as_ref()
+                .is_none_or(|(_, p)| p.len() <= MAX_PATH_DEPTH && p.iter().all(|n| short(n)))
+            && match &self.kind {
+                PickKind::Save(name) => name.len() <= 4096,
+                _ => true,
+            }
+    }
+}
+
 /// A Web Storage area.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Area {

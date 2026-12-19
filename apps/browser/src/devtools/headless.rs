@@ -151,6 +151,11 @@ impl Headless {
                             )),
                             PageRequest::Devices { .. } => PageReply::Devices(Vec::new()),
                             PageRequest::Share { .. } => PageReply::Shared(false),
+                            PageRequest::PickEntries(_) => PageReply::Entries(Err((
+                                "AbortError".into(),
+                                "The user aborted a request.".into(),
+                            ))),
+                            PageRequest::FsWrite { .. } => PageReply::Permission("denied".into()),
                             PageRequest::StopCapture { .. }
                             | PageRequest::MediaSession(_)
                             | PageRequest::WakeLock { .. } => continue,
