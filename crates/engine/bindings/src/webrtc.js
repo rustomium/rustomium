@@ -167,6 +167,11 @@
     tag(MediaStreamTrack, 'MediaStreamTrack');
     global('MediaStreamTrack', MediaStreamTrack);
   }
+  // A MediaStreamAudioDestinationNode's track as a media-process source
+  // (webaudio.js), or null.
+  function tapSource(st) {
+    return st.tap && typeof st.tap.source === 'function' ? st.tap.source() : null;
+  }
   const newTrack = (kind, src) => new MediaStreamTrack(TOKEN, kind, 'remote ' + kind, src);
   // A track's mute state from the transport (all its clones follow).
   const setMuted = (track, muted) => {
@@ -238,10 +243,11 @@
     RTC.isStream = (v) => v instanceof MediaStream;
     // The tracks media elements can play: [{peer, mid, kind, enabled}].
     RTC.describe = (stream) => MS.get(stream).tracks
-      .filter((t) => TS.get(t).state === 'live' && (TS.get(t).src || TS.get(t).local))
+      .filter((t) => TS.get(t).state === 'live' && (TS.get(t).src || TS.get(t).local || tapSource(TS.get(t))))
       .map((t) => {
         const st = TS.get(t);
         if (st.local) return { source: st.local.source, kind: st.kind, enabled: st.enabled };
+        if (st.tap) return { source: tapSource(st), kind: st.kind, enabled: st.enabled };
         const src = st.src();
         return { peer: src.peer, mid: src.mid, kind: st.kind, enabled: st.enabled };
       });
@@ -286,7 +292,11 @@
     SOURCES.delete(sourceId);
     if (sourceId > 0) N.stopCapture(sourceId);
   };
-  RTC.trackSource = (t) => { const st = TS.get(t); return st && st.local && st.state === 'live' ? st.local.source : null; };
+  RTC.trackSource = (t) => {
+    const st = TS.get(t);
+    if (!st || st.state !== 'live') return null;
+    return st.local ? st.local.source : tapSource(st);
+  };
   RTC.trackEnabled = (t) => { const st = TS.get(t); return !!(st && st.enabled); };
 
   const SUPPORTED = {

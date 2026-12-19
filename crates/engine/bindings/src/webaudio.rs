@@ -127,6 +127,14 @@ pub enum AudioEvent {
         /// Why it failed: the error's name and message.
         error: Option<(String, String)>,
     },
+    /// Audio of a stream destination's media-process source (48 kHz
+    /// mono): forwarded to the media process.
+    SourceAudio {
+        /// The source.
+        source: u64,
+        /// The samples.
+        samples: Vec<f32>,
+    },
     /// A processor failed (`processorerror`).
     ProcessorError {
         /// The engine node.
@@ -249,6 +257,63 @@ impl rustomium_webaudio::Tap for TapWriter {
     }
 }
 
+/// Samples per [`AudioEvent::SourceAudio`] (10 ms at 48 kHz).
+const PUSH_CHUNK: usize = 480;
+
+/// Feeds a stream destination's input to a source of the renderer's media
+/// process (RTP senders, `<audio>` playing the track): mixed to mono,
+/// resampled to 48 kHz and sent in 10 ms chunks through the page's inbox.
+struct PushTap {
+    inbox: Arc<crate::workers::agent::Inbox>,
+    context: u64,
+    source: u64,
+    resampler: Option<Resampler>,
+    mono: Vec<f32>,
+    pending: Vec<f32>,
+    /// Cleared when the source ends.
+    alive: Arc<AtomicBool>,
+}
+
+impl rustomium_webaudio::Tap for PushTap {
+    fn write(&mut self, input: &[[f32; rustomium_webaudio::QUANTUM]], silent: bool) -> bool {
+        if !self.alive.load(Ordering::Relaxed) {
+            return false;
+        }
+        const Q: usize = rustomium_webaudio::QUANTUM;
+        self.mono.clear();
+        let n = input.len().max(1) as f32;
+        self.mono.extend((0..Q).map(|i| {
+            if silent {
+                0.0
+            } else {
+                input.iter().map(|c| c[i]).sum::<f32>() / n
+            }
+        }));
+        match &mut self.resampler {
+            Some(r) => {
+                r.push(&self.mono);
+                let at = self.pending.len();
+                self.pending.resize(at + r.ready(), 0.0);
+                let got = r.pull(&mut self.pending[at..]);
+                self.pending.truncate(at + got);
+            }
+            None => self.pending.extend_from_slice(&self.mono),
+        }
+        while self.pending.len() >= PUSH_CHUNK {
+            let samples: Vec<f32> = self.pending.drain(..PUSH_CHUNK).collect();
+            self.inbox
+                .push(crate::workers::agent::AgentMessage::WebAudio {
+                    context: self.context,
+                    event: AudioEvent::SourceAudio {
+                        source: self.source,
+                        samples,
+                    },
+                });
+        }
+        true
+    }
+}
+
 /// The consuming end of a [`TapQueue`]: an [`External`] source, resampled
 /// to the consumer's rate.
 struct TapSource {
@@ -360,6 +425,8 @@ struct CtxEntry {
     taps: HashMap<u32, Arc<AtomicBool>>,
     /// It has played a stream destination's track (see [`streaming`]).
     streamed: bool,
+    /// Its stream destinations' media-process sources: id → fed.
+    pushed: Vec<(u64, Arc<AtomicBool>)>,
 }
 
 /// A context's worklet scope (stopped when the context goes away).
@@ -754,6 +821,7 @@ fn n_ctx(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
             muted,
             taps: HashMap::new(),
             streamed: false,
+            pushed: Vec::new(),
         },
     );
     js_array(vm, out)
@@ -1403,7 +1471,59 @@ fn close_outputs(env: &crate::Env, gone: &[CtxEntry]) {
         for e in gone.iter().filter(|e| e.output != 0) {
             host.webaudio_output_closed(e.output);
         }
+        for e in gone {
+            end_pushed(&*host, &e.pushed);
+        }
     }
+}
+
+/// Ends stream destinations' media-process sources.
+fn end_pushed(host: &dyn crate::ViewHost, pushed: &[(u64, Arc<AtomicBool>)]) {
+    for (source, alive) in pushed {
+        alive.store(false, Ordering::Relaxed);
+        host.media_send(rustomium_media::protocol::RendererToMedia::EndSource { source: *source });
+    }
+}
+
+/// `N.pushSource(ctx, node)` → the id of a new media-process source fed
+/// by stream destination `node` (RTP senders and media elements play it
+/// as a capture source), or 0 (no media process, too many).
+fn n_push_source(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    use rustomium_media::protocol::{MAX_PUSHED_SOURCES, RendererToMedia};
+    let ctx = id_of(vm, &c.arg(0))?;
+    let node = node_arg(vm, &c.arg(1))?;
+    let Some(inbox) = crate::workers::agent(vm).map(|a| a.inbox.clone()) else {
+        return Ok(Value::Number(0.0));
+    };
+    let Some(host) = crate::view::host_of(vm) else {
+        return Ok(Value::Number(0.0));
+    };
+    let Some((rate, count)) = with_ctx(vm, ctx, |e| (e.ctx.sample_rate(), e.pushed.len())) else {
+        return Ok(Value::Number(0.0));
+    };
+    if count >= MAX_PUSHED_SOURCES {
+        return Ok(Value::Number(0.0));
+    }
+    let source = rustomium_media::capture::random_source_id();
+    if !host.media_send(RendererToMedia::PushSource { source }) {
+        return Ok(Value::Number(0.0));
+    }
+    let rate = rate as u32;
+    let alive = Arc::new(AtomicBool::new(true));
+    let tap = PushTap {
+        inbox,
+        context: ctx,
+        source,
+        resampler: (rate != 48_000).then(|| Resampler::new(rate, 1, 48_000, 1)),
+        mono: Vec::new(),
+        pending: Vec::new(),
+        alive: alive.clone(),
+    };
+    with_ctx(vm, ctx, |e| {
+        e.pushed.push((source, alive));
+        e.ctx.output().add_tap(node, Box::new(tap));
+    });
+    Ok(Value::Number(source as f64))
 }
 
 /// `N.time(ctx)` → `currentTime`.
@@ -1711,6 +1831,7 @@ const NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
     ("tap", 5, n_tap),
     ("untap", 2, n_untap),
     ("tapEnabled", 3, n_tap_enabled),
+    ("pushSource", 2, n_push_source),
     ("sinkMuted", 2, n_sink_muted),
     ("rtcShared", 1, crate::media::n_rtc_shared),
     ("wave", 4, n_wave),
@@ -1757,7 +1878,17 @@ fn planar(vm: &mut Vm, channels: &[Vec<f32>]) -> JsResult<Value> {
 /// Turns an event of context `id` (from the inbox) into a task of the
 /// context's realm.
 pub(crate) fn deliver(vm: &mut Vm, id: u64, event: AudioEvent) {
+    if let AudioEvent::SourceAudio { source, samples } = event {
+        if let Some(host) = crate::view::host_of(vm) {
+            host.media_send(rustomium_media::protocol::RendererToMedia::SourceAudio {
+                source,
+                samples,
+            });
+        }
+        return;
+    }
     let env = env(vm);
+    let mut ended: Vec<(u64, Arc<AtomicBool>)> = Vec::new();
     // A closed context's worklet scope stops (dropped after the borrow:
     // its thread and worker slot are freed now, not when the context's
     // object is collected).
@@ -1790,12 +1921,18 @@ pub(crate) fn deliver(vm: &mut Vm, id: u64, event: AudioEvent) {
             AudioEvent::Engine(Event::State(State::Closed)) => {
                 e.rooted = false;
                 stopped_worklet = e.worklet.take();
+                ended = std::mem::take(&mut e.pushed);
             }
             _ => {}
         }
         (e.realm, e.obj, node_obj)
     };
     drop(stopped_worklet);
+    if !ended.is_empty()
+        && let Some(host) = crate::view::host_of(vm)
+    {
+        end_pushed(&*host, &ended);
+    }
     let Some(hook) = crate::frames::realm_hook(vm, realm, HOOK) else {
         return;
     };
@@ -1905,6 +2042,11 @@ pub(crate) fn deliver(vm: &mut Vm, id: u64, event: AudioEvent) {
             Value::Number(f64::from(error.lineno)),
             Value::Number(f64::from(error.colno)),
         ],
+        // Handled above.
+        AudioEvent::SourceAudio { .. } => {
+            vm.realm = saved;
+            return;
+        }
     };
     crate::workers::queue_task(vm, hook, args);
     vm.realm = saved;

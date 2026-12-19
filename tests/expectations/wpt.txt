@@ -96350,9 +96350,9 @@ webrtc/RTCDataChannel-worker-GC.html#Control: detected remote PC being closed us
 webrtc/RTCDataChannel-worker-GC.html#While remote PC remains open, its worker datachannel should not be collected
 webrtc/RTCDtlsTransport-getRemoteCertificates.html#RTCDtlsTransport.prototype.getRemoteCertificates
 webrtc/RTCDtlsTransport-getRemoteCertificates.https.html#RTCDtlsTransport.getRemoteCertificates() returns the remote peer certificate
+webrtc/RTCDtlsTransport-onerror.html
 webrtc/RTCDtlsTransport-onerror.html#fingerprint error is surfaced using RTCDtlsTransport.onerror
 webrtc/RTCDtlsTransport-state.html
-webrtc/RTCDtlsTransport-state.html#DTLS transport goes to connected state
 webrtc/RTCDtlsTransport-state.html#close() causes the local transport to close immediately
 webrtc/RTCDtlsTransport-state.html#close() causes the other end's DTLS transport to close
 webrtc/RTCDtlsTransport-state.html#stop bundled transceiver retains dtls transport state
@@ -96500,9 +96500,6 @@ webrtc/RTCPeerConnection-onnegotiationneeded.html#Calling setStreams with duplic
 webrtc/RTCPeerConnection-onnegotiationneeded.html#Calling setStreams with duplicates of the same streams as before should not cause negotiationneeded to fire
 webrtc/RTCPeerConnection-onnegotiationneeded.html#Calling setStreams with the same stream as before should not cause negotiationneeded to fire
 webrtc/RTCPeerConnection-onnegotiationneeded.html#Calling setStreams with the same streams as before in a different order should not cause negotiationneeded to fire
-webrtc/RTCPeerConnection-onnegotiationneeded.html#addTrack should cause negotiationneeded to fire
-webrtc/RTCPeerConnection-onnegotiationneeded.html#removeTrack should cause negotiationneeded to fire on the callee
-webrtc/RTCPeerConnection-onnegotiationneeded.html#removeTrack should cause negotiationneeded to fire on the caller
 webrtc/RTCPeerConnection-ontrack.https.html
 webrtc/RTCPeerConnection-ontrack.https.html#Using offerToReceiveAudio and offerToReceiveVideo should only cause a audio track event to fire, if audio was the only type negotiated
 webrtc/RTCPeerConnection-ontrack.https.html#Using offerToReceiveAudio and offerToReceiveVideo should only cause a video track event to fire, if video was the only type negotiated
@@ -96594,7 +96591,6 @@ webrtc/RTCPeerConnection-setLocalDescription-parameterless.https.html#Parameterl
 webrtc/RTCPeerConnection-setLocalDescription-parameterless.https.html#RTCSessionDescription constructed without type throws TypeError
 webrtc/RTCPeerConnection-setLocalDescription-pranswer.html#setLocalDescription(answer) from have-local-pranswer state should succeed
 webrtc/RTCPeerConnection-setLocalDescription-pranswer.html#setLocalDescription(pranswer) can be applied multiple times while still in have-local-pranswer
-webrtc/RTCPeerConnection-setLocalDescription.html#Switching role from answerer to offerer after going back to stable state should succeed
 webrtc/RTCPeerConnection-setRemoteDescription-nomsid.html
 webrtc/RTCPeerConnection-setRemoteDescription-nomsid.html#setRemoteDescription with an SDP without a=msid lines triggers ontrack with a default stream.
 webrtc/RTCPeerConnection-setRemoteDescription-offer.html
@@ -96903,7 +96899,6 @@ webrtc/historical.html#RTCPeerConnection with rtcpMuxPolicy "negotiate" should t
 webrtc/historical.html#setConfiguration with rtcpMuxPolicy "negotiate" should throw TypeError
 webrtc/historical.html#webkitRTCPeerConnection interface should not exist
 webrtc/idlharness.https.window.html#idl_test setup
-webrtc/legacy/RTCPeerConnection-createOffer-offerToReceive.optional.html#offerToReceiveAudio option should be ignored if a non-stopped "sendrecv" transceiver exists
 webrtc/legacy/RTCPeerConnection-createOffer-offerToReceive.optional.html#offerToReceiveAudio set to false with a "recvonly" transceiver should change the direction to "inactive"
 webrtc/legacy/RTCPeerConnection-createOffer-offerToReceive.optional.html#offerToReceiveAudio set to false with a track should create a "sendonly" transceiver
 webrtc/legacy/RTCPeerConnection-createOffer-offerToReceive.optional.html#offerToReceiveVideo option should be ignored if a non-stopped "sendrecv" transceiver exists
@@ -96975,27 +96970,21 @@ webrtc/protocol/h265-level-id.https.html#Offer to send H265, answer to receive l
 webrtc/protocol/h265-loopback.https.html#Negotiate H265 loopback and verify frames are flowing
 webrtc/protocol/handover-datachannel.html
 webrtc/protocol/handover-datachannel.html#Handover with datachannel reinitiated from new callee completes
+webrtc/protocol/handover-failure.html
 webrtc/protocol/handover-failure.html#A handover whose new DTLS association fails to verify reports failed and stops using the previous association
 webrtc/protocol/handover-media.html#Media (audio) keeps flowing to the offerer after a DTLS handover via ICE restart
 webrtc/protocol/handover-media.html#Media (video) keeps flowing to the offerer after a DTLS handover via ICE restart
 webrtc/protocol/handover-media.html#Media keeps flowing to the offerer on every transport after a DTLS handover with multiple transports
+webrtc/protocol/handover-torture.html
 webrtc/protocol/handover-torture.html#Rapid handovers: DTLS closure alerts from retired associations do not foul the final transport
 webrtc/protocol/handover-torture.html#Rapid interleaved fingerprint-changing and non-changing ICE restarts settle
 webrtc/protocol/ice-state.https.html
 webrtc/protocol/ice-state.https.html#PC should enter disconnected state when a failing candidate is sent
 webrtc/protocol/missing-fields.html#Answer description with no mid is accepted
 webrtc/protocol/missing-fields.html#Offer description with no mid is accepted
-webrtc/protocol/msid-generate.html#AddTrack with a stream produces MSID with a stream ID
 webrtc/protocol/msid-generate.html#AddTrack with the stream twice produces single MSID with a stream ID
-webrtc/protocol/msid-generate.html#AddTrack with two streams produces two MSID lines
-webrtc/protocol/msid-generate.html#AddTrack without a stream produces MSID with no stream ID
-webrtc/protocol/msid-generate.html#AddTransceiver with a stream produces MSID with a stream ID
 webrtc/protocol/msid-generate.html#AddTransceiver with the stream twice produces single MSID with a stream ID
-webrtc/protocol/msid-generate.html#AddTransceiver with two streams produces two MSID lines
-webrtc/protocol/msid-generate.html#AddTransceiver without a stream produces MSID with no stream ID
-webrtc/protocol/msid-generate.html#SetStreams with a stream produces MSID with a stream ID
 webrtc/protocol/msid-generate.html#SetStreams with the stream twice produces single MSID with a stream ID
-webrtc/protocol/msid-generate.html#SetStreams with two streams produces two MSID lines
 webrtc/protocol/msid-parse.html#Description with msid foo but no track id is accepted
 webrtc/protocol/msid-parse.html#Description with msid:- appid produces a track with no stream
 webrtc/protocol/msid-parse.html#Description with msid:foo bar produces a stream with id foo
@@ -97025,7 +97014,6 @@ webrtc/protocol/transceiver-mline-recycling.html#Reuses m-lines in remote negoti
 webrtc/protocol/unknown-media-types-negotiation.html#An answer may not substitute one unknown media type for another
 webrtc/protocol/unknown-media-types-negotiation.html#Endpoints disagreeing about a media type can still connect and renegotiate
 webrtc/protocol/unknown-media-types-negotiation.html#Once negotiated with a rejected unknown media type both endpoints have it in both descriptions
-webrtc/protocol/unknown-mediatypes.html#Unknown media types are rejected with the port set to 0
 webrtc/protocol/vp8-fmtp.html#setRemoteDescription parses max-fr and max-fs fmtp parameters
 webrtc/receiver-track-live.https.html
 webrtc/receiver-track-live.https.html#Clean-up

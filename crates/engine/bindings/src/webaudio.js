@@ -1092,8 +1092,17 @@
         throw fail(`${where}: MediaStream is not supported.`, 'NotSupportedError');
       }
       // The tap keeps this node (and so its graph input) alive as long as
-      // the track is.
-      s.stream = new MS([MST.__tapTrack({ cs: s.cs, s, node: this })]);
+      // the track is. `source()`: a media-process source fed by this node
+      // (made once something outside Web Audio plays the track: an RTP
+      // sender, a media element), or null.
+      const tap = {
+        cs: s.cs, s, node: this, sid: undefined,
+        source() {
+          if (tap.sid === undefined) tap.sid = tap.cs.state === 'closed' ? 0 : N.pushSource(tap.cs.id, tap.s.id);
+          return tap.sid || null;
+        },
+      };
+      s.stream = new MS([MST.__tapTrack(tap)]);
     }
     get stream() { return state(this).stream; }
   }
