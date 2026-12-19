@@ -1504,6 +1504,9 @@ impl Vm {
             CollectionKind::Minor => self.gc_pauses.minor.add(ns),
             CollectionKind::Full => self.gc_pauses.full.add(ns),
         }
+        if let Some(path) = gc_worst_path() {
+            self.gc_worst_record(path, kind, ns);
+        }
         if crate::evlog::enabled() {
             let [mark, sweep, weak, cycle] = self.gc_phase_ns.map(|n| n as f64 / 1e6);
             let [roots, drain, fix, prims] = self.gc_mark_ns.map(|n| n as f64 / 1e6);
@@ -3789,6 +3792,49 @@ const GC_STEP: std::time::Duration = std::time::Duration::from_micros(1500);
 /// syntax trees (see `Vm::release_dead_code`); the last block or tree
 /// slice may overrun it by some tens of microseconds.
 const DEAD_CODE_BUDGET: std::time::Duration = std::time::Duration::from_micros(750);
+
+/// `OXJS_GC_WORST=<file>`: where the slowest collections are written.
+fn gc_worst_path() -> Option<&'static str> {
+    static P: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    P.get_or_init(|| std::env::var("OXJS_GC_WORST").ok().filter(|s| !s.is_empty()))
+        .as_deref()
+}
+
+impl Vm {
+    /// Keeps the 24 slowest collections with their phase times and
+    /// rewrites `path` when the list changes (rarely once warm, so the
+    /// counter costs nothing per collection, unlike the event log).
+    #[cold]
+    fn gc_worst_record(&self, path: &str, kind: CollectionKind, ns: u64) {
+        const N: usize = 32;
+        // One list per process: a renderer runs several heaps (frames,
+        // workers).
+        static WORST: std::sync::Mutex<Vec<(u64, String)>> = std::sync::Mutex::new(Vec::new());
+        let mut worst = WORST.lock().unwrap_or_else(|e| e.into_inner());
+        if worst.len() >= N && worst.last().is_some_and(|w| w.0 >= ns) {
+            return;
+        }
+        static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+        let t = START.get_or_init(std::time::Instant::now).elapsed().as_secs_f64();
+        let [mark, sweep, weak, cycle] = self.gc_phase_ns.map(|n| n as f64 / 1e6);
+        let [roots, drain, fix, prims] = self.gc_mark_ns.map(|n| n as f64 / 1e6);
+        let s = self.heap.stats();
+        let line = format!(
+            "t={t:.2}s\tvm={:x}\tkind={kind:?}\tms={:.3}\tmark={mark:.3}\troots={roots:.3}\tdrain={drain:.3}\tfix={fix:.3}\tprims={prims:.3}\tsweep={sweep:.3}\tweak={weak:.3}\tpools={cycle:.3}\ttable={:.3}\treclaim={:.3}\tlive={}\tslots={}",
+            std::ptr::from_ref(self) as usize,
+            ns as f64 / 1e6,
+            s.last_table_ns as f64 / 1e6,
+            self.shapes.bufs.flush_ns as f64 / 1e6,
+            s.live,
+            self.heap.slot_count(),
+        );
+        let at = worst.partition_point(|w| w.0 >= ns);
+        worst.insert(at, (ns, line));
+        worst.truncate(N);
+        let text: String = worst.iter().map(|w| format!("{}\n", w.1)).collect();
+        let _ = std::fs::write(format!("{path}.{}", std::process::id()), text);
+    }
+}
 
 /// Whether `OXJS_GC_TRACE=1` (one stderr line per collection).
 fn gc_trace() -> bool {
