@@ -658,6 +658,7 @@ impl ServiceWorkers {
             console_to_stderr: self.console_to_stderr.load(Ordering::Relaxed),
             scope: Some(reg.scope.clone()),
             script: v.script.clone(),
+            worklet: None,
         };
         if !cluster.reserve_worker() {
             return None;

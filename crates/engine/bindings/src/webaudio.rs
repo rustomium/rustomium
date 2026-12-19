@@ -88,6 +88,10 @@ pub const GLOBALS: &[&str] = &[
     "PeriodicWave",
     "ScriptProcessorNode",
     "AudioProcessingEvent",
+    "Worklet",
+    "AudioWorklet",
+    "AudioWorkletNode",
+    "AudioParamMap",
 ];
 
 /// The sample rate of an `AudioContext` without a `sampleRate` option
@@ -105,6 +109,27 @@ pub enum AudioEvent {
         request: u64,
         /// The audio, or why it failed.
         result: Result<AudioData, String>,
+    },
+    /// The worklet scope registered a processor (`registerProcessor`).
+    Registered {
+        /// The processor name.
+        name: String,
+        /// Its `parameterDescriptors`.
+        params: Vec<crate::audioworklet::ParamDescriptor>,
+    },
+    /// An `addModule()` finished.
+    ModuleLoaded {
+        /// The request.
+        request: u64,
+        /// Why it failed: the error's name and message.
+        error: Option<(String, String)>,
+    },
+    /// A processor failed (`processorerror`).
+    ProcessorError {
+        /// The engine node.
+        node: u32,
+        /// What failed: the exception's message and where it was thrown.
+        error: crate::audioworklet::ProcessorFailure,
     },
 }
 
@@ -198,6 +223,24 @@ struct CtxEntry {
     /// Kept alive (not closed; offline: not finished).
     rooted: bool,
     nodes: HashMap<u32, NodeEntry>,
+    /// The AudioWorkletGlobalScope, once started.
+    worklet: Option<Worklet>,
+}
+
+/// A context's worklet scope (stopped when the context goes away).
+struct Worklet {
+    bridge: Arc<crate::audioworklet::WorkletBridge>,
+    /// This side of `audioWorklet.port`.
+    port: u64,
+    /// Processors to construct once the constructing task's script ends
+    /// (see `n_worklet_start`).
+    pending: HashMap<u32, crate::audioworklet::Control>,
+}
+
+impl Drop for Worklet {
+    fn drop(&mut self) {
+        self.bridge.close();
+    }
 }
 
 /// The Web Audio state of one runtime.
@@ -277,7 +320,7 @@ fn floats(vm: &Vm, v: &Value) -> Option<Vec<f64>> {
     })
 }
 
-fn f32s(vm: &Vm, v: &Value) -> Option<Vec<f32>> {
+pub(crate) fn f32s(vm: &Vm, v: &Value) -> Option<Vec<f32>> {
     let Value::Object(o) = v else { return None };
     if let ObjectKind::TypedArray(t) = &vm.obj_for_kind(*o).kind
         && t.kind == TypedKind::Float32
@@ -316,7 +359,7 @@ fn typed_len(vm: &Vm, v: &Value) -> Option<(usize, TypedKind)> {
 }
 
 /// Writes `data` into the typed array `v` (as many elements as fit).
-fn write_typed(vm: &mut Vm, v: &Value, f: &dyn Fn(usize) -> Option<Vec<u8>>) {
+pub(crate) fn write_typed(vm: &mut Vm, v: &Value, f: &dyn Fn(usize) -> Option<Vec<u8>>) {
     let Value::Object(o) = v else { return };
     let ObjectKind::TypedArray(t) = &vm.obj_for_kind(*o).kind else {
         return;
@@ -350,7 +393,7 @@ fn array_buffer(vm: &mut Vm, bytes: Vec<u8>) -> Value {
     ))
 }
 
-fn f32_bytes(v: &[f32]) -> Vec<u8> {
+pub(crate) fn f32_bytes(v: &[f32]) -> Vec<u8> {
     let mut out = Vec::with_capacity(v.len() * 4);
     for x in v {
         out.extend_from_slice(&x.to_le_bytes());
@@ -364,7 +407,7 @@ fn js_array(vm: &mut Vm, items: Vec<Value>) -> JsResult<Value> {
 }
 
 /// The elements of a JS array (up to `max`).
-fn js_list(vm: &mut Vm, v: &Value, max: u32) -> JsResult<Vec<Value>> {
+pub(crate) fn js_list(vm: &mut Vm, v: &Value, max: u32) -> JsResult<Vec<Value>> {
     let Value::Object(list) = v else {
         return Ok(Vec::new());
     };
@@ -556,6 +599,7 @@ fn n_ctx(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
             realm,
             rooted: true,
             nodes: HashMap::new(),
+            worklet: None,
         },
     );
     js_array(vm, out)
@@ -1223,6 +1267,183 @@ fn n_decode(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     Ok(Value::Bool(true))
 }
 
+/// `N.worklet(ctx)`: starts the context's AudioWorkletGlobalScope if it
+/// is not running; returns the id of this side of `audioWorklet.port`
+/// (-1: no worklet here).
+fn n_worklet(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let ctx = id_of(vm, &c.arg(0))?;
+    let Some((port, offline, rate, clock)) = with_ctx(vm, ctx, |e| {
+        (
+            e.worklet.as_ref().map(|w| w.port),
+            e.offline,
+            e.ctx.sample_rate(),
+            e.ctx.clock(),
+        )
+    }) else {
+        return Ok(Value::Number(-1.0));
+    };
+    if let Some(p) = port {
+        return Ok(Value::Number(p as f64));
+    }
+    let spec = crate::audioworklet::WorkletSpec {
+        context: ctx,
+        sample_rate: rate,
+        offline,
+        clock,
+    };
+    let Some(bridge) = crate::workers::spawn_audio_worklet(vm, &spec) else {
+        return Ok(Value::Number(-1.0));
+    };
+    let Some((mine, theirs)) = crate::workers::port_pair(vm) else {
+        bridge.close();
+        return Ok(Value::Number(-1.0));
+    };
+    bridge.push(crate::audioworklet::Control::Init {
+        port: crate::workers::SerializedMessage {
+            value: crate::workers::SerializedValue::Undefined,
+            ports: vec![theirs],
+        },
+    });
+    with_ctx(vm, ctx, |e| {
+        e.worklet = Some(Worklet {
+            bridge,
+            port: mine.0,
+            pending: HashMap::new(),
+        });
+    });
+    Ok(Value::Number(mine.0 as f64))
+}
+
+/// `N.addModule(ctx, url, credentials, request)` → whether the scope got
+/// it (the result arrives as a `module` event).
+fn n_add_module(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let ctx = id_of(vm, &c.arg(0))?;
+    let url = text(vm, &c.arg(1))?;
+    let credentials = text(vm, &c.arg(2))?;
+    let request = id_of(vm, &c.arg(3))?;
+    let ok = with_ctx(vm, ctx, |e| {
+        e.worklet.as_ref().is_some_and(|w| {
+            w.bridge.push(crate::audioworklet::Control::AddModule {
+                request,
+                url,
+                credentials,
+            })
+        })
+    });
+    Ok(Value::Bool(ok == Some(true)))
+}
+
+/// `N.workletNode(ctx, obj, name, inputs, outputs, outputChannelCount |
+/// null, descriptors, record)`: a new `AudioWorkletNode` (descriptors:
+/// `[default, min, max, kRate]` arrays; `record`: the serialized options).
+/// Returns `[id, port, ...params]` (5 values per param) or `undefined`.
+fn n_worklet_node(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    use rustomium_webaudio::{OutputChannels, WorkletHandle, WorkletParam};
+    let ctx = id_of(vm, &c.arg(0))?;
+    let Value::Object(obj) = c.arg(1) else {
+        return Ok(Value::Undefined);
+    };
+    let name = text(vm, &c.arg(2))?;
+    let inputs = index(vm, &c.arg(3))?.unwrap_or(1).min(MAX_WORKLET_IO);
+    let outputs = index(vm, &c.arg(4))?.unwrap_or(1).min(MAX_WORKLET_IO);
+    let channels = match c.arg(5) {
+        Value::Null | Value::Undefined => {
+            if inputs == 1 && outputs == 1 {
+                OutputChannels::FollowInput
+            } else {
+                OutputChannels::Mono
+            }
+        }
+        v => {
+            let list = js_list(vm, &v, MAX_WORKLET_IO as u32)?;
+            let mut out = Vec::with_capacity(list.len());
+            for x in &list {
+                out.push(
+                    index(vm, x)?
+                        .unwrap_or(1)
+                        .clamp(1, rustomium_webaudio::MAX_CHANNELS),
+                );
+            }
+            out.resize(outputs, 1);
+            OutputChannels::Fixed(out)
+        }
+    };
+    let mut params = Vec::new();
+    for d in js_list(vm, &c.arg(6), 4096)? {
+        let f = js_list(vm, &d, 4)?;
+        let get = |i: usize| f.get(i).cloned().unwrap_or(Value::Undefined);
+        params.push(WorkletParam {
+            default: num(vm, &get(0))? as f32,
+            min: num(vm, &get(1))? as f32,
+            max: num(vm, &get(2))? as f32,
+            rate: if get(3).to_boolean() {
+                Rate::K
+            } else {
+                Rate::A
+            },
+        });
+    }
+    let Some(bridge) =
+        with_ctx(vm, ctx, |e| e.worklet.as_ref().map(|w| w.bridge.clone())).flatten()
+    else {
+        return Ok(Value::Undefined);
+    };
+    let mut options = crate::workers::serialize_message(vm, &c.arg(7), &Value::Undefined)?;
+    let Some((mine, theirs)) = crate::workers::port_pair(vm) else {
+        return Ok(Value::Undefined);
+    };
+    options.ports.push(theirs);
+    let kind = NodeKind::Worklet {
+        inputs,
+        outputs,
+        channels,
+        params,
+        render: WorkletHandle(bridge.clone()),
+    };
+    let made = with_ctx(vm, ctx, |e| {
+        let (id, params) = e.ctx.create(kind);
+        e.nodes.insert(id.0, NodeEntry { obj, rooted: false });
+        if let Some(w) = e.worklet.as_mut() {
+            w.pending.insert(
+                id.0,
+                crate::audioworklet::Control::Create {
+                    node: id.0,
+                    name,
+                    options,
+                },
+            );
+        }
+        (id, params)
+    });
+    let Some((id, params)) = made else {
+        return Ok(Value::Undefined);
+    };
+    let mut out = vec![Value::Number(f64::from(id.0)), Value::Number(mine.0 as f64)];
+    param_infos(vm, &params, &mut out);
+    js_array(vm, out)
+}
+
+/// `N.workletStart(ctx, node)`: constructs the node's processor in the
+/// scope. The page calls it in a microtask after the constructor, so that
+/// the graph changes the constructing script makes with it (`connect()`,
+/// a source's `start()`) are in place by its first `process()`, as when
+/// a browser applies a task's graph changes together.
+fn n_worklet_start(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let ctx = id_of(vm, &c.arg(0))?;
+    let node = id_of(vm, &c.arg(1))? as u32;
+    with_ctx(vm, ctx, |e| {
+        if let Some(w) = e.worklet.as_mut()
+            && let Some(control) = w.pending.remove(&node)
+        {
+            w.bridge.push(control);
+        }
+    });
+    Ok(Value::Undefined)
+}
+
+/// Most inputs or outputs of an `AudioWorkletNode`.
+pub const MAX_WORKLET_IO: usize = 32;
+
 const HOOK: &str = "webaudioDeliver";
 
 /// `N.hook(fn)`: the realm's event handler (`fn(kind, ctx, ...)`).
@@ -1275,6 +1496,10 @@ const NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
     ("resumeOffline", 1, n_resume_offline),
     ("autoplay", 0, n_autoplay),
     ("decode", 3, n_decode),
+    ("worklet", 1, n_worklet),
+    ("addModule", 4, n_add_module),
+    ("workletNode", 8, n_worklet_node),
+    ("workletStart", 2, n_worklet_start),
     ("hook", 1, n_hook),
     ("trusted", 1, crate::view::n_trusted),
     ("dispatch", 2, crate::view::n_dispatch),
@@ -1313,6 +1538,10 @@ pub(crate) fn deliver(vm: &mut Vm, id: u64, event: AudioEvent) {
                 None => return,
             },
             AudioEvent::Engine(Event::AudioProcess { node, .. }) => match e.nodes.get(&node.0) {
+                Some(entry) => Some(entry.obj),
+                None => return,
+            },
+            AudioEvent::ProcessorError { node, .. } => match e.nodes.get(node) {
                 Some(entry) => Some(entry.obj),
                 None => return,
             },
@@ -1395,6 +1624,45 @@ pub(crate) fn deliver(vm: &mut Vm, id: u64, event: AudioEvent) {
                 Value::str(&message),
             ],
         },
+        AudioEvent::Registered { name, params } => {
+            let mut list = Vec::with_capacity(params.len());
+            for p in &params {
+                let d = vec![
+                    Value::str(&p.name),
+                    Value::Number(f64::from(p.default)),
+                    Value::Number(f64::from(p.min)),
+                    Value::Number(f64::from(p.max)),
+                    Value::Bool(p.k_rate),
+                ];
+                let a = Value::Object(vm.new_array(d));
+                vm.root(&a);
+                list.push(a);
+            }
+            let list = Value::Object(vm.new_array(list));
+            vm.root(&list);
+            vec![Value::str("registered"), ctx, Value::str(&name), list]
+        }
+        AudioEvent::ModuleLoaded { request, error } => {
+            let (n, m) = error.map_or((Value::Null, Value::Null), |(n, m)| {
+                (Value::str(&n), Value::str(&m))
+            });
+            vec![
+                Value::str("module"),
+                ctx,
+                Value::Number(request as f64),
+                n,
+                m,
+            ]
+        }
+        AudioEvent::ProcessorError { error, .. } => vec![
+            Value::str("processorerror"),
+            ctx,
+            node_obj.map_or(Value::Null, Value::Object),
+            Value::str(&error.message),
+            Value::str(&error.filename),
+            Value::Number(f64::from(error.lineno)),
+            Value::Number(f64::from(error.colno)),
+        ],
     };
     crate::workers::queue_task(vm, hook, args);
     vm.realm = saved;

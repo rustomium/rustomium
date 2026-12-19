@@ -23,6 +23,7 @@
 #![forbid(unsafe_code)]
 
 pub mod accessibility;
+pub mod audioworklet;
 pub mod browser;
 pub mod canvas;
 pub mod compat;

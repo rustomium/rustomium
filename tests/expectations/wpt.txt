@@ -94224,7 +94224,6 @@ webaudio/the-audio-api/the-audiobuffer-interface/acquire-the-content.html#AudioB
 webaudio/the-audio-api/the-audiobuffer-interface/acquire-the-content.html#AudioBufferSourceNode setter set with non-null buffer
 webaudio/the-audio-api/the-audiobuffer-interface/audiobuffer-copy-channel.html#Executing "copyFrom-exceptions"
 webaudio/the-audio-api/the-audiobuffer-interface/audiobuffer-copy-channel.html#Executing "copyTo-exceptions"
-webaudio/the-audio-api/the-audiobuffersourcenode-interface/active-processing.https.html#Setup graph with AudioWorklet and AudioBufferSourceNode
 webaudio/the-audio-api/the-audiobuffersourcenode-interface/audiobuffersource-loop-continuous.html#Indefinite looping on unaligned buffer (65,201 frames) renders continuously without stopping or firing onended
 webaudio/the-audio-api/the-audiobuffersourcenode-interface/audiobuffersource-playbackrate-negative.html#AudioBufferSourceNode clamps offset to loopStart for playbackRate < 0
 webaudio/the-audio-api/the-audiobuffersourcenode-interface/audiobuffersource-playbackrate-negative.html#AudioBufferSourceNode enters loop backwards from offset > loopEnd
@@ -94320,94 +94319,27 @@ webaudio/the-audio-api/the-audioparam-interface/audioparam-cancel-and-hold.html#
 webaudio/the-audio-api/the-audioparam-interface/audioparam-cancel-and-hold.html#X setValueCurveAtTime([1,0], 0.01, 0.49) up to time 0.25 does not equal [0,0.0020833334419876337,0.004166666883975267,0.0062500000931322575,0.008333333767950535,0.010416666977107525,0.012500000186264515,0.014583333395421505,0.01666666753590107,0.01875000074505806,0.02083333395421505,0.02291666716337204,0.02500000037252903,0.02708333358168602,0.02916666679084301,0.03125...] with an element-wise tolerance of {"absoluteThreshold":0,"relativeThreshold":0}. 	Index	Actual			Expected		AbsError		RelError		Test threshold 	[481]	9.9991321563720703e-1	9.9995750188827515e-1	4.4286251068115234e-5	4.4288133230149332e-5	0.0000000000000000e+0 	[482]	9.9982637166976929e-1	9.9991494417190552e-1	8.8572502136230469e-5	8.8580036384577801e-5	0.0000000000000000e+0 	[483]	9.9973958730697632e-1	9.9987244606018066e-1	1.3285875320434570e-4	1.3287570202364507e-4	0.0000000000000000e+0 	[484]	9.9965280294418335e-1	9.9982994794845581e-1	1.7714500427246094e-4	1.7717513326735566e-4	0.0000000000000000e+0 	[485]	9.9956595897674561e-1	9.9978739023208618e-1	2.2143125534057617e-4	2.2147834379984940e-4	0.0000000000000000e+0 	...and 11514 more errors. 	Max AbsError of 5.1015976932103513e-1 at index of 11999. 	[11999]	8.6805557657498866e-5	5.1024657487869263e-1	5.1015976932103513e-1	9.9982987527612877e-1	0.0000000000000000e+0 	Max RelError of 9.9982987527612877e-1 at index of 11999. 	[11999]	8.6805557657498866e-5	5.1024657487869263e-1	5.1015976932103513e-1	9.9982987527612877e-1	0.0000000000000000e+0 
 webaudio/the-audio-api/the-audioparam-interface/audioparam-nominal-range.html#Executing "Online createMediaStreamDestination"
 webaudio/the-audio-api/the-audioparam-interface/k-rate-audiobuffersource-connections.html#Verify k-rate AudioParam input works correctly for playbackRate
-webaudio/the-audio-api/the-audioparam-interface/k-rate-audioworklet-connections.https.html#AudioWorklet k-rate AudioParam
-webaudio/the-audio-api/the-audioparam-interface/k-rate-audioworklet.https.html#AudioWorklet k-rate AudioParam
 webaudio/the-audio-api/the-audioparam-interface/k-rate-dynamics-compressor-connections.html#Verify k-rate 'ratio' with input on DynamicsCompressorNode
 webaudio/the-audio-api/the-audioparam-interface/k-rate-dynamics-compressor-connections.html#Verify k-rate 'threshold' with input on DynamicsCompressorNode
-webaudio/the-audio-api/the-audioworklet-interface/audioworklet-addmodule-resolution.https.html#Test the invocation order of AudioWorklet.addModule() and BaseAudioContext
 webaudio/the-audio-api/the-audioworklet-interface/audioworklet-audioparam-iterable.https.html
-webaudio/the-audio-api/the-audioworklet-interface/audioworklet-audioparam-range.https.html#Invalid parameter descriptors should fail registration.
-webaudio/the-audio-api/the-audioworklet-interface/audioworklet-audioparam-range.https.html#Valid parameter descriptors should have successful registration.
-webaudio/the-audio-api/the-audioworklet-interface/audioworklet-audioparam-size.https.html#Executing "Initializing AudioWorklet and Context"
-webaudio/the-audio-api/the-audioworklet-interface/audioworklet-audioparam-size.https.html#Executing "Verify Size of AudioParam Arrays"
-webaudio/the-audio-api/the-audioworklet-interface/audioworklet-audioparam.https.html#Verifying AudioParam in AudioWorkletNode
-webaudio/the-audio-api/the-audioworklet-interface/audioworklet-denormals.https.window.html#Test denormal behavior in AudioWorkletGlobalScope
-webaudio/the-audio-api/the-audioworklet-interface/audioworklet-messageport-wasm.https.html#AudioWorkletGlobalScope: global port can exchange a WebAssembly.Module
-webaudio/the-audio-api/the-audioworklet-interface/audioworklet-messageport-wasm.https.html#AudioWorkletProcessor: processor port can exchange a WebAssembly.Module
-webaudio/the-audio-api/the-audioworklet-interface/audioworklet-messageport.https.html#AudioWorklet: shared port exists before addModule()
-webaudio/the-audio-api/the-audioworklet-interface/audioworklet-messageport.https.html#AudioWorkletGlobalScope: shared port is available at module evaluation time and supports message passing
-webaudio/the-audio-api/the-audioworklet-interface/audioworklet-messageport.https.html#AudioWorkletProcessor: initialization message
-webaudio/the-audio-api/the-audioworklet-interface/audioworklet-messageport.https.html#AudioWorkletProcessor: message via instance port
 webaudio/the-audio-api/the-audioworklet-interface/audioworklet-postmessage-sharedarraybuffer.https.html
-webaudio/the-audio-api/the-audioworklet-interface/audioworklet-registerprocessor-called-on-globalthis.https.html#Executing "registerprocessor-called-on-globalthis"
-webaudio/the-audio-api/the-audioworklet-interface/audioworklet-registerprocessor-constructor.https.window.html#Verifies two TypeError cases from registerProcessor() method.
 webaudio/the-audio-api/the-audioworklet-interface/audioworklet-registerprocessor-dynamic.https.html
-webaudio/the-audio-api/the-audioworklet-interface/audioworklet-registerprocessor-dynamic.https.html#Dynamic registration in AudioWorkletGlobalScope
 webaudio/the-audio-api/the-audioworklet-interface/audioworklet-rendersizehint.https.html#Worklet inherits context render quantum size
 webaudio/the-audio-api/the-audioworklet-interface/audioworklet-rendersizehint.https.html#Worklet process block size matches hint
-webaudio/the-audio-api/the-audioworklet-interface/audioworklet-suspend.https.html#Executing "load-worklet-and-suspend"
 webaudio/the-audio-api/the-audioworklet-interface/audioworklet-throw-onmessage.https.html
 webaudio/the-audio-api/the-audioworklet-interface/audioworklet-throw-onmessage.https.html#Throwing in an onmessage handler in the AudioWorkletGlobalScope shouldn't stop AudioWorkletProcessor
-webaudio/the-audio-api/the-audioworklet-interface/audioworkletglobalscope-creation-time.https.html#currentTime vs currentFrames in Audio Worklet global scope
-webaudio/the-audio-api/the-audioworklet-interface/audioworkletglobalscope-event-timestamp.https.html#new Event().timeStamp in AudioWorkletGlobalScope returns a non-negative number
 webaudio/the-audio-api/the-audioworklet-interface/audioworkletglobalscope-sample-rate.https.html
-webaudio/the-audio-api/the-audioworklet-interface/audioworkletglobalscope-timing-info.https.html#Check the timing information from AudioWorkletProcessor
-webaudio/the-audio-api/the-audioworklet-interface/audioworkletnode-automatic-pull.https.html#Executing "setup-worklet"
-webaudio/the-audio-api/the-audioworklet-interface/audioworkletnode-channel-count.https.html#setup-buffer-and-worklet-verify-rendered-buffer
 webaudio/the-audio-api/the-audioworklet-interface/audioworkletnode-construction.https.html## AUDIT TASK RUNNER FINISHED: 1 out of 2 tasks were failed.
 webaudio/the-audio-api/the-audioworklet-interface/audioworkletnode-construction.https.html#< [construction-before-module-loading] 1 out of 1 assertions were failed.
-webaudio/the-audio-api/the-audioworklet-interface/audioworkletnode-construction.https.html#Executing "construction-after-module-loading"
 webaudio/the-audio-api/the-audioworklet-interface/audioworkletnode-construction.https.html#X Creating a node before loading a module should throw. threw "ReferenceError" instead of InvalidStateError.
 webaudio/the-audio-api/the-audioworklet-interface/audioworkletnode-constructor-no-coop-coep.https.html#non cross-origin isolated shared memory clone error in AudioWorkletNodeOptions processorOptions
-webaudio/the-audio-api/the-audioworklet-interface/audioworkletnode-constructor-options.https.html#Construct AudioWorkletNode with explicit AudioNodeOptions
-webaudio/the-audio-api/the-audioworklet-interface/audioworkletnode-constructor-options.https.html#Construct AudioWorkletNode without options and check default values
-webaudio/the-audio-api/the-audioworklet-interface/audioworkletnode-constructor-options.https.html#Validate allowed and disallowed channelCountMode options
-webaudio/the-audio-api/the-audioworklet-interface/audioworkletnode-constructor-options.https.html#Validate allowed and disallowed channelInterpretation values
-webaudio/the-audio-api/the-audioworklet-interface/audioworkletnode-constructor-options.https.html#Validate channelCount boundaries for AudioWorkletNode
-webaudio/the-audio-api/the-audioworklet-interface/audioworkletnode-disconnected-input.https.html#Input array length should be zero for disconnected input
-webaudio/the-audio-api/the-audioworklet-interface/audioworkletnode-lifetime.https.html#Test AudioWorkletNode lifetime when process() returns false
 webaudio/the-audio-api/the-audioworklet-interface/audioworkletnode-onerror.https.html
-webaudio/the-audio-api/the-audioworklet-interface/audioworkletnode-onerror.https.html#Test if |onprocessorerror| is called for a transfered object that cannot be deserialized on the AudioWorkletGlobalScope.
-webaudio/the-audio-api/the-audioworklet-interface/audioworkletnode-onerror.https.html#Test if |onprocessorerror| is called for an exception thrown from the processor constructor.
-webaudio/the-audio-api/the-audioworklet-interface/audioworkletnode-onerror.https.html#Test if |onprocessorerror| is called upon failure of process() method.
-webaudio/the-audio-api/the-audioworklet-interface/audioworkletnode-output-channel-count.https.html#AudioWorkletNode channel count: dynamic propagation and honoring outputChannelCount (single serialized test).
-webaudio/the-audio-api/the-audioworklet-interface/audioworkletprocessor-malformed-process.https.html#Test an AudioWorkletProcessor whose process is assigned after construction.
-webaudio/the-audio-api/the-audioworklet-interface/audioworkletprocessor-malformed-process.https.html#Test an AudioWorkletProcessor with a non-callable process data property.
-webaudio/the-audio-api/the-audioworklet-interface/audioworkletprocessor-malformed-process.https.html#Test an AudioWorkletProcessor with a process getter returning a non-callable value.
-webaudio/the-audio-api/the-audioworklet-interface/audioworkletprocessor-malformed-process.https.html#Test an AudioWorkletProcessor with a process getter throwing an Error.
-webaudio/the-audio-api/the-audioworklet-interface/audioworkletprocessor-malformed-process.https.html#Test an AudioWorkletProcessor with undefined process function.
-webaudio/the-audio-api/the-audioworklet-interface/audioworkletprocessor-options.https.html#empty-option: default processorOptions behavior
-webaudio/the-audio-api/the-audioworklet-interface/audioworkletprocessor-options.https.html#valid-processor-data: processorOptions round-trip
-webaudio/the-audio-api/the-audioworklet-interface/audioworkletprocessor-param-getter-overridden.https.html#Test if AudioWorkletProcessor with invalid parameters array getter
-webaudio/the-audio-api/the-audioworklet-interface/audioworkletprocessor-process-frozen-array.https.html#Executing "check-frozen-array"
-webaudio/the-audio-api/the-audioworklet-interface/audioworkletprocessor-process-frozen-array.https.html#Executing "transfer-frozen-array"
-webaudio/the-audio-api/the-audioworklet-interface/audioworkletprocessor-process-zero-outputs.https.html#Executing "check-zero-outputs"
-webaudio/the-audio-api/the-audioworklet-interface/audioworkletprocessor-promises.https.html#test
-webaudio/the-audio-api/the-audioworklet-interface/audioworkletprocessor-unconnected-outputs.https.window.html#Test if outputs connected to AudioParam provides a non-zero length array for channels
-webaudio/the-audio-api/the-audioworklet-interface/audioworkletprocessor-unconnected-outputs.https.window.html#Test if unconnected outputs provides a non-zero length array for channels
-webaudio/the-audio-api/the-audioworklet-interface/baseaudiocontext-audioworklet.https.html#Executing "Test if AudioWorklet exists"
 webaudio/the-audio-api/the-audioworklet-interface/extended-audioworkletnode-with-parameters.https.html
-webaudio/the-audio-api/the-audioworklet-interface/process-getter.https.html#'process' getter on instance
-webaudio/the-audio-api/the-audioworklet-interface/process-getter.https.html#'process' getter on prototype
 webaudio/the-audio-api/the-audioworklet-interface/process-parameters.https.html
-webaudio/the-audio-api/the-audioworklet-interface/process-parameters.https.html#0 inputs; 3 outputs
-webaudio/the-audio-api/the-audioworklet-interface/process-parameters.https.html#3 inputs; 0 outputs
-webaudio/the-audio-api/the-audioworklet-interface/processor-construction-port.https.html#Singleton AudioWorkletProcessor
-webaudio/the-audio-api/the-audioworklet-interface/processor-construction-port.https.html#new AudioWorkletProcessor() after new AudioWorkletProcessor()
-webaudio/the-audio-api/the-audioworklet-interface/processor-construction-port.https.html#new AudioWorkletProcessor() after super()
-webaudio/the-audio-api/the-audioworklet-interface/processor-construction-port.https.html#super() after new AudioWorkletProcessor()
-webaudio/the-audio-api/the-audioworklet-interface/simple-input-output.https.html#Simple AudioWorklet I/O
-webaudio/the-audio-api/the-audioworklet-interface/suspended-context-messageport.https.html#offline before start
-webaudio/the-audio-api/the-audioworklet-interface/suspended-context-messageport.https.html#offline on complete
-webaudio/the-audio-api/the-audioworklet-interface/suspended-context-messageport.https.html#realtime suspended
 webaudio/the-audio-api/the-biquadfilternode-interface/biquad-automation.html## AUDIT TASK RUNNER FINISHED: 1 out of 6 tasks were failed.
 webaudio/the-audio-api/the-biquadfilternode-interface/biquad-automation.html#< [modulation] 1 out of 1 assertions were failed.
 webaudio/the-audio-api/the-biquadfilternode-interface/biquad-automation.html#X Output of bandpass filter with sinusoidal modulation of bandpass center frequency does not equal [0,0.0015341817634180188,0.006127677392214537,0.01361556351184845,0.023702280595898628,0.035964079201221466,0.04985685274004936,0.06472954154014587,0.07984299212694168,0.09439390152692795,0.10754333436489105,0.11844886839389801,0.1262994110584259,0.1303512454032898,0.12996402382850647,0.12463492900133133...] with an element-wise tolerance of {"absoluteThreshold":0.000039787,"relativeThreshold":0}. 	Index	Actual			Expected		AbsError		RelError		Test threshold 	[1]	1.8003740115091205e-3	1.5341817634180188e-3	2.6619224809110165e-4	1.7350763412677342e-1	3.9786999999999997e-5 	[2]	7.1658124215900898e-3	6.1276773922145367e-3	1.0381350293755531e-3	1.6941737675265769e-1	3.9786999999999997e-5 	[3]	1.5862563624978065e-2	1.3615563511848450e-2	2.2470001131296158e-3	1.6503173821445183e-1	3.9786999999999997e-5 	[4]	2.7496546506881714e-2	2.3702280595898628e-2	3.7942659109830856e-3	1.6008020391251440e-1	3.9786999999999997e-5 	[5]	4.1519120335578918e-2	3.5964079201221466e-2	5.5550411343574524e-3	1.5446081917672966e-1	3.9786999999999997e-5 	...and 3993 more errors. 	Max AbsError of 1.2938375473022461e+0 at index of 2773. 	[2773]	6.3060688972473145e-1	-6.6323065757751465e-1	1.2938375473022461e+0	1.9508108265502333e+0	3.9786999999999997e-5 	Max RelError of 1.4498315591846420e+4 at index of 3787. 	[3787]	3.1558865308761597e-1	-2.1768764781882055e-5	3.1561042185239785e-1	1.4498315591846420e+4	3.9786999999999997e-5 
-webaudio/the-audio-api/the-channelmergernode-interface/active-processing.https.html#initialize: AudioWorklet module loading
-webaudio/the-audio-api/the-channelmergernode-interface/active-processing.https.html#test: Active processing emits expected channel-count changes
 webaudio/the-audio-api/the-channelmergernode-interface/audiochannelmerger-disconnect.html#Asynchronous disconnect() correctly silences the output
-webaudio/the-audio-api/the-convolvernode-interface/active-processing.https.html#AudioWorklet module should load successfully
-webaudio/the-audio-api/the-convolvernode-interface/active-processing.https.html#ConvolverNode should stop active processing after source stops
 webaudio/the-audio-api/the-convolvernode-interface/convolution-mono-mono.html## AUDIT TASK RUNNER FINISHED: 1 out of 1 tasks were failed.
 webaudio/the-audio-api/the-convolvernode-interface/convolution-mono-mono.html#< [test] 1 out of 4 assertions were failed.
 webaudio/the-audio-api/the-convolvernode-interface/convolution-mono-mono.html#X Deviation (in dB) of triangular portion of convolution is not less than or equal to -124.41. Got -111.89262362014686.

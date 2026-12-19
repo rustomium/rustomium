@@ -145,7 +145,9 @@ impl WorkerEnvironment for RendererWorkerEnvironment {
                 // imports use CORS; importScripts() is no-cors.
                 r.mode = match request.destination {
                     ScriptDestination::Script if !request.module => RequestMode::NoCors,
-                    ScriptDestination::Script => RequestMode::Cors,
+                    ScriptDestination::Script | ScriptDestination::AudioWorklet => {
+                        RequestMode::Cors
+                    }
                     _ => RequestMode::SameOrigin,
                 };
                 r.credentials = match request.credentials.as_str() {

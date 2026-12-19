@@ -68,6 +68,7 @@ pub fn spawner() -> Spawner {
         let name = match start.kind {
             AgentKind::Shared => "rustomium-shared-worker",
             AgentKind::Service => "rustomium-service-worker",
+            AgentKind::AudioWorklet => "rustomium-audioworklet",
             _ => "rustomium-worker",
         };
         start.cluster.add_busy();
@@ -376,6 +377,10 @@ fn run_worker(start: WorkerStart) {
 }
 
 fn run_worker_inner(start: &WorkerStart, busy: &mut Busy<'_>) {
+    if let Some(bridge) = &start.worklet {
+        run_audio_worklet(start, bridge, busy);
+        return;
+    }
     let results: NetResults = Arc::default();
     let inflight = Arc::new(AtomicUsize::new(0));
     // Before the runtime exists: its bindings ask while they install.
@@ -556,6 +561,252 @@ fn run_worker_inner(start: &WorkerStart, busy: &mut Busy<'_>) {
     // Stop running script for good, then drop the runtime (and the agent:
     // its ports close, its subscriptions end, nested workers terminate).
     agent.terminate_workers();
+}
+
+/// How long an audio worklet waits for the next request of a render
+/// quantum under way before it looks again.
+const QUANTUM_WAIT: Duration = Duration::from_millis(5);
+
+/// How long an audio worklet runs tasks (`port` messages) before it looks
+/// for render requests again.
+const WORKLET_TASK_SLICE: Duration = Duration::from_millis(2);
+
+/// The thread of an AudioWorkletGlobalScope (docs/design-media.md §18.5,
+/// `rustomium_bindings::audioworklet`): a worker runtime turned into a
+/// worklet scope that serves its context's render quanta, runs the modules
+/// `addModule()` asks for, constructs processors and runs `port` message
+/// tasks in between. Render requests go first: tasks run in short slices
+/// and stop as soon as a request is waiting.
+fn run_audio_worklet(
+    start: &WorkerStart,
+    bridge: &Arc<rustomium_bindings::audioworklet::WorkletBridge>,
+    busy: &mut Busy<'_>,
+) {
+    use rustomium_bindings::audioworklet as aw;
+    w::set_current_thread_secure_context(Some(start.secure_context));
+    let scripts = WorkerScripts {
+        environment: start.environment.clone(),
+        client_url: start.url.clone(),
+        origin: start.origin.clone(),
+        credentials: start.credentials.clone(),
+    };
+    let mut page = Page::new_worker(PageOptions {
+        url: start.url.clone(),
+        scripting: true,
+        host: Box::new(scripts),
+        console_to_stderr: false,
+        view: None,
+    });
+    if start.control.attach(page.rt.interrupt_handle()) {
+        bridge.scope_ended("The AudioWorklet was stopped.");
+        return;
+    }
+    let agent = w::attach_with(&page.env, start.cluster.clone(), start.inbox.clone());
+    agent.set_environment(Some(start.environment.clone()));
+    agent.set_worker(
+        AgentKind::AudioWorklet,
+        WorkerInfo {
+            id: start.id,
+            url: start.url.clone(),
+            name: String::new(),
+            module: true,
+            scope: None,
+        },
+        start.parent.clone().map(|p| (p, start.id)),
+    );
+    page.agent = agent.clone();
+    page.set_heap_limit(Some(WORKER_HEAP_LIMIT));
+    page.guard(|vm, _| {
+        w::become_worker_scope(vm, AgentKind::AudioWorklet)?;
+        aw::setup(vm, bridge);
+        Ok(())
+    });
+    page.collect_garbage();
+    let notify = start.inbox.clone();
+    w::set_current_thread_waker(Some(Arc::new(move || notify.notify())));
+    let label = "[AudioWorklet]".to_owned();
+    // The worklet's module map: a module runs once (later addModule()
+    // calls for it get its first result).
+    let mut modules: std::collections::HashMap<String, Option<(String, String)>> =
+        std::collections::HashMap::new();
+    let epoch = Instant::now();
+    let clock = || epoch.elapsed().as_secs_f64() * 1000.0;
+    loop {
+        if start.control.is_terminated() || page.is_halted() || bridge.is_closed() {
+            break;
+        }
+        // Render quanta first. Within a quantum the processors run back
+        // to back; microtasks and tasks wait for its end (the render
+        // thread waits a bounded time for each node, so a quantum always
+        // ends).
+        loop {
+            // The page's earlier calls (a processor's construction) come
+            // before the quanta it rendered after them.
+            worklet_controls(&mut page, start, bridge, &mut modules);
+            let mut served = false;
+            page.guard(|vm, _| {
+                served = aw::serve(vm)?;
+                Ok(())
+            });
+            if page.is_halted() || bridge.is_closed() {
+                break;
+            }
+            if !served {
+                if !bridge.in_quantum() {
+                    break;
+                }
+                start.inbox.wait(Some(QUANTUM_WAIT));
+            }
+        }
+        if !page.is_halted() {
+            page.guard(crate::loader::microtask_checkpoint);
+        }
+        page.set_time(clock());
+        page.run_for_unless(WORKLET_TASK_SLICE, &|| bridge.wanted());
+        forward_console(&mut page, &agent, &label, start.console_to_stderr);
+        if bridge.wanted() || page.has_tasks() {
+            continue;
+        }
+        let next = page.next_timer_due();
+        let rendering = bridge.is_rendering();
+        busy.set(next.is_some() || rendering);
+        let mut timeout = next.map(|t| Duration::from_secs_f64(((t - clock()).max(0.0)) / 1000.0));
+        if rendering {
+            // Look again once the context may have stopped rendering.
+            timeout = Some(timeout.map_or(aw::RENDERING_GRACE, |t| t.min(aw::RENDERING_GRACE)));
+        }
+        start.inbox.wait(timeout);
+        // Wake messages only wake the loop.
+        busy.set(true);
+    }
+    forward_console(&mut page, &agent, &label, start.console_to_stderr);
+    if page.is_halted() {
+        bridge.scope_ended("The AudioWorkletGlobalScope stopped.");
+    }
+    for _ in bridge.take_controls() {
+        bridge.done();
+    }
+    agent.terminate_workers();
+}
+
+/// Handles the page's calls queued for an audio worklet scope (modules
+/// run once: `modules` is the worklet's module map).
+fn worklet_controls(
+    page: &mut Page,
+    start: &WorkerStart,
+    bridge: &rustomium_bindings::audioworklet::WorkletBridge,
+    modules: &mut std::collections::HashMap<String, Option<(String, String)>>,
+) {
+    use rustomium_bindings::audioworklet::{self as aw, Control};
+    for control in bridge.take_controls() {
+        match control {
+            Control::AddModule {
+                request,
+                url,
+                credentials,
+            } => {
+                let error = match modules.get(&url) {
+                    Some(e) => e.clone(),
+                    None => {
+                        let e = add_module(page, start, &url, &credentials);
+                        modules.insert(url, e.clone());
+                        e
+                    }
+                };
+                aw::module_loaded(bridge, request, error);
+            }
+            other => {
+                let between_quanta = !bridge.in_quantum();
+                page.guard(|vm, s| {
+                    aw::control(vm, other)?;
+                    if between_quanta {
+                        crate::loader::microtask_checkpoint(vm, s)?;
+                    }
+                    Ok(())
+                });
+            }
+        }
+        bridge.done();
+    }
+}
+
+/// Runs `addModule(url)` in the worklet scope; returns the error (name,
+/// message) that rejects the page's promise.
+fn add_module(
+    page: &mut Page,
+    start: &WorkerStart,
+    url: &str,
+    credentials: &str,
+) -> Option<(String, String)> {
+    let fetched = start
+        .environment
+        .fetch_script(&ScriptRequest {
+            url: url.to_owned(),
+            client_url: start.client_url.clone(),
+            origin: start.origin.clone(),
+            module: true,
+            credentials: credentials.to_owned(),
+            destination: ScriptDestination::AudioWorklet,
+        })
+        .and_then(|r| {
+            if r.content_type.is_empty() || w::is_javascript_mime(&r.content_type) {
+                Ok(r)
+            } else {
+                Err(format!("unsupported MIME type ('{}')", r.content_type))
+            }
+        });
+    let script = match fetched {
+        Ok(s) => s,
+        Err(e) => {
+            return Some((
+                "AbortError".into(),
+                format!("Unable to load a worklet's module ({url}): {e}"),
+            ));
+        }
+    };
+    let mut error = None;
+    page.guard(|vm, s| {
+        vm.script_path = script.url.clone();
+        match vm.run_module(script.url.clone(), &script.body) {
+            Ok(promise) => {
+                vm.root(&promise);
+                crate::loader::microtask_checkpoint(vm, s)?;
+                if let Value::Object(p) = promise
+                    && let oxide_js::vm::object::ObjectKind::Promise(d) = &vm.obj_for_kind(p).kind
+                    && let oxide_js::vm::object::PromiseState::Rejected(e) = d.state.clone()
+                {
+                    error = Some(describe_error(vm, &e));
+                }
+            }
+            Err(Throw::Halt(h)) => return Err(Throw::Halt(h)),
+            Err(Throw::Value(e)) => error = Some(describe_error(vm, &e)),
+        }
+        Ok(())
+    });
+    error
+}
+
+/// The name and message of a thrown value.
+fn describe_error(vm: &mut Vm, e: &Value) -> (String, String) {
+    let get = |vm: &mut Vm, key: &'static str| -> Option<String> {
+        let Value::Object(o) = e else { return None };
+        let v = vm
+            .get(*o, &oxide_js::vm::PropertyKey::from_static(key), e)
+            .ok()?;
+        match v {
+            Value::Undefined => None,
+            v => vm.to_string(&v).ok().map(|s| s.to_rust_string()),
+        }
+    };
+    match (get(vm, "name"), get(vm, "message")) {
+        (Some(n), Some(m)) => (n, m),
+        _ => (
+            "Error".into(),
+            vm.to_string(e)
+                .map(|s| s.to_rust_string())
+                .unwrap_or_default(),
+        ),
+    }
 }
 
 /// Forwards the worker's console output to its parent (dedicated workers)
