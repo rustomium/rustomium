@@ -156,9 +156,11 @@ impl Headless {
                                 "The user aborted a request.".into(),
                             ))),
                             PageRequest::FsWrite { .. } => PageReply::Permission("denied".into()),
+                            PageRequest::WebAuthn { op, .. } => PageReply::no_authenticator(&op),
                             PageRequest::StopCapture { .. }
                             | PageRequest::MediaSession(_)
-                            | PageRequest::WakeLock { .. } => continue,
+                            | PageRequest::WakeLock { .. }
+                            | PageRequest::WebAuthnCancel => continue,
                         };
                         tab.page_reply(id, reply);
                     }

@@ -36,6 +36,7 @@ mod taskmgr;
 mod tracing;
 mod video;
 mod wake_lock;
+mod webauthn;
 mod webgl;
 mod window;
 

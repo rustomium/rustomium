@@ -29,6 +29,7 @@ pub mod canvas;
 pub mod compat;
 pub mod compression;
 pub mod cookies;
+pub mod credentials;
 pub mod crypto;
 pub mod cssom_style;
 mod cssom_text;

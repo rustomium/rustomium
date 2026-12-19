@@ -1053,6 +1053,10 @@ impl Tab {
                         "Cross origin sub frames aren't allowed to show a file picker.".into(),
                     )))),
                     R::FsWrite { .. } => Some(PageReply::Permission("denied".into())),
+                    // Cross-site frames need `allow` delegation of
+                    // `publickey-credentials-*` (not replicated yet).
+                    R::WebAuthn { op, .. } => Some(PageReply::no_authenticator(&op)),
+                    R::WebAuthnCancel => None,
                     _ => Some(PageReply::Done),
                 };
                 if let (Some(reply), true) = (reply, id != 0) {

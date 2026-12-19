@@ -33,8 +33,8 @@ fn selected(files: Vec<ChosenFile>) -> Vec<SelectedFile> {
         .collect()
 }
 
-fn to_protocol(request: BrowserRequest) -> PageRequest {
-    match request {
+fn to_protocol(request: BrowserRequest) -> Option<PageRequest> {
+    Some(match request {
         BrowserRequest::ChooseFiles {
             accept,
             multiple,
@@ -65,6 +65,22 @@ fn to_protocol(request: BrowserRequest) -> PageRequest {
         BrowserRequest::Share { title, text, url } => PageRequest::Share { title, text, url },
         BrowserRequest::PickEntries(r) => PageRequest::PickEntries(r),
         BrowserRequest::FsWrite { origin, grant } => PageRequest::FsWrite { origin, grant },
+        BrowserRequest::WebAuthn {
+            op,
+            origin,
+            top_origin,
+            cross_origin,
+            options,
+        } => PageRequest::WebAuthn {
+            op,
+            origin,
+            top_origin,
+            cross_origin,
+            options,
+        },
+        BrowserRequest::WebAuthnCancel => PageRequest::WebAuthnCancel,
+        // Sent as a credentials report instead.
+        BrowserRequest::StorePassword { .. } => return None,
         BrowserRequest::MediaSession(m) => {
             PageRequest::MediaSession(crate::protocol::MediaSessionInfo {
                 title: m.title,
@@ -82,7 +98,7 @@ fn to_protocol(request: BrowserRequest) -> PageRequest {
                 actions: m.actions,
             })
         }
-    }
+    })
 }
 
 impl Renderer {
@@ -101,11 +117,22 @@ impl Renderer {
         }
         let url = doc.url.href();
         for (id, request) in requests {
-            self.send(FromRenderer::PageRequest {
-                id,
-                request: to_protocol(request),
-                url: url.clone(),
-            });
+            if let BrowserRequest::StorePassword { username, password } = request {
+                self.send(FromRenderer::CredentialsSubmitted {
+                    url: url.clone(),
+                    username,
+                    password,
+                    new_password: false,
+                });
+                continue;
+            }
+            if let Some(request) = to_protocol(request) {
+                self.send(FromRenderer::PageRequest {
+                    id,
+                    request,
+                    url: url.clone(),
+                });
+            }
         }
         for url in popups {
             self.send(FromRenderer::PopupBlocked { url });
@@ -136,6 +163,7 @@ impl Renderer {
                     PageReply::DevicesChanged => BrowserReply::DevicesChanged,
                     PageReply::Shared(b) => BrowserReply::Shared(b),
                     PageReply::Entries(r) => BrowserReply::Entries(r),
+                    PageReply::WebAuthn(r) => BrowserReply::WebAuthn(r),
                     PageReply::MediaSessionAction {
                         action,
                         seek_offset,

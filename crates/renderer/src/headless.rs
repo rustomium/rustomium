@@ -106,11 +106,13 @@ pub fn refuse_page_request(request: &PageRequest) -> Option<PageReply> {
             "The user aborted a request.".into(),
         ))),
         PageRequest::FsWrite { .. } => PageReply::Permission("denied".into()),
+        PageRequest::WebAuthn { op, .. } => PageReply::no_authenticator(op),
         PageRequest::Media { .. } => PageReply::Media(Err(CaptureError::denied())),
         PageRequest::Devices { .. } => PageReply::Devices(Vec::new()),
         PageRequest::StopCapture { .. }
         | PageRequest::MediaSession(_)
-        | PageRequest::WakeLock { .. } => return None,
+        | PageRequest::WakeLock { .. }
+        | PageRequest::WebAuthnCancel => return None,
     })
 }
 
