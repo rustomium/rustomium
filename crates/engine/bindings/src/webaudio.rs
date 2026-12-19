@@ -85,6 +85,7 @@ pub const GLOBALS: &[&str] = &[
     "ChannelMergerNode",
     "MediaElementAudioSourceNode",
     "MediaStreamAudioSourceNode",
+    "AudioSinkInfo",
     "PeriodicWave",
     "ScriptProcessorNode",
     "AudioProcessingEvent",
@@ -225,6 +226,8 @@ struct CtxEntry {
     nodes: HashMap<u32, NodeEntry>,
     /// The AudioWorkletGlobalScope, once started.
     worklet: Option<Worklet>,
+    /// Its output plays nothing (`sinkId` `{type: 'none'}`).
+    muted: Arc<AtomicBool>,
 }
 
 /// A context's worklet scope (stopped when the context goes away).
@@ -507,10 +510,19 @@ fn add_busy(vm: &Vm) {
 struct RingSink {
     writer: PcmRingWriter,
     latency: f64,
+    /// `sinkId` is `{type: 'none'}`: the context renders, nothing plays.
+    muted: Arc<AtomicBool>,
+    /// What the ring's gain says now.
+    gain_muted: bool,
 }
 
 impl Sink for RingSink {
     fn write(&mut self, interleaved: &[f32], channels: usize, cancel: &AtomicBool) {
+        let muted = self.muted.load(Ordering::Relaxed);
+        if muted != self.gain_muted {
+            self.gain_muted = muted;
+            self.writer.set_gain(if muted { 0.0 } else { 1.0 });
+        }
         let frames = interleaved.len() / channels.max(1);
         let mut done = 0;
         while done < frames {
@@ -574,10 +586,17 @@ fn n_ctx(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
         Context::realtime(rate, channels, sink)
     };
     let mut output = 0;
+    let muted = Arc::new(AtomicBool::new(false));
     if !offline && let Some(host) = crate::view::host_of(vm) {
         let handle = ctx.output();
+        let muted = muted.clone();
         let done: OutputDone = Box::new(move |writer, latency| {
-            handle.set_sink(Box::new(RingSink { writer, latency }));
+            handle.set_sink(Box::new(RingSink {
+                writer,
+                latency,
+                muted,
+                gain_muted: false,
+            }));
         });
         output = host.webaudio_output(ctx.sample_rate() as u32, ctx.channels() as u32, done);
     }
@@ -600,6 +619,7 @@ fn n_ctx(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
             rooted: true,
             nodes: HashMap::new(),
             worklet: None,
+            muted,
         },
     );
     js_array(vm, out)
@@ -936,6 +956,15 @@ fn n_capture(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
         handle.set_external(node, Some(Box::new(RingSource::new(reader, rate, !clean))));
     });
     host.webaudio_capture(element, sink);
+    Ok(Value::Undefined)
+}
+
+/// `N.sinkMuted(ctx, muted)`: whether the context's output plays (its
+/// `sinkId` is `{type: 'none'}`: the graph still renders, silently).
+fn n_sink_muted(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let ctx = id_of(vm, &c.arg(0))?;
+    let muted = c.arg(1).to_boolean();
+    with_ctx(vm, ctx, |e| e.muted.store(muted, Ordering::Relaxed));
     Ok(Value::Undefined)
 }
 
@@ -1479,6 +1508,7 @@ const NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
     ("osc", 4, n_osc),
     ("scriptOutput", 3, n_script_output),
     ("capture", 3, n_capture),
+    ("sinkMuted", 2, n_sink_muted),
     ("wave", 4, n_wave),
     ("biquad", 3, n_biquad),
     ("response", 6, n_response),

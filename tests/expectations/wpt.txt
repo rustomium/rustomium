@@ -158,6 +158,16 @@ accname/name/comp_text_node.html#span[role=button] with text node, with deeply n
 accname/name/comp_tooltip.tentative.html#img with tooltip label with empty alt
 accname/name/shadowdom/slot.html#aria-labelledby reference to element with default slotted text content and aria-label on slot
 accname/name/shadowdom/slot.html#aria-labelledby reference to element with slotted text content and aria-label on slot
+audio-output/enumerateDevices-permissions-policy.https.html#permissions policy on enumerateDevices() after getUserMedia()
+audio-output/enumerateDevices-with-selectAudioOutput.https.html#enumerateDevices() returns no audiooutput devices before permission grant
+audio-output/idlharness.https.window.html#idl_test setup
+audio-output/removeTrack-after-setSinkId.https.html#Test source track removal after setSinkId does not crash
+audio-output/selectAudioOutput-permissions-policy.https.sub.html
+audio-output/setSinkId-permissions-policy.https.sub.html
+audio-output/setSinkId-with-selectAudioOutput.https.html
+audio-output/setSinkId-with-selectAudioOutput.https.html#setSinkId() on video after loadeddata
+audio-output/setSinkId-with-selectAudioOutput.https.html#setSinkId() on video after play
+audio-output/setSinkId-with-selectAudioOutput.https.html#setSinkId() with deviceID from another window
 clipboard-apis/async-navigator-clipboard-change-event.tentative.https.html
 clipboard-apis/async-navigator-clipboard-change-event.tentative.https.html#clipboardchange event exposes all standard MIME types and filters non-standard ones
 clipboard-apis/async-navigator-clipboard-change-event.tentative.https.html#clipboardchange event is invoked
@@ -96110,16 +96120,8 @@ webaudio/the-audio-api/the-audiocontext-interface/audiocontext-rendersizehint.ht
 webaudio/the-audio-api/the-audiocontext-interface/audiocontext-rendersizehint.html#AudioContext with no hint hint
 webaudio/the-audio-api/the-audiocontext-interface/audiocontext-rendersizehint.html#Base latency scales with render quantum size
 webaudio/the-audio-api/the-audiocontext-interface/audiocontext-sinkid-constructor.https.html
-webaudio/the-audio-api/the-audiocontext-interface/audiocontext-sinkid-constructor.https.html#Invalid sinkId argument with a wrong ID should dispatch an onerror event.
-webaudio/the-audio-api/the-audiocontext-interface/audiocontext-sinkid-constructor.https.html#Invalid sinkId argument with a wrong type should throw an appropriate exception.
-webaudio/the-audio-api/the-audiocontext-interface/audiocontext-sinkid-constructor.https.html#Setting sinkId with an AudioSinkOptions at construction should succeed.
 webaudio/the-audio-api/the-audiocontext-interface/audiocontext-sinkid-setsinkid.https.html
-webaudio/the-audio-api/the-audiocontext-interface/audiocontext-sinkid-setsinkid.https.html#pending setSinkId() should be rejected with InvalidStateError when AudioContext is closed.
 webaudio/the-audio-api/the-audiocontext-interface/audiocontext-sinkid-setsinkid.https.html#setSinkId() should fail with InvalidStateError when calling from a detached document.
-webaudio/the-audio-api/the-audiocontext-interface/audiocontext-sinkid-setsinkid.https.html#setSinkId() should fail with InvalidStateError when calling from a stopped AudioContext.
-webaudio/the-audio-api/the-audiocontext-interface/audiocontext-sinkid-setsinkid.https.html#setSinkId() should fail with NotFoundError on an invalid device identifier.
-webaudio/the-audio-api/the-audiocontext-interface/audiocontext-sinkid-setsinkid.https.html#setSinkId() should fail with TypeError on an invalid AudioSinkOptions.type value.
-webaudio/the-audio-api/the-audiocontext-interface/audiocontext-sinkid-setsinkid.https.html#setSinkId() with AudioSinkOptions.type of "none" and setting the same option should succeed.
 webaudio/the-audio-api/the-audiocontext-interface/audiocontext-sinkid-state-change.https.html
 webaudio/the-audio-api/the-audiocontext-interface/audiocontext-sinkid-state-change.https.html#Calling setSinkId() on a running AudioContext should fire both state and sink change events.
 webaudio/the-audio-api/the-audiocontext-interface/audiocontext-sinkid-state-change.https.html#setSinkId() promise should resolve before the sinkchange event is fired.

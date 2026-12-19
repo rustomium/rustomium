@@ -1443,6 +1443,32 @@
 
   const LATENCY = ['balanced', 'interactive', 'playback'];
 
+  // https://webaudio.github.io/web-audio-api/#AudioSinkInfo
+  class AudioSinkInfo {
+    constructor(token, type) {
+      if (token !== TOKEN) illegal();
+      S.set(this, { type });
+    }
+    get type() { return state(this).type; }
+  }
+  iface(AudioSinkInfo, 'AudioSinkInfo');
+  // `(DOMString or AudioSinkOptions)`: a string, or `{type: 'none'}`.
+  const sinkArg = (v, where) => {
+    if (v !== null && typeof v === 'object') {
+      if (v.type === undefined) throw new TypeError(`${where}: Failed to read the 'type' property from 'AudioSinkOptions': Required member is undefined.`);
+      return { type: enumValue(v.type, ['none'], 'AudioSinkType') };
+    }
+    return String(v);
+  };
+  // Whether `id` names an audio output the page may use ('' is the
+  // default one); every listed output is the system's default device.
+  const validSink = (id) => {
+    if (id === '') return Promise.resolve(true);
+    const md = G.navigator && G.navigator.mediaDevices;
+    if (!md) return Promise.resolve(false);
+    return md.enumerateDevices().then((list) => list.some((d) => d.kind === 'audiooutput' && d.deviceId === id), () => false);
+  };
+
   class AudioContext extends BaseAudioContext {
     constructor(contextOptions) {
       if (!new.target) throw new TypeError("Failed to construct 'AudioContext': Please use the 'new' operator.");
@@ -1455,15 +1481,68 @@
         rate = float(o.sampleRate);
         checkRate(rate, "Failed to construct 'AudioContext'");
       }
+      const sink = o.sinkId === undefined ? '' : sinkArg(o.sinkId, "Failed to construct 'AudioContext'");
       const cs = initContext(this, false, rate, 2, 0);
       cs.latencyHint = o.latencyHint;
+      cs.sinkId = '';
+      cs.sinkPending = new Set();
+      if (typeof sink === 'object') {
+        cs.sinkId = new AudioSinkInfo(TOKEN, sink.type);
+        N.sinkMuted(cs.id, true);
+      } else if (sink !== '') {
+        // Checked against the device list; an unknown device leaves the
+        // default output and fires `error`.
+        cs.sinkId = sink;
+        validSink(sink).then((ok) => {
+          if (ok || cs.sinkId !== sink) return;
+          cs.sinkId = '';
+          fire(this, new Event('error'));
+        });
+      }
       // Autoplay: starts only with a gesture (or an allowed site).
       cs.wantRunning = true;
       if (N.autoplay()) { cs.startSent = true; N.state(cs.id, 'resume'); }
     }
     get baseLatency() { state(this); return 256 / this.sampleRate; }
     get outputLatency() { const s = state(this); return s.state === 'running' ? N.latency(s.id) : 0; }
-    get sinkId() { state(this); return ''; }
+    get sinkId() { return state(this).sinkId; }
+    // https://webaudio.github.io/web-audio-api/#dom-audiocontext-setsinkid
+    setSinkId(sinkId) {
+      const where = "Failed to execute 'setSinkId' on 'AudioContext'";
+      let s, v;
+      try {
+        s = state(this);
+        if (arguments.length < 1) throw new TypeError(`${where}: 1 argument required, but only 0 present.`);
+        v = sinkArg(sinkId, where);
+      } catch (e) {
+        return Promise.reject(e);
+      }
+      if (s.state === 'closed' || s.closing) return Promise.reject(fail(`${where}: The AudioContext is closed.`, 'InvalidStateError'));
+      const cur = s.sinkId;
+      if (typeof v === 'string' ? v === cur : (typeof cur === 'object' && cur.type === v.type)) return Promise.resolve();
+      return new Promise((resolve, reject) => {
+        const entry = { resolve, reject };
+        s.sinkPending.add(entry);
+        const run = (ok) => {
+          if (!s.sinkPending.delete(entry)) return;
+          if (s.state === 'closed' || s.closing) { reject(fail(`${where}: The AudioContext is closed.`, 'InvalidStateError')); return; }
+          if (!ok) { reject(fail(`${where}: Requested device not found.`, 'NotFoundError')); return; }
+          // The rendering pauses while the sink changes.
+          const wasRunning = s.state === 'running';
+          if (wasRunning) setState(this, s, 'suspended');
+          s.sinkId = typeof v === 'string' ? v : new AudioSinkInfo(TOKEN, v.type);
+          N.sinkMuted(s.id, typeof v !== 'string');
+          resolve();
+          setTimeout(() => {
+            if (s.state === 'closed') return;
+            fire(this, new Event('sinkchange'));
+            if (wasRunning && s.state === 'suspended' && s.wantRunning) setState(this, s, 'running');
+          }, 0);
+        };
+        if (typeof v === 'string') validSink(v).then(run);
+        else setTimeout(() => run(true), 0);
+      });
+    }
     getOutputTimestamp() {
       const s = state(this);
       if (s.state !== 'running') return { contextTime: 0, performanceTime: 0 };
@@ -1627,6 +1706,10 @@
           setState(ctx, s, 'closed');
           for (const r of s.suspends.splice(0)) r();
           for (const r of s.resumes.splice(0)) r.reject(fail('The AudioContext was closed.', 'InvalidStateError'));
+          if (s.sinkPending) {
+            for (const r of Array.from(s.sinkPending)) r.reject(fail('The AudioContext was closed.', 'InvalidStateError'));
+            s.sinkPending.clear();
+          }
           for (const r of s.closes.splice(0)) r();
         }
         break;

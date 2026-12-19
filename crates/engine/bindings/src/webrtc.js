@@ -483,13 +483,42 @@
       DEVICES.add(new WeakRef(this));
     }
     enumerateDevices() {
+      const outputs = this.__outputs;
       return new Promise((resolve) => {
         const ok = N.enumerateDevices((json) => {
           let list = [];
           try { list = JSON.parse(json); } catch (e) { list = []; }
+          // Outputs selectAudioOutput() exposed replace the unlabeled
+          // entry of a page without microphone permission.
+          if (outputs && outputs.size) {
+            const known = new Set(list.filter((d) => d.kind === 'audiooutput' && d.device_id).map((d) => d.device_id));
+            const extra = Array.from(outputs.values()).filter((d) => !known.has(d.device_id));
+            list = list.filter((d) => d.kind !== 'audiooutput' || d.device_id).concat(extra);
+          }
           resolve(list.map((d) => (d.kind === 'audiooutput' ? new MediaDeviceInfo(TOKEN, d) : new InputDeviceInfo(TOKEN, d))));
         });
         if (!ok) resolve([]);
+      });
+    }
+    // https://w3c.github.io/mediacapture-output/#dom-mediadevices-selectaudiooutput
+    // There is one output (the system's default device), so there is no
+    // chooser: with a user gesture the page gets the default output (or
+    // the one it names, when that one is listed).
+    selectAudioOutput(options) {
+      if (!N.activation(false)) return Promise.reject(fail("Failed to execute 'selectAudioOutput' on 'MediaDevices': selectAudioOutput() requires transient activation (user gesture).", 'InvalidStateError'));
+      if (options !== undefined && options !== null && typeof options !== 'object') return Promise.reject(new TypeError("Failed to execute 'selectAudioOutput' on 'MediaDevices': The provided value is not of type 'AudioOutputOptions'."));
+      const want = options && options.deviceId !== undefined ? String(options.deviceId) : '';
+      return this.enumerateDevices().then((list) => {
+        const outs = list.filter((d) => d.kind === 'audiooutput' && d.deviceId);
+        let d = (want && outs.find((x) => x.deviceId === want)) || outs[0];
+        let raw = d ? d.__d : null;
+        if (!raw) {
+          if (!this.__group) hidden(this, '__group', uuid().replace(/-/g, ''));
+          raw = { kind: 'audiooutput', device_id: 'default', group_id: this.__group, label: 'Default' };
+        }
+        if (!this.__outputs) hidden(this, '__outputs', new Map());
+        this.__outputs.set(raw.device_id, raw);
+        return new MediaDeviceInfo(TOKEN, raw);
       });
     }
     getSupportedConstraints() { return Object.assign({}, SUPPORTED); }

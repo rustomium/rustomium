@@ -229,6 +229,8 @@ const TREES: &[&str] = &[
     "resize-observer",
     // Web Audio (OfflineAudioContext renders on a thread; the page waits).
     "webaudio",
+    // Audio Output Devices (setSinkId, selectAudioOutput).
+    "audio-output",
     // Accessibility: computed roles and names through
     // `test_driver.get_computed_role/label` (`rustomium-accessibility`).
     "accname",

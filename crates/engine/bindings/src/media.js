@@ -1487,6 +1487,31 @@
     const caps = new MediaCapabilities(TOKEN);
     getter(G.Navigator.prototype, 'mediaCapabilities', function () { return caps; });
   }
+  // https://w3c.github.io/mediacapture-output/#htmlmediaelement-extensions
+  // ([SecureContext]: removed from insecure windows, see crypto.rs). Every
+  // listed output is the system's default device, so a valid sinkId
+  // changes nothing about where the element plays.
+  {
+    const P = G.HTMLMediaElement.prototype;
+    const sinks = new WeakMap();
+    getter(P, 'sinkId', function () { return sinks.get(brand(this)) || ''; });
+    method(P, 'setSinkId', function setSinkId(sinkId) {
+      let el;
+      try { el = brand(this); } catch (e) { return Promise.reject(e); }
+      if (arguments.length < 1) return Promise.reject(new TypeError("Failed to execute 'setSinkId' on 'HTMLMediaElement': 1 argument required, but only 0 present."));
+      const id = String(sinkId);
+      return new Promise((resolve, reject) => {
+        const done = () => { sinks.set(el, id); resolve(); };
+        if (id === '' || id === (sinks.get(el) || '')) { setTimeout(done, 0); return; }
+        const md = G.navigator && G.navigator.mediaDevices;
+        if (!md) { reject(new DOMException('Requested device not found', 'NotFoundError')); return; }
+        md.enumerateDevices().then((list) => {
+          if (list.some((d) => d.kind === 'audiooutput' && d.deviceId === id)) done();
+          else reject(new DOMException('Requested device not found', 'NotFoundError'));
+        }, reject);
+      });
+    });
+  }
   // https://html.spec.whatwg.org/multipage/interaction.html#the-useractivation-interface
   if (G.Navigator && !('userActivation' in G.Navigator.prototype)) {
     class UserActivation {
