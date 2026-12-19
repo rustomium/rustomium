@@ -126,6 +126,7 @@ fn push_timer(
         nesting,
         throttle,
         realm: Some(vm.realm),
+        priority: crate::scheduler::PRIORITY_NORMAL,
     });
     id
 }

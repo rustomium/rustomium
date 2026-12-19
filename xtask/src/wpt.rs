@@ -256,6 +256,8 @@ const TREES: &[&str] = &[
     "html/interaction",
     "inert",
     "uievents",
+    // Prioritized task scheduling (`scheduler.postTask`, `yield`).
+    "scheduler",
 ];
 
 /// Directory names never searched below [`TREES`] (as in the WPT
@@ -322,6 +324,7 @@ const WORKER_VARIANT_DIRS: &[&str] = &[
     "html/canvas/offscreen",
     "eventsource",
     "fetch/api",
+    "scheduler",
 ];
 
 fn worker_variants(dir: &str) -> bool {

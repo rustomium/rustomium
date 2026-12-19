@@ -45,6 +45,7 @@ pub mod netstream;
 pub mod observers;
 pub mod oopif;
 pub mod rt;
+pub mod scheduler;
 pub mod state;
 pub mod storage;
 pub mod streams;

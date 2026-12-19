@@ -1883,7 +1883,12 @@ pub(crate) fn run_one_task(vm: &mut Vm, s: &Rc<Shared>) -> JsResult<bool> {
             .iter()
             .enumerate()
             .filter(|(_, t)| t.run_at(align) <= now)
-            .min_by(|a, b| a.1.due.total_cmp(&b.1.due).then(a.1.seq.cmp(&b.1.seq)))
+            .min_by(|a, b| {
+                a.1.priority
+                    .cmp(&b.1.priority)
+                    .then(a.1.due.total_cmp(&b.1.due))
+                    .then(a.1.seq.cmp(&b.1.seq))
+            })
             .map(|(i, _)| i);
         match best {
             Some(i) => {

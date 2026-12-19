@@ -1220,6 +1220,7 @@ fn navigate_frame_fragment(vm: &mut Vm, w: &WindowInfo, old: &str, new: &str) {
         nesting: 0,
         throttle: false,
         realm: Some(w.realm),
+        priority: crate::scheduler::PRIORITY_NORMAL,
     });
 }
 
@@ -1692,6 +1693,7 @@ fn n_post(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
         nesting: 0,
         throttle: false,
         realm: Some(realm),
+        priority: crate::scheduler::PRIORITY_NORMAL,
     });
     Ok(Value::Undefined)
 }

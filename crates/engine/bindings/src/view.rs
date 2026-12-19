@@ -2433,6 +2433,7 @@ pub(crate) fn install_prelude(vm: &mut Vm) {
     crate::browser::install_browser_prelude(vm);
     crate::cookies::install_cookies_prelude(vm);
     crate::streams::install_streams_prelude(vm);
+    crate::scheduler::install_scheduler_prelude(vm);
     crate::workers::lazy::install(vm, crate::workers::lazy::Lazy::WindowStorage);
     crate::workers::install_workers_prelude(vm);
     crate::workers::lazy::install(vm, crate::workers::lazy::Lazy::Canvas);

@@ -618,6 +618,7 @@ fn queue(vm: &mut Vm, callback: Value, args: Vec<Value>) {
         nesting: 0,
         throttle: false,
         realm: Some(vm.realm),
+        priority: crate::scheduler::PRIORITY_NORMAL,
     });
 }
 

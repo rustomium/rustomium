@@ -185,6 +185,12 @@ pub struct Timer {
     /// (its frame was removed or navigated) drops it. `None` for tasks of
     /// the page as a whole.
     pub realm: Option<oxide_js::vm::RealmId>,
+    /// Its priority in the event loop (0 highest; see
+    /// [`crate::scheduler`]): among the tasks due, those of the highest
+    /// priority run first. [`crate::scheduler::PRIORITY_NORMAL`] for all
+    /// but `scheduler.postTask()` tasks and `scheduler.yield()`
+    /// continuations.
+    pub priority: u8,
 }
 
 impl Timer {

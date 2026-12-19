@@ -82097,6 +82097,19 @@ resize-observer/svg.html#test8: observe svg:rect
 resize-observer/zoom-fractional.html#A change smaller than 1/64px is observed
 resize-observer/zoom-fractional.html#contentRect, contentBoxSize and borderBoxSize are not rounded
 resize-observer/zoom.html#ResizeObserver sizes account for zoom
+scheduler/task-controller-setPriority-delayed-task.any.html#Tests delay when changing a delayed task's priority
+scheduler/task-signal-any-abort.tentative.any.html#Abort events for TaskSignal.any() signals fire in the right order (using AbortController)
+scheduler/task-signal-any-abort.tentative.any.html#Abort events for TaskSignal.any() signals fire in the right order (using TaskController)
+scheduler/task-signal-any-abort.tentative.any.serviceworker.html#Abort events for TaskSignal.any() signals fire in the right order (using AbortController)
+scheduler/task-signal-any-abort.tentative.any.serviceworker.html#Abort events for TaskSignal.any() signals fire in the right order (using TaskController)
+scheduler/task-signal-any-abort.tentative.any.sharedworker.html#Abort events for TaskSignal.any() signals fire in the right order (using AbortController)
+scheduler/task-signal-any-abort.tentative.any.sharedworker.html#Abort events for TaskSignal.any() signals fire in the right order (using TaskController)
+scheduler/task-signal-any-abort.tentative.any.worker.html#Abort events for TaskSignal.any() signals fire in the right order (using AbortController)
+scheduler/task-signal-any-abort.tentative.any.worker.html#Abort events for TaskSignal.any() signals fire in the right order (using TaskController)
+scheduler/tentative/yield/yield-cross-origin-propagation.html
+scheduler/tentative/yield/yield-cross-origin-propagation.html#Test scheduler.yield() does not use propagated state in cross origin frames
+scheduler/tentative/yield/yield-same-origin-propagation.html
+scheduler/tentative/yield/yield-same-origin-propagation.html#Test scheduler.yield() uses propagated state in same origin frames
 scroll-animations/animation-trigger/animation-trigger-addAnimation.tentative.html
 scroll-animations/animation-trigger/animation-trigger-alternate.tentative.html#animation triggered via deferred (view) timeline.
 scroll-animations/animation-trigger/animation-trigger-alternate.tentative.html#animation triggered via scroll() timeline.

@@ -138,6 +138,14 @@ pub enum Job {
         /// Its `then` method.
         then: Value,
     },
+    /// A job queued while the host's continuation data was set: runs
+    /// with it ([`Vm::continuation_data`]).
+    InContext {
+        /// The job.
+        job: Box<Job>,
+        /// The continuation data.
+        context: Value,
+    },
     /// A host callback.
     Callback {
         /// Function.
@@ -167,6 +175,7 @@ pub(crate) fn trace_job(j: &Job, t: &mut Tracer) {
     match j {
         Job::Reaction { reaction, argument } => {
             trace_value(argument, t);
+            trace_value(&reaction.context, t);
             if let Some(h) = &reaction.handler {
                 trace_value(h, t);
             }
@@ -190,6 +199,10 @@ pub(crate) fn trace_job(j: &Job, t: &mut Tracer) {
             for a in args {
                 trace_value(a, t);
             }
+        }
+        Job::InContext { job, context } => {
+            trace_value(context, t);
+            trace_job(job, t);
         }
     }
 }
@@ -422,6 +435,11 @@ pub struct Vm {
     /// Long-lived embedder roots.
     pub persistent: PersistentRoots<Value>,
     pub(crate) jobs: VecDeque<Job>,
+    /// The host's continuation data (HTML's "continuation preserved
+    /// embedder data", e.g. the scheduling state of `scheduler.yield()`):
+    /// promise reactions and host jobs keep the value it has when they are
+    /// created and run with it. `undefined` when unset.
+    pub continuation_data: Value,
     /// `[[KeptAlive]]`: WeakRef targets created or dereferenced by the
     /// current job, strong until [`Vm::clear_kept_objects`].
     pub(crate) kept_objects: Vec<Value>,
@@ -709,6 +727,7 @@ impl Vm {
             roots: RootStack::default(),
             persistent: PersistentRoots::default(),
             jobs: VecDeque::new(),
+            continuation_data: Value::Undefined,
             kept_objects: Vec::new(),
             finalization_queue: VecDeque::new(),
             symbols: WellKnownSymbols::default(),
@@ -1641,6 +1660,7 @@ impl Vm {
             persistent,
             jobs,
             kept_objects,
+            continuation_data,
             modules,
             host_data,
             unhandled_rejections,
@@ -1686,6 +1706,7 @@ impl Vm {
             {
                 trace_value(v, t);
             }
+            trace_value(continuation_data, t);
             for j in jobs.iter() {
                 trace_job(j, t);
             }
@@ -3175,6 +3196,19 @@ impl Vm {
 
     /// HostEnqueuePromiseJob.
     pub fn enqueue_job(&mut self, job: Job) {
+        // Host jobs (`queueMicrotask`) and thenable jobs keep the
+        // continuation data (reactions keep theirs: `Reaction::context`).
+        let job = match job {
+            Job::Callback { .. } | Job::ResolveThenable { .. }
+                if !self.continuation_data.is_undefined() =>
+            {
+                Job::InContext {
+                    job: Box::new(job),
+                    context: self.continuation_data.clone(),
+                }
+            }
+            job => job,
+        };
         self.jobs.push_back(job);
     }
 
@@ -3286,9 +3320,21 @@ impl Vm {
     fn run_job(&mut self, job: Job) -> JsResult<()> {
         let mark = self.roots.mark();
         // The job left the (rooted) queue: root everything it refers to.
-        match &job {
+        self.root_job(&job);
+        let saved = self.continuation_data.clone();
+        self.root(&saved);
+        self.continuation_data = Value::Undefined;
+        let r = self.run_job_in_context(job);
+        self.continuation_data = saved;
+        self.roots.truncate(mark);
+        r
+    }
+
+    fn root_job(&mut self, job: &Job) {
+        match job {
             Job::Reaction { reaction, argument } => {
                 self.root(argument);
+                self.root(&reaction.context);
                 if let Some(h) = &reaction.handler {
                     self.root(h);
                 }
@@ -3313,18 +3359,31 @@ impl Vm {
                     self.root(a);
                 }
             }
+            Job::InContext { job, context } => {
+                self.root(context);
+                self.root_job(job);
+            }
         }
-        let r = match job {
-            Job::Reaction { reaction, argument } => self.promise_reaction_job(reaction, argument),
+    }
+
+    /// Runs `job` with the continuation data it was queued with.
+    fn run_job_in_context(&mut self, job: Job) -> JsResult<()> {
+        match job {
+            Job::Reaction { reaction, argument } => {
+                self.continuation_data = reaction.context.clone();
+                self.promise_reaction_job(reaction, argument)
+            }
             Job::ResolveThenable {
                 promise,
                 thenable,
                 then,
             } => self.promise_resolve_thenable_job(promise, thenable, then),
             Job::Callback { f, args } => self.call(&f, Value::Undefined, &args).map(drop),
-        };
-        self.roots.truncate(mark);
-        r
+            Job::InContext { job, context } => {
+                self.continuation_data = context;
+                self.run_job_in_context(*job)
+            }
+        }
     }
 
     /// Prints a line through the host `print` hook.
@@ -3796,8 +3855,12 @@ const DEAD_CODE_BUDGET: std::time::Duration = std::time::Duration::from_micros(7
 /// `OXJS_GC_WORST=<file>`: where the slowest collections are written.
 fn gc_worst_path() -> Option<&'static str> {
     static P: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
-    P.get_or_init(|| std::env::var("OXJS_GC_WORST").ok().filter(|s| !s.is_empty()))
-        .as_deref()
+    P.get_or_init(|| {
+        std::env::var("OXJS_GC_WORST")
+            .ok()
+            .filter(|s| !s.is_empty())
+    })
+    .as_deref()
 }
 
 impl Vm {
@@ -3815,7 +3878,10 @@ impl Vm {
             return;
         }
         static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
-        let t = START.get_or_init(std::time::Instant::now).elapsed().as_secs_f64();
+        let t = START
+            .get_or_init(std::time::Instant::now)
+            .elapsed()
+            .as_secs_f64();
         let [mark, sweep, weak, cycle] = self.gc_phase_ns.map(|n| n as f64 / 1e6);
         let [roots, drain, fix, prims] = self.gc_mark_ns.map(|n| n as f64 / 1e6);
         let s = self.heap.stats();
