@@ -197,6 +197,20 @@ pub(crate) struct State {
     emit: Duration,
     install: Duration,
     failed: usize,
+    /// Compilations waiting for the shared stubs' build (see
+    /// [`Inner::defer_tpl`]).
+    deferred: Vec<Deferred>,
+}
+
+/// A template compilation put off until the stubs exist: its index has
+/// been handed out (the function keeps running in the interpreter until
+/// [`Inner::tpl_deferred`] installs the code).
+pub(crate) struct Deferred {
+    index: u32,
+    src: codegen::Source,
+    plan: Plan,
+    name: String,
+    insns: usize,
 }
 
 impl State {
@@ -215,6 +229,7 @@ impl State {
             emit: Duration::ZERO,
             install: Duration::ZERO,
             failed: 0,
+            deferred: Vec::new(),
         }
     }
 
@@ -389,34 +404,26 @@ impl Inner {
         calls: Box<[rt::CallSite]>,
         data: codegen::Data,
     ) -> Option<u32> {
+        let name = code.name.to_rust_string();
+        let dump = dump_requested(&name);
+        // The first compilations of a JIT while the process's stubs are
+        // still being built (a renderer's start) wait for them without
+        // blocking: the table embeds them for good.
+        if self.tpl.table.is_none()
+            && self.background
+            && !dump
+            && self.layout.is_some()
+            && self.tpl.forced_stubs.unwrap_or_else(stubs_wanted)
+            && codegen::stubs::building()
+        {
+            let plan = self.tpl_plan(code, 0, &pool, &calls, &data);
+            return self.defer_tpl(code, src, index, id, pool, calls, plan, name);
+        }
         // The table (and the stubs it holds) is built once per JIT, not
         // counted per function (`stubs built` has its own stats line).
         let table = self.tpl_table();
         let start = Instant::now();
-        let plan = Plan {
-            ics: (code.ics.as_ptr() as usize, code.ics.len()),
-            keyed: (code.keyed.as_ptr() as usize, code.keyed.len()),
-            pool: pool.as_ptr() as u64,
-            calls: calls.as_ptr() as u64,
-            slot: data.slot as u64,
-            table,
-            ops: self.tpl.stubs.is_some(),
-            stubs: self.tpl.is_stub.clone(),
-            vector_saved: self.tpl.stubs.map(|s| s.vector_saved),
-            layout: self
-                .layout
-                .as_deref()
-                .map_or(0, |o| std::ptr::from_ref(o) as u64),
-            ic_kinds: code
-                .ics
-                .iter()
-                .map(|s| oxide_js_vm::ic::head_kind(s.0[0].get()))
-                .collect(),
-            trace: rt::trace_enabled(),
-            int32: oxide_js_vm::value::int32_words(),
-        };
-        let name = code.name.to_rust_string();
-        let dump = dump_requested(&name);
+        let plan = self.tpl_plan(code, table, &pool, &calls, &data);
         if code.insns.len() > self.tpl.sync_max() && self.background && !dump {
             return self.submit_tpl(code, src, index, id, pool, calls, data, plan);
         }
@@ -459,6 +466,149 @@ impl Inner {
         self.calls.push(calls);
         self.insns += code.insns.len();
         Some(index)
+    }
+
+    /// The [`Plan`] of `code` with helper table `table` (`0`: filled in
+    /// later, see [`Inner::tpl_deferred`]).
+    fn tpl_plan(
+        &self,
+        code: &CodeBlock,
+        table: u64,
+        pool: &[oxide_js_vm::value::RawValue],
+        calls: &[rt::CallSite],
+        data: &codegen::Data,
+    ) -> Plan {
+        Plan {
+            ics: (code.ics.as_ptr() as usize, code.ics.len()),
+            keyed: (code.keyed.as_ptr() as usize, code.keyed.len()),
+            pool: pool.as_ptr() as u64,
+            calls: calls.as_ptr() as u64,
+            slot: data.slot as u64,
+            table,
+            ops: self.tpl.stubs.is_some(),
+            stubs: self.tpl.is_stub.clone(),
+            vector_saved: self.tpl.stubs.map(|s| s.vector_saved),
+            layout: self
+                .layout
+                .as_deref()
+                .map_or(0, |o| std::ptr::from_ref(o) as u64),
+            ic_kinds: code
+                .ics
+                .iter()
+                .map(|s| oxide_js_vm::ic::head_kind(s.0[0].get()))
+                .collect(),
+            trace: rt::trace_enabled(),
+            int32: oxide_js_vm::value::int32_words(),
+        }
+    }
+
+    /// Hands out `index` for `code` now and compiles it once the stubs
+    /// exist ([`Inner::tpl_deferred`], from [`Inner::poll`]).
+    #[allow(clippy::too_many_arguments)]
+    fn defer_tpl(
+        &mut self,
+        code: &CodeBlock,
+        src: codegen::Source,
+        index: u32,
+        id: cranelift_module::FuncId,
+        pool: Box<[oxide_js_vm::value::RawValue]>,
+        calls: Box<[rt::CallSite]>,
+        plan: Plan,
+        name: String,
+    ) -> Option<u32> {
+        self.tpl.deferred.push(Deferred {
+            index,
+            src,
+            plan,
+            name,
+            insns: code.insns.len(),
+        });
+        self.tpl.queued += 1;
+        self.funcs.push(std::ptr::null());
+        if self.stats.is_some() {
+            let i = index as usize;
+            self.submitted.resize(i + 1, None);
+            self.submitted[i] = Some(Instant::now());
+        }
+        self.ids.push(id);
+        self.failed.push(false);
+        self.pools.push(pool);
+        self.calls.push(calls);
+        self.pending += 1;
+        self.insns += code.insns.len();
+        Some(index)
+    }
+
+    /// Compiles the template compilations put off for the stubs
+    /// ([`Inner::defer_tpl`]) once the stubs' build ended.
+    pub(crate) fn tpl_deferred(&mut self) {
+        if self.tpl.deferred.is_empty() || codegen::stubs::building() {
+            return;
+        }
+        let table = self.tpl_table();
+        let ops = self.tpl.stubs.is_some();
+        let stubs = self.tpl.is_stub.clone();
+        let vector_saved = self.tpl.stubs.map(|s| s.vector_saved);
+        let jobs = std::mem::take(&mut self.tpl.deferred);
+        self.pending = self.pending.saturating_sub(jobs.len());
+        let mut defined = Vec::new();
+        for mut d in jobs {
+            d.plan.table = table;
+            d.plan.ops = ops;
+            d.plan.stubs.clone_from(&stubs);
+            d.plan.vector_saved = vector_saved;
+            let start = Instant::now();
+            let i = d.index as usize;
+            let id = self.ids[i];
+            let ok = match (d.plan.emit(&d.src, false), self.module()) {
+                (Some((bytes, _)), Some(m)) => m
+                    .module
+                    .define_function_bytes(id, 16, &bytes, &[])
+                    .is_ok()
+                    .then_some(bytes.len()),
+                _ => None,
+            };
+            match ok {
+                Some(len) => defined.push((i, len, start.elapsed(), d.name, d.insns)),
+                None => {
+                    self.failed[i] = true;
+                    self.tpl.failed += 1;
+                }
+            }
+        }
+        if defined.is_empty() {
+            self.seal();
+            return;
+        }
+        let ids: Vec<_> = defined.iter().map(|d| self.ids[d.0]).collect();
+        let Some(m) = self.module() else {
+            return;
+        };
+        if m.module.finalize_definitions().is_err() {
+            self.seal();
+            for (i, ..) in defined {
+                self.failed[i] = true;
+            }
+            return;
+        }
+        let entries: Vec<_> = ids
+            .into_iter()
+            .map(|id| m.module.get_finalized_function(id))
+            .collect();
+        for ((i, len, time, name, insns), entry) in defined.into_iter().zip(entries) {
+            self.funcs[i] = entry;
+            let st = &mut self.tpl;
+            st.funcs += 1;
+            st.insns += insns;
+            st.bytes += len;
+            st.emit += time;
+            if let Some(f) = self.stats.as_mut().and_then(|s| s.get_mut(i)) {
+                f.time = time;
+                f.bytes = len;
+                stats_compiled("tpl", insns, time, len, 0, &name);
+            }
+            jitmap::code(self.jit_id, i as u32, "tpl", entry, len);
+        }
     }
 
     /// Queues the template compilation of a large function (§9.1) like a
