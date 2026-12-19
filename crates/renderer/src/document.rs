@@ -965,8 +965,10 @@ impl Document {
             return false;
         };
         let now = crate::selection::current_selection(&dom, document);
-        let painted = self.engine.borrow().selection.painted;
-        now != painted
+        let engine = self.engine.borrow();
+        now != engine.selection.painted
+            || crate::selection::custom_highlights(&dom, document)
+                != engine.selection.painted_highlights
     }
 
     /// Adds body bytes.

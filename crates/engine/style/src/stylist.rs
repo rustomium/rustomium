@@ -1682,7 +1682,12 @@ impl Collector<'_> {
                                 Some(PseudoElement::Before) => MAP_BEFORE,
                                 Some(PseudoElement::After) => MAP_AFTER,
                                 Some(PseudoElement::Marker) => MAP_MARKER,
-                                Some(PseudoElement::Selection) => MAP_SELECTION,
+                                // Custom highlights are kept with
+                                // `::selection` (both highlight
+                                // pseudo-elements, matched by kind).
+                                Some(PseudoElement::Selection | PseudoElement::Highlight(_)) => {
+                                    MAP_SELECTION
+                                }
                                 Some(PseudoElement::Backdrop) => MAP_BACKDROP,
                                 Some(PseudoElement::Unsupported) => continue,
                             };
@@ -2638,6 +2643,7 @@ impl Stylist {
         let inv = merged.as_ref().map_or(&data.features.inv, |m| &m.inv);
         let mctx = MatchingContext::new(dom, quirks, options.state);
         let mut resolver = Resolver {
+            highlight_kind: None,
             stylist: self,
             shadow: &shadow,
             data: &data,
@@ -5218,6 +5224,7 @@ impl Stylist {
             root_style.line_height_px(root_font * 1.2) / rz,
         );
         let mut resolver = Resolver {
+            highlight_kind: None,
             stylist: self,
             shadow: &shadow,
             data: &data,
@@ -6324,6 +6331,9 @@ type GeometryPatched = (
 
 struct Resolver<'a, 'd> {
     stylist: &'a mut Stylist,
+    /// While matching a highlight pseudo-element (whose rules share a
+    /// map): only rules for it.
+    highlight_kind: Option<PseudoElement>,
     data: &'a CascadeData,
     /// The features the elements' tokens are computed with.
     inv: &'a InvalidationMap,
@@ -7179,6 +7189,11 @@ impl<'a> Resolver<'a, '_> {
             if ua_user_only && entry.origin == Origin::Author {
                 continue;
             }
+            if let Some(k) = self.highlight_kind
+                && entry.selectors[entry.index].pseudo_element != Some(k)
+            {
+                continue;
+            }
             // (Revalidation rules already matched for the style sharing
             // cache: as they did.)
             let known = match &self.known_revalidation {
@@ -7340,7 +7355,7 @@ impl<'a> Resolver<'a, '_> {
             match kind {
                 PseudoElement::Before => &d.before,
                 PseudoElement::After => &d.after,
-                PseudoElement::Selection => &d.selection,
+                PseudoElement::Selection | PseudoElement::Highlight(_) => &d.selection,
                 PseudoElement::Backdrop => &d.backdrop,
                 _ => &d.marker,
             }
@@ -7920,6 +7935,7 @@ impl<'a> Resolver<'a, '_> {
                     marker: None,
                     selection: None,
                     backdrop: None,
+                    highlights: Vec::new(),
                 },
                 parent_custom.clone(),
             );
@@ -8408,15 +8424,18 @@ impl<'a> Resolver<'a, '_> {
                 return None;
             }
             let mut pb: Vec<ApplicableBlock<'_>> = Vec::new();
-            match reuse.as_ref().and_then(|m| m.pseudo[slot].as_ref()) {
+            // (Custom highlights, slot 5 and up, are matched afresh: the
+            // matched blocks keep the fixed pseudo-elements only.)
+            let matched_list = match reuse.as_ref().and_then(|m| m.pseudo.get(slot)?.as_ref()) {
                 Some(list) => {
                     pb.extend(list.iter().map(OwnedBlock::applicable));
                     pseudo_matched[slot] = Some(list.clone());
+                    list.clone()
                 }
                 None => {
                     me.collect_pseudo_blocks(map, kind, element, e, &mut pb);
                     pb.sort_by_key(|b| b.key);
-                    pseudo_matched[slot] = Some(if pb.is_empty() {
+                    let list = if pb.is_empty() {
                         me.no_blocks.clone()
                     } else {
                         // (Interned: elements that match the same share
@@ -8437,10 +8456,14 @@ impl<'a> Resolver<'a, '_> {
                         };
                         me.block_keys = keys;
                         list
-                    });
-                    fresh = true;
+                    };
+                    if let Some(m) = pseudo_matched.get_mut(slot) {
+                        *m = Some(list.clone());
+                        fresh = true;
+                    }
+                    list
                 }
-            }
+            };
             if pb.is_empty() && kind != PseudoElement::Marker {
                 return None;
             }
@@ -8480,7 +8503,7 @@ impl<'a> Resolver<'a, '_> {
             };
             // Elements that share their primary style (and what they
             // matched) have the same pseudo-element styles: computed once.
-            let list = pseudo_matched[slot].clone().expect("collected above");
+            let list = matched_list;
             let key: PseudoShareKey = (
                 Arc::as_ptr(&primary) as usize,
                 Arc::as_ptr(&custom) as *const () as usize,
@@ -8536,7 +8559,33 @@ impl<'a> Resolver<'a, '_> {
         } else {
             None
         };
+        self.highlight_kind = Some(PseudoElement::Selection);
         let selection = pseudo(self, &data.selection, PseudoElement::Selection, 3);
+        // Custom highlights (`::highlight(name)`, in the same map), for
+        // the names that have rules.
+        let mut highlights = Vec::new();
+        if !data.selection.entries.is_empty() || !self.shadow.is_empty() {
+            let mut names: Vec<u16> = Vec::new();
+            let shadow_maps = self.shadow.values().map(|d| &d.selection);
+            for m in std::iter::once(&data.selection).chain(shadow_maps) {
+                for entry in &m.entries {
+                    if let Some(PseudoElement::Highlight(id)) =
+                        entry.selectors[entry.index].pseudo_element
+                        && !names.contains(&id)
+                    {
+                        names.push(id);
+                    }
+                }
+            }
+            for id in names {
+                let kind = PseudoElement::Highlight(id);
+                self.highlight_kind = Some(kind);
+                if let Some(cv) = pseudo(self, &data.selection, kind, 5) {
+                    highlights.push((id, cv));
+                }
+            }
+        }
+        self.highlight_kind = None;
         let backdrop = if dom.in_top_layer(element) {
             pseudo(self, &data.backdrop, PseudoElement::Backdrop, 4)
                 .filter(|s| s.display != Display::None)
@@ -8603,6 +8652,7 @@ impl<'a> Resolver<'a, '_> {
                 marker,
                 selection,
                 backdrop,
+                highlights,
             },
             custom,
         )

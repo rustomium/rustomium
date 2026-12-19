@@ -24471,98 +24471,83 @@ css/css-grid/subgrid/subgridded-axis-content-distribution-001.html#.grid 7: colu
 css/css-grid/subgrid/subgridded-axis-content-distribution-001.html#.grid 8: columns, subgrid's own justify-content is ignored
 css/css-grid/table-grid-item-005.html#<table> grid items should fill their grid area
 css/css-grid/test-plan/index.html
-css/css-highlight-api/Highlight-iteration-with-modifications.html#Highlight iteration includes ranges added after starting the iteration (Set-like behavior)
-css/css-highlight-api/Highlight-iteration-with-modifications.html#Highlight iteration includes ranges added after starting the iteration when there were already ranges (Set-like behavior)
-css/css-highlight-api/Highlight-iteration-with-modifications.html#Highlight iteration is not modified when a range that was already visited is deleted and there are still ranges to visit
-css/css-highlight-api/Highlight-iteration-with-modifications.html#Highlight iteration skips all ranges when .clear() is called before visiting them (Set-like behavior)
-css/css-highlight-api/Highlight-iteration-with-modifications.html#Highlight iteration skips ranges deleted before being visited (Set-like behavior)
-css/css-highlight-api/Highlight-iteration-with-modifications.html#Highlight iteration skips ranges deleted before being visited even when other ranges remain (Set-like behavior)
-css/css-highlight-api/Highlight-iteration.html#Highlight can be iterated over all of its ranges initializing the iterator with .entries() and adding a range by passing it to the add function
-css/css-highlight-api/Highlight-iteration.html#Highlight can be iterated over all of its ranges initializing the iterator with .entries() and adding a range by passing it to the constructor
-css/css-highlight-api/Highlight-iteration.html#Highlight can be iterated over all of its ranges initializing the iterator with .entries() and adding two ranges by passing them to the add function
-css/css-highlight-api/Highlight-iteration.html#Highlight can be iterated over all of its ranges initializing the iterator with .entries() and adding two ranges by passing them to the constructor
-css/css-highlight-api/Highlight-iteration.html#Highlight can be iterated over all of its ranges initializing the iterator with customHighlight.keys() and adding a range by passing it to the add function
-css/css-highlight-api/Highlight-iteration.html#Highlight can be iterated over all of its ranges initializing the iterator with customHighlight.keys() and adding a range by passing it to the constructor
-css/css-highlight-api/Highlight-iteration.html#Highlight can be iterated over all of its ranges initializing the iterator with customHighlight.keys() and adding two ranges by passing them to the add function
-css/css-highlight-api/Highlight-iteration.html#Highlight can be iterated over all of its ranges initializing the iterator with customHighlight.keys() and adding two ranges by passing them to the constructor
-css/css-highlight-api/Highlight-iteration.html#Highlight can be iterated over all of its ranges initializing the iterator with customHighlight.values() and adding a range by passing it to the add function
-css/css-highlight-api/Highlight-iteration.html#Highlight can be iterated over all of its ranges initializing the iterator with customHighlight.values() and adding a range by passing it to the constructor
-css/css-highlight-api/Highlight-iteration.html#Highlight can be iterated over all of its ranges initializing the iterator with customHighlight.values() and adding two ranges by passing them to the add function
-css/css-highlight-api/Highlight-iteration.html#Highlight can be iterated over all of its ranges initializing the iterator with customHighlight.values() and adding two ranges by passing them to the constructor
-css/css-highlight-api/Highlight-iteration.html#Highlight can be iterated over all of its ranges initializing the iterator with customHighlight[Symbol.iterator]() and adding a range by passing it to the add function
-css/css-highlight-api/Highlight-iteration.html#Highlight can be iterated over all of its ranges initializing the iterator with customHighlight[Symbol.iterator]() and adding a range by passing it to the constructor
-css/css-highlight-api/Highlight-iteration.html#Highlight can be iterated over all of its ranges initializing the iterator with customHighlight[Symbol.iterator]() and adding two ranges by passing them to the add function
-css/css-highlight-api/Highlight-iteration.html#Highlight can be iterated over all of its ranges initializing the iterator with customHighlight[Symbol.iterator]() and adding two ranges by passing them to the constructor
-css/css-highlight-api/Highlight-iteration.html#Highlight can be iterated through using forEach when it has one range that was added by passing it to the add function
-css/css-highlight-api/Highlight-iteration.html#Highlight can be iterated through using forEach when it has one range that was added by passing it to the constructor
-css/css-highlight-api/Highlight-iteration.html#Highlight can be iterated through using forEach when it has two ranges that were added by passing them to the add function
-css/css-highlight-api/Highlight-iteration.html#Highlight can be iterated through using forEach when it has two ranges that were added by passing them to the constructor
-css/css-highlight-api/Highlight-iteration.html#Highlight can be iterated through when it's empty using forEach.
-css/css-highlight-api/Highlight-iteration.html#Highlight can be iterated when it's empty initializing the iterator with .entries()
-css/css-highlight-api/Highlight-iteration.html#Highlight can be iterated when it's empty initializing the iterator with customHighlight.keys()
-css/css-highlight-api/Highlight-iteration.html#Highlight can be iterated when it's empty initializing the iterator with customHighlight.values()
-css/css-highlight-api/Highlight-iteration.html#Highlight can be iterated when it's empty initializing the iterator with customHighlight[Symbol.iterator]()
-css/css-highlight-api/Highlight-multiple-type-attribute.html#Highlight type has a limited set of types
 css/css-highlight-api/Highlight-setlike-tampered-Set-prototype.html
-css/css-highlight-api/Highlight-setlike-tampered-Set-prototype.html#Highlight is a setlike interface that works as expected even if Set.prototype is tampered.
-css/css-highlight-api/Highlight-setlike.html#Highlight add and has methods work as expected (using the following combination of ranges [[object Range], [object Range], [object Range]])
-css/css-highlight-api/Highlight-setlike.html#Highlight add and has methods work as expected (using the following combination of ranges [[object Range], [object StaticRange], [object Range]])
-css/css-highlight-api/Highlight-setlike.html#Highlight add and has methods work as expected (using the following combination of ranges [[object StaticRange], [object Range], [object StaticRange]])
-css/css-highlight-api/Highlight-setlike.html#Highlight add and has methods work as expected (using the following combination of ranges [[object StaticRange], [object StaticRange], [object StaticRange]])
-css/css-highlight-api/Highlight-setlike.html#Highlight add method is chainable (using the following combination of ranges [[object Range], [object Range], [object Range]])
-css/css-highlight-api/Highlight-setlike.html#Highlight add method is chainable (using the following combination of ranges [[object Range], [object StaticRange], [object Range]])
-css/css-highlight-api/Highlight-setlike.html#Highlight add method is chainable (using the following combination of ranges [[object StaticRange], [object Range], [object StaticRange]])
-css/css-highlight-api/Highlight-setlike.html#Highlight add method is chainable (using the following combination of ranges [[object StaticRange], [object StaticRange], [object StaticRange]])
-css/css-highlight-api/Highlight-setlike.html#Highlight clear method works as expected (using the following combination of ranges [[object Range], [object Range], [object Range]])
-css/css-highlight-api/Highlight-setlike.html#Highlight clear method works as expected (using the following combination of ranges [[object Range], [object StaticRange], [object Range]])
-css/css-highlight-api/Highlight-setlike.html#Highlight clear method works as expected (using the following combination of ranges [[object StaticRange], [object Range], [object StaticRange]])
-css/css-highlight-api/Highlight-setlike.html#Highlight clear method works as expected (using the following combination of ranges [[object StaticRange], [object StaticRange], [object StaticRange]])
-css/css-highlight-api/Highlight-setlike.html#Highlight constructor behaves like a set when using equal ranges (using the following combination of ranges [[object Range], [object Range], [object Range]])
-css/css-highlight-api/Highlight-setlike.html#Highlight constructor behaves like a set when using equal ranges (using the following combination of ranges [[object Range], [object StaticRange], [object Range]])
-css/css-highlight-api/Highlight-setlike.html#Highlight constructor behaves like a set when using equal ranges (using the following combination of ranges [[object StaticRange], [object Range], [object StaticRange]])
-css/css-highlight-api/Highlight-setlike.html#Highlight constructor behaves like a set when using equal ranges (using the following combination of ranges [[object StaticRange], [object StaticRange], [object StaticRange]])
-css/css-highlight-api/Highlight-setlike.html#Highlight constructor works as expected when called with one range (using the following combination of ranges [[object Range], [object Range], [object Range]])
-css/css-highlight-api/Highlight-setlike.html#Highlight constructor works as expected when called with one range (using the following combination of ranges [[object Range], [object StaticRange], [object Range]])
-css/css-highlight-api/Highlight-setlike.html#Highlight constructor works as expected when called with one range (using the following combination of ranges [[object StaticRange], [object Range], [object StaticRange]])
-css/css-highlight-api/Highlight-setlike.html#Highlight constructor works as expected when called with one range (using the following combination of ranges [[object StaticRange], [object StaticRange], [object StaticRange]])
-css/css-highlight-api/Highlight-setlike.html#Highlight constructor works as expected when called with two ranges (using the following combination of ranges [[object Range], [object Range], [object Range]])
-css/css-highlight-api/Highlight-setlike.html#Highlight constructor works as expected when called with two ranges (using the following combination of ranges [[object Range], [object StaticRange], [object Range]])
-css/css-highlight-api/Highlight-setlike.html#Highlight constructor works as expected when called with two ranges (using the following combination of ranges [[object StaticRange], [object Range], [object StaticRange]])
-css/css-highlight-api/Highlight-setlike.html#Highlight constructor works as expected when called with two ranges (using the following combination of ranges [[object StaticRange], [object StaticRange], [object StaticRange]])
-css/css-highlight-api/Highlight-setlike.html#Highlight delete method works as expected (using the following combination of ranges [[object Range], [object Range], [object Range]])
-css/css-highlight-api/Highlight-setlike.html#Highlight delete method works as expected (using the following combination of ranges [[object Range], [object StaticRange], [object Range]])
-css/css-highlight-api/Highlight-setlike.html#Highlight delete method works as expected (using the following combination of ranges [[object StaticRange], [object Range], [object StaticRange]])
-css/css-highlight-api/Highlight-setlike.html#Highlight delete method works as expected (using the following combination of ranges [[object StaticRange], [object StaticRange], [object StaticRange]])
-css/css-highlight-api/Highlight-setlike.html#Highlight initializes empty (if no ranges are provided) and with priority 0.
-css/css-highlight-api/Highlight-type-attribute.tentative.html#Highlight has a mutable 'type' attribute that is a HighlightType enum.
-css/css-highlight-api/HighlightRegistry-highlightsFromPoint-ranges.html#CSS.highlights.highlightsFromPoint() returns HighlightHitResults with the Highlights and their corresponding Ranges and StaticRanges present at the given point in the right order on multi-line text.
-css/css-highlight-api/HighlightRegistry-highlightsFromPoint.html#CSS.highlights.highlightsFromPoint() does not return highlights with only collapsed ranges.
-css/css-highlight-api/HighlightRegistry-highlightsFromPoint.html#CSS.highlights.highlightsFromPoint() returns all overlapping ranges within the same highlight.
-css/css-highlight-api/HighlightRegistry-highlightsFromPoint.html#CSS.highlights.highlightsFromPoint() returns empty array for coordinates outside the viewport.
-css/css-highlight-api/HighlightRegistry-highlightsFromPoint.html#CSS.highlights.highlightsFromPoint() returns empty array when called on a display:none iframe document.
-css/css-highlight-api/HighlightRegistry-highlightsFromPoint.html#CSS.highlights.highlightsFromPoint() returns the Highlights with their corresponding ranges present at the given point in the right order.
-css/css-highlight-api/HighlightRegistry-highlightsFromPoint.html#CSS.highlights.highlightsFromPoint() should return an empty array when called with a point outside the document.
-css/css-highlight-api/HighlightRegistry-highlightsFromPoint.html#CSS.highlights.highlightsFromPoint() skips invalid StaticRanges.
 css/css-highlight-api/HighlightRegistry-iteration-with-modifications.html
 css/css-highlight-api/HighlightRegistry-iteration.html
-css/css-highlight-api/HighlightRegistry-maplike-tampered-Map-prototype.html#HighlightRegistry is a maplike interface that works as expected even if Map.prototype is tampered.
-css/css-highlight-api/HighlightRegistry-maplike.html#HighlightRegistry has a maplike interface.
-css/css-highlight-api/HighlightRegistry-maplike.html#HighlightRegistry initializes as it should.
-css/css-highlight-api/HighlightRegistry-maplike.html#HighlightRegistry.set() with an existing name preserves the insertion order (Map-like behavior)
 css/css-highlight-api/custom-highlight-animation-properties.tentative.html
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::grammar-error accepts animation-delay
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::grammar-error accepts animation-direction
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::grammar-error accepts animation-duration
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::grammar-error accepts animation-fill-mode
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::grammar-error accepts animation-iteration-count
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::grammar-error accepts animation-name
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::grammar-error accepts animation-play-state
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::grammar-error accepts opacity
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::grammar-error accepts transition-delay
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::grammar-error accepts transition-duration
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::grammar-error accepts transition-property
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::highlight(test) accepts animation-delay
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::highlight(test) accepts animation-direction
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::highlight(test) accepts animation-duration
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::highlight(test) accepts animation-fill-mode
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::highlight(test) accepts animation-iteration-count
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::highlight(test) accepts animation-name
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::highlight(test) accepts animation-play-state
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::highlight(test) accepts opacity
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::highlight(test) accepts transition-delay
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::highlight(test) accepts transition-duration
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::highlight(test) accepts transition-property
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::search-text accepts animation-delay
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::search-text accepts animation-direction
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::search-text accepts animation-duration
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::search-text accepts animation-fill-mode
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::search-text accepts animation-iteration-count
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::search-text accepts animation-name
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::search-text accepts animation-play-state
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::search-text accepts opacity
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::search-text accepts transition-delay
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::search-text accepts transition-duration
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::search-text accepts transition-property
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::selection accepts animation-delay
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::selection accepts animation-direction
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::selection accepts animation-duration
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::selection accepts animation-fill-mode
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::selection accepts animation-iteration-count
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::selection accepts animation-name
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::selection accepts animation-play-state
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::selection accepts opacity
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::selection accepts transition-delay
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::selection accepts transition-duration
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::selection accepts transition-property
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::spelling-error accepts animation-delay
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::spelling-error accepts animation-direction
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::spelling-error accepts animation-duration
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::spelling-error accepts animation-fill-mode
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::spelling-error accepts animation-iteration-count
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::spelling-error accepts animation-name
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::spelling-error accepts animation-play-state
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::spelling-error accepts opacity
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::spelling-error accepts transition-delay
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::spelling-error accepts transition-duration
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::spelling-error accepts transition-property
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::target-text accepts animation-delay
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::target-text accepts animation-direction
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::target-text accepts animation-duration
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::target-text accepts animation-fill-mode
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::target-text accepts animation-iteration-count
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::target-text accepts animation-name
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::target-text accepts animation-play-state
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::target-text accepts opacity
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::target-text accepts transition-delay
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::target-text accepts transition-duration
+css/css-highlight-api/custom-highlight-animation-properties.tentative.html#::target-text accepts transition-property
 css/css-highlight-api/custom-highlight-universal-escaped-star.html#::highlight(\*) computed style is the escaped literal name's rule, merged with the universal base
 css/css-highlight-api/custom-highlight-universal-inheritance-computed.html#Registered highlight inherits from the named parent highlight
 css/css-highlight-api/custom-highlight-universal-inheritance-computed.html#Registered highlight inherits from the universal parent highlight
-css/css-highlight-api/custom-highlight-universal-parsing-and-computed-style.html#"::highlight()" should be an invalid selector
-css/css-highlight-api/custom-highlight-universal-parsing-and-computed-style.html#"::highlight(* foo)" should be an invalid selector
-css/css-highlight-api/custom-highlight-universal-parsing-and-computed-style.html#"::highlight(**)" should be an invalid selector
-css/css-highlight-api/custom-highlight-universal-parsing-and-computed-style.html#"::highlight(*.class)" should be an invalid selector
-css/css-highlight-api/custom-highlight-universal-parsing-and-computed-style.html#"::highlight(foo*)" should be an invalid selector
 css/css-highlight-api/custom-highlight-universal-parsing-and-computed-style.html#named highlight merges with the universal base on the same element
 css/css-highlight-api/custom-highlight-universal-parsing-and-computed-style.html#named highlight without its own rule falls back to the universal style
 css/css-highlight-api/highlight-opacity-computed.tentative.html#Explicit auto opacity on a highlight computes to auto
 css/css-highlight-api/highlight-opacity-computed.tentative.html#Omitted author opacity on a highlight computes to auto
-css/css-highlight-api/highlight-priority.html#Highlight priority attribute is mutable
 css/css-highlight-api/highlight-pseudo-computed.html#Different getComputedStyle() for ::highlight(bar) and same element
 css/css-highlight-api/highlight-pseudo-computed.html#getComputedStyle() for :::highlight(foo) should not return a style.
 css/css-highlight-api/highlight-pseudo-computed.html#getComputedStyle() for ::highlight should not return a style.
@@ -24576,6 +24561,9 @@ css/css-highlight-api/highlight-pseudo-computed.html#getComputedStyle() for ::hi
 css/css-highlight-api/highlight-pseudo-computed.html#getComputedStyle() for ::highlight(foo): should not return a style.
 css/css-highlight-api/highlight-pseudo-computed.html#getComputedStyle() for ::highlight(foo,bar) should not return a style.
 css/css-highlight-api/highlight-pseudo-from-font-computed.html
+css/css-highlight-api/highlight-pseudo-from-font-computed.html#getComputedStyle() for div specific highlight
+css/css-highlight-api/highlight-pseudo-from-font-computed.html#getComputedStyle() for root element
+css/css-highlight-api/highlight-pseudo-from-font-computed.html#getComputedStyle() for root highlight applied to div
 css/css-highlight-api/highlight-pseudo-parsing.html#"::highlight(foo):hover" should be an invalid selector
 css/css-highlight-api/highlight-pseudo-parsing.html#"::part(my-part)::highlight(foo)" should be a valid selector
 css/css-highlight-api/idlharness.window.html#idl_test setup
@@ -33021,7 +33009,6 @@ css/css-pseudo/CSSPseudoElement-view-transitions.tentative.html#CSSPseudoElement
 css/css-pseudo/CSSPseudoElement-view-transitions.tentative.html#CSSPseudoElement hierarchy is correctly built when querying sub-pseudo-elements
 css/css-pseudo/CSSPseudoElement-view-transitions.tentative.html#CSSPseudoElement isolates view transitions with different names and validates them during traversal
 css/css-pseudo/CSSPseudoElement-view-transitions.tentative.html#selectorText of view transition pseudo-elements includes the name
-css/css-pseudo/backdrop-animate.html#'backgroundColor' animation
 css/css-pseudo/backdrop-pseudo-element-click.html#Clicking on dialog's ::backdrop sets pseudoTarget to the CSSPseudoElement
 css/css-pseudo/events-on-after-before-marker.tentative.html#click exiting ::after gives LCA as target and null pseudoTarget
 css/css-pseudo/events-on-after-before-marker.tentative.html#click from ::after::marker to ::after fires on ::after with pseudoTarget
@@ -33079,7 +33066,6 @@ css/css-pseudo/first-letter-allowed-properties.html#textUnderlinePosition should
 css/css-pseudo/first-letter-allowed-properties.html#verticalAlign should be applied to first-letter pseudo elements.
 css/css-pseudo/first-letter-allowed-properties.html#wordSpacing should be applied to first-letter pseudo elements.
 css/css-pseudo/first-letter-animate.html#'color' + 'transform' animation
-css/css-pseudo/first-letter-animate.html#'color' animation
 css/css-pseudo/first-letter-animate.html#'transform' animation
 css/css-pseudo/first-letter-punctuation-and-space.html
 css/css-pseudo/first-letter-punctuation-and-space.html#Following punctuation ! (\u+0021) of category Po should be included
@@ -33237,7 +33223,6 @@ css/css-pseudo/first-line-allowed-properties.html#wordSpacing should be applied 
 css/css-pseudo/first-line-allowed-properties.html#wordSpacing should be applied to first-line pseudo elements (display:flex)
 css/css-pseudo/first-line-allowed-properties.html#wordSpacing should be applied to first-line pseudo elements (display:inline)
 css/css-pseudo/first-line-animate.html#'color' + 'transform' animation
-css/css-pseudo/first-line-animate.html#'color' animation
 css/css-pseudo/first-line-animate.html#'transform' animation
 css/css-pseudo/highlight-cascade/highlight-cascade-007.html#M span::selection’s inherited text-shadow respects M’s font-size
 css/css-pseudo/highlight-cascade/highlight-cascade-007.html#M::selection’s own text-shadow respects M’s font-size
@@ -33362,7 +33347,6 @@ css/css-pseudo/input-element-pseudo-open.optional.html#CSS :open for <input type
 css/css-pseudo/input-element-pseudo-open.optional.html#CSS :open for <input type=time>
 css/css-pseudo/input-element-pseudo-open.optional.html#CSS :open for <input type=week>
 css/css-pseudo/marker-animate.html#'color' + 'opacity' animation
-css/css-pseudo/marker-animate.html#'color' animation
 css/css-pseudo/marker-animate.html#'opacity' animation
 css/css-pseudo/marker-computed-content.html#Computed 'content' for list-item ::marker, variant default
 css/css-pseudo/marker-computed-content.html#Computed 'content' for list-item ::marker, variant image
@@ -69458,7 +69442,6 @@ css/selectors/invalidation/part-dir.html#::part():dir() invalidation
 css/selectors/invalidation/part-dir.html#::part():dir() invalidation from setAttribute
 css/selectors/invalidation/part-lang.html#::part():lang() invalidation
 css/selectors/invalidation/part-lang.html#::part():lang() invalidation from setAttribute
-css/selectors/invalidation/state-in-has.html#Test :has() invalidation with :state() pseudo-classes
 css/selectors/invalidation/target-pseudo-in-has.html#CSS Selectors Invalidation: :target pseudo-class in :has() argument
 css/selectors/invalidation/user-action-pseudo-classes-in-has.html#CSS Selectors Invalidation: user-action pseudo classes in :has() argument
 css/selectors/invalidation/user-valid-user-invalid.html#:user-valid and :user-invalid should invalidate after user input.

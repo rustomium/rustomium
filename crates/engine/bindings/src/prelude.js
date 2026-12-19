@@ -741,6 +741,212 @@
   };
   global('CSS', CSSNS);
 
+  // ----------------------------------------- CSS Custom Highlight API
+  // (https://drafts.csswg.org/css-highlight-api-1/): Highlight (a setlike
+  // of ranges with a priority and a type) and the document's
+  // HighlightRegistry (`CSS.highlights`, a maplike of names), whose
+  // contents the engine paints with the `::highlight(name)` styles
+  // (`N.setHighlights`, lowest priority first).
+  // Set and Map intrinsics (the setlike / maplike members work even if a
+  // page tampered with Set.prototype or Map.prototype).
+  const SetP = Set.prototype, MapP = Map.prototype;
+  const SET_ = {
+    add: SetP.add, has: SetP.has, delete: SetP.delete, clear: SetP.clear,
+    values: SetP.values, entries: SetP.entries,
+    size: Object.getOwnPropertyDescriptor(SetP, 'size').get,
+  };
+  const MAP_ = {
+    get: MapP.get, set: MapP.set, has: MapP.has, delete: MapP.delete, clear: MapP.clear,
+    keys: MapP.keys, values: MapP.values, entries: MapP.entries,
+    size: Object.getOwnPropertyDescriptor(MapP, 'size').get,
+  };
+  const setList = (set) => Array.from(SET_.values.call(set));
+  const mapList = (map) => Array.from(MAP_.entries.call(map));
+  const isAbstractRange = (r) => (G.Range && r instanceof G.Range) || (G.StaticRange && r instanceof G.StaticRange);
+  const HIGHLIGHT_TYPES = ['highlight', 'spelling-error', 'grammar-error'];
+  const highlightData = new WeakMap();
+  const highlightOf = (h) => {
+    const d = highlightData.get(h);
+    if (!d) throw new TypeError('Illegal invocation');
+    return d;
+  };
+  // `long` conversion.
+  const toLong = (v) => {
+    const n = Number(v);
+    if (!Number.isFinite(n)) return 0;
+    return Number(BigInt.asIntN(32, BigInt(Math.trunc(n))));
+  };
+  let registry = null;
+  const syncHighlights = () => {
+    if (!registry) return;
+    const list = mapList(registryData.get(registry).map).map(([name, h], order) => ({ name, h, order }));
+    list.sort((a, b) => highlightOf(a.h).priority - highlightOf(b.h).priority || a.order - b.order);
+    N.setHighlights(list.map(({ name, h }) => [name, ...setList(highlightOf(h).set)]));
+  };
+  class Highlight {
+    constructor(...initialRanges) {
+      const d = { set: new Set(), priority: 0, type: 'highlight' };
+      highlightData.set(this, d);
+      for (const r of initialRanges) {
+        if (!isAbstractRange(r)) {
+          throw new TypeError("Failed to construct 'Highlight': parameter is not of type 'AbstractRange'.");
+        }
+        SET_.add.call(d.set, r);
+      }
+    }
+    get priority() { return highlightOf(this).priority; }
+    set priority(v) {
+      highlightOf(this).priority = toLong(v);
+      syncHighlights();
+    }
+    get type() { return highlightOf(this).type; }
+    set type(v) {
+      const t = String(v);
+      // Invalid enumeration values are ignored.
+      if (HIGHLIGHT_TYPES.includes(t)) highlightOf(this).type = t;
+    }
+    get size() { return SET_.size.call(highlightOf(this).set); }
+    has(range) { return SET_.has.call(highlightOf(this).set, range); }
+    add(range) {
+      const d = highlightOf(this);
+      if (!isAbstractRange(range)) {
+        throw new TypeError("Failed to execute 'add' on 'Highlight': parameter 1 is not of type 'AbstractRange'.");
+      }
+      if (!SET_.has.call(d.set, range)) {
+        SET_.add.call(d.set, range);
+        syncHighlights();
+      }
+      return this;
+    }
+    delete(range) {
+      const r = SET_.delete.call(highlightOf(this).set, range);
+      if (r) syncHighlights();
+      return r;
+    }
+    clear() {
+      const d = highlightOf(this);
+      if (SET_.size.call(d.set)) {
+        SET_.clear.call(d.set);
+        syncHighlights();
+      }
+    }
+    forEach(callback, thisArg) {
+      const d = highlightOf(this);
+      if (typeof callback !== 'function') throw new TypeError("Failed to execute 'forEach' on 'Highlight': The callback provided as parameter 1 is not a function.");
+      for (const r of setList(d.set)) callback.call(thisArg, r, r, this);
+    }
+    values() { return SET_.values.call(highlightOf(this).set); }
+    entries() { return SET_.entries.call(highlightOf(this).set); }
+  }
+  Object.defineProperty(Highlight.prototype, 'keys', { value: Highlight.prototype.values, writable: true, configurable: true });
+  Object.defineProperty(Highlight.prototype, Symbol.iterator, { value: Highlight.prototype.values, writable: true, configurable: true });
+  Object.defineProperty(Highlight.prototype, Symbol.toStringTag, { value: 'Highlight', configurable: true });
+  global('Highlight', Highlight);
+
+  const registryData = new WeakMap();
+  const registryOf = (r) => {
+    const d = registryData.get(r);
+    if (!d) throw new TypeError('Illegal invocation');
+    return d;
+  };
+  class HighlightRegistry {
+    constructor(token) {
+      if (token !== TOKEN) illegal();
+      registryData.set(this, { map: new Map() });
+    }
+    get size() { return MAP_.size.call(registryOf(this).map); }
+    has(name) { return MAP_.has.call(registryOf(this).map, String(name)); }
+    get(name) { return MAP_.get.call(registryOf(this).map, String(name)); }
+    set(name, highlight) {
+      const d = registryOf(this);
+      const key = String(name);
+      if (!highlightData.has(highlight)) {
+        throw new TypeError("Failed to execute 'set' on 'HighlightRegistry': parameter 2 is not of type 'Highlight'.");
+      }
+      MAP_.set.call(d.map, key, highlight);
+      syncHighlights();
+      return this;
+    }
+    delete(name) {
+      const r = MAP_.delete.call(registryOf(this).map, String(name));
+      if (r) syncHighlights();
+      return r;
+    }
+    clear() {
+      const d = registryOf(this);
+      if (MAP_.size.call(d.map)) {
+        MAP_.clear.call(d.map);
+        syncHighlights();
+      }
+    }
+    forEach(callback, thisArg) {
+      const d = registryOf(this);
+      if (typeof callback !== 'function') throw new TypeError("Failed to execute 'forEach' on 'HighlightRegistry': The callback provided as parameter 1 is not a function.");
+      for (const [k, v] of mapList(d.map)) callback.call(thisArg, v, k, this);
+    }
+    entries() { return MAP_.entries.call(registryOf(this).map); }
+    keys() { return MAP_.keys.call(registryOf(this).map); }
+    values() { return MAP_.values.call(registryOf(this).map); }
+    // The highlights over the viewport point (x, y), topmost first, with
+    // their ranges there.
+    highlightsFromPoint(x, y, options) {
+      const d = registryOf(this);
+      if (arguments.length < 2) throw new TypeError(`Failed to execute 'highlightsFromPoint' on 'HighlightRegistry': 2 arguments required, but only ${arguments.length} present.`);
+      const px = Number(x), py = Number(y);
+      if (!Number.isFinite(px) || !Number.isFinite(py)) {
+        throw new TypeError("Failed to execute 'highlightsFromPoint' on 'HighlightRegistry': The provided float value is non-finite.");
+      }
+      if (options !== undefined && options !== null && typeof options !== 'object' && typeof options !== 'function') {
+        throw new TypeError("Failed to execute 'highlightsFromPoint' on 'HighlightRegistry': The provided value is not of type 'HighlightsFromPointOptions'.");
+      }
+      const roots = (options && options.shadowRoots) ? Array.from(options.shadowRoots) : [];
+      const doc = G.document;
+      const inScope = (node) => {
+        const root = node.getRootNode();
+        return root === doc || roots.includes(root);
+      };
+      const hits = (r) => {
+        if (!inScope(r.startContainer) || !inScope(r.endContainer)) return false;
+        let live = r;
+        if (!(G.Range && r instanceof G.Range)) {
+          try {
+            live = doc.createRange();
+            live.setStart(r.startContainer, r.startOffset);
+            live.setEnd(r.endContainer, r.endOffset);
+          } catch (e) {
+            return false;
+          }
+        }
+        for (const rect of live.getClientRects()) {
+          if (px >= rect.left && px < rect.right && py >= rect.top && py < rect.bottom) return true;
+        }
+        return false;
+      };
+      const list = mapList(d.map).map(([, h], order) => ({ h, order }));
+      list.sort((a, b) => highlightOf(b.h).priority - highlightOf(a.h).priority || b.order - a.order);
+      const out = [];
+      const seen = [];
+      for (const { h } of list) {
+        if (seen.includes(h)) continue;
+        seen.push(h);
+        const ranges = setList(highlightOf(h).set).filter(hits);
+        if (ranges.length) out.push({ highlight: h, ranges });
+      }
+      return out;
+    }
+  }
+  Object.defineProperty(HighlightRegistry.prototype, Symbol.iterator, { value: HighlightRegistry.prototype.entries, writable: true, configurable: true });
+  Object.defineProperty(HighlightRegistry.prototype, Symbol.toStringTag, { value: 'HighlightRegistry', configurable: true });
+  global('HighlightRegistry', HighlightRegistry);
+  Object.defineProperty(CSSNS, 'highlights', {
+    get() {
+      if (!registry) registry = new HighlightRegistry(TOKEN);
+      return registry;
+    },
+    enumerable: true,
+    configurable: true,
+  });
+
   // ------------------------------------------------------------ matchMedia
 
   const watchedQueries = new Set();

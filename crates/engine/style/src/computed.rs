@@ -2757,6 +2757,10 @@ pub struct ElementStyles {
     pub selection: Option<Arc<ComputedValues>>,
     /// `::backdrop` of a top-layer element.
     pub backdrop: Option<Arc<ComputedValues>>,
+    /// `::highlight(name)` styles by name id
+    /// ([`crate::selectors::highlight_name_id`]), for the names that rules
+    /// style.
+    pub highlights: Vec<(u16, Arc<ComputedValues>)>,
 }
 
 /// Equal values, the same allocation first (comparing every computed value
@@ -2779,6 +2783,12 @@ impl PartialEq for ElementStyles {
             && opt(&self.marker, &o.marker)
             && opt(&self.selection, &o.selection)
             && opt(&self.backdrop, &o.backdrop)
+            && self.highlights.len() == o.highlights.len()
+            && self
+                .highlights
+                .iter()
+                .zip(&o.highlights)
+                .all(|(a, b)| a.0 == b.0 && same_values(&a.1, &b.1))
     }
 }
 

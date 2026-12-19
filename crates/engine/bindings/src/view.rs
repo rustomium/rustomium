@@ -1157,6 +1157,45 @@ fn n_set_custom_states(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     Ok(Value::Undefined)
 }
 
+/// `N.setHighlights(list)`: the custom highlights of the current document
+/// (`CSS.highlights`) in painting order, each `[name, ...ranges]`.
+fn n_set_highlights(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let Value::Object(list) = c.arg(0) else {
+        return Ok(Value::Undefined);
+    };
+    let doc = crate::dom::window::current_document(vm)?;
+    let array = |vm: &mut Vm, o: ObjRef| -> JsResult<Vec<Value>> {
+        let this = Value::Object(o);
+        let len = vm.get(o, &PropertyKey::from_static("length"), &this)?;
+        let len = vm.to_number(&len)?;
+        let len = if len.is_finite() { len as u32 } else { 0 };
+        let mut out = Vec::new();
+        for i in 0..len {
+            out.push(vm.get(o, &PropertyKey::from(i), &this)?);
+        }
+        Ok(out)
+    };
+    let mut entries = Vec::new();
+    for item in array(vm, list)? {
+        let Value::Object(item) = item else { continue };
+        let values = array(vm, item)?;
+        let Some((name, ranges)) = values.split_first() else {
+            continue;
+        };
+        let name = vm.to_string(name)?.to_rust_string().into_boxed_str();
+        let ranges = ranges
+            .iter()
+            .filter_map(|r| match r {
+                Value::Object(o) => crate::dom::range::highlight_range(vm, *o),
+                _ => None,
+            })
+            .collect();
+        entries.push(rustomium_dom::HighlightEntry { name, ranges });
+    }
+    crate::dom::node::with_dom_mut(vm, |d| d.set_highlights(doc, entries));
+    Ok(Value::Undefined)
+}
+
 /// `N.handlerGet(target, type)`: the event handler of an event target
 /// (event handler IDL attributes the preludes define).
 fn n_handler_get(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
@@ -2440,6 +2479,7 @@ const NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
     ("scroll", 0, n_scroll),
     ("touchPoints", 0, n_touch_points),
     ("setCustomStates", 2, n_set_custom_states),
+    ("setHighlights", 1, n_set_highlights),
     ("handlerGet", 2, n_handler_get),
     ("handlerSet", 3, n_handler_set),
     ("scrollTo", 3, n_scroll_to),

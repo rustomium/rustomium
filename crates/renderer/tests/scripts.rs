@@ -372,6 +372,22 @@ fn touches_tap_with_compatibility_mouse_events_and_pan() {
     let _ = r.shutdown();
 }
 
+#[test]
+fn custom_highlights_paint_with_their_highlight_styles() {
+    let r = renderer(true);
+    let out = load(&r, &page_url("highlight.html"));
+    assert_eq!(out.title, "highlight");
+    let frame = out.frame.expect("a frame");
+    let img = raster(&frame);
+    let s = VIEWPORT.scale;
+    let px = |x: f32, y: f32| img.pixel((x * s) as u32, (y * s) as u32);
+    // The highlighted first characters get the `::highlight(found)`
+    // background; the rest of the line does not.
+    assert_eq!(px(2.0, 2.0), [255, 255, 0, 255]);
+    assert_eq!(px(300.0, 2.0), [255, 255, 255, 255]);
+    let _ = r.shutdown();
+}
+
 /// A trusted click at `(x, y)`: move, press, release, click.
 fn click_at(r: &RendererHandle, x: f32, y: f32) {
     let mods = ClickModifiers::default();

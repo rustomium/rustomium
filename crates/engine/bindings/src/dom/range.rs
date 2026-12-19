@@ -76,6 +76,16 @@ pub fn live_range(vm: &Vm, o: ObjRef) -> Option<LiveRange> {
         .map(|d| d.live.clone())
 }
 
+/// The range of a `Range` or `StaticRange` object, for custom highlights.
+pub fn highlight_range(vm: &Vm, o: ObjRef) -> Option<rustomium_dom::HighlightRange> {
+    let h = vm.host_data(o)?;
+    if let Some(d) = h.payload::<RangeData>() {
+        return Some(rustomium_dom::HighlightRange::Live(d.live.clone()));
+    }
+    h.payload::<StaticRangeData>()
+        .map(|d| rustomium_dom::HighlightRange::Static(d.bounds))
+}
+
 fn live(vm: &mut Vm, o: ObjRef) -> JsResult<LiveRange> {
     match live_range(vm, o) {
         Some(l) => Ok(l),

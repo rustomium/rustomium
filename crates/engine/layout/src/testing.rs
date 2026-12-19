@@ -355,6 +355,7 @@ impl SimpleStyler {
                 marker: pseudo_style(Pseudo::Marker),
                 selection: None,
                 backdrop: None,
+                highlights: Vec::new(),
             };
             styler.styles.insert(node, styles);
             if matches!(cv.display, Display::None) {

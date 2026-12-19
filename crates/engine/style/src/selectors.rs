@@ -46,9 +46,40 @@ pub enum PseudoElement {
     Selection,
     /// `::backdrop` (behind top-layer elements)
     Backdrop,
+    /// `::highlight(name)` (a custom highlight, CSS Custom Highlight API):
+    /// the name's id (see [`highlight_name_id`]).
+    Highlight(u16),
     /// A pseudo-element we parse but never generate (`::placeholder`,
     /// `::first-line`, …); rules using it never apply.
     Unsupported,
+}
+
+/// The names of `::highlight()` pseudo-elements, by id.
+static HIGHLIGHT_NAMES: std::sync::Mutex<Vec<Box<str>>> = std::sync::Mutex::new(Vec::new());
+
+/// The id of the custom highlight name `name` (`::highlight(name)`);
+/// `None` once too many names were seen.
+pub fn highlight_name_id(name: &str) -> Option<u16> {
+    let mut names = HIGHLIGHT_NAMES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(i) = names.iter().position(|n| &**n == name) {
+        return u16::try_from(i).ok();
+    }
+    let id = u16::try_from(names.len()).ok()?;
+    names.push(name.into());
+    Some(id)
+}
+
+/// The id of `name` if a `::highlight(name)` selector was parsed.
+pub fn known_highlight_name(name: &str) -> Option<u16> {
+    let names = HIGHLIGHT_NAMES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    names
+        .iter()
+        .position(|n| &**n == name)
+        .and_then(|i| u16::try_from(i).ok())
 }
 
 /// An attribute selector operator.
@@ -1019,11 +1050,30 @@ impl Parser<'_> {
             ComponentValue::Function(f) => {
                 // `::part()`, `::slotted()`, `::highlight()`, `::picker()`…
                 let n = f.name.to_ascii_lowercase();
+                if n == "highlight" {
+                    let mut t = Toks::new(&f.arguments);
+                    t.skip_ws();
+                    // `::highlight(*)` (every highlight): parsed, not
+                    // painted.
+                    let tok = t.bump()?;
+                    if matches!(tok, ComponentValue::Token(Token::Delim('*'), _)) {
+                        t.skip_ws();
+                        return t.at_end().then_some(PseudoElement::Unsupported);
+                    }
+                    let name = tok.ident()?;
+                    t.skip_ws();
+                    if !t.at_end() {
+                        return None;
+                    }
+                    return Some(
+                        highlight_name_id(name)
+                            .map_or(PseudoElement::Unsupported, PseudoElement::Highlight),
+                    );
+                }
                 return matches!(
                     n.as_str(),
                     "part"
                         | "slotted"
-                        | "highlight"
                         | "picker"
                         | "view-transition-group"
                         | "view-transition-image-pair"
