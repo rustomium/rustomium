@@ -2648,6 +2648,7 @@ pub(crate) fn install_prelude(vm: &mut Vm) {
     crate::wakelock::install_wakelock_prelude(vm);
     crate::share::install_share_prelude(vm);
     crate::workers::lazy::install(vm, crate::workers::lazy::Lazy::WindowStorage);
+    crate::workers::lazy::install(vm, crate::workers::lazy::Lazy::Fs);
     crate::workers::install_workers_prelude(vm);
     crate::workers::lazy::install(vm, crate::workers::lazy::Lazy::Canvas);
     crate::workers::lazy::install(vm, crate::workers::lazy::Lazy::WebSocket);

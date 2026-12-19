@@ -169,6 +169,10 @@ pub enum SerializedValue {
     },
     /// A `CryptoKey`: its internal slots.
     CryptoKey(crate::crypto::SealedKey),
+    /// A `FileSystemHandle`: its kind, name, root, path and origin as
+    /// fs.js serializes them (checked there when deserialized, and by the
+    /// storage service on every use).
+    FsHandle(String),
     /// A transferred `OffscreenCanvas`: its size and the placeholder
     /// `<canvas>` it presents to (`link`, see
     /// [`crate::canvas::placeholder_slot`]; 0 for none).
@@ -252,6 +256,7 @@ impl SerializedValue {
             }
             S::ImageData { data, .. } | S::ImageBitmap { data, .. } => 48 + data.len(),
             S::CryptoKey(k) => 48 + k.algorithm.len() + k.data.len(),
+            S::FsHandle(t) => 16 + t.len(),
             _ => 16,
         }
     }
@@ -561,6 +566,10 @@ impl Reader {
                     None => return Err(clone_error(vm, "Invalid serialized data.")),
                 }
             }
+            "fsh" => {
+                let text = a(vm, 2)?;
+                S::FsHandle(rstr(vm, &text)?)
+            }
             "file" => {
                 let name = a(vm, 2)?;
                 let mime = a(vm, 3)?;
@@ -820,6 +829,7 @@ impl Writer {
                 let sealed = crate::crypto::seal(vm, k.clone());
                 vec![tag("cryptokey"), id, sealed]
             }
+            S::FsHandle(t) => vec![tag("fsh"), id, Value::str(t)],
             S::OffscreenCanvas {
                 width,
                 height,
@@ -1105,6 +1115,10 @@ fn put_value(out: &mut Vec<u8>, v: &SerializedValue, depth: usize) {
             out.push(31);
             put_bytes(out, &k.encode());
         }
+        S::FsHandle(t) => {
+            out.push(32);
+            put_bytes(out, t.as_bytes());
+        }
     }
 }
 
@@ -1331,6 +1345,7 @@ impl WireReader<'_> {
                 }
             }
             31 => S::CryptoKey(crate::crypto::SealedKey::decode(self.bytes()?)?),
+            32 => S::FsHandle(String::from_utf8(self.bytes()?.to_vec()).ok()?),
             _ => return None,
         })
     }
@@ -1437,6 +1452,10 @@ mod tests {
                     usages: "encrypt,decrypt".into(),
                     data: vec![7; 16],
                 }),
+            ),
+            (
+                w("handle"),
+                S::FsHandle(r#"["file","a",0,["a"],"https://a.test"]"#.into()),
             ),
             (w("self"), S::Ref(0)),
             (w("port"), S::Port(0)),

@@ -89,8 +89,8 @@ mod memstats;
 mod netapi;
 mod netstream;
 mod observers;
-mod paint_timing;
 pub mod pages;
+mod paint_timing;
 pub mod pdf;
 pub mod pdf_vector;
 mod preload;
@@ -724,11 +724,16 @@ pub fn spawn_frame_renderer(
         let shm = SharedMemory::create(remote::FRAME_BUFFER_SIZE).map_err(err)?;
         let storage = match storage {
             Some((handle, session)) => {
-                let (connection, link) = match top_level.clone() {
-                    Some(top) => handle.connect_link_partitioned(lock.clone(), top, session),
-                    None => handle.connect_link(lock.clone(), session),
-                }
-                .map_err(err)?;
+                // The service may hand this renderer the open files of its
+                // synchronous access handles (`rustomium_storage::fs`).
+                let (connection, link) = handle
+                    .connect_link_brokered(
+                        lock.clone(),
+                        top_level.clone(),
+                        session,
+                        transferer.clone(),
+                    )
+                    .map_err(err)?;
                 watch_storage(connection, handle);
                 Some((transferer.link(link).map_err(err)?, lock.clone()))
             }

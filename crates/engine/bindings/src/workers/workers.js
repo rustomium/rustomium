@@ -241,6 +241,9 @@
       }
       const sealed = cryptoSeal(v);
       if (sealed) return ['cryptokey', id, sealed];
+      // FileSystemHandle (fs.js's clone hook; none exists before it ran).
+      const fsh = G.__rustomiumFsClone && G.__rustomiumFsClone.serialize(v);
+      if (fsh) return ['fsh', id, fsh];
       const canvas = canvasHook();
       if (canvas) {
         const f = canvas.serialize(v, others.includes(v));
@@ -314,6 +317,11 @@
           out = new G.WebAssembly.Module(rec[2]);
           break;
         case 'cryptokey': out = cryptoUnseal(rec[2]); break;
+        case 'fsh':
+          void G.FileSystemHandle; // Loads fs.js.
+          if (!G.__rustomiumFsClone) throw fail('FileSystemHandle could not be cloned.', 'DataCloneError');
+          out = G.__rustomiumFsClone.deserialize(rec[2]);
+          break;
         case 'imgdata': case 'imgbmp': case 'offscreen':
           out = canvasLoad().deserialize(kind, rec.slice(2));
           break;
@@ -767,7 +775,7 @@
     'CountQueuingStrategy', 'WebAssembly', 'GPU', 'NavigatorUAData', 'TrustedTypePolicyFactory', 'trustedTypes',
     'TrustedHTML', 'TrustedScript', 'TrustedScriptURL', 'TrustedTypePolicy', 'Iterator', 'scheduler', 'Scheduler',
     'TaskController', 'TaskSignal', 'TaskPriorityChangeEvent']);
-  const WORKER_FAMILIES = /^(IDB|Readable|Writable|Transform|__rustomium)/;
+  const WORKER_FAMILIES = /^(IDB|Readable|Writable|Transform|FileSystem|__rustomium)/;
 
   N.setHook('workerScope', function workerScope(kind) {
     if (kind === 'audioworklet') { workletScope(); return; }
