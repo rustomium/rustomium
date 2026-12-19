@@ -1080,6 +1080,8 @@ pub fn apply_secure_context(vm: &mut Vm, realm: oxide_js::vm::RealmId) {
                 "unregisterProtocolHandler",
                 "locks",
                 "wakeLock",
+                "share",
+                "canShare",
             ][..],
         ),
     ] {

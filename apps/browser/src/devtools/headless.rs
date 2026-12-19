@@ -150,6 +150,7 @@ impl Headless {
                                 rustomium_media::capture::request::CaptureError::denied(),
                             )),
                             PageRequest::Devices { .. } => PageReply::Devices(Vec::new()),
+                            PageRequest::Share { .. } => PageReply::Shared(false),
                             PageRequest::StopCapture { .. }
                             | PageRequest::MediaSession(_)
                             | PageRequest::WakeLock { .. } => continue,

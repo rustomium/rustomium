@@ -378,7 +378,6 @@ pub struct IntersectionGeometry {
     pub root_bounds: Option<RectF>,
 }
 
-
 /// What a piece of [`PaintedContent`] is, for Paint Timing and Largest
 /// Contentful Paint.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2520,6 +2519,7 @@ pub(crate) fn install_prelude(vm: &mut Vm) {
     crate::locks::install_locks_prelude(vm);
     crate::mediasession::install_mediasession_prelude(vm);
     crate::wakelock::install_wakelock_prelude(vm);
+    crate::share::install_share_prelude(vm);
     crate::workers::lazy::install(vm, crate::workers::lazy::Lazy::WindowStorage);
     crate::workers::install_workers_prelude(vm);
     crate::workers::lazy::install(vm, crate::workers::lazy::Lazy::Canvas);

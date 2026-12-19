@@ -267,9 +267,12 @@ const TREES: &[&str] = &[
     "event-timing",
     "resource-timing",
     "navigation-timing",
+    // Web Locks, Media Session, Screen Wake Lock, Vibration, Web Share.
     "web-locks",
     "mediasession",
     "screen-wake-lock",
+    "vibration",
+    "web-share",
 ];
 
 /// Directory names never searched below [`TREES`] (as in the WPT

@@ -107,6 +107,17 @@ pub enum BrowserRequest {
         /// Whether a lock is held now.
         hold: bool,
     },
+    /// `navigator.share()` (answered with [`BrowserReply::Shared`]): the
+    /// renderer checked user activation and validated the data (the URL
+    /// is an absolute http(s) URL or empty).
+    Share {
+        /// The title (may be empty).
+        title: String,
+        /// The text (may be empty).
+        text: String,
+        /// The URL (may be empty).
+        url: String,
+    },
 }
 
 /// The browser's answer to a [`BrowserRequest`], or (with request id 0) an
@@ -148,6 +159,8 @@ pub enum BrowserReply {
     /// (Request id 0.) A media key or a button of the OS media overlay
     /// (see [`BrowserRequest::MediaSession`]).
     MediaSessionAction(crate::mediasession::MediaSessionAction),
+    /// Whether the user shared (`false`: canceled or failed).
+    Shared(bool),
 }
 
 /// The battery status the Battery Status API reports
@@ -403,7 +416,7 @@ pub fn deliver_browser_reply(vm: &mut Vm, id: u64, reply: BrowserReply) {
     let Some(cb) = cb else { return };
     let arg = match reply {
         BrowserReply::Permission(s) => Value::str(&s),
-        BrowserReply::Fullscreen(b) => Value::Bool(b),
+        BrowserReply::Fullscreen(b) | BrowserReply::Shared(b) => Value::Bool(b),
         BrowserReply::KeyboardLayout(keys) if !keys.is_empty() => {
             let entries = keys
                 .into_iter()
@@ -567,7 +580,7 @@ pub(crate) fn n_permission(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
 
 /// `N.activation(consume)`: whether the page has transient user
 /// activation (consuming it when `consume`).
-fn n_activation(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+pub(crate) fn n_activation(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     let Some(h) = crate::view::host_of(vm) else {
         return Ok(Value::Bool(false));
     };

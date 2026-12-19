@@ -100,6 +100,7 @@ pub fn refuse_page_request(request: &PageRequest) -> Option<PageReply> {
             PageReply::KeyboardLayout(crate::system_info::keyboard_layout())
         }
         PageRequest::Battery => PageReply::Battery(crate::system_info::battery()),
+        PageRequest::Share { .. } => PageReply::Shared(false),
         PageRequest::Media { .. } => PageReply::Media(Err(CaptureError::denied())),
         PageRequest::Devices { .. } => PageReply::Devices(Vec::new()),
         PageRequest::StopCapture { .. }

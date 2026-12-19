@@ -423,6 +423,43 @@ pub(super) fn request(
             }
         }
         PageRequest::WakeLock { hold } => crate::wake_lock::set(tab_id, hold),
+        PageRequest::Share { title, text, url } => {
+            // Only the tab in front shares (the renderer checked the
+            // user activation).
+            if !active {
+                reply(state, PageReply::Shared(false));
+                return;
+            }
+            #[cfg(windows)]
+            if let Some(hwnd) = crate::gpu::window_of(&state.window)
+                && crate::share::show_sheet(
+                    hwnd,
+                    tab_id,
+                    id,
+                    (title.clone(), text.clone(), url.clone()),
+                    waker.clone(),
+                )
+            {
+                return;
+            }
+            // No share sheet: the link goes to the clipboard.
+            let copied = crate::share::clipboard_text(&title, &text, &url).to_owned();
+            crate::clipboard::SystemClipboard::default().write(&copied, None);
+            let what = if url.is_empty() { "Text" } else { "Link" };
+            queue(
+                |tag| PagePromptView {
+                    tab: tab_id,
+                    tag,
+                    icon: Icon::Bell,
+                    title: format!("{what} copied to the clipboard"),
+                    lines: vec![copied.chars().take(120).collect()],
+                    fields: Vec::new(),
+                    buttons: vec![PromptButton::new("Close", true)],
+                },
+                Action::Notification,
+            );
+            reply(state, PageReply::Shared(true));
+        }
         PageRequest::MediaSession(info) => {
             if info.valid() {
                 crate::media_session::update(tab_id, info, waker);
@@ -802,6 +839,17 @@ impl App {
             self.drop_files(dropped);
         }
         self.poll_capture();
+        // Finished shares (the OS share sheet).
+        for (tab, id, shared) in crate::share::finished() {
+            if let Some(t) = self
+                .windows
+                .iter_mut()
+                .flat_map(|w| w.tabs.iter_mut())
+                .find(|t| t.id == tab)
+            {
+                t.page_reply(id, rustomium_renderer::protocol::PageReply::Shared(shared));
+            }
+        }
         // Media keys and the OS media overlay's buttons.
         for (tab, reply) in crate::media_session::take_actions() {
             if let Some(t) = self

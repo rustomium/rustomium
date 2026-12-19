@@ -623,6 +623,10 @@ impl WptView {
                     });
                     BrowserReply::Devices(out)
                 }
+                // No share sheet here: the share is canceled (answered
+                // later, as by a browser, so the share stays pending for
+                // the rest of the task).
+                BrowserRequest::Share { .. } => BrowserReply::Shared(false),
                 _ => continue,
             };
             page.deliver_browser_reply(id, reply);
@@ -1104,7 +1108,9 @@ impl WptView {
             if !self.css_images.borrow_mut().insert(u.clone()) {
                 continue;
             }
-            let Some(url) = join(&self.url, &u) else { continue };
+            let Some(url) = join(&self.url, &u) else {
+                continue;
+            };
             if let ImageState::Loaded(image, ..) = self.load_image(&url, None) {
                 self.layout.set_css_image(u, image);
                 any = true;
@@ -1169,6 +1175,17 @@ impl WptView {
 }
 
 impl ViewHost for WptView {
+    /// User activation from the input test_driver performs (clicks,
+    /// `bless()`, key presses).
+    fn consume_user_activation(&self) -> bool {
+        self.input.borrow_mut().transient_activation(true)
+    }
+    fn has_user_activation(&self) -> bool {
+        self.input.borrow_mut().transient_activation(false)
+    }
+    fn has_sticky_activation(&self) -> bool {
+        self.input.borrow().sticky_activation()
+    }
     /// WebRTC on a network service of this process (loopback tests connect
     /// two peer connections of the page over real UDP).
     fn rtc_open(
@@ -1223,7 +1240,9 @@ impl ViewHost for WptView {
     ) -> bool {
         use rustomium_bindings::browser::BrowserRequest;
         match request {
-            BrowserRequest::Media { .. } | BrowserRequest::Devices { .. } => {
+            BrowserRequest::Media { .. }
+            | BrowserRequest::Devices { .. }
+            | BrowserRequest::Share { .. } => {
                 self.capture.borrow_mut().push((id, request));
                 true
             }

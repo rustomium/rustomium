@@ -833,6 +833,15 @@ pub enum PageRequest {
         /// Whether a lock is held now.
         hold: bool,
     },
+    /// `navigator.share()` (answered with [`PageReply::Shared`]).
+    Share {
+        /// The title (may be empty).
+        title: String,
+        /// The text (may be empty).
+        text: String,
+        /// An absolute http(s) URL, or empty.
+        url: String,
+    },
 }
 
 /// The browser's answer to a [`PageRequest`].
@@ -865,6 +874,8 @@ pub enum PageReply {
     CaptureEnded(u64),
     /// (Request id 0.) Devices were added or removed.
     DevicesChanged,
+    /// Whether the user shared (`false`: canceled).
+    Shared(bool),
     /// (Request id 0.) A media key or OS media overlay button for the
     /// page's media session.
     MediaSessionAction {
@@ -1814,6 +1825,13 @@ impl Validate for FromRenderer {
                     PageRequest::StopCapture { .. } => true,
                     PageRequest::MediaSession(m) => m.valid(),
                     PageRequest::WakeLock { .. } => true,
+                    PageRequest::Share { title, text, url } => {
+                        title.len() <= 4096
+                            && text.len() <= 256 * 1024
+                            && (url.is_empty()
+                                || (url.len() <= 8192
+                                    && (url.starts_with("https://") || url.starts_with("http://"))))
+                    }
                 };
                 if ok {
                     Ok(())

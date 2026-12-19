@@ -23,6 +23,8 @@ use crate::wpt_serve::WptView;
 /// Double clicks: presses at most this far apart (ms of page time, px).
 const DOUBLE_CLICK_MS: f64 = 500.0;
 const DOUBLE_CLICK_PX: f64 = 4.0;
+/// How long transient user activation lasts (as in the renderer).
+const ACTIVATION_DURATION: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// The input devices' state, kept across requests (WebDriver's input
 /// state).
@@ -52,11 +54,39 @@ pub(crate) struct InputState {
     pointer_modality: bool,
     /// The `pointerType` of the pointer events being dispatched.
     pointer_type: String,
+    /// When the page last got transient user activation (a press or a
+    /// key down; HTML "activation triggering input event").
+    activation: Option<std::time::Instant>,
+    /// The page has had user activation (sticky activation).
+    sticky: bool,
 }
 
 impl InputState {
     fn modifier(&self, name: &str) -> bool {
         self.modifiers.iter().any(|m| m == name)
+    }
+
+    /// Records an activation-triggering input event.
+    fn activate(&mut self) {
+        self.activation = Some(std::time::Instant::now());
+        self.sticky = true;
+    }
+
+    /// Whether the page has transient user activation (consuming it
+    /// when `consume`).
+    pub(crate) fn transient_activation(&mut self, consume: bool) -> bool {
+        let active = self
+            .activation
+            .is_some_and(|t| t.elapsed() < ACTIVATION_DURATION);
+        if consume {
+            self.activation = None;
+        }
+        active
+    }
+
+    /// Whether the page has had user activation.
+    pub(crate) fn sticky_activation(&self) -> bool {
+        self.sticky
     }
 
     /// Whether a newly focused element shows a focus indicator.
@@ -339,6 +369,8 @@ fn button(page: &mut Page, view: &WptView, down: bool, button: i16) {
         let mut s = view.input.borrow_mut();
         s.pointer_modality = true;
         if down {
+            // A mouse press activates the page (pointerdown of a mouse).
+            s.activate();
             s.buttons |= button_bit(button);
         } else {
             s.buttons &= !button_bit(button);
@@ -584,6 +616,10 @@ fn key(page: &mut Page, view: &WptView, down: bool, key: &str, code: &str, locat
     {
         let mut s = view.input.borrow_mut();
         s.pointer_modality = false;
+        // A key down activates the page, Escape excepted.
+        if down && key != "Escape" {
+            s.activate();
+        }
         if is_modifier {
             if down {
                 if !s.modifier(key) {

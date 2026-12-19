@@ -30,6 +30,7 @@ mod passwords;
 mod printers;
 mod process;
 mod profile;
+mod share;
 mod tab;
 mod taskmgr;
 mod tracing;

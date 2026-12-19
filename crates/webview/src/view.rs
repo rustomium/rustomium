@@ -788,6 +788,8 @@ impl WebView {
                         rustomium_media::capture::request::CaptureError::denied(),
                     ))),
                     PageRequest::Devices { .. } => Some(PageReply::Devices(Vec::new())),
+                    // No share sheet in a web view: canceled.
+                    PageRequest::Share { .. } => Some(PageReply::Shared(false)),
                     // No OS media overlay in a web view.
                     PageRequest::StopCapture { .. }
                     | PageRequest::MediaSession(_)
