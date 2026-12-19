@@ -105,7 +105,9 @@ pub fn refuse_page_request(request: &PageRequest) -> Option<PageReply> {
         PageRequest::Devices { .. } => PageReply::Devices(Vec::new()),
         PageRequest::StopCapture { .. }
         | PageRequest::MediaSession(_)
-        | PageRequest::WakeLock { .. } => return None,
+        | PageRequest::WakeLock { .. }
+        | PageRequest::Gamepads { .. }
+        | PageRequest::GamepadEffect(_) => return None,
     })
 }
 

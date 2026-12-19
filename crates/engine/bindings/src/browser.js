@@ -646,4 +646,48 @@
       if (!N.request('print', null, end)) end();
     });
   }
+  // ------------------------------------------------------------ document.permissionsPolicy
+  // https://w3c.github.io/webappsec-permissions-policy/#the-policy-object
+  // The policy-controlled features this engine checks; an inherited
+  // policy follows the frames' `allow` attributes (see browser.rs).
+  if (G.Document) {
+    const FEATURES = ['camera', 'fullscreen', 'gamepad', 'keyboard-map', 'microphone'];
+    const docOf = new WeakMap();
+    class PermissionsPolicy {
+      constructor() { illegal(); }
+      allowsFeature(feature, origin) {
+        feature = String(feature);
+        if (!FEATURES.includes(feature)) return false;
+        const doc = docOf.get(this);
+        if (!doc || !N.policyAllowed(doc, feature)) return false;
+        if (origin === undefined) return true;
+        let o;
+        try { o = new URL(String(origin)).origin; } catch (e) { return false; }
+        // Other origins than the document's: only features allowed
+        // everywhere by default.
+        return o === doc.defaultView?.origin || feature === 'gamepad' || feature === 'keyboard-map';
+      }
+      features() { return FEATURES.slice(); }
+      allowedFeatures() { return FEATURES.filter((f) => this.allowsFeature(f)); }
+      getAllowlistForFeature(feature) {
+        feature = String(feature);
+        if (!this.allowsFeature(feature)) return [];
+        if (feature === 'gamepad' || feature === 'keyboard-map') return ['*'];
+        const o = docOf.get(this).defaultView?.origin;
+        return o && o !== 'null' ? [o] : [];
+      }
+    }
+    tag(PermissionsPolicy, 'PermissionsPolicy');
+    global('PermissionsPolicy', PermissionsPolicy);
+    const policies = new WeakMap();
+    getter(Document.prototype, 'permissionsPolicy', function () {
+      let p = policies.get(this);
+      if (!p) {
+        p = Object.create(PermissionsPolicy.prototype);
+        docOf.set(p, this);
+        policies.set(this, p);
+      }
+      return p;
+    });
+  }
 })

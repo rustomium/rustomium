@@ -49,6 +49,7 @@ pub mod rt;
 pub mod scheduler;
 pub mod locks;
 pub mod mediasession;
+pub mod gamepad;
 pub mod share;
 pub mod wakelock;
 pub mod timeline;

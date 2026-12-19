@@ -16,6 +16,7 @@ mod devtools;
 mod downloads;
 mod fixup;
 mod frame_tree;
+mod gamepad;
 mod gpu;
 mod headless;
 mod history;

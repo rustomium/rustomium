@@ -62,6 +62,8 @@ fn to_protocol(request: BrowserRequest) -> PageRequest {
         BrowserRequest::Devices { origin } => PageRequest::Devices { origin },
         BrowserRequest::StopCapture { source } => PageRequest::StopCapture { source },
         BrowserRequest::WakeLock { hold } => PageRequest::WakeLock { hold },
+        BrowserRequest::Gamepads { watch } => PageRequest::Gamepads { watch },
+        BrowserRequest::GamepadEffect(e) => PageRequest::GamepadEffect(e),
         BrowserRequest::Share { title, text, url } => PageRequest::Share { title, text, url },
         BrowserRequest::MediaSession(m) => {
             PageRequest::MediaSession(crate::protocol::MediaSessionInfo {
@@ -133,6 +135,10 @@ impl Renderer {
                     PageReply::CaptureEnded(s) => BrowserReply::CaptureEnded(s),
                     PageReply::DevicesChanged => BrowserReply::DevicesChanged,
                     PageReply::Shared(b) => BrowserReply::Shared(b),
+                    PageReply::Gamepads(mut pads) => {
+                        pads.retain(rustomium_bindings::gamepad::GamepadSnapshot::valid);
+                        BrowserReply::Gamepads(pads)
+                    }
                     PageReply::MediaSessionAction {
                         action,
                         seek_offset,

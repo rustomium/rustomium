@@ -118,6 +118,16 @@ pub enum BrowserRequest {
         /// The URL (may be empty).
         url: String,
     },
+    /// The page reads gamepads (`watch`: `getGamepads()` or a gamepad
+    /// event listener) or no longer does (not answered): the browser then
+    /// sends the focused page [`BrowserReply::Gamepads`] when they change.
+    Gamepads {
+        /// Whether the page reads gamepads now.
+        watch: bool,
+    },
+    /// `GamepadHapticActuator.playEffect()` / `reset()` (not answered;
+    /// the browser plays it only for the focused page).
+    GamepadEffect(crate::gamepad::GamepadEffect),
 }
 
 /// The browser's answer to a [`BrowserRequest`], or (with request id 0) an
@@ -161,6 +171,9 @@ pub enum BrowserReply {
     MediaSessionAction(crate::mediasession::MediaSessionAction),
     /// Whether the user shared (`false`: canceled or failed).
     Shared(bool),
+    /// (Request id 0.) The gamepads now, for the focused page (after a
+    /// user gesture on a pad; see [`BrowserRequest::Gamepads`]).
+    Gamepads(Vec<crate::gamepad::GamepadSnapshot>),
 }
 
 /// The battery status the Battery Status API reports
@@ -385,6 +398,10 @@ pub fn deliver_browser_reply(vm: &mut Vm, id: u64, reply: BrowserReply) {
                 crate::mediasession::action(vm, a);
                 Ok(None)
             }
+            BrowserReply::Gamepads(pads) => {
+                crate::gamepad::deliver(vm, &pads);
+                Ok(None)
+            }
             _ => Ok(None),
         };
         if let Err(t) = r {
@@ -453,7 +470,8 @@ pub fn deliver_browser_reply(vm: &mut Vm, id: u64, reply: BrowserReply) {
         | BrowserReply::DropFiles(..)
         | BrowserReply::CaptureEnded(_)
         | BrowserReply::DevicesChanged
-        | BrowserReply::MediaSessionAction(_) => Value::Undefined,
+        | BrowserReply::MediaSessionAction(_)
+        | BrowserReply::Gamepads(_) => Value::Undefined,
     };
     if let Err(t) = vm.call(&cb, Value::Undefined, &[arg]) {
         let _ = crate::dom::events::report_exception(vm, t);
@@ -791,6 +809,10 @@ pub fn allow_delegates(allow: Option<&str>, feature: &str, own: &str) -> bool {
     })
 }
 
+/// Permissions policy features whose default allowlist is `*` (the
+/// others handled here default to `'self'`).
+const DEFAULT_ALL: &[&str] = &["gamepad"];
+
 /// Whether permissions policy `feature` allows `doc`: the top-level
 /// document, or a frame document whose frame allows it (`allow="feature
 /// ..."` listing the document's origin; for `fullscreen` also
@@ -807,12 +829,21 @@ fn policy_allows(env: &crate::Env, doc: NodeId, feature: &str) -> bool {
         // An out-of-process frame: its iframe's `allow` attribute (from
         // the browser) for the frame's own origin; only for the capture
         // features (WebRTC v3), the browser checks it again.
-        if !matches!(feature, "camera" | "microphone") {
-            return false;
-        }
         let own = crate::frames::window_for_document(env, doc)
             .map(|w| w.origin.borrow().clone())
             .unwrap_or_default();
+        // Features allowed everywhere by default: unless `allow` names
+        // them for other origins.
+        if DEFAULT_ALL.contains(&feature) {
+            let named = c.allow.as_deref().is_some_and(|a| {
+                a.split(';')
+                    .any(|d| d.split_ascii_whitespace().next() == Some(feature))
+            });
+            return !named || allow_delegates(c.allow.as_deref(), feature, &own);
+        }
+        if !matches!(feature, "camera" | "microphone") {
+            return false;
+        }
         return allow_delegates(c.allow.as_deref(), feature, &own);
     }
     let Some(mut w) = crate::frames::window_for_document(env, doc) else {
@@ -880,6 +911,7 @@ fn policy_allows(env: &crate::Env, doc: NodeId, feature: &str) -> bool {
                 })
             }
             None if allowfullscreen && feature == "fullscreen" => true,
+            None if DEFAULT_ALL.contains(&feature) => true,
             None => own == parent_origin && declared == own,
         };
         if !ok {

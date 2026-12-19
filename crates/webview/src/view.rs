@@ -803,7 +803,9 @@ impl WebView {
                     // No OS media overlay in a web view.
                     PageRequest::StopCapture { .. }
                     | PageRequest::MediaSession(_)
-                    | PageRequest::WakeLock { .. } => None,
+                    | PageRequest::WakeLock { .. }
+                    | PageRequest::Gamepads { .. }
+                    | PageRequest::GamepadEffect(_) => None,
                 };
                 if let Some(reply) = reply
                     && id != 0

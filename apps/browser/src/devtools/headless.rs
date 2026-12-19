@@ -153,7 +153,9 @@ impl Headless {
                             PageRequest::Share { .. } => PageReply::Shared(false),
                             PageRequest::StopCapture { .. }
                             | PageRequest::MediaSession(_)
-                            | PageRequest::WakeLock { .. } => continue,
+                            | PageRequest::WakeLock { .. }
+                            | PageRequest::Gamepads { .. }
+                            | PageRequest::GamepadEffect(_) => continue,
                         };
                         tab.page_reply(id, reply);
                     }

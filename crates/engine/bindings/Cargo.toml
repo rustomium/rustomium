@@ -52,6 +52,8 @@ spki.workspace = true
 x25519-dalek.workspace = true
 rustomium-storage.workspace = true
 serde_json.workspace = true
+# Gamepad snapshots and effects cross the renderer protocol (gamepad.rs).
+serde.workspace = true
 
 [dev-dependencies]
 # Tests run pages with the full standard library, like the browser.

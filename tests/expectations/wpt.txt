@@ -74330,6 +74330,11 @@ fullscreen/model/remove-last-sibling.html#Remove the last of two sibling element
 fullscreen/model/remove-last.html#Remove the last element on the fullscreen element stack
 fullscreen/model/remove-parent.html#Remove the parent of the fullscreen element
 fullscreen/model/remove-single.html#Remove the single element on the fullscreen element stack
+gamepad/gamepad-default-permissions-policy.https.sub.html#Permissions-Policy allow="gamepad" allows cross-origin by default.
+gamepad/gamepad-default-permissions-policy.https.sub.html#Permissions-Policy allow="gamepad" allows cross-origin with feature allowed.
+gamepad/gamepad-default-permissions-policy.https.sub.html#Permissions-Policy allow="gamepad" allows same-origin by default.
+gamepad/idlharness-extensions.https.window.html#idl_test setup
+gamepad/idlharness.window.html#idl_test setup
 html-aam/accname-computation-by-element/area.html#area expecting name from 1 aria-labelledby ref
 html-aam/accname-computation-by-element/area.html#area expecting name from 2 aria-labelledby refs
 html-aam/accname-computation-by-element/area.html#area expecting name from alt

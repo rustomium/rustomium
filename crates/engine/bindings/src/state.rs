@@ -347,6 +347,9 @@ pub struct LoopState {
     pub media_session: Option<crate::mediasession::MediaSessionState>,
     /// The realms (documents) holding a screen wake lock.
     pub wake_locks: std::collections::HashSet<oxide_js::vm::RealmId>,
+    /// Whether the browser was asked for gamepad snapshots (see
+    /// `gamepad.rs`).
+    pub gamepads_watched: bool,
     /// The session history of each navigable as the Navigation API keeps
     /// it (`None`: the top-level one, else the frame element), so a frame's
     /// next document continues it (see `navigation.rs`).
