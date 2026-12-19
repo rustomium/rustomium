@@ -75,6 +75,17 @@ fn generic_names(generic: GenericFamily) -> &'static [&'static str] {
     }
 }
 
+/// Whether text in `font` may use a face of one of `families` (CSS
+/// family names, lowercase): whether its `font-family` names one, also
+/// through the named candidates of a generic family.
+pub(crate) fn font_uses_family(font: &Font, families: &[String]) -> bool {
+    let named = |name: &str| families.iter().any(|f| f.eq_ignore_ascii_case(name.trim()));
+    font.family.iter().any(|family| match family {
+        FontFamily::Named(name) => named(name),
+        FontFamily::Generic(g) => generic_names(*g).iter().any(|n| named(n)),
+    })
+}
+
 /// Builds the text crate's style for a computed `Font`.
 pub fn text_style(font: &Font) -> TextStyle {
     let mut families = Vec::with_capacity(font.family.len() + 1);

@@ -644,6 +644,14 @@ impl Engine {
         self.structure_generation += 1;
     }
 
+    /// Web fonts were registered: the next layout relays out with the
+    /// current styles. The box tree does not depend on fonts (an
+    /// incremental layout keeps it, and the layouts of the boxes whose
+    /// fonts did not change: see `rustomium_layout::layout_incremental`).
+    pub(crate) fn invalidate_fonts(&mut self) {
+        self.layout_generation += 1;
+    }
+
     /// Only the natural sizes of replaced elements changed (an image
     /// decoded, failed, or was found already decoded): the next layout
     /// relays out with the current styles, and an incremental one keeps

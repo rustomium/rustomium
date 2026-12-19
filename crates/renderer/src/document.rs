@@ -2587,7 +2587,7 @@ impl Document {
     /// A web font was registered: relayout (computed values do not depend
     /// on font metrics: `ex` and `ch` are 0.5em).
     fn fonts_changed(&mut self) {
-        self.engine.borrow_mut().invalidate_layout();
+        self.engine.borrow_mut().invalidate_fonts();
         self.dirty = true;
         self.with_page(|p| p.invalidate_layout());
     }

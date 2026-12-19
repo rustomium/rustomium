@@ -348,6 +348,10 @@ pub struct FontContext {
     web: WebFonts,
     /// Bumped whenever the available fonts change (see [`FontContext::generation`]).
     generation: u64,
+    /// The last generation bumps with the CSS family whose faces changed
+    /// (lowercase), or `None` when other fonts did (see
+    /// [`FontContext::families_changed_since`]).
+    family_changes: std::collections::VecDeque<(u64, Option<String>)>,
     /// Shaped lines (see [`FontContext::shape_with_direction`]).
     pub(crate) shape_cache: crate::shape::ShapeCache,
     /// Shaped words (see [`crate::words`]).
@@ -436,6 +440,7 @@ impl FontContext {
             next_id: 1,
             web: WebFonts::default(),
             generation: 0,
+            family_changes: Default::default(),
             shape_cache: Default::default(),
             word_cache: Default::default(),
         }
@@ -460,6 +465,44 @@ impl FontContext {
     /// text shaped before may shape differently now (layout caches compare it).
     pub fn generation(&self) -> u64 {
         self.generation
+    }
+
+    /// The CSS font families (lowercase) whose faces were registered since
+    /// `generation`: only text whose `font-family` names one of them may
+    /// shape differently now (web fonts are not used for fallback).
+    /// `None` if that is not known: other fonts changed (installed or test
+    /// fonts registered, web fonts cleared) or it was too long ago.
+    pub fn families_changed_since(&self, generation: u64) -> Option<Vec<String>> {
+        if generation == self.generation {
+            return Some(Vec::new());
+        }
+        // The log must reach back to the bump right after `generation`.
+        if self.family_changes.front()?.0 > generation + 1 {
+            return None;
+        }
+        let mut families: Vec<String> = Vec::new();
+        for (g, family) in &self.family_changes {
+            if *g <= generation {
+                continue;
+            }
+            let family = family.as_ref()?;
+            if !families.contains(family) {
+                families.push(family.clone());
+            }
+        }
+        Some(families)
+    }
+
+    /// Bumps the generation for a change of the faces of `family` (or of
+    /// other fonts: `None`).
+    fn fonts_changed(&mut self, family: Option<String>) {
+        /// Generation bumps remembered.
+        const MAX_FAMILY_CHANGES: usize = 64;
+        self.generation += 1;
+        if self.family_changes.len() >= MAX_FAMILY_CHANGES {
+            self.family_changes.pop_front();
+        }
+        self.family_changes.push_back((self.generation, family));
     }
 
     /// Registers the faces in `data` (a TrueType/OpenType font or
@@ -544,7 +587,7 @@ impl FontContext {
         self.stacks.clear();
         self.fallbacks.clear();
         self.char_fallbacks.clear();
-        self.generation += 1;
+        self.fonts_changed(None);
         Ok(names)
     }
 
@@ -615,7 +658,7 @@ impl FontContext {
         let internal = match self.web.groups.get(&group_key) {
             Some(n) => n.clone(),
             None => {
-                let list = self.web.families.entry(family_key).or_default();
+                let list = self.web.families.entry(family_key.clone()).or_default();
                 let name = format!(
                     "{}\u{2063}wf{}.{}",
                     face.family.trim(),
@@ -681,7 +724,7 @@ impl FontContext {
         self.stacks.clear();
         self.fallbacks.clear();
         self.char_fallbacks.clear();
-        self.generation += 1;
+        self.fonts_changed(Some(family_key));
         Ok(())
     }
 
@@ -696,7 +739,7 @@ impl FontContext {
         self.stacks.clear();
         self.fallbacks.clear();
         self.char_fallbacks.clear();
-        self.generation += 1;
+        self.fonts_changed(None);
     }
 
     /// Whether a web font is registered for the CSS family `family`.

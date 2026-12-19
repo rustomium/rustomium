@@ -103,7 +103,7 @@ impl LayoutHost {
 
     /// Fonts were registered: text is measured again at the next layout.
     pub fn fonts_changed(&self) {
-        self.engine.borrow_mut().invalidate_layout();
+        self.engine.borrow_mut().invalidate_fonts();
     }
 
     /// The nested browsing contexts of the page: (frame element, its
