@@ -70,6 +70,40 @@ impl Processor for ExternalSource {
     }
 }
 
+/// Takes a node's input out of the graph, one render quantum at a time
+/// (on the render thread): `MediaStreamAudioDestinationNode`'s track.
+pub trait Tap: Send {
+    /// Takes the next quantum of the input (`silent`: all zeros); returns
+    /// `false` once the receiving end is gone (the tap is dropped).
+    fn write(&mut self, input: &[[f32; QUANTUM]], silent: bool) -> bool;
+}
+
+/// `MediaStreamAudioDestinationNode`: its input goes to its taps (each
+/// consumer of its stream's track has one).
+#[derive(Default)]
+pub(crate) struct StreamSink {
+    pub taps: Vec<Box<dyn Tap>>,
+}
+
+impl std::fmt::Debug for StreamSink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StreamSink")
+            .field("taps", &self.taps.len())
+            .finish()
+    }
+}
+
+impl Processor for StreamSink {
+    fn process(&mut self, cx: &mut ProcessCx<'_>) -> bool {
+        let input = &cx.inputs[0];
+        self.taps.retain_mut(|t| t.write(&input.ch, input.silent));
+        true
+    }
+    fn as_any(&mut self) -> &mut dyn Any {
+        self
+    }
+}
+
 /// `GainNode`.
 #[derive(Debug, Default)]
 pub(crate) struct Gain;

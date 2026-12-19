@@ -463,3 +463,47 @@ fn random_graphs_never_panic() {
         );
     }
 }
+
+/// Collects what reaches a stream sink.
+struct Collect(Arc<Mutex<Vec<(usize, f32)>>>);
+
+impl Tap for Collect {
+    fn write(&mut self, input: &[[f32; QUANTUM]], silent: bool) -> bool {
+        let peak = if silent {
+            0.0
+        } else {
+            input
+                .iter()
+                .flat_map(|c| c.iter())
+                .fold(0f32, |m, v| m.max(v.abs()))
+        };
+        self.0.lock().unwrap().push((input.len(), peak));
+        Arc::strong_count(&self.0) > 1
+    }
+}
+
+#[test]
+fn stream_sinks_hand_their_input_to_their_taps() {
+    let o = offline(1, QUANTUM * 4);
+    let (osc, _) = o.ctx.create(NodeKind::Oscillator {
+        kind: OscType::Sine,
+        wave: None,
+    });
+    let (sink, _) = o.ctx.create(NodeKind::StreamSink);
+    o.ctx.connect(osc, 0, sink, 0).unwrap();
+    o.ctx.start(osc, 0.0, 0.0, None);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    o.ctx
+        .output()
+        .add_tap(sink, Box::new(Collect(seen.clone())));
+    let (out, _) = o.render();
+    // Nothing reaches the destination; every quantum reaches the tap,
+    // up-mixed to the sink's two channels.
+    assert!(out[0].iter().all(|v| *v == 0.0));
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 4);
+    assert!(
+        seen.iter()
+            .all(|(channels, peak)| *channels == 2 && *peak > 0.5)
+    );
+}

@@ -18,7 +18,7 @@ use crate::mix::{ChannelConfig, CountMode, Interpretation};
 use crate::param::{Param, Rate};
 use crate::periodic::WaveTables;
 
-pub use basic::{External, Oversample};
+pub use basic::{External, Oversample, Tap};
 pub use filters::BiquadType;
 pub use panner::{DistanceModel, PannerSettings};
 pub use sources::OscType;
@@ -79,6 +79,9 @@ pub enum NodeKind {
     /// an element's decoded audio); silent until
     /// [`crate::Context::set_external`] gives it its [`External`].
     External,
+    /// `MediaStreamAudioDestinationNode`: its input goes to the [`Tap`]s
+    /// [`crate::Context::add_tap`] gives it.
+    StreamSink,
     /// `ScriptProcessorNode` (sizes checked by the caller).
     ScriptProcessor {
         /// `bufferSize` (256 to 16384, a power of two).
@@ -284,6 +287,13 @@ pub(crate) fn build(kind: NodeKind, sample_rate: f32) -> Parts {
             0,
             1,
             MAX_2,
+            Vec::new(),
+        ),
+        NodeKind::StreamSink => parts(
+            Box::<basic::StreamSink>::default(),
+            1,
+            0,
+            ChannelConfig::new(2, CountMode::Explicit, Interpretation::Speakers),
             Vec::new(),
         ),
         NodeKind::Iir {

@@ -102,6 +102,7 @@
         if (st.enabled === !!v) return;
         st.enabled = !!v;
         notifyTrack(this);
+        if (st.tap && st.tapWatchers) for (const fn of Array.from(st.tapWatchers)) fn('enabled', st.enabled);
         if (st.senders) for (const fn of Array.from(st.senders)) fn();
       }
       get muted() { return TS.get(this).muted; }
@@ -113,6 +114,7 @@
         const c = new MediaStreamTrack(TOKEN, this.kind, this.label, st.src);
         const cs = TS.get(c);
         cs.enabled = st.enabled; cs.muted = st.muted; cs.state = st.state; cs.hint = st.hint;
+        if (st.tap) cs.tap = st.tap;
         if (st.clones) st.clones.add(c); else st.clones = new Set([c]);
         if (st.local) {
           cs.local = Object.assign({}, st.local, { constraints: Object.assign({}, st.local.constraints) });
@@ -127,6 +129,7 @@
         st.state = 'ended';
         notifyTrack(this);
         if (st.local) releaseSource(st.local.source);
+        if (st.tap && st.tapWatchers) for (const fn of st.tapWatchers.splice(0)) fn('ended', false);
       }
       getCapabilities() { return TS.get(this).local ? capabilitiesOf(this) : {}; }
       getConstraints() { const l = TS.get(this).local; return l ? Object.assign({}, l.constraints) : {}; }
@@ -142,6 +145,25 @@
       }
     };
     for (const e of ['mute', 'unmute', 'ended']) handler(MediaStreamTrack.prototype, e);
+    // Web Audio (webaudio.js): a MediaStreamAudioDestinationNode's track
+    // (its audio reaches MediaStreamAudioSourceNodes through `tap`).
+    hidden(MediaStreamTrack, '__tapTrack', (tap) => {
+      const t = new MediaStreamTrack(TOKEN, 'audio', 'MediaStreamAudioDestinationNode', null);
+      const st = TS.get(t);
+      st.tap = tap;
+      st.muted = false;
+      return t;
+    });
+    hidden(MediaStreamTrack, '__tapOf', (t) => {
+      const st = TS.get(t);
+      return st && st.state === 'live' ? st.tap || null : null;
+    });
+    // `fn(change, enabled)` runs when track `t` is enabled or disabled
+    // ('enabled') and once it stops ('ended').
+    hidden(MediaStreamTrack, '__watchTap', (t, fn) => {
+      const st = TS.get(t);
+      if (st) (st.tapWatchers || (st.tapWatchers = [])).push(fn);
+    });
     tag(MediaStreamTrack, 'MediaStreamTrack');
     global('MediaStreamTrack', MediaStreamTrack);
   }

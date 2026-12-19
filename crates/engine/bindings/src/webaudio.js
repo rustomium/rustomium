@@ -1017,6 +1017,29 @@
   // A MediaStream's audio in a graph (WebRTC's remote tracks): the first
   // audio track (by id, as the spec says) plays through an internal
   // <audio> element whose player sends its PCM to this context.
+  // Plays audio track `track` into the external source node `s` of `cs`.
+  function playTrack(cs, s, track) {
+    // A MediaStreamAudioDestinationNode's track: its audio comes straight
+    // from that node's graph.
+    const MST = G.MediaStreamTrack;
+    const tap = MST && typeof MST.__tapOf === 'function' ? MST.__tapOf(track) : null;
+    if (tap) {
+      if (tap.cs.state !== 'closed') N.tap(tap.cs.id, tap.s.id, cs.id, s.id, track.enabled);
+      s.tap = tap;
+      MST.__watchTap(track, (change, enabled) => {
+        if (change === 'ended') N.untap(cs.id, s.id);
+        else N.tapEnabled(cs.id, s.id, enabled);
+      });
+      return;
+    }
+    const el = G.document.createElement('audio');
+    s.element = el;
+    N.capture(cs.id, s.id, el);
+    el.srcObject = new G.MediaStream([track]);
+    const p = el.play();
+    if (p && typeof p.catch === 'function') p.catch(() => {});
+  }
+
   class MediaStreamAudioSourceNode extends AudioNode {
     constructor(context, options) {
       const where = "Failed to construct 'MediaStreamAudioSourceNode'";
@@ -1030,16 +1053,51 @@
       if (cs.offline) throw new TypeError(`${where}: parameter 1 is not of type 'AudioContext'.`);
       const s = initNode(this, context, 'external', 0, 0, { inputs: 0, outputs: 1 }, undefined, where);
       s.stream = o.mediaStream;
-      const el = G.document.createElement('audio');
-      s.element = el;
-      N.capture(cs.id, s.id, el);
-      el.srcObject = new G.MediaStream([tracks[0]]);
-      const p = el.play();
-      if (p && typeof p.catch === 'function') p.catch(() => {});
+      playTrack(cs, s, tracks[0]);
     }
     get mediaStream() { return state(this).stream; }
   }
   iface(MediaStreamAudioSourceNode, 'MediaStreamAudioSourceNode');
+
+  // https://webaudio.github.io/web-audio-api/#MediaStreamTrackAudioSourceNode
+  class MediaStreamTrackAudioSourceNode extends AudioNode {
+    constructor(context, options) {
+      const where = "Failed to construct 'MediaStreamTrackAudioSourceNode'";
+      if (arguments.length < 2) throw new TypeError(`${where}: 2 arguments required, but only ${arguments.length} present.`);
+      const o = dict(options);
+      if (!(typeof G.MediaStreamTrack === 'function' && o.mediaStreamTrack instanceof G.MediaStreamTrack)) throw new TypeError(`${where}: Failed to read the 'mediaStreamTrack' property from 'MediaStreamTrackAudioSourceOptions': Required member is undefined.`);
+      if (o.mediaStreamTrack.kind !== 'audio') throw fail(`${where}: MediaStreamTrack is not an audio track`, 'InvalidStateError');
+      super(TOKEN);
+      const cs = ctxState(context, where);
+      if (cs.offline) throw new TypeError(`${where}: parameter 1 is not of type 'AudioContext'.`);
+      const s = initNode(this, context, 'external', 0, 0, { inputs: 0, outputs: 1 }, undefined, where);
+      playTrack(cs, s, o.mediaStreamTrack);
+    }
+  }
+  iface(MediaStreamTrackAudioSourceNode, 'MediaStreamTrackAudioSourceNode');
+
+  // https://webaudio.github.io/web-audio-api/#MediaStreamAudioDestinationNode
+  // Its input is the audio of its stream's one track (see
+  // MediaStreamAudioSourceNode for where that track's audio goes).
+  class MediaStreamAudioDestinationNode extends AudioNode {
+    constructor(context, options) {
+      const where = "Failed to construct 'MediaStreamAudioDestinationNode'";
+      if (arguments.length < 1) throw new TypeError(`${where}: 1 argument required, but only 0 present.`);
+      if (!(context instanceof AudioContext)) throw new TypeError(`${where}: parameter 1 is not of type 'AudioContext'.`);
+      const o = dict(options);
+      super(TOKEN);
+      const s = initNode(this, context, 'streamdest', 0, 0, { inputs: 1, outputs: 0, count: 2, mode: 'explicit' }, o, where);
+      const MST = G.MediaStreamTrack, MS = G.MediaStream;
+      if (typeof MST !== 'function' || typeof MST.__tapTrack !== 'function' || typeof MS !== 'function') {
+        throw fail(`${where}: MediaStream is not supported.`, 'NotSupportedError');
+      }
+      // The tap keeps this node (and so its graph input) alive as long as
+      // the track is.
+      s.stream = new MS([MST.__tapTrack({ cs: s.cs, s, node: this })]);
+    }
+    get stream() { return state(this).stream; }
+  }
+  iface(MediaStreamAudioDestinationNode, 'MediaStreamAudioDestinationNode');
 
   // ------------------------------------------------------------ ScriptProcessorNode (deprecated)
 
@@ -1592,9 +1650,19 @@
       if (!(typeof G.MediaStream === 'function' && mediaStream instanceof G.MediaStream)) throw new TypeError("Failed to execute 'createMediaStreamSource' on 'AudioContext': parameter 1 is not of type 'MediaStream'.");
       return new MediaStreamAudioSourceNode(this, { mediaStream });
     }
-    createMediaStreamDestination() { throw fail("Failed to execute 'createMediaStreamDestination' on 'AudioContext': MediaStream is not supported.", 'NotSupportedError'); }
+    createMediaStreamTrackSource(mediaStreamTrack) {
+      if (arguments.length < 1) throw new TypeError("Failed to execute 'createMediaStreamTrackSource' on 'AudioContext': 1 argument required, but only 0 present.");
+      return new MediaStreamTrackAudioSourceNode(this, { mediaStreamTrack });
+    }
+    createMediaStreamDestination(options) { return new MediaStreamAudioDestinationNode(this, options); }
   }
+  handler(AudioContext.prototype, 'sinkchange');
+  handler(AudioContext.prototype, 'error');
   iface(AudioContext, 'AudioContext');
+  // [SecureContext] members.
+  if (G.isSecureContext === false) {
+    for (const k of ['sinkId', 'setSinkId']) delete AudioContext.prototype[k];
+  }
   global('webkitAudioContext', AudioContext);
 
   class OfflineAudioContext extends BaseAudioContext {
