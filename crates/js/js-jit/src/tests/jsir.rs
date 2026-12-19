@@ -942,3 +942,167 @@ fn math_built_ins_by_identity() {
          out.join()",
     );
 }
+
+// -------------------------------- numeric clean-up: folding, numbering, charges
+
+/// Runs `src` warm (synchronously) with the numeric clean-up on; returns
+/// the result (checked against the interpreter and the other modes by
+/// [`check_jsir`]) and the pass's totals of the warm run (folded, numbered,
+/// element loads numbered, charges merged, frame stores removed).
+fn warm_gvn(src: &str) -> (String, [usize; 5]) {
+    let (r, _) = check_jsir(src);
+    let (mut vm, _jit) = vm(10, 20);
+    let t0 = crate::ir::passes::gvn::totals();
+    assert_eq!(eval(&mut vm, src), r, "warm:\n{src}");
+    let t1 = crate::ir::passes::gvn::totals();
+    (r, std::array::from_fn(|i| t1[i] - t0[i]))
+}
+
+/// Whether the numeric clean-up runs (and its totals mean anything).
+fn gvn_counted() -> bool {
+    crate::ir::deopt_mode().is_none()
+        && crate::ir::passes::gvn::enabled()
+        && crate::ir::passes::enabled("gvn")
+}
+
+#[test]
+fn unboxes_of_boxes_folded_and_deopts_after_folding() {
+    // `am3`'s shape: temporaries the plan keeps tagged hold numbers boxed
+    // and unboxed again, the same element and conversions twice. Then the
+    // elements turn into a string, a fraction, a hole and an object whose
+    // `valueOf` counts its calls: the remaining checks deopt with the folded
+    // values in the frame, and the interpreter finishes with the same
+    // results and the same number of `valueOf` calls.
+    let (r, t) = warm_gvn(
+        "function f(a, w, n) { var s = 0, c = 0; \
+           for (var i = 0; i < n; i++) { var l = a[i] & 0x3fff; var h = a[i] >> 14; var m = h * l + (l >> 2); \
+             l = l * 3 + ((m & 0x3fff) << 2) + w[i] + c; c = (l >> 8) + (m >> 4) + h * 2; w[i] = l & 0xfffffff; s += c; } \
+           return s; } \
+         var a = [], w = []; for (var k = 0; k < 16; k++) { a.push(k * 12345 % 100000); w.push(k * 7); } \
+         var r = 0; for (var k = 0; k < 300; k++) r = (r + f(a, w, 16)) % 1e9; \
+         var out = [r]; var calls = 0; \
+         var b = a.slice(); b[3] = '77'; out.push(f(b, w.slice(), 16)); \
+         b = a.slice(); b[5] = 0.5; out.push(f(b, w.slice(), 16)); \
+         b = a.slice(); delete b[7]; out.push(f(b, w.slice(), 16)); \
+         b = a.slice(); b[9] = { valueOf() { calls++; return 123456; } }; out.push(f(b, w.slice(), 16), calls); \
+         var v = w.slice(); v[2] = { valueOf() { calls++; return -5; } }; out.push(f(a, v, 16), calls); \
+         out.join()",
+    );
+    assert!(r.starts_with("string "), "{r}");
+    if gvn_counted() {
+        assert!(t[0] + t[1] >= 2 && t[2] >= 1 && t[3] >= 1, "{t:?}");
+        if crate::ir::passes::gvn::frame_stores_enabled() {
+            assert!(t[4] >= 1, "{t:?}");
+        }
+    }
+}
+
+#[test]
+fn value_numbering_stops_at_stores_calls_and_accessors() {
+    // The same element read before and after a store into it, a call that
+    // changes it, a setter and a getter that change it, and a proxy whose
+    // `get` counts: the second reads must see the new values (element
+    // loads are numbered only between operations that write nothing).
+    let (r, _) = warm_gvn(
+        "function st(a, i) { var x = a[i] * 2; a[i] = x + 1; var y = a[i] * 2; return x + y; } \
+         function cl(a, i, fn) { var x = a[i] + 1; fn(a, i); var y = a[i] + 1; return x * 10 + y; } \
+         function ac(a, i, o) { var x = a[i] - 1; o.p = 5; var y = a[i] - 1; var z = o.q; var w = a[i] - 1; return x + ',' + y + ',' + w + ',' + z; } \
+         function px(a, i, q) { var x = a[i] + q.v; var y = a[i] + q.v; return x + ':' + y; } \
+         function nop() {} function bump(a, i) { a[i] += 100; } \
+         var a = [1, 2, 3, 4, 5, 6, 7, 8]; var plain = { p: 0, q: 1 }; var out = []; \
+         for (var k = 0; k < 400; k++) { st(a, k & 7); cl(a, k & 7, nop); ac(a, k & 7, plain); px(a, k & 7, { v: 1 }); a[k & 7] = k & 15; } \
+         out.push(st(a, 2), cl(a, 3, bump), cl(a, 3, nop)); \
+         var arr = a; var acc = { q: 0, set p(v) { arr[4] = v * 1000; }, get q() { arr[4] += 7; return arr[4]; } }; \
+         out.push(ac(a, 4, acc), ac(a, 4, plain)); \
+         var gets = 0; var pr = new Proxy({ v: 1 }, { get(t, k) { gets++; arr[6] += 10; return 1; } }); \
+         out.push(px(a, 6, pr), gets, a.join('/')); \
+         out.join()",
+    );
+    assert!(r.starts_with("string "), "{r}");
+}
+
+#[test]
+fn int32_counter_overflow_with_numbered_steps() {
+    // An int32 counter and the same `i + 1` twice (numbered once) up to and
+    // past 2^31 - 1: the checked step and the checked add overflow there and
+    // deopt, and the loop finishes with doubles as in the interpreter.
+    let (r, t) = warm_gvn(
+        "function f(a, start, n) { var s = 0; for (var i = start | 0; i < n; i++) { s += a[(i + 1) & 7] + a[(i + 1) & 3] + (i + 1) % 5; } return s + ':' + i; } \
+         function g(start, n) { var s = 0; for (var i = start | 0; i < n; i++) { var j = i + 1, k = i + 1; s = (s + j * 3 - k * 2) % 1000003; } return s + ':' + i; } \
+         var a = [1, 2, 3, 4, 5, 6, 7, 8]; var out = []; \
+         for (var k = 0; k < 300; k++) { out[0] = f(a, k, k + 40); out[1] = g(k, k + 40); } \
+         out.push(f(a, 2147483640, 2147483650), g(2147483630, 2147483660), f(a, -2147483648, -2147483640), g(2147483647, 2147483649)); \
+         out.join()",
+    );
+    assert!(r.contains(":2147483650"), "{r}");
+    if gvn_counted() {
+        assert!(t[1] >= 1, "{t:?}");
+    }
+}
+
+#[test]
+fn negative_zero_and_nan_through_numbering() {
+    // Products, quotients and comparisons computed twice on -0, 0, NaN and
+    // the infinities: numbered results keep -0 (an int32 product that
+    // would be -0 deopts in both copies' place) and NaN compares false.
+    let (r, _) = warm_gvn(
+        "function f(a, b) { var x = a * b, y = a * b; var p = 1 / x, q = 1 / (a * b); \
+           var c1 = (a - b) < 0, c2 = (a - b) < 0, c3 = !((a - b) >= 0); \
+           return [Object.is(x, -0), Object.is(y, -0), p, q, c1, c2, c3, x !== x, y !== y, Math.sqrt(x) === Math.sqrt(y)].join(); } \
+         function g(a, b) { var x = a | 0, y = b | 0; var m = x * y; var n = x * y; return 1 / m + ':' + 1 / n + ':' + (x * y + 0); } \
+         function h(a) { var u = +a, v = +a; return [Object.is(u, -0), Object.is(v, -0), u === v, 1 / u, 1 / v].join(); } \
+         var out = []; for (var k = 0; k < 300; k++) { out[0] = f(k, 3); out[1] = g(k, 5); out[2] = h(k + 0.5); } \
+         var vals = [0, -0, 1, -1, NaN, Infinity, -Infinity, 0.5]; \
+         for (var x of vals) for (var y of vals) out.push(f(x, y)); \
+         out.push(g(0, -1), g(-3, 0), g(0, 0), h(-0), h(NaN), h(0), h('-0'), h(-Infinity)); \
+         out.join('|')",
+    );
+    assert!(r.contains("true,true,-Infinity,-Infinity"), "{r}");
+    assert!(r.contains("-Infinity:-Infinity:0"), "{r}");
+}
+
+#[test]
+fn loop_with_value_of_side_effects() {
+    // Speculated numbers that become objects with a counting `valueOf`
+    // mid-run: the checks of the same value that were numbered into one
+    // deopt once, and the interpreter makes every call the source makes.
+    let (r, _) = warm_gvn(
+        "var calls = 0; var o = { valueOf() { calls++; return 3; } }; \
+         function f(x, y, n) { var s = 0; for (var i = 0; i < n; i++) { s += x * 2; s += x * 2; s += (x | 0) + (x | 0) + y[i & 3] * y[i & 3]; } return s; } \
+         var y = [1, 2, 3, 4]; var out = []; \
+         for (var k = 0; k < 300; k++) out[0] = f(k + 0.5, y, 20); \
+         out.push(f(o, y, 5), calls); \
+         var z = [1, o, 3, o]; out.push(f(1.5, z, 6), calls, f(o, z, 3), calls); \
+         out.join()",
+    );
+    assert!(r.starts_with("string "), "{r}");
+}
+
+#[test]
+fn deopts_after_removed_frame_stores_see_the_right_accumulator() {
+    // navier-stokes' `lin_solve` shape: the array goes through the
+    // accumulator before each element read and is written over by the
+    // element (those stores are removed); then elements turn into strings,
+    // holes, objects with `valueOf` and getters at each read in turn, and
+    // every deopt resumes with the accumulator and registers the
+    // interpreter has there.
+    let (r, t) = warm_gvn(
+        "var W = 6; \
+         function lin(x, x0, a, c) { var inv = 1 / c; for (var j = 1; j <= 4; j++) { var cur = j * W, last = (j - 1) * W, next = (j + 1) * W; \
+             var lx = x[cur]; ++cur; for (var i = 1; i < W - 1; i++) lx = x[cur] = (x0[cur] + a * (lx + x[++cur] + x[++last] + x[++next])) * inv; } \
+           return x.reduce(function (p, q) { return p + (typeof q === 'number' ? q : 0); }, 0); } \
+         function mk() { var x = []; for (var k = 0; k < 36; k++) x.push(k * 0.5); return x; } \
+         var out = []; for (var k = 0; k < 300; k++) out[0] = lin(mk(), mk(), 0.25, 2); \
+         var calls = 0; \
+         for (var at of [7, 8, 13, 14, 19, 20]) { \
+           var x = mk(), x0 = mk(); x[at] = '3'; out.push(lin(x, x0, 0.25, 2)); \
+           x = mk(); x0 = mk(); x0[at] = { valueOf() { calls++; return 2; } }; out.push(lin(x, x0, 0.25, 2), calls); \
+           x = mk(); x0 = mk(); delete x[at + 1]; out.push(lin(x, x0, 0.25, 2)); \
+           x = mk(); x0 = mk(); Object.defineProperty(x, at, { get() { calls++; return 1; }, set(v) { calls += 2; } }); out.push(lin(x, x0, 0.25, 2), calls); } \
+         out.join()",
+    );
+    assert!(r.starts_with("string "), "{r}");
+    if gvn_counted() && crate::ir::passes::gvn::frame_stores_enabled() {
+        assert!(t[4] >= 2, "{t:?}");
+    }
+}

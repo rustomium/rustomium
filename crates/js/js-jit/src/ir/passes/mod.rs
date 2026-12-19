@@ -16,20 +16,24 @@
 //!    hoisted to preheaders (§5.5, §5.6);
 //! 6. stage (d), [`escape`]: allocations that do not escape replaced by
 //!    their fields (§5.4), then [`phis`] and [`facts`] again;
-//! 7. [`roots`] (by `ir::translate`, after these): extra root slots for
+//! 7. [`gvn`]: unboxes of boxes folded, value numbering of pure and
+//!    checked numeric operations and of element loads, one budget charge per
+//!    block (`OXJS_IR_GVN=0`: off);
+//! 8. [`roots`] (by `ir::translate`, after these): extra root slots for
 //!    values live across safepoints in no slot (§6.2).
 //!
 //! `OXJS_JIT_STATS` adds each pass's time to the process totals printed
 //! with the JSIR summary (`ir::PHASES`).
 //!
 //! `OXJS_IR_PASSES=<list>` runs only the named passes (`phis`, `licm`,
-//! `facts`, `escape`, `ranges`; `none`: none of them).
+//! `facts`, `escape`, `ranges`, `gvn`; `none`: none of them).
 
 use super::graph::Graph;
 
 pub(crate) mod bounds;
 pub(crate) mod escape;
 pub(crate) mod facts;
+pub(crate) mod gvn;
 pub(crate) mod licm;
 pub(crate) mod phis;
 pub(crate) mod ranges;
@@ -113,6 +117,13 @@ pub(crate) fn run(g: &mut Graph) -> String {
             r.bounds,
             b.checks_hoisted,
             r.passes
+        ));
+    }
+    if gvn::enabled() && enabled("gvn") {
+        let s = timed(10, || gvn::run(g));
+        out.push_str(&format!(
+            "gvn: {} unboxes and conversions folded, {} operations and {} element loads numbered, {} charges merged, {} frame stores removed; ",
+            s.folded, s.numbered, s.loads, s.charges, s.stores
         ));
     }
     out
