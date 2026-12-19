@@ -2,7 +2,8 @@
 //! players (`RendererToMedia::Job`, answered with `PlayerEvent::Job`).
 //! Decoding and encoding stay out of the renderer (docs/design-media.md
 //! §5.2): a `MediaRecorder` records its stream's tracks here, from this
-//! process's capture hub, with the same encoders as the WebRTC senders.
+//! process's capture hub, with the same encoders as the WebRTC senders;
+//! a WebCodecs decoder or encoder runs here too ([`codec`]).
 //!
 //! Each job runs on a thread of its own; the renderer names jobs with ids
 //! of its choice (at most [`MAX_JOBS`] at once).
@@ -15,8 +16,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::capture::hub::Hub;
 
+mod codec;
 mod record;
 pub mod webm;
+
+pub use codec::{CodecCaps, caps as codec_caps};
 
 /// Whether this build has the encoders (libvpx, libopus).
 pub const ENCODERS: bool = cfg!(feature = "native");
@@ -27,6 +31,8 @@ pub const MAX_JOBS: usize = 256;
 pub const MAX_JOB_DATA: usize = 4 << 20;
 /// Longest error message of a job.
 pub const MAX_JOB_MESSAGE: usize = 1024;
+/// Most bytes of a picture, a chunk or samples to code (or coded).
+pub const MAX_CODEC_DATA: usize = 48 << 20;
 
 /// A recorder's video codec.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -90,11 +96,101 @@ pub struct RecordConfig {
     pub timeslice_ms: Option<u32>,
 }
 
+/// What a WebCodecs codec job is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CodecKind {
+    /// `VideoDecoder`.
+    VideoDecoder,
+    /// `AudioDecoder`.
+    AudioDecoder,
+    /// `VideoEncoder`.
+    VideoEncoder,
+    /// `AudioEncoder`.
+    AudioEncoder,
+}
+
+/// A WebCodecs codec's configuration.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CodecConfig {
+    /// Decoder or encoder, video or audio.
+    pub kind: CodecKind,
+    /// `vp8`, `vp9`, `av1`, `h264`, `hevc`, `opus`, `aac`, `mp3`,
+    /// `vorbis`.
+    pub codec: String,
+    /// Decoders: the codec's setup data (`avcC`, `AudioSpecificConfig`,
+    /// `OpusHead`, ...).
+    pub description: Vec<u8>,
+    /// Video: coded (decoders, a hint) or encoded size.
+    pub width: u32,
+    /// See `width`.
+    pub height: u32,
+    /// Audio: sample rate.
+    pub rate: u32,
+    /// Audio: channels.
+    pub channels: u32,
+    /// Encoders: target bit/s (0: the codec's default).
+    pub bitrate: u32,
+    /// Video encoders: frames per second.
+    pub framerate: f64,
+    /// H.264 encoders: Annex B output (else `avc`: length-prefixed with a
+    /// description).
+    pub annexb: bool,
+    /// Audio encoders: µs per packet (0: 20 ms).
+    pub frame_us: u32,
+    /// Opus encoders: in-band forward error correction.
+    pub fec: bool,
+    /// Opus encoders: discontinuous transmission.
+    pub dtx: bool,
+    /// Encoders: a constant bitrate (else variable).
+    pub constant: bool,
+}
+
 /// A command for a job.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum JobCommand {
     /// Starts a `MediaRecorder` recording (the first command of the job).
     Record(RecordConfig),
+    /// Starts a WebCodecs codec (the first command of the job).
+    Codec(CodecConfig),
+    /// Decodes a chunk (answered with [`JobEvent::Done`] after its
+    /// outputs).
+    Decode {
+        /// The chunk.
+        data: Vec<u8>,
+        /// A key chunk.
+        key: bool,
+        /// Its timestamp (µs).
+        timestamp: i64,
+        /// Its duration (µs; negative: none).
+        duration: i64,
+    },
+    /// Encodes a packed I420 picture (answered with [`JobEvent::Done`]).
+    EncodeVideo {
+        /// The picture.
+        data: Vec<u8>,
+        /// Its width (the encoder's).
+        width: u32,
+        /// Its height.
+        height: u32,
+        /// Its timestamp (µs).
+        timestamp: i64,
+        /// Its duration (µs; negative: none).
+        duration: i64,
+        /// Make it a key frame.
+        key: bool,
+    },
+    /// Encodes interleaved samples (answered with [`JobEvent::Done`]).
+    EncodeAudio {
+        /// The samples.
+        samples: Vec<f32>,
+        /// The time of the first (µs).
+        timestamp: i64,
+    },
+    /// Outputs what the codec holds, then [`JobEvent::Flushed`].
+    Flush {
+        /// Echoed in the answer.
+        id: u64,
+    },
     /// `pause()`: what comes until [`JobCommand::Resume`] is not recorded.
     Pause,
     /// `resume()`.
@@ -125,6 +221,23 @@ impl JobCommand {
                         && v.height <= crate::protocol::MAX_PUSHED_SIDE
                 }) && c.timeslice_ms.is_none_or(|t| t <= 86_400_000)
             }
+            JobCommand::Codec(c) => {
+                c.codec.len() <= 32
+                    && c.description.len() <= 1 << 20
+                    && c.width <= 16384
+                    && c.height <= 16384
+                    && c.channels <= 256
+                    && c.framerate.is_finite()
+                    && c.frame_us <= 120_000
+            }
+            JobCommand::Decode { data, .. } => data.len() <= MAX_CODEC_DATA,
+            JobCommand::EncodeVideo {
+                data,
+                width,
+                height,
+                ..
+            } => data.len() <= MAX_CODEC_DATA && *width <= 16384 && *height <= 16384,
+            JobCommand::EncodeAudio { samples, .. } => samples.len() * 4 <= MAX_CODEC_DATA,
             _ => true,
         };
         if ok {
@@ -150,6 +263,54 @@ pub enum JobEvent {
         /// See the variant.
         last: bool,
     },
+    /// A decoded picture: tightly packed planes of `format` (`I420`,
+    /// `I422`, `I444`, with `P10`/`P12` for deeper samples).
+    Picture {
+        /// Width.
+        width: u32,
+        /// Height.
+        height: u32,
+        /// The WebCodecs pixel format.
+        format: String,
+        /// The planes.
+        data: Vec<u8>,
+        /// The chunk's timestamp (µs).
+        timestamp: i64,
+        /// CICP primaries, transfer, matrix and full range (0/1).
+        cicp: [u8; 4],
+    },
+    /// Decoded samples (interleaved).
+    Audio {
+        /// The samples.
+        samples: Vec<f32>,
+        /// Their rate.
+        rate: u32,
+        /// Their channels.
+        channels: u32,
+        /// The chunk's timestamp (µs).
+        timestamp: i64,
+    },
+    /// An encoded chunk.
+    Chunk {
+        /// Its bytes.
+        data: Vec<u8>,
+        /// A key chunk.
+        key: bool,
+        /// Its timestamp (µs).
+        timestamp: i64,
+        /// Its duration (µs; negative: none).
+        duration: i64,
+        /// The decoder setup data that comes with it (H.264 `avcC`), if
+        /// any.
+        description: Option<Vec<u8>>,
+    },
+    /// An input was processed (after its outputs).
+    Done,
+    /// A flush ended (after the outputs it made).
+    Flushed {
+        /// The flush's id.
+        id: u64,
+    },
     /// The job failed (`name`: the `DOMException` name to report).
     Error {
         /// `NotSupportedError`, `EncodingError`, `UnknownError`, ...
@@ -170,12 +331,43 @@ impl JobEvent {
             JobEvent::Error { name, message } => {
                 name.len() <= 64 && message.len() <= MAX_JOB_MESSAGE
             }
+            JobEvent::Picture {
+                width,
+                height,
+                format,
+                data,
+                ..
+            } => {
+                *width <= 16384
+                    && *height <= 16384
+                    && format.len() <= 16
+                    && data.len() <= MAX_CODEC_DATA
+            }
+            JobEvent::Audio {
+                samples, channels, ..
+            } => samples.len() * 4 <= MAX_CODEC_DATA && *channels <= 256,
+            JobEvent::Chunk {
+                data, description, ..
+            } => {
+                data.len() <= MAX_CODEC_DATA
+                    && description.as_ref().is_none_or(|d| d.len() <= 1 << 20)
+            }
+            JobEvent::Done | JobEvent::Flushed { .. } => true,
         };
         if ok {
             Ok(())
         } else {
             Err(ValidationError::new("bad job event"))
         }
+    }
+
+    /// Whether the event answers a command (a WebCodecs input or flush, a
+    /// recorder's data request) rather than being an output.
+    pub fn is_answer(&self) -> bool {
+        !matches!(
+            self,
+            JobEvent::Picture { .. } | JobEvent::Audio { .. } | JobEvent::Chunk { .. }
+        )
     }
 
     fn error(name: &str, message: impl Into<String>) -> JobEvent {
@@ -220,6 +412,21 @@ impl Jobs {
                     return;
                 }
                 let tx = record::start(job, config, hub.clone(), events.clone());
+                self.map.insert(job, tx);
+            }
+            JobCommand::Codec(config) => {
+                // A running codec job is reconfigured (in order with its
+                // inputs).
+                if let Some(tx) = self.map.get(&job) {
+                    if tx.send(JobCommand::Codec(config)).is_err() {
+                        self.map.remove(&job);
+                    }
+                    return;
+                }
+                if self.map.len() >= MAX_JOBS {
+                    return;
+                }
+                let tx = codec::start(job, config, events.clone());
                 self.map.insert(job, tx);
             }
             JobCommand::Close => {
