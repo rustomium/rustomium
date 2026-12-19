@@ -1165,3 +1165,21 @@ fn frame_stores_moved_into_deopt_states() {
     let (got, _) = check_jsir(src);
     assert!(got.contains('/'), "{got}");
 }
+
+/// Counters (registers stored back after `Inc` / `Dec`) that take a value
+/// of no known type are speculated to be int32 (`analysis::counters`):
+/// right for int arguments, a deopt and a Float64 recompilation for a
+/// fractional or out-of-range one, and the overflow of the counter itself.
+#[test]
+fn counters_speculated_int32() {
+    let src = "function f(a, i, n) { var s = 0; while (--n >= 0) { s += a[i++] | 0; } return s + ':' + i + ':' + n; } \
+               function g(x, n) { var c = 0; for (var k = 0; k < n; k++) { x++; c++; } return x + ':' + c; } \
+               function h(x, n) { for (var k = 0; k < n; k++) x--; return 1 / x; } \
+               var a = []; for (var k = 0; k < 100; k++) a.push(k); \
+               var r = ''; for (var m = 0; m < 30; m++) r = f(a, 3, 50) + '|' + g(m, 20) + '|' + h(m + 5, 3); \
+               r + '/' + f(a, 2.5, 10) + '/' + f(a, 0, 3) + '/' + g(0.25, 5) + '/' + g(2147483640, 20) \
+                 + '/' + g(1 / 0, 2) + '/' + f(a, '1', 3) + '/' + g(2147483647, 3) + '/' + f(a, 1, 2) \
+                 + '/' + h(1, 1) + '/' + h(-0, 0)";
+    let (got, _) = check_jsir(src);
+    assert!(got.contains("2147483660:20") && got.ends_with("-Infinity"), "{got}");
+}
