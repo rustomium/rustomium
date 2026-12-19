@@ -572,10 +572,10 @@ fn current_color_string(expected: &str, actual: Option<&str>) -> String {
             if let Some(Ok(l)) = parts.first().map(|l| l.parse::<f64>()) {
                 parts[0] = format!("{}", l.clamp(0.0, max));
             }
-            if name.ends_with("ch") {
-                if let Some(Ok(c)) = parts.get(1).map(|c| c.parse::<f64>()) {
-                    parts[1] = format!("{}", c.max(0.0));
-                }
+            if name.ends_with("ch")
+                && let Some(Ok(c)) = parts.get(1).map(|c| c.parse::<f64>())
+            {
+                parts[1] = format!("{}", c.max(0.0));
             }
             format!("{name}({})", parts.join(" "))
         }

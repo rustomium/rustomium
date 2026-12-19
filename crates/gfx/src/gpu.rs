@@ -496,13 +496,16 @@ pub(crate) fn encode_atlas_scene(
     counting.stats
 }
 
+/// Cell origins (one per region) and the size of their bounds.
+pub(crate) type Packing = (Vec<(u32, u32)>, (u32, u32));
+
 /// Places `regions` in cells of a texture at most `limit` large (shelves
 /// of decreasing height): each cell's origin and the size of their
 /// bounds, or `None` if they do not fit.
 pub(crate) fn pack_regions(
     regions: &[crate::DamageRect],
     limit: (u32, u32),
-) -> Option<(Vec<(u32, u32)>, (u32, u32))> {
+) -> Option<Packing> {
     let mut order: Vec<usize> = (0..regions.len()).collect();
     order.sort_by_key(|&i| std::cmp::Reverse(regions[i].height));
     let mut cells = vec![(0, 0); regions.len()];
