@@ -1080,6 +1080,10 @@ impl Engine {
     /// [`Engine::ensure_layout`] before the element scroll offsets are
     /// applied (a new layout places scroll containers' contents unscrolled).
     fn ensure_layout_unscrolled(&mut self, dom: &Dom, document: NodeId) -> &FragmentTree {
+        // (`field-sizing: content` controls whose value changed.)
+        if self.layout.is_some() && self.widget_cache.borrow().content_changed(dom) {
+            self.invalidate_replaced_sizes();
+        }
         let key = self.key(dom, document);
         if self.layout.is_none() || self.key != Some(key) {
             let traced = trace_enabled().then(std::time::Instant::now);
@@ -1476,6 +1480,7 @@ impl Engine {
             widgets
         } else {
             all_widgets = crate::forms::measure_widgets(dom, document, styles, &mut fonts);
+            widget_cache.remember_content_sized(dom, &all_widgets, styles);
             &all_widgets
         };
         let hooks = crate::forms::LayoutHooks {
@@ -3985,6 +3990,8 @@ fn serialize_computed(
     p("wrap-inside", keyword(&cv.wrap_inside));
     p("contain", cv.contain.to_css());
     p("touch-action", cv.touch_action.to_css());
+    p("scrollbar-gutter", cv.scrollbar_gutter.to_css().to_owned());
+    p("field-sizing", cv.field_sizing.to_css().to_owned());
     p("content-visibility", keyword(&cv.content_visibility));
     {
         use rustomium_style::counters::{CounterProperty as C, to_css};

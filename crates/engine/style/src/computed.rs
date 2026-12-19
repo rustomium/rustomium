@@ -2223,6 +2223,10 @@ pub struct ComputedValues {
     pub pointer_events: crate::ui::PointerEvents,
     /// `touch-action`.
     pub touch_action: crate::ui::TouchAction,
+    /// `scrollbar-gutter`.
+    pub scrollbar_gutter: crate::ui::ScrollbarGutter,
+    /// `field-sizing`.
+    pub field_sizing: crate::ui::FieldSizing,
 
     // --- SVG ---
     /// SVG painting, marker, stop and geometry properties (shared; see
@@ -2391,6 +2395,8 @@ impl ComputedValues {
             scrollbar_color: None,
             user_select: crate::ui::UserSelect::Auto,
             touch_action: crate::ui::TouchAction::AUTO,
+            scrollbar_gutter: crate::ui::ScrollbarGutter::Auto,
+            field_sizing: crate::ui::FieldSizing::Fixed,
             pointer_events: crate::ui::PointerEvents::Auto,
             svg: crate::svg::initial_svg(),
             animations: crate::animation::initial_animations(),

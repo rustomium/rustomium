@@ -249,6 +249,39 @@ pub fn measure(
         baseline: Some(text_baseline),
     };
     let em = style.font.size;
+    // `field-sizing: content` (CSS UI 4): text controls take the size of
+    // their value (or, when empty, of their placeholder), plus room for
+    // the caret.
+    let content_sized = style.field_sizing == rustomium_style::ui::FieldSizing::Content;
+    if content_sized && matches!(widget, Widget::TextField(_) | Widget::TextArea) {
+        let v = value::value(dom, el);
+        let text = if v.is_empty() {
+            dom.get_attribute(el, "placeholder")
+                .map(|p| p.replace(['\r', '\n'], ""))
+                .unwrap_or_default()
+        } else {
+            display_text(widget, &v)
+        };
+        const CARET: f32 = 1.0;
+        if let Widget::TextField(t) = widget {
+            let w = fonts.shape(&text, &f.style).width + CARET;
+            return line(if t == InputType::Number {
+                w + SPIN_WIDTH
+            } else {
+                w
+            });
+        }
+        let lines: Vec<&str> = text.split('\n').collect();
+        let w = lines
+            .iter()
+            .map(|l| fonts.shape(l, &f.style).width)
+            .fold(0.0f32, f32::max);
+        return Measure {
+            width: w + CARET,
+            height: lines.len().max(1) as f32 * f.line_height,
+            baseline: Some(text_baseline),
+        };
+    }
     match widget {
         Widget::TextField(t) => {
             let size = positive_attr(dom, el, "size").unwrap_or(20) as f32;

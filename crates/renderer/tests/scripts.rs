@@ -388,6 +388,14 @@ fn custom_highlights_paint_with_their_highlight_styles() {
     let _ = r.shutdown();
 }
 
+#[test]
+fn field_sizing_content_sizes_text_controls_to_their_value() {
+    let r = renderer(true);
+    let out = load(&r, &page_url("field-sizing.html"));
+    assert_eq!(out.title, "fixed-wider grows placeholder rows");
+    let _ = r.shutdown();
+}
+
 /// A trusted click at `(x, y)`: move, press, release, click.
 fn click_at(r: &RendererHandle, x: f32, y: f32) {
     let mods = ClickModifiers::default();

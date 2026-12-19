@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"><title>field-sizing</title>
+<style>input, textarea { font: 16px monospace; padding: 0; border: 0; }</style>
+</head>
+<body>
+<input id="fixed" value="ab">
+<input id="content" style="field-sizing: content" value="ab">
+<input id="empty" style="field-sizing: content" placeholder="a longer placeholder">
+<textarea id="area" style="field-sizing: content">one
+two
+three</textarea>
+<script>
+  const w = (id) => document.getElementById(id).getBoundingClientRect().width;
+  const h = (id) => document.getElementById(id).getBoundingClientRect().height;
+  const before = w('content');
+  document.getElementById('content').value = 'abcdefghijkl';
+  const after = w('content');
+  document.title = [
+    w('fixed') > before ? 'fixed-wider' : 'fixed-narrow',
+    after > before * 3 ? 'grows' : 'stuck',
+    w('empty') > after ? 'placeholder' : 'no-placeholder',
+    h('area') > 2.5 * h('content') ? 'rows' : 'no-rows',
+  ].join(' ');
+</script>
+</body>
+</html>

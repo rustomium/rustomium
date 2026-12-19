@@ -248,6 +248,8 @@ longhands! {
     UserSelect = "user-select", inherited: false;
     PointerEvents = "pointer-events", inherited: true;
     TouchAction = "touch-action", inherited: false;
+    ScrollbarGutter = "scrollbar-gutter", inherited: false;
+    FieldSizing = "field-sizing", inherited: false;
     BackgroundImage = "background-image", inherited: false;
     BackgroundPositionX = "background-position-x", inherited: false;
     BackgroundPositionY = "background-position-y", inherited: false;
@@ -2681,6 +2683,8 @@ fn parse_longhand(id: LonghandId, input: &mut Input<'_>) -> Option<SpecifiedValu
         )?),
         L::UserSelect => V::Ui(crate::ui::parse_user_select(input)?),
         L::TouchAction => V::Ui(crate::ui::parse_touch_action(input)?),
+        L::ScrollbarGutter => V::Ui(crate::ui::parse_scrollbar_gutter(input)?),
+        L::FieldSizing => V::Ui(crate::ui::parse_field_sizing(input)?),
         L::PointerEvents => V::Ui(crate::ui::parse_pointer_events(input)?),
         L::BackgroundImage
         | L::BackgroundPositionX

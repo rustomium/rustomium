@@ -31110,8 +31110,6 @@ css/css-overflow/inheritance.html#Property overflow-block does not inherit
 css/css-overflow/inheritance.html#Property overflow-block has initial value visible
 css/css-overflow/inheritance.html#Property overflow-inline does not inherit
 css/css-overflow/inheritance.html#Property overflow-inline has initial value visible
-css/css-overflow/inheritance.html#Property scrollbar-gutter does not inherit
-css/css-overflow/inheritance.html#Property scrollbar-gutter has initial value auto
 css/css-overflow/keyboard-scroll.html
 css/css-overflow/keyboard-scroll.html#Keyboard scrolling scrolls the next nearest scroller if the clicked scroller is removed
 css/css-overflow/keyboard-scroll.html#Keyboard scrolling scrolls the scroller when clicked children are removed
@@ -31389,13 +31387,9 @@ css/css-overflow/parsing/scroll-target-group-valid.html#e.style['scroll-target-g
 css/css-overflow/parsing/scroll-target-group-valid.html#e.style['scroll-target-group'] = "none" should set the property value
 css/css-overflow/parsing/scroll-target-group-valid.html#e.style['scroll-target-group'] = "revert" should set the property value
 css/css-overflow/parsing/scroll-target-group-valid.html#e.style['scroll-target-group'] = "unset" should set the property value
-css/css-overflow/parsing/scrollbar-gutter-valid.html#e.style['scrollbar-gutter'] = "auto" should set the property value
 css/css-overflow/parsing/scrollbar-gutter-valid.html#e.style['scrollbar-gutter'] = "both-edges stable" should set the property value
-css/css-overflow/parsing/scrollbar-gutter-valid.html#e.style['scrollbar-gutter'] = "stable both-edges" should set the property value
-css/css-overflow/parsing/scrollbar-gutter-valid.html#e.style['scrollbar-gutter'] = "stable" should set the property value
 css/css-overflow/resizer-transform.tentative.html#Resizer should account for transforms to decide resize direction
 css/css-overflow/scroll-axis-lock-dynamic-change.html
-css/css-overflow/scroll-axis-lock-dynamic-change.html#Dynamically setting to scroll-axis-lock between none and auto values works for touch scroll.
 css/css-overflow/scroll-axis-lock-dynamic-change.html#Dynamically setting to scroll-axis-lock between none and auto values works for wheel scroll.
 css/css-overflow/scroll-axis-lock-inheritance.html#Property scroll-axis-lock does not inherit
 css/css-overflow/scroll-axis-lock-inheritance.html#Property scroll-axis-lock has initial value auto
@@ -31445,11 +31439,7 @@ css/css-overflow/scroll-axis-lock-none-touch-subframe.html
 css/css-overflow/scroll-axis-lock-none-touch-subframe.html#scroll-axis-lock: none on iframe.contentDocument.scrollingElement allows free diagonal touch scroll even with steep angle (no railing to X)
 css/css-overflow/scroll-axis-lock-none-touch-subframe.html#scroll-axis-lock: none on iframe.contentDocument.scrollingElement allows free diagonal touch scroll even with steep angle (no railing to Y)
 css/css-overflow/scroll-axis-lock-none-touch-viewport.html
-css/css-overflow/scroll-axis-lock-none-touch-viewport.html#scroll-axis-lock: none on scrollingElement allows free diagonal touch scroll of the viewport even with steep angle (no railing to X)
-css/css-overflow/scroll-axis-lock-none-touch-viewport.html#scroll-axis-lock: none on scrollingElement allows free diagonal touch scroll of the viewport even with steep angle (no railing to Y)
 css/css-overflow/scroll-axis-lock-none-touch.html
-css/css-overflow/scroll-axis-lock-none-touch.html#scroll-axis-lock: none allows free diagonal touch scroll even with steep angle (no railing to X)
-css/css-overflow/scroll-axis-lock-none-touch.html#scroll-axis-lock: none allows free diagonal touch scroll even with steep angle (no railing to Y)
 css/css-overflow/scroll-axis-lock-none-wheel-subframe.html
 css/css-overflow/scroll-axis-lock-none-wheel-subframe.html#scroll-axis-lock: none on iframe.contentDocument.scrollingElement allows free diagonal wheel scroll even with steep angle (no railing to X)
 css/css-overflow/scroll-axis-lock-none-wheel-subframe.html#scroll-axis-lock: none on iframe.contentDocument.scrollingElement allows free diagonal wheel scroll even with steep angle (no railing to Y)
@@ -31460,7 +31450,6 @@ css/css-overflow/scroll-axis-lock-none-wheel.html
 css/css-overflow/scroll-axis-lock-none-wheel.html#scroll-axis-lock: none allows free diagonal wheel scroll even with steep angle (no railing to X)
 css/css-overflow/scroll-axis-lock-none-wheel.html#scroll-axis-lock: none allows free diagonal wheel scroll even with steep angle (no railing to Y)
 css/css-overflow/scroll-axis-lock-not-propagated-from-body-quirks.html
-css/css-overflow/scroll-axis-lock-not-propagated-from-body-quirks.html#scroll-axis-lock: none on body does not propagate to viewport (touch scroll)
 css/css-overflow/scroll-axis-lock-not-propagated-from-body-quirks.html#scroll-axis-lock: none on body does not propagate to viewport (wheel scroll)
 css/css-overflow/scroll-inside-with-border-radius.html
 css/css-overflow/scroll-inside-with-border-radius.html#Wheel scrolling inside a box with a rounded border scrolls beyond content rectangle
@@ -52938,10 +52927,6 @@ css/css-ui/parsing/cursor-valid.html#e.style['cursor'] = "light-dark(url(\"https
 css/css-ui/parsing/cursor-valid.html#e.style['cursor'] = "light-dark(url(\"https://example.com/light\"), url(\"https://example.com/dark\")), pointer" should set the property value
 css/css-ui/parsing/cursor-valid.html#e.style['cursor'] = "url(\"https://example.com/\") 1 calc(2 + 0), copy" should set the property value
 css/css-ui/parsing/cursor-valid.html#e.style['cursor'] = "url(\"https://example.com/\"), light-dark(url(\"https://example.com/light\"), url(\"https://example.com/dark\")) 3 4, move" should set the property value
-css/css-ui/parsing/field-sizing-computed.html#Property field-sizing value 'content'
-css/css-ui/parsing/field-sizing-computed.html#Property field-sizing value 'fixed'
-css/css-ui/parsing/field-sizing-valid.html#e.style['field-sizing'] = "content" should set the property value
-css/css-ui/parsing/field-sizing-valid.html#e.style['field-sizing'] = "fixed" should set the property value
 css/css-ui/parsing/interactivity-computed.html#CSS Animations: property <interactivity> from [auto] to [inert] at (-0.3) should be [auto]
 css/css-ui/parsing/interactivity-computed.html#CSS Animations: property <interactivity> from [auto] to [inert] at (0) should be [auto]
 css/css-ui/parsing/interactivity-computed.html#CSS Animations: property <interactivity> from [auto] to [inert] at (0.3) should be [auto]

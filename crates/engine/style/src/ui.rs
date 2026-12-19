@@ -202,6 +202,88 @@ pub fn parse_touch_action(input: &mut Input<'_>) -> Option<UiValue> {
     Some(UiValue::TouchAction(TouchAction(bits)))
 }
 
+/// `scrollbar-gutter` (CSS Overflow 4): space kept for a classic
+/// scrollbar. Scrollbars here overlay the content, so no gutter is
+/// reserved (as the specification says for overlay scrollbars).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ScrollbarGutter {
+    /// `auto`
+    #[default]
+    Auto,
+    /// `stable`
+    Stable,
+    /// `stable both-edges`
+    StableBothEdges,
+}
+
+impl ScrollbarGutter {
+    /// The CSS keywords.
+    pub fn to_css(self) -> &'static str {
+        match self {
+            ScrollbarGutter::Auto => "auto",
+            ScrollbarGutter::Stable => "stable",
+            ScrollbarGutter::StableBothEdges => "stable both-edges",
+        }
+    }
+}
+
+/// Parses `scrollbar-gutter`: `auto | stable && both-edges?`.
+pub fn parse_scrollbar_gutter(input: &mut Input<'_>) -> Option<UiValue> {
+    let first = input.ident()?.to_ascii_lowercase();
+    let v = match first.as_str() {
+        "auto" => ScrollbarGutter::Auto,
+        "stable" => {
+            if input.is_exhausted() {
+                ScrollbarGutter::Stable
+            } else if input.ident()?.eq_ignore_ascii_case("both-edges") {
+                ScrollbarGutter::StableBothEdges
+            } else {
+                return None;
+            }
+        }
+        "both-edges" => {
+            if input.ident()?.eq_ignore_ascii_case("stable") {
+                ScrollbarGutter::StableBothEdges
+            } else {
+                return None;
+            }
+        }
+        _ => return None,
+    };
+    input.is_exhausted().then_some(UiValue::ScrollbarGutter(v))
+}
+
+/// `field-sizing` (CSS UI 4): whether form controls size to their
+/// contents.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FieldSizing {
+    /// `fixed`: the default sizes (`size`, `cols`/`rows`, …).
+    #[default]
+    Fixed,
+    /// `content`: the size of the value (or placeholder).
+    Content,
+}
+
+impl FieldSizing {
+    /// The CSS keyword.
+    pub fn to_css(self) -> &'static str {
+        match self {
+            FieldSizing::Fixed => "fixed",
+            FieldSizing::Content => "content",
+        }
+    }
+}
+
+/// Parses `field-sizing`: `fixed | content`.
+pub fn parse_field_sizing(input: &mut Input<'_>) -> Option<UiValue> {
+    let v = match input.ident()?.to_ascii_lowercase().as_str() {
+        "fixed" => FieldSizing::Fixed,
+        "content" => FieldSizing::Content,
+        _ => return None,
+    };
+    input.is_exhausted().then_some(UiValue::FieldSizing(v))
+}
+
 /// A specified value of one of the properties of this module.
 #[derive(Debug, Clone, PartialEq)]
 pub enum UiValue {
@@ -211,6 +293,10 @@ pub enum UiValue {
     PointerEvents(PointerEvents),
     /// `touch-action`.
     TouchAction(TouchAction),
+    /// `scrollbar-gutter`.
+    ScrollbarGutter(ScrollbarGutter),
+    /// `field-sizing`.
+    FieldSizing(FieldSizing),
     /// `appearance`.
     Appearance(Appearance),
     /// `accent-color` / `caret-color`: `None` is `auto`.
