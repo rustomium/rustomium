@@ -138,7 +138,10 @@
       return [p[0], p[1], p[2], p.length > 3 ? Math.round(p[3] * 255) : 255];
     } catch (e) { return null; }
   }
-  const mentionsCurrent = (s) => /currentcolor/i.test(s);
+  // (Regular expressions used per call are made once: a literal makes a
+  // new object each time it is evaluated.)
+  const CURRENT_RE = /currentcolor/i;
+  const mentionsCurrent = (s) => CURRENT_RE.test(s);
 
   // Re-sends a gradient or pattern style whose object changed since it
   // was set (gradients are live objects).
@@ -682,8 +685,9 @@
   const smoothingKey = (s) => (!s.imageSmoothingEnabled ? 'off' : s.imageSmoothingQuality === 'high' ? 'high' : 'low');
 
   // A CSS <length> for letterSpacing / wordSpacing -> [serialized, px] or null.
+  const SPACING_RE = /^\s*([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)(px|em|rem|pt|pc|in|cm|mm|q|ex|ch|ic)?\s*$/i;
   function parseSpacing(v, fontPx) {
-    const m = /^\s*([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)(px|em|rem|pt|pc|in|cm|mm|q|ex|ch|ic)?\s*$/i.exec(v);
+    const m = SPACING_RE.exec(v);
     if (!m) return null;
     const n = +m[1];
     const u = (m[2] || '').toLowerCase();
@@ -691,7 +695,8 @@
     const k = { '': 1, px: 1, em: fontPx, rem: 10, pt: 4 / 3, pc: 16, in: 96, cm: 96 / 2.54, mm: 96 / 25.4, q: 96 / 101.6, ex: fontPx / 2, ch: fontPx / 2, ic: fontPx }[u];
     return [`${n}${u || 'px'}`, n * k];
   }
-  const fontPx = (font) => { const m = /([\d.]+)px/.exec(font); return m ? +m[1] : 10; };
+  const FONT_PX_RE = /([\d.]+)px/;
+  const fontPx = (font) => { const m = FONT_PX_RE.exec(font); return m ? +m[1] : 10; };
 
   function resolvedRtl(c) {
     const d = c.s.direction;
@@ -818,18 +823,25 @@
 
     // colours and styles
     for (const [name, colorKey, paintKey, verKey] of [['fillStyle', 'fillColor', 'fillPaint', 'fillVer'], ['strokeStyle', 'strokeColor', 'strokePaint', 'strokeVer']]) {
+      // The text of the colour last set (without currentcolor): setting
+      // it again changes nothing (the native state is saved and restored
+      // with `c.s`).
+      const srcKey = name + 'Src';
       attr(name, function () { return r(this).s[name]; }, function (v) {
         const c = r(this);
+        if (typeof v === 'string' && v === c.s[srcKey]) return;
         const g = (v instanceof CanvasGradient && GRADS.get(v)) || (v instanceof CanvasPattern && PATTERNS.get(v));
         if (g) {
           c.s[name] = v;
           c.s[verKey] = g.ver;
+          c.s[srcKey] = undefined;
           N.set(c.h, paintKey, g.h);
           return;
         }
         const s = String(v);
-        const out = N.set(c.h, colorKey, s, mentionsCurrent(s) ? currentColorOf(c) : null);
-        if (out !== null) { c.s[name] = out; c.s[verKey] = 0; }
+        const current = mentionsCurrent(s);
+        const out = N.set(c.h, colorKey, s, current ? currentColorOf(c) : null);
+        if (out !== null) { c.s[name] = out; c.s[verKey] = 0; c.s[srcKey] = current ? undefined : s; }
       });
     }
     m('createLinearGradient', function createLinearGradient(x0, y0, x1, y1) {
@@ -967,22 +979,29 @@
       N.set(c.h, 'rtl', resolvedRtl(c));
       return new TextMetrics(KEY, N.measure(c.h, String(text)));
     });
+    const FONT_RELATIVE_RE = /(em|%|larger|smaller|ex|ch)\b|%/i;
+    const FONT_ROOT_RE = /r(em|ex|ch)\b/i;
     attr('font', function () { return r(this).s.font; }, function (v) {
       const c = r(this); const s = String(v);
+      // (The text last set, when it has no relative size: the same again
+      // changes nothing.)
+      if (s === c.s.fontSrc) return;
+      const relative = FONT_RELATIVE_RE.test(s);
       let base = 10;
-      if (/(em|%|larger|smaller|ex|ch)\b|%/i.test(s) && c.element && c.canvas.isConnected && typeof G.getComputedStyle === 'function') {
+      if (relative && c.element && c.canvas.isConnected && typeof G.getComputedStyle === 'function') {
         try { base = parseFloat(G.getComputedStyle(c.canvas).fontSize) || 10; } catch (e) { /* default */ }
       }
       // rem / rex / rch: the root element's font size (HTML: the canvas
       // element's document; 10px for OffscreenCanvas).
       let root = 10;
-      if (/r(em|ex|ch)\b/i.test(s) && c.element && typeof G.getComputedStyle === 'function') {
+      if (FONT_ROOT_RE.test(s) && c.element && typeof G.getComputedStyle === 'function') {
         const de = c.canvas.ownerDocument && c.canvas.ownerDocument.documentElement;
         try { root = (de && parseFloat(G.getComputedStyle(de).fontSize)) || 10; } catch (e) { /* default */ }
       }
       const out = N.set(c.h, 'font', s, base, root);
       if (out !== null) {
         c.s.font = out;
+        c.s.fontSrc = relative ? undefined : s;
         // Relative spacings follow the font size.
         for (const k of ['letterSpacing', 'wordSpacing']) {
           const p = parseSpacing(c.s[k], fontPx(out));
