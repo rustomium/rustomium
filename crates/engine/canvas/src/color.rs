@@ -25,11 +25,14 @@ const CACHE_TEXT: usize = 128;
 /// A parsed colour and its canvas serialization.
 type Parsed = Option<(Rgba8, std::rc::Rc<str>)>;
 
+/// The parses of a text, by the `currentcolor` they were resolved with.
+type Variants = Vec<(Rgba8, Parsed)>;
+
 thread_local! {
     /// Colours parsed before (by text, then by the `currentcolor` they
     /// were resolved with): pages set `fillStyle` and `strokeStyle` to a
     /// few strings again and again.
-    static CACHE: std::cell::RefCell<std::collections::HashMap<Box<str>, Vec<(Rgba8, Parsed)>>> =
+    static CACHE: std::cell::RefCell<std::collections::HashMap<Box<str>, Variants>> =
         std::cell::RefCell::new(std::collections::HashMap::new());
 }
 
