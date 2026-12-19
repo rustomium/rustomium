@@ -41,7 +41,7 @@ pub use mix::{ChannelConfig, CountMode, Interpretation};
 pub use nodes::convolver::Response;
 pub use nodes::{
     BiquadType, DistanceModel, External, NodeKind, OscType, OutputChannels, Oversample,
-    PannerSettings, WorkletHandle, WorkletIo, WorkletOutcome, WorkletParam, WorkletRender,
+    PannerSettings, Tap, WorkletHandle, WorkletIo, WorkletOutcome, WorkletParam, WorkletRender,
 };
 pub use param::{ParamError, Rate};
 pub use periodic::WaveTables;
@@ -246,6 +246,15 @@ impl OutputHandle {
         let mut g = self.shared.lock();
         if let Some(p) = g.graph.proc::<nodes::basic::ExternalSource>(node) {
             p.source = source;
+        }
+    }
+
+    /// Adds a [`Tap`] to a [`NodeKind::StreamSink`] node, from any thread
+    /// (dropped at once when `node` is not one).
+    pub fn add_tap(&self, node: NodeId, tap: Box<dyn Tap>) {
+        let mut g = self.shared.lock();
+        if let Some(p) = g.graph.proc::<nodes::basic::StreamSink>(node) {
+            p.taps.push(tap);
         }
     }
 

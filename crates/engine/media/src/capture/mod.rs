@@ -448,7 +448,8 @@ impl InProcessMedia {
         self.hub.remove(id);
     }
 
-    /// A sender command (`RendererToMedia::Send`/`StopSend`); others are
+    /// A sender or pushed-source command (`RendererToMedia::Send`,
+    /// `StopSend`, `PushSource`, `SourceAudio`, `EndSource`); others are
     /// ignored. The senders publish through `net`.
     pub fn command(&self, msg: crate::protocol::RendererToMedia, net: &rustomium_net::NetClient) {
         let _ = self

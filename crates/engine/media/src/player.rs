@@ -1154,7 +1154,10 @@ impl Player {
             // senders are the process's).
             RendererToMedia::DecodeAudio { .. }
             | RendererToMedia::Send { .. }
-            | RendererToMedia::StopSend { .. } => {}
+            | RendererToMedia::StopSend { .. }
+            | RendererToMedia::PushSource { .. }
+            | RendererToMedia::SourceAudio { .. }
+            | RendererToMedia::EndSource { .. } => {}
             RendererToMedia::SetLoop { looping, .. } => {
                 self.looping = looping;
                 if let Some(s) = &self.session {

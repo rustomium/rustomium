@@ -603,6 +603,27 @@ pub enum RendererToMedia {
         /// The renderer's sender id.
         sender: u64,
     },
+    /// A local audio source the renderer feeds itself (a Web Audio
+    /// `MediaStreamAudioDestinationNode`'s track) with [`Self::SourceAudio`]:
+    /// senders and stream players take it as they take a capture source.
+    /// Ignored if `source` names an existing source.
+    PushSource {
+        /// The source id (the renderer's choice).
+        source: u64,
+    },
+    /// Audio of a [`Self::PushSource`] source: 48 kHz mono, at most
+    /// [`MAX_PUSHED_SAMPLES`].
+    SourceAudio {
+        /// The source.
+        source: u64,
+        /// The samples.
+        samples: Vec<f32>,
+    },
+    /// A [`Self::PushSource`] source ended (its subscribers see it close).
+    EndSource {
+        /// The source.
+        source: u64,
+    },
     /// Part of a compressed audio file to decode whole
     /// (`decodeAudioData`); the file is decoded once `last` arrives and
     /// answered with [`PlayerEvent::AudioDecoded`] chunks.
@@ -622,6 +643,12 @@ pub enum RendererToMedia {
 pub const MAX_DECODE_CHUNK: usize = 4 << 20;
 /// Largest file `decodeAudioData` may send.
 pub const MAX_DECODE_FILE: usize = 512 << 20;
+/// Most samples in one [`RendererToMedia::SourceAudio`] (100 ms).
+pub const MAX_PUSHED_SAMPLES: usize = 4800;
+
+/// Most [`RendererToMedia::PushSource`] sources of a renderer.
+pub const MAX_PUSHED_SOURCES: usize = 64;
+
 /// Most samples in one [`PlayerEvent::AudioDecoded`] chunk.
 pub const MAX_DECODED_CHUNK: usize = 1 << 21;
 
@@ -646,7 +673,11 @@ impl RendererToMedia {
             | RendererToMedia::DecodeAudio { key, .. }
             | RendererToMedia::Mse { key, .. } => *key,
             // Not a player's (handled before players are looked up).
-            RendererToMedia::Send { .. } | RendererToMedia::StopSend { .. } => PlayerKey(0),
+            RendererToMedia::Send { .. }
+            | RendererToMedia::StopSend { .. }
+            | RendererToMedia::PushSource { .. }
+            | RendererToMedia::SourceAudio { .. }
+            | RendererToMedia::EndSource { .. } => PlayerKey(0),
         }
     }
 }
@@ -717,7 +748,13 @@ impl Validate for RendererToMedia {
                     "bad encoding",
                 )
             }
-            RendererToMedia::StopSend { .. } => Ok(()),
+            RendererToMedia::StopSend { .. }
+            | RendererToMedia::PushSource { .. }
+            | RendererToMedia::EndSource { .. } => Ok(()),
+            RendererToMedia::SourceAudio { samples, .. } => check(
+                samples.len() <= MAX_PUSHED_SAMPLES && samples.iter().all(|v| v.is_finite()),
+                "bad source audio",
+            ),
             RendererToMedia::DecodeAudio { bytes, .. } => {
                 check(bytes.len() <= MAX_DECODE_CHUNK, "decode chunk too large")
             }

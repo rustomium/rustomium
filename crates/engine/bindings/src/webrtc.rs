@@ -1190,6 +1190,7 @@ const NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
     ("enumerateDevices", 1, n_enumerate_devices),
     ("stopCapture", 1, n_stop_capture),
     ("rtcShared", 1, crate::media::n_rtc_shared),
+    ("activation", 1, crate::browser::n_activation),
     ("hook", 1, n_hook),
     ("trusted", 1, crate::view::n_trusted),
     ("dispatch", 2, crate::view::n_dispatch),

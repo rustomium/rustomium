@@ -102,6 +102,7 @@
         if (st.enabled === !!v) return;
         st.enabled = !!v;
         notifyTrack(this);
+        if (st.tap && st.tapWatchers) for (const fn of Array.from(st.tapWatchers)) fn('enabled', st.enabled);
         if (st.senders) for (const fn of Array.from(st.senders)) fn();
       }
       get muted() { return TS.get(this).muted; }
@@ -113,6 +114,7 @@
         const c = new MediaStreamTrack(TOKEN, this.kind, this.label, st.src);
         const cs = TS.get(c);
         cs.enabled = st.enabled; cs.muted = st.muted; cs.state = st.state; cs.hint = st.hint;
+        if (st.tap) cs.tap = st.tap;
         if (st.clones) st.clones.add(c); else st.clones = new Set([c]);
         if (st.local) {
           cs.local = Object.assign({}, st.local, { constraints: Object.assign({}, st.local.constraints) });
@@ -127,6 +129,7 @@
         st.state = 'ended';
         notifyTrack(this);
         if (st.local) releaseSource(st.local.source);
+        if (st.tap && st.tapWatchers) for (const fn of st.tapWatchers.splice(0)) fn('ended', false);
       }
       getCapabilities() { return TS.get(this).local ? capabilitiesOf(this) : {}; }
       getConstraints() { const l = TS.get(this).local; return l ? Object.assign({}, l.constraints) : {}; }
@@ -142,8 +145,32 @@
       }
     };
     for (const e of ['mute', 'unmute', 'ended']) handler(MediaStreamTrack.prototype, e);
+    // Web Audio (webaudio.js): a MediaStreamAudioDestinationNode's track
+    // (its audio reaches MediaStreamAudioSourceNodes through `tap`).
+    hidden(MediaStreamTrack, '__tapTrack', (tap) => {
+      const t = new MediaStreamTrack(TOKEN, 'audio', 'MediaStreamAudioDestinationNode', null);
+      const st = TS.get(t);
+      st.tap = tap;
+      st.muted = false;
+      return t;
+    });
+    hidden(MediaStreamTrack, '__tapOf', (t) => {
+      const st = TS.get(t);
+      return st && st.state === 'live' ? st.tap || null : null;
+    });
+    // `fn(change, enabled)` runs when track `t` is enabled or disabled
+    // ('enabled') and once it stops ('ended').
+    hidden(MediaStreamTrack, '__watchTap', (t, fn) => {
+      const st = TS.get(t);
+      if (st) (st.tapWatchers || (st.tapWatchers = [])).push(fn);
+    });
     tag(MediaStreamTrack, 'MediaStreamTrack');
     global('MediaStreamTrack', MediaStreamTrack);
+  }
+  // A MediaStreamAudioDestinationNode's track as a media-process source
+  // (webaudio.js), or null.
+  function tapSource(st) {
+    return st.tap && typeof st.tap.source === 'function' ? st.tap.source() : null;
   }
   const newTrack = (kind, src) => new MediaStreamTrack(TOKEN, kind, 'remote ' + kind, src);
   // A track's mute state from the transport (all its clones follow).
@@ -216,10 +243,11 @@
     RTC.isStream = (v) => v instanceof MediaStream;
     // The tracks media elements can play: [{peer, mid, kind, enabled}].
     RTC.describe = (stream) => MS.get(stream).tracks
-      .filter((t) => TS.get(t).state === 'live' && (TS.get(t).src || TS.get(t).local))
+      .filter((t) => TS.get(t).state === 'live' && (TS.get(t).src || TS.get(t).local || tapSource(TS.get(t))))
       .map((t) => {
         const st = TS.get(t);
         if (st.local) return { source: st.local.source, kind: st.kind, enabled: st.enabled };
+        if (st.tap) return { source: tapSource(st), kind: st.kind, enabled: st.enabled };
         const src = st.src();
         return { peer: src.peer, mid: src.mid, kind: st.kind, enabled: st.enabled };
       });
@@ -264,7 +292,11 @@
     SOURCES.delete(sourceId);
     if (sourceId > 0) N.stopCapture(sourceId);
   };
-  RTC.trackSource = (t) => { const st = TS.get(t); return st && st.local && st.state === 'live' ? st.local.source : null; };
+  RTC.trackSource = (t) => {
+    const st = TS.get(t);
+    if (!st || st.state !== 'live') return null;
+    return st.local ? st.local.source : tapSource(st);
+  };
   RTC.trackEnabled = (t) => { const st = TS.get(t); return !!(st && st.enabled); };
 
   const SUPPORTED = {
@@ -483,13 +515,42 @@
       DEVICES.add(new WeakRef(this));
     }
     enumerateDevices() {
+      const outputs = this.__outputs;
       return new Promise((resolve) => {
         const ok = N.enumerateDevices((json) => {
           let list = [];
           try { list = JSON.parse(json); } catch (e) { list = []; }
+          // Outputs selectAudioOutput() exposed replace the unlabeled
+          // entry of a page without microphone permission.
+          if (outputs && outputs.size) {
+            const known = new Set(list.filter((d) => d.kind === 'audiooutput' && d.device_id).map((d) => d.device_id));
+            const extra = Array.from(outputs.values()).filter((d) => !known.has(d.device_id));
+            list = list.filter((d) => d.kind !== 'audiooutput' || d.device_id).concat(extra);
+          }
           resolve(list.map((d) => (d.kind === 'audiooutput' ? new MediaDeviceInfo(TOKEN, d) : new InputDeviceInfo(TOKEN, d))));
         });
         if (!ok) resolve([]);
+      });
+    }
+    // https://w3c.github.io/mediacapture-output/#dom-mediadevices-selectaudiooutput
+    // There is one output (the system's default device), so there is no
+    // chooser: with a user gesture the page gets the default output (or
+    // the one it names, when that one is listed).
+    selectAudioOutput(options) {
+      if (!N.activation(false)) return Promise.reject(fail("Failed to execute 'selectAudioOutput' on 'MediaDevices': selectAudioOutput() requires transient activation (user gesture).", 'InvalidStateError'));
+      if (options !== undefined && options !== null && typeof options !== 'object') return Promise.reject(new TypeError("Failed to execute 'selectAudioOutput' on 'MediaDevices': The provided value is not of type 'AudioOutputOptions'."));
+      const want = options && options.deviceId !== undefined ? String(options.deviceId) : '';
+      return this.enumerateDevices().then((list) => {
+        const outs = list.filter((d) => d.kind === 'audiooutput' && d.deviceId);
+        let d = (want && outs.find((x) => x.deviceId === want)) || outs[0];
+        let raw = d ? d.__d : null;
+        if (!raw) {
+          if (!this.__group) hidden(this, '__group', uuid().replace(/-/g, ''));
+          raw = { kind: 'audiooutput', device_id: 'default', group_id: this.__group, label: 'Default' };
+        }
+        if (!this.__outputs) hidden(this, '__outputs', new Map());
+        this.__outputs.set(raw.device_id, raw);
+        return new MediaDeviceInfo(TOKEN, raw);
       });
     }
     getSupportedConstraints() { return Object.assign({}, SUPPORTED); }

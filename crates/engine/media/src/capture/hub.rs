@@ -10,7 +10,7 @@
 //! subscriber.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 use std::time::Duration;
 
@@ -36,6 +36,9 @@ const AUDIO_QUEUE: usize = 50;
 
 struct Source {
     video: bool,
+    /// Fed by the renderer ([`Hub::push`]), not read from a ring: the
+    /// index of its next sample.
+    pushed: Option<AtomicU64>,
     subscribers: Mutex<Vec<mpsc::SyncSender<LocalFrame>>>,
     stop: AtomicBool,
 }
@@ -80,6 +83,7 @@ impl Hub {
         self.remove(id);
         let source = Arc::new(Source {
             video: matches!(layout, SourceRing::Video { .. }),
+            pushed: None,
             subscribers: Mutex::default(),
             stop: AtomicBool::new(false),
         });
@@ -105,6 +109,47 @@ impl Hub {
         };
         if started.is_some() {
             self.lock().insert(id, source);
+        }
+    }
+
+    /// Adds audio source `id` (48 kHz mono) that [`Hub::push`] feeds:
+    /// `false` if `id` is taken or `max` pushed sources exist.
+    pub fn add_pushed(&self, id: u64, max: usize) -> bool {
+        let mut sources = self.lock();
+        if sources.contains_key(&id)
+            || sources.values().filter(|s| s.pushed.is_some()).count() >= max
+        {
+            return false;
+        }
+        sources.insert(
+            id,
+            Arc::new(Source {
+                video: false,
+                pushed: Some(AtomicU64::new(0)),
+                subscribers: Mutex::default(),
+                stop: AtomicBool::new(false),
+            }),
+        );
+        true
+    }
+
+    /// Audio of pushed source `id` (ignored for other sources).
+    pub fn push(&self, id: u64, samples: &[f32]) {
+        let Some(s) = self.lock().get(&id).cloned() else {
+            return;
+        };
+        if let Some(index) = &s.pushed
+            && !samples.is_empty()
+        {
+            let at = index.fetch_add(samples.len() as u64, Ordering::Relaxed);
+            s.broadcast(&LocalFrame::Audio(Arc::from(samples), at));
+        }
+    }
+
+    /// Stops pushed source `id` (not a granted one).
+    pub fn remove_pushed(&self, id: u64) {
+        if self.lock().get(&id).is_some_and(|s| s.pushed.is_some()) {
+            self.remove(id);
         }
     }
 
@@ -182,4 +227,30 @@ fn spawn_audio(source: Arc<Source>, mut reader: PcmRingReader) {
                 std::thread::sleep(Duration::from_millis(5));
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pushed_sources_broadcast_what_the_renderer_sends() {
+        let hub = Hub::default();
+        assert!(hub.add_pushed(7, 2));
+        assert!(!hub.add_pushed(7, 2), "an id is not taken twice");
+        let rx = hub.subscribe(7).expect("subscribed");
+        assert_eq!(hub.is_video(7), Some(false));
+        hub.push(7, &[0.5; 480]);
+        hub.push(7, &[0.25; 480]);
+        match (rx.recv().unwrap(), rx.recv().unwrap()) {
+            (LocalFrame::Audio(a, 0), LocalFrame::Audio(b, 480)) => {
+                assert_eq!((a[0], b[0], b.len()), (0.5, 0.25, 480));
+            }
+            _ => panic!("two audio chunks"),
+        }
+        assert!(hub.add_pushed(8, 2));
+        assert!(!hub.add_pushed(9, 2), "at most two");
+        hub.remove_pushed(7);
+        assert!(rx.recv().is_err(), "ended");
+    }
 }

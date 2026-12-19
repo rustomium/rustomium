@@ -1047,8 +1047,9 @@ pub fn is_secure_context(vm: &Vm, realm: oxide_js::vm::RealmId) -> bool {
 
 /// Removes the `[SecureContext]` members (`crypto.subtle`, `SubtleCrypto`,
 /// `CryptoKey`, `navigator.keyboard`, `navigator.getBattery()`, Web Locks,
-/// `navigator.registerProtocolHandler()`) from `realm`'s global if its window is not a secure
-/// context. Called once the window's document URL is known.
+/// `navigator.registerProtocolHandler()`, `HTMLMediaElement.setSinkId()`)
+/// from `realm`'s global if its window is not a secure context. Called
+/// once the window's document URL is known.
 pub fn apply_secure_context(vm: &mut Vm, realm: oxide_js::vm::RealmId) {
     if is_secure_context(vm, realm) {
         return;
@@ -1084,6 +1085,7 @@ pub fn apply_secure_context(vm: &mut Vm, realm: oxide_js::vm::RealmId) {
                 "canShare",
             ][..],
         ),
+        ("HTMLMediaElement", &["sinkId", "setSinkId"][..]),
     ] {
         // Own data properties only: a lazily loaded prelude's stub (the
         // crypto prelude, see `workers::lazy`) is not loaded for this; the

@@ -115,6 +115,28 @@ fn pages() -> Vec<(&'static str, &'static str, Vec<u8>)> {
             )
             .into_bytes(),
         ),
+        (
+            "/streamdest",
+            "text/html",
+            format!(
+                "{BUTTON}<script>\
+                 const ctx = new AudioContext();\
+                 const dest = ctx.createMediaStreamDestination();\
+                 const o = ctx.createOscillator(); o.connect(dest); o.start();\
+                 const track = dest.stream.getAudioTracks()[0];\
+                 const other = new AudioContext({{ sampleRate: 44100 }});\
+                 const src = other.createMediaStreamSource(dest.stream);\
+                 const an = other.createAnalyser(); src.connect(an);\
+                 const peak = () => {{ const t = new Float32Array(an.fftSize); an.getFloatTimeDomainData(t); let p = 0; for (const v of t) p = Math.max(p, Math.abs(v)); return p; }};\
+                 b.onclick = async () => {{\
+                   await ctx.resume(); await other.resume();\
+                   setTimeout(() => {{ const live = peak(); track.stop();\
+                     setTimeout(() => {{ document.title = 'tapped|' + track.kind + '|' + live.toFixed(2) + '|' + peak().toFixed(2); }}, 400); }}, 600);\
+                 }};\
+                 </script>"
+            )
+            .into_bytes(),
+        ),
     ]
 }
 
@@ -380,5 +402,18 @@ fn a_media_element_plays_into_the_graph() {
     assert_eq!(t.title("captured|"), "captured|true|true");
     // Only the context's ring is mixed: the element's goes to the graph.
     assert_eq!(audio().stats().streams.min(1), 1);
+    t.host.shutdown();
+}
+
+#[test]
+fn a_stream_destination_feeds_a_stream_source() {
+    let base = server();
+    let t = tab(504);
+    t.load(1, &format!("{base}/streamdest"));
+    t.pump(Duration::from_millis(300));
+    t.click(50.0, 30.0);
+    // The oscillator reaches the other context (resampled to 44.1 kHz)
+    // until its track stops.
+    assert_eq!(t.title("tapped|"), "tapped|audio|1.00|0.00");
     t.host.shutdown();
 }

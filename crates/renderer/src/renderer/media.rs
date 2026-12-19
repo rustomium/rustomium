@@ -335,7 +335,14 @@ impl Renderer {
                 MediaOp::Send(cmd) => {
                     // The link exists once a capture source was granted
                     // (the browser starts the media process for it).
-                    if !self.media.send_raw(cmd.clone()) && self.media_state.sends.len() < 1024 {
+                    // Live audio is dropped, not queued.
+                    if !self.media.send_raw(cmd.clone())
+                        && self.media_state.sends.len() < 1024
+                        && !matches!(
+                            cmd,
+                            rustomium_media::protocol::RendererToMedia::SourceAudio { .. }
+                        )
+                    {
                         self.media_state.sends.push(cmd);
                     }
                     None

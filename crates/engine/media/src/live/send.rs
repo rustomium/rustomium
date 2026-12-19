@@ -111,6 +111,19 @@ impl Senders {
                 }
                 None
             }
+            // The renderer's own sources (Web Audio stream destinations).
+            RendererToMedia::PushSource { source } => {
+                hub.add_pushed(source, crate::protocol::MAX_PUSHED_SOURCES);
+                None
+            }
+            RendererToMedia::SourceAudio { source, samples } => {
+                hub.push(source, &samples);
+                None
+            }
+            RendererToMedia::EndSource { source } => {
+                hub.remove_pushed(source);
+                None
+            }
             other => Some(other),
         }
     }

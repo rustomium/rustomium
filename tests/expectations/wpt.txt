@@ -158,6 +158,15 @@ accname/name/comp_text_node.html#span[role=button] with text node, with deeply n
 accname/name/comp_tooltip.tentative.html#img with tooltip label with empty alt
 accname/name/shadowdom/slot.html#aria-labelledby reference to element with default slotted text content and aria-label on slot
 accname/name/shadowdom/slot.html#aria-labelledby reference to element with slotted text content and aria-label on slot
+audio-output/enumerateDevices-permissions-policy.https.html#permissions policy on enumerateDevices() after getUserMedia()
+audio-output/enumerateDevices-with-selectAudioOutput.https.html#enumerateDevices() returns no audiooutput devices before permission grant
+audio-output/idlharness.https.window.html#idl_test setup
+audio-output/selectAudioOutput-permissions-policy.https.sub.html
+audio-output/setSinkId-permissions-policy.https.sub.html
+audio-output/setSinkId-with-selectAudioOutput.https.html
+audio-output/setSinkId-with-selectAudioOutput.https.html#setSinkId() on video after loadeddata
+audio-output/setSinkId-with-selectAudioOutput.https.html#setSinkId() on video after play
+audio-output/setSinkId-with-selectAudioOutput.https.html#setSinkId() with deviceID from another window
 clipboard-apis/async-navigator-clipboard-change-event.tentative.https.html
 clipboard-apis/async-navigator-clipboard-change-event.tentative.https.html#clipboardchange event exposes all standard MIME types and filters non-standard ones
 clipboard-apis/async-navigator-clipboard-change-event.tentative.https.html#clipboardchange event is invoked
@@ -81558,7 +81567,6 @@ mediacapture-streams/MediaStreamTrack-transfer-to-shared-and-service-workers.htt
 mediacapture-streams/MediaStreamTrack-transfer-video.https.html
 mediacapture-streams/MediaStreamTrack-transfer-video.https.html#MediaStreamTrack transfer to iframe
 mediacapture-streams/MediaStreamTrack-transfer.https.html#MediaStreamTrack transfer to Worker
-mediacapture-streams/MediaStreamTrackEvent-constructor.https.html#The MediaStreamTrackEvent instance's track attribute is set.
 mediacapture-streams/enumerateDevices-with-navigation.https.html
 mediacapture-streams/enumerateDevices-with-navigation.https.html#enumerateDevices with navigation
 mediacapture-streams/historical.https.html#navigator.getUserMedia should not exist
@@ -96110,24 +96118,13 @@ webaudio/the-audio-api/the-audiocontext-interface/audiocontext-rendersizehint.ht
 webaudio/the-audio-api/the-audiocontext-interface/audiocontext-rendersizehint.html#AudioContext with no hint hint
 webaudio/the-audio-api/the-audiocontext-interface/audiocontext-rendersizehint.html#Base latency scales with render quantum size
 webaudio/the-audio-api/the-audiocontext-interface/audiocontext-sinkid-constructor.https.html
-webaudio/the-audio-api/the-audiocontext-interface/audiocontext-sinkid-constructor.https.html#Invalid sinkId argument with a wrong ID should dispatch an onerror event.
-webaudio/the-audio-api/the-audiocontext-interface/audiocontext-sinkid-constructor.https.html#Invalid sinkId argument with a wrong type should throw an appropriate exception.
-webaudio/the-audio-api/the-audiocontext-interface/audiocontext-sinkid-constructor.https.html#Setting sinkId with an AudioSinkOptions at construction should succeed.
 webaudio/the-audio-api/the-audiocontext-interface/audiocontext-sinkid-setsinkid.https.html
-webaudio/the-audio-api/the-audiocontext-interface/audiocontext-sinkid-setsinkid.https.html#pending setSinkId() should be rejected with InvalidStateError when AudioContext is closed.
 webaudio/the-audio-api/the-audiocontext-interface/audiocontext-sinkid-setsinkid.https.html#setSinkId() should fail with InvalidStateError when calling from a detached document.
-webaudio/the-audio-api/the-audiocontext-interface/audiocontext-sinkid-setsinkid.https.html#setSinkId() should fail with InvalidStateError when calling from a stopped AudioContext.
-webaudio/the-audio-api/the-audiocontext-interface/audiocontext-sinkid-setsinkid.https.html#setSinkId() should fail with NotFoundError on an invalid device identifier.
-webaudio/the-audio-api/the-audiocontext-interface/audiocontext-sinkid-setsinkid.https.html#setSinkId() should fail with TypeError on an invalid AudioSinkOptions.type value.
-webaudio/the-audio-api/the-audiocontext-interface/audiocontext-sinkid-setsinkid.https.html#setSinkId() with AudioSinkOptions.type of "none" and setting the same option should succeed.
 webaudio/the-audio-api/the-audiocontext-interface/audiocontext-sinkid-state-change.https.html
-webaudio/the-audio-api/the-audiocontext-interface/audiocontext-sinkid-state-change.https.html#Calling setSinkId() on a running AudioContext should fire both state and sink change events.
-webaudio/the-audio-api/the-audiocontext-interface/audiocontext-sinkid-state-change.https.html#setSinkId() promise should resolve before the sinkchange event is fired.
 webaudio/the-audio-api/the-audiocontext-interface/audiocontext-suspend-resume-close.html
 webaudio/the-audio-api/the-audiocontext-interface/audiocontext-suspend-resume-close.html#testAudioContext
 webaudio/the-audio-api/the-audiocontext-interface/audiocontext-suspend-resume-close.html#testMultiContextInput
 webaudio/the-audio-api/the-audiocontext-interface/audiocontext-suspend-resume-close.html#testMultiContextOutput
-webaudio/the-audio-api/the-audiocontext-interface/audiocontext-suspend-resume-close.html#testOfflineAudioContext
 webaudio/the-audio-api/the-audiocontext-interface/audiocontext-suspend-resume-close.html#testResumeInStateChangeForResumeCallback
 webaudio/the-audio-api/the-audiocontext-interface/audiocontext-suspend-resume-close.html#testSuspendResumeEventLoop
 webaudio/the-audio-api/the-audiocontext-interface/audiocontext-suspend-resume.html#Test state after context closed
@@ -96141,7 +96138,6 @@ webaudio/the-audio-api/the-audiocontext-interface/promise-methods-after-discard.
 webaudio/the-audio-api/the-audiocontext-interface/promise-methods-after-discard.html#suspend()
 webaudio/the-audio-api/the-audiocontext-interface/suspend-after-construct.html#State change counting
 webaudio/the-audio-api/the-audiocontext-interface/suspend-with-navigation.html
-webaudio/the-audio-api/the-audionode-interface/audionode-connect-method-chaining.html#Verify connect() method chaining for MediaElementSourceNode and MediaStreamSourceNode
 webaudio/the-audio-api/the-audionode-interface/audionode-disconnect-audioparam.html## AUDIT TASK RUNNER FINISHED: 2 out of 3 tasks were failed.
 webaudio/the-audio-api/the-audionode-interface/audionode-disconnect-audioparam.html#< [disconnect(AudioParam)] 1 out of 2 assertions were failed.
 webaudio/the-audio-api/the-audionode-interface/audionode-disconnect-audioparam.html#< [disconnect(AudioParam, output)] 2 out of 4 assertions were failed.
@@ -96155,7 +96151,6 @@ webaudio/the-audio-api/the-audioparam-interface/audioparam-cancel-and-hold.html#
 webaudio/the-audio-api/the-audioparam-interface/audioparam-cancel-and-hold.html#< [setValueCurve] 1 out of 3 assertions were failed.
 webaudio/the-audio-api/the-audioparam-interface/audioparam-cancel-and-hold.html#X After cancelling current setValueCurve event starting now, output: Expected 0.5 for all values but found 12000 unexpected values:  	Index	Actual 	[12000]	-1 	[12001]	-1 	[12002]	-1 	[12003]	-1 	...and 11996 more errors.
 webaudio/the-audio-api/the-audioparam-interface/audioparam-cancel-and-hold.html#X setValueCurveAtTime([1,0], 0.01, 0.49) up to time 0.25 does not equal [0,0.0020833334419876337,0.004166666883975267,0.0062500000931322575,0.008333333767950535,0.010416666977107525,0.012500000186264515,0.014583333395421505,0.01666666753590107,0.01875000074505806,0.02083333395421505,0.02291666716337204,0.02500000037252903,0.02708333358168602,0.02916666679084301,0.03125...] with an element-wise tolerance of {"absoluteThreshold":0,"relativeThreshold":0}. 	Index	Actual			Expected		AbsError		RelError		Test threshold 	[481]	9.9991321563720703e-1	9.9995750188827515e-1	4.4286251068115234e-5	4.4288133230149332e-5	0.0000000000000000e+0 	[482]	9.9982637166976929e-1	9.9991494417190552e-1	8.8572502136230469e-5	8.8580036384577801e-5	0.0000000000000000e+0 	[483]	9.9973958730697632e-1	9.9987244606018066e-1	1.3285875320434570e-4	1.3287570202364507e-4	0.0000000000000000e+0 	[484]	9.9965280294418335e-1	9.9982994794845581e-1	1.7714500427246094e-4	1.7717513326735566e-4	0.0000000000000000e+0 	[485]	9.9956595897674561e-1	9.9978739023208618e-1	2.2143125534057617e-4	2.2147834379984940e-4	0.0000000000000000e+0 	...and 11514 more errors. 	Max AbsError of 5.1015976932103513e-1 at index of 11999. 	[11999]	8.6805557657498866e-5	5.1024657487869263e-1	5.1015976932103513e-1	9.9982987527612877e-1	0.0000000000000000e+0 	Max RelError of 9.9982987527612877e-1 at index of 11999. 	[11999]	8.6805557657498866e-5	5.1024657487869263e-1	5.1015976932103513e-1	9.9982987527612877e-1	0.0000000000000000e+0 
-webaudio/the-audio-api/the-audioparam-interface/audioparam-nominal-range.html#Executing "Online createMediaStreamDestination"
 webaudio/the-audio-api/the-audioparam-interface/k-rate-audiobuffersource-connections.html#Verify k-rate AudioParam input works correctly for playbackRate
 webaudio/the-audio-api/the-audioparam-interface/k-rate-dynamics-compressor-connections.html#Verify k-rate 'ratio' with input on DynamicsCompressorNode
 webaudio/the-audio-api/the-audioparam-interface/k-rate-dynamics-compressor-connections.html#Verify k-rate 'threshold' with input on DynamicsCompressorNode
@@ -96195,86 +96190,7 @@ webaudio/the-audio-api/the-mediaelementaudiosourcenode-interface/setSinkId-with-
 webaudio/the-audio-api/the-mediaelementaudiosourcenode-interface/setSinkId-with-MediaElementAudioSourceNode.https.html#setSinkId fails with NotFoundError on made up deviceid
 webaudio/the-audio-api/the-mediaelementaudiosourcenode-interface/setSinkId-with-MediaElementAudioSourceNode.https.html#setSinkId on default audio output should always work
 webaudio/the-audio-api/the-mediaelementaudiosourcenode-interface/setSinkId-with-MediaElementAudioSourceNode.https.html#setSinkId() with output device ID exposed by selectAudioOutput() should resolve
-webaudio/the-audio-api/the-mediastreamaudiodestinationnode-interface/closed-audiocontext-construction.html#Constructing MediaStreamAudioDestinationNode on a closed AudioContext succeeds
-webaudio/the-audio-api/the-mediastreamaudiodestinationnode-interface/ctor-mediastreamaudiodestination.html#MediaStreamAudioDestinationNode applies channelCount from options
-webaudio/the-audio-api/the-mediastreamaudiodestinationnode-interface/ctor-mediastreamaudiodestination.html#MediaStreamAudioDestinationNode: default constructor behavior
-webaudio/the-audio-api/the-mediastreamaudiodestinationnode-interface/ctor-mediastreamaudiodestination.html#MediaStreamAudioDestinationNode: invalid constructor cases
 webaudio/the-audio-api/the-mediastreamaudiosourcenode-interface/mediastreamaudiosourcenode-ctor.html
-webaudio/the-audio-api/the-mediastreamaudiosourcenode-interface/mediastreamaudiosourcenode-from-context-with-different-rate.https.html#Test closing one AudioContext stops only it (cloned tracks, MediaStreamAudioSourceNode@32000, MediaStreamAudioSourceNode@44100, MediaStreamAudioSourceNode@96000)
-webaudio/the-audio-api/the-mediastreamaudiosourcenode-interface/mediastreamaudiosourcenode-from-context-with-different-rate.https.html#Test closing one AudioContext stops only it (cloned tracks, MediaStreamAudioSourceNode@32000, MediaStreamTrackAudioSourceNode@44100, MediaStreamTrackAudioSourceNode@96000)
-webaudio/the-audio-api/the-mediastreamaudiosourcenode-interface/mediastreamaudiosourcenode-from-context-with-different-rate.https.html#Test closing one AudioContext stops only it (cloned tracks, MediaStreamTrackAudioSourceNode@32000, MediaStreamAudioSourceNode@44100, MediaStreamAudioSourceNode@96000)
-webaudio/the-audio-api/the-mediastreamaudiosourcenode-interface/mediastreamaudiosourcenode-from-context-with-different-rate.https.html#Test closing one AudioContext stops only it (cloned tracks, MediaStreamTrackAudioSourceNode@32000, MediaStreamTrackAudioSourceNode@44100, MediaStreamTrackAudioSourceNode@96000)
-webaudio/the-audio-api/the-mediastreamaudiosourcenode-interface/mediastreamaudiosourcenode-from-context-with-different-rate.https.html#Test closing one AudioContext stops only it (shared tracks, MediaStreamAudioSourceNode@32000, MediaStreamAudioSourceNode@44100, MediaStreamAudioSourceNode@96000)
-webaudio/the-audio-api/the-mediastreamaudiosourcenode-interface/mediastreamaudiosourcenode-from-context-with-different-rate.https.html#Test closing one AudioContext stops only it (shared tracks, MediaStreamAudioSourceNode@32000, MediaStreamTrackAudioSourceNode@44100, MediaStreamTrackAudioSourceNode@96000)
-webaudio/the-audio-api/the-mediastreamaudiosourcenode-interface/mediastreamaudiosourcenode-from-context-with-different-rate.https.html#Test closing one AudioContext stops only it (shared tracks, MediaStreamTrackAudioSourceNode@32000, MediaStreamAudioSourceNode@44100, MediaStreamAudioSourceNode@96000)
-webaudio/the-audio-api/the-mediastreamaudiosourcenode-interface/mediastreamaudiosourcenode-from-context-with-different-rate.https.html#Test closing one AudioContext stops only it (shared tracks, MediaStreamTrackAudioSourceNode@32000, MediaStreamTrackAudioSourceNode@44100, MediaStreamTrackAudioSourceNode@96000)
-webaudio/the-audio-api/the-mediastreamaudiosourcenode-interface/mediastreamaudiosourcenode-from-context-with-different-rate.https.html#Test closing the input AudioContext silences all detectors (cloned tracks, MediaStreamAudioSourceNode@32000, MediaStreamAudioSourceNode@44100, MediaStreamAudioSourceNode@96000)
-webaudio/the-audio-api/the-mediastreamaudiosourcenode-interface/mediastreamaudiosourcenode-from-context-with-different-rate.https.html#Test closing the input AudioContext silences all detectors (cloned tracks, MediaStreamAudioSourceNode@32000, MediaStreamTrackAudioSourceNode@44100, MediaStreamTrackAudioSourceNode@96000)
-webaudio/the-audio-api/the-mediastreamaudiosourcenode-interface/mediastreamaudiosourcenode-from-context-with-different-rate.https.html#Test closing the input AudioContext silences all detectors (cloned tracks, MediaStreamTrackAudioSourceNode@32000, MediaStreamAudioSourceNode@44100, MediaStreamAudioSourceNode@96000)
-webaudio/the-audio-api/the-mediastreamaudiosourcenode-interface/mediastreamaudiosourcenode-from-context-with-different-rate.https.html#Test closing the input AudioContext silences all detectors (cloned tracks, MediaStreamTrackAudioSourceNode@32000, MediaStreamTrackAudioSourceNode@44100, MediaStreamTrackAudioSourceNode@96000)
-webaudio/the-audio-api/the-mediastreamaudiosourcenode-interface/mediastreamaudiosourcenode-from-context-with-different-rate.https.html#Test closing the input AudioContext silences all detectors (shared tracks, MediaStreamAudioSourceNode@32000, MediaStreamAudioSourceNode@44100, MediaStreamAudioSourceNode@96000)
-webaudio/the-audio-api/the-mediastreamaudiosourcenode-interface/mediastreamaudiosourcenode-from-context-with-different-rate.https.html#Test closing the input AudioContext silences all detectors (shared tracks, MediaStreamAudioSourceNode@32000, MediaStreamTrackAudioSourceNode@44100, MediaStreamTrackAudioSourceNode@96000)
-webaudio/the-audio-api/the-mediastreamaudiosourcenode-interface/mediastreamaudiosourcenode-from-context-with-different-rate.https.html#Test closing the input AudioContext silences all detectors (shared tracks, MediaStreamTrackAudioSourceNode@32000, MediaStreamAudioSourceNode@44100, MediaStreamAudioSourceNode@96000)
-webaudio/the-audio-api/the-mediastreamaudiosourcenode-interface/mediastreamaudiosourcenode-from-context-with-different-rate.https.html#Test closing the input AudioContext silences all detectors (shared tracks, MediaStreamTrackAudioSourceNode@32000, MediaStreamTrackAudioSourceNode@44100, MediaStreamTrackAudioSourceNode@96000)
-webaudio/the-audio-api/the-mediastreamaudiosourcenode-interface/mediastreamaudiosourcenode-from-context-with-different-rate.https.html#Test disabling one MediaStream's tracks silences all detectors (shared tracks, MediaStreamAudioSourceNode@32000, MediaStreamAudioSourceNode@44100, MediaStreamAudioSourceNode@96000)
-webaudio/the-audio-api/the-mediastreamaudiosourcenode-interface/mediastreamaudiosourcenode-from-context-with-different-rate.https.html#Test disabling one MediaStream's tracks silences all detectors (shared tracks, MediaStreamAudioSourceNode@32000, MediaStreamTrackAudioSourceNode@44100, MediaStreamTrackAudioSourceNode@96000)
-webaudio/the-audio-api/the-mediastreamaudiosourcenode-interface/mediastreamaudiosourcenode-from-context-with-different-rate.https.html#Test disabling one MediaStream's tracks silences all detectors (shared tracks, MediaStreamTrackAudioSourceNode@32000, MediaStreamAudioSourceNode@44100, MediaStreamAudioSourceNode@96000)
-webaudio/the-audio-api/the-mediastreamaudiosourcenode-interface/mediastreamaudiosourcenode-from-context-with-different-rate.https.html#Test disabling one MediaStream's tracks silences all detectors (shared tracks, MediaStreamTrackAudioSourceNode@32000, MediaStreamTrackAudioSourceNode@44100, MediaStreamTrackAudioSourceNode@96000)
-webaudio/the-audio-api/the-mediastreamaudiosourcenode-interface/mediastreamaudiosourcenode-from-context-with-different-rate.https.html#Test disabling one MediaStream's tracks silences only its detector (cloned tracks, MediaStreamAudioSourceNode@32000, MediaStreamAudioSourceNode@44100, MediaStreamAudioSourceNode@96000)
-webaudio/the-audio-api/the-mediastreamaudiosourcenode-interface/mediastreamaudiosourcenode-from-context-with-different-rate.https.html#Test disabling one MediaStream's tracks silences only its detector (cloned tracks, MediaStreamAudioSourceNode@32000, MediaStreamTrackAudioSourceNode@44100, MediaStreamTrackAudioSourceNode@96000)
-webaudio/the-audio-api/the-mediastreamaudiosourcenode-interface/mediastreamaudiosourcenode-from-context-with-different-rate.https.html#Test disabling one MediaStream's tracks silences only its detector (cloned tracks, MediaStreamTrackAudioSourceNode@32000, MediaStreamAudioSourceNode@44100, MediaStreamAudioSourceNode@96000)
-webaudio/the-audio-api/the-mediastreamaudiosourcenode-interface/mediastreamaudiosourcenode-from-context-with-different-rate.https.html#Test disabling one MediaStream's tracks silences only its detector (cloned tracks, MediaStreamTrackAudioSourceNode@32000, MediaStreamTrackAudioSourceNode@44100, MediaStreamTrackAudioSourceNode@96000)
-webaudio/the-audio-api/the-mediastreamaudiosourcenode-interface/mediastreamaudiosourcenode-from-context-with-different-rate.https.html#Test disconnecting one source node silences only it (cloned tracks, MediaStreamAudioSourceNode@32000, MediaStreamAudioSourceNode@44100, MediaStreamAudioSourceNode@96000)
-webaudio/the-audio-api/the-mediastreamaudiosourcenode-interface/mediastreamaudiosourcenode-from-context-with-different-rate.https.html#Test disconnecting one source node silences only it (cloned tracks, MediaStreamAudioSourceNode@32000, MediaStreamTrackAudioSourceNode@44100, MediaStreamTrackAudioSourceNode@96000)
-webaudio/the-audio-api/the-mediastreamaudiosourcenode-interface/mediastreamaudiosourcenode-from-context-with-different-rate.https.html#Test disconnecting one source node silences only it (cloned tracks, MediaStreamTrackAudioSourceNode@32000, MediaStreamAudioSourceNode@44100, MediaStreamAudioSourceNode@96000)
-webaudio/the-audio-api/the-mediastreamaudiosourcenode-interface/mediastreamaudiosourcenode-from-context-with-different-rate.https.html#Test disconnecting one source node silences only it (cloned tracks, MediaStreamTrackAudioSourceNode@32000, MediaStreamTrackAudioSourceNode@44100, MediaStreamTrackAudioSourceNode@96000)
-webaudio/the-audio-api/the-mediastreamaudiosourcenode-interface/mediastreamaudiosourcenode-from-context-with-different-rate.https.html#Test disconnecting one source node silences only it (shared tracks, MediaStreamAudioSourceNode@32000, MediaStreamAudioSourceNode@44100, MediaStreamAudioSourceNode@96000)
-webaudio/the-audio-api/the-mediastreamaudiosourcenode-interface/mediastreamaudiosourcenode-from-context-with-different-rate.https.html#Test disconnecting one source node silences only it (shared tracks, MediaStreamAudioSourceNode@32000, MediaStreamTrackAudioSourceNode@44100, MediaStreamTrackAudioSourceNode@96000)
-webaudio/the-audio-api/the-mediastreamaudiosourcenode-interface/mediastreamaudiosourcenode-from-context-with-different-rate.https.html#Test disconnecting one source node silences only it (shared tracks, MediaStreamTrackAudioSourceNode@32000, MediaStreamAudioSourceNode@44100, MediaStreamAudioSourceNode@96000)
-webaudio/the-audio-api/the-mediastreamaudiosourcenode-interface/mediastreamaudiosourcenode-from-context-with-different-rate.https.html#Test disconnecting one source node silences only it (shared tracks, MediaStreamTrackAudioSourceNode@32000, MediaStreamTrackAudioSourceNode@44100, MediaStreamTrackAudioSourceNode@96000)
-webaudio/the-audio-api/the-mediastreamaudiosourcenode-interface/mediastreamaudiosourcenode-from-context-with-different-rate.https.html#Test removing tracks from one MediaStream does not silence any detector (cloned tracks, MediaStreamAudioSourceNode@32000, MediaStreamAudioSourceNode@44100, MediaStreamAudioSourceNode@96000)
-webaudio/the-audio-api/the-mediastreamaudiosourcenode-interface/mediastreamaudiosourcenode-from-context-with-different-rate.https.html#Test removing tracks from one MediaStream does not silence any detector (cloned tracks, MediaStreamAudioSourceNode@32000, MediaStreamTrackAudioSourceNode@44100, MediaStreamTrackAudioSourceNode@96000)
-webaudio/the-audio-api/the-mediastreamaudiosourcenode-interface/mediastreamaudiosourcenode-from-context-with-different-rate.https.html#Test removing tracks from one MediaStream does not silence any detector (cloned tracks, MediaStreamTrackAudioSourceNode@32000, MediaStreamAudioSourceNode@44100, MediaStreamAudioSourceNode@96000)
-webaudio/the-audio-api/the-mediastreamaudiosourcenode-interface/mediastreamaudiosourcenode-from-context-with-different-rate.https.html#Test removing tracks from one MediaStream does not silence any detector (cloned tracks, MediaStreamTrackAudioSourceNode@32000, MediaStreamTrackAudioSourceNode@44100, MediaStreamTrackAudioSourceNode@96000)
-webaudio/the-audio-api/the-mediastreamaudiosourcenode-interface/mediastreamaudiosourcenode-from-context-with-different-rate.https.html#Test removing tracks from one MediaStream does not silence any detector (shared tracks, MediaStreamAudioSourceNode@32000, MediaStreamAudioSourceNode@44100, MediaStreamAudioSourceNode@96000)
-webaudio/the-audio-api/the-mediastreamaudiosourcenode-interface/mediastreamaudiosourcenode-from-context-with-different-rate.https.html#Test removing tracks from one MediaStream does not silence any detector (shared tracks, MediaStreamAudioSourceNode@32000, MediaStreamTrackAudioSourceNode@44100, MediaStreamTrackAudioSourceNode@96000)
-webaudio/the-audio-api/the-mediastreamaudiosourcenode-interface/mediastreamaudiosourcenode-from-context-with-different-rate.https.html#Test removing tracks from one MediaStream does not silence any detector (shared tracks, MediaStreamTrackAudioSourceNode@32000, MediaStreamAudioSourceNode@44100, MediaStreamAudioSourceNode@96000)
-webaudio/the-audio-api/the-mediastreamaudiosourcenode-interface/mediastreamaudiosourcenode-from-context-with-different-rate.https.html#Test removing tracks from one MediaStream does not silence any detector (shared tracks, MediaStreamTrackAudioSourceNode@32000, MediaStreamTrackAudioSourceNode@44100, MediaStreamTrackAudioSourceNode@96000)
-webaudio/the-audio-api/the-mediastreamaudiosourcenode-interface/mediastreamaudiosourcenode-from-context-with-different-rate.https.html#Test removing tracks from one MediaStream does not silence any detector when destination rates are the same (cloned tracks, MediaStreamAudioSourceNode@32000, MediaStreamAudioSourceNode@32000)
-webaudio/the-audio-api/the-mediastreamaudiosourcenode-interface/mediastreamaudiosourcenode-from-context-with-different-rate.https.html#Test removing tracks from one MediaStream does not silence any detector when destination rates are the same (shared tracks, MediaStreamAudioSourceNode@32000, MediaStreamAudioSourceNode@32000)
-webaudio/the-audio-api/the-mediastreamaudiosourcenode-interface/mediastreamaudiosourcenode-from-context-with-different-rate.https.html#Test stopping one MediaStream's tracks silences all detectors (shared tracks, MediaStreamAudioSourceNode@32000, MediaStreamAudioSourceNode@44100, MediaStreamAudioSourceNode@96000)
-webaudio/the-audio-api/the-mediastreamaudiosourcenode-interface/mediastreamaudiosourcenode-from-context-with-different-rate.https.html#Test stopping one MediaStream's tracks silences all detectors (shared tracks, MediaStreamAudioSourceNode@32000, MediaStreamTrackAudioSourceNode@44100, MediaStreamTrackAudioSourceNode@96000)
-webaudio/the-audio-api/the-mediastreamaudiosourcenode-interface/mediastreamaudiosourcenode-from-context-with-different-rate.https.html#Test stopping one MediaStream's tracks silences all detectors (shared tracks, MediaStreamTrackAudioSourceNode@32000, MediaStreamAudioSourceNode@44100, MediaStreamAudioSourceNode@96000)
-webaudio/the-audio-api/the-mediastreamaudiosourcenode-interface/mediastreamaudiosourcenode-from-context-with-different-rate.https.html#Test stopping one MediaStream's tracks silences all detectors (shared tracks, MediaStreamTrackAudioSourceNode@32000, MediaStreamTrackAudioSourceNode@44100, MediaStreamTrackAudioSourceNode@96000)
-webaudio/the-audio-api/the-mediastreamaudiosourcenode-interface/mediastreamaudiosourcenode-from-context-with-different-rate.https.html#Test stopping one MediaStream's tracks silences only its detector (cloned tracks, MediaStreamAudioSourceNode@32000, MediaStreamAudioSourceNode@44100, MediaStreamAudioSourceNode@96000)
-webaudio/the-audio-api/the-mediastreamaudiosourcenode-interface/mediastreamaudiosourcenode-from-context-with-different-rate.https.html#Test stopping one MediaStream's tracks silences only its detector (cloned tracks, MediaStreamAudioSourceNode@32000, MediaStreamTrackAudioSourceNode@44100, MediaStreamTrackAudioSourceNode@96000)
-webaudio/the-audio-api/the-mediastreamaudiosourcenode-interface/mediastreamaudiosourcenode-from-context-with-different-rate.https.html#Test stopping one MediaStream's tracks silences only its detector (cloned tracks, MediaStreamTrackAudioSourceNode@32000, MediaStreamAudioSourceNode@44100, MediaStreamAudioSourceNode@96000)
-webaudio/the-audio-api/the-mediastreamaudiosourcenode-interface/mediastreamaudiosourcenode-from-context-with-different-rate.https.html#Test stopping one MediaStream's tracks silences only its detector (cloned tracks, MediaStreamTrackAudioSourceNode@32000, MediaStreamTrackAudioSourceNode@44100, MediaStreamTrackAudioSourceNode@96000)
-webaudio/the-audio-api/the-mediastreamaudiosourcenode-interface/mediastreamaudiosourcenode-from-context-with-different-rate.https.html#Test stopping the input MediaStream's tracks silences all detectors (shared tracks, MediaStreamAudioSourceNode@32000, MediaStreamAudioSourceNode@44100, MediaStreamAudioSourceNode@96000)
-webaudio/the-audio-api/the-mediastreamaudiosourcenode-interface/mediastreamaudiosourcenode-from-context-with-different-rate.https.html#Test stopping the input MediaStream's tracks silences all detectors (shared tracks, MediaStreamAudioSourceNode@32000, MediaStreamTrackAudioSourceNode@44100, MediaStreamTrackAudioSourceNode@96000)
-webaudio/the-audio-api/the-mediastreamaudiosourcenode-interface/mediastreamaudiosourcenode-from-context-with-different-rate.https.html#Test stopping the input MediaStream's tracks silences all detectors (shared tracks, MediaStreamTrackAudioSourceNode@32000, MediaStreamAudioSourceNode@44100, MediaStreamAudioSourceNode@96000)
-webaudio/the-audio-api/the-mediastreamaudiosourcenode-interface/mediastreamaudiosourcenode-from-context-with-different-rate.https.html#Test stopping the input MediaStream's tracks silences all detectors (shared tracks, MediaStreamTrackAudioSourceNode@32000, MediaStreamTrackAudioSourceNode@44100, MediaStreamTrackAudioSourceNode@96000)
-webaudio/the-audio-api/the-mediastreamaudiosourcenode-interface/mediastreamaudiosourcenode-from-context-with-different-rate.https.html#Test stopping the input MediaStream's tracks silences nothing (cloned tracks, MediaStreamAudioSourceNode@32000, MediaStreamAudioSourceNode@44100, MediaStreamAudioSourceNode@96000)
-webaudio/the-audio-api/the-mediastreamaudiosourcenode-interface/mediastreamaudiosourcenode-from-context-with-different-rate.https.html#Test stopping the input MediaStream's tracks silences nothing (cloned tracks, MediaStreamAudioSourceNode@32000, MediaStreamTrackAudioSourceNode@44100, MediaStreamTrackAudioSourceNode@96000)
-webaudio/the-audio-api/the-mediastreamaudiosourcenode-interface/mediastreamaudiosourcenode-from-context-with-different-rate.https.html#Test stopping the input MediaStream's tracks silences nothing (cloned tracks, MediaStreamTrackAudioSourceNode@32000, MediaStreamAudioSourceNode@44100, MediaStreamAudioSourceNode@96000)
-webaudio/the-audio-api/the-mediastreamaudiosourcenode-interface/mediastreamaudiosourcenode-from-context-with-different-rate.https.html#Test stopping the input MediaStream's tracks silences nothing (cloned tracks, MediaStreamTrackAudioSourceNode@32000, MediaStreamTrackAudioSourceNode@44100, MediaStreamTrackAudioSourceNode@96000)
-webaudio/the-audio-api/the-mediastreamaudiosourcenode-interface/mediastreamaudiosourcenode-from-context-with-different-rate.https.html#Test suspending one AudioContext silences only it (cloned tracks, MediaStreamAudioSourceNode@32000, MediaStreamAudioSourceNode@44100, MediaStreamAudioSourceNode@96000)
-webaudio/the-audio-api/the-mediastreamaudiosourcenode-interface/mediastreamaudiosourcenode-from-context-with-different-rate.https.html#Test suspending one AudioContext silences only it (cloned tracks, MediaStreamAudioSourceNode@32000, MediaStreamTrackAudioSourceNode@44100, MediaStreamTrackAudioSourceNode@96000)
-webaudio/the-audio-api/the-mediastreamaudiosourcenode-interface/mediastreamaudiosourcenode-from-context-with-different-rate.https.html#Test suspending one AudioContext silences only it (cloned tracks, MediaStreamTrackAudioSourceNode@32000, MediaStreamAudioSourceNode@44100, MediaStreamAudioSourceNode@96000)
-webaudio/the-audio-api/the-mediastreamaudiosourcenode-interface/mediastreamaudiosourcenode-from-context-with-different-rate.https.html#Test suspending one AudioContext silences only it (cloned tracks, MediaStreamTrackAudioSourceNode@32000, MediaStreamTrackAudioSourceNode@44100, MediaStreamTrackAudioSourceNode@96000)
-webaudio/the-audio-api/the-mediastreamaudiosourcenode-interface/mediastreamaudiosourcenode-from-context-with-different-rate.https.html#Test suspending one AudioContext silences only it (shared tracks, MediaStreamAudioSourceNode@32000, MediaStreamAudioSourceNode@44100, MediaStreamAudioSourceNode@96000)
-webaudio/the-audio-api/the-mediastreamaudiosourcenode-interface/mediastreamaudiosourcenode-from-context-with-different-rate.https.html#Test suspending one AudioContext silences only it (shared tracks, MediaStreamAudioSourceNode@32000, MediaStreamTrackAudioSourceNode@44100, MediaStreamTrackAudioSourceNode@96000)
-webaudio/the-audio-api/the-mediastreamaudiosourcenode-interface/mediastreamaudiosourcenode-from-context-with-different-rate.https.html#Test suspending one AudioContext silences only it (shared tracks, MediaStreamTrackAudioSourceNode@32000, MediaStreamAudioSourceNode@44100, MediaStreamAudioSourceNode@96000)
-webaudio/the-audio-api/the-mediastreamaudiosourcenode-interface/mediastreamaudiosourcenode-from-context-with-different-rate.https.html#Test suspending one AudioContext silences only it (shared tracks, MediaStreamTrackAudioSourceNode@32000, MediaStreamTrackAudioSourceNode@44100, MediaStreamTrackAudioSourceNode@96000)
-webaudio/the-audio-api/the-mediastreamaudiosourcenode-interface/mediastreamaudiosourcenode-from-context-with-different-rate.https.html#Test suspending the input AudioContext silences all detectors (cloned tracks, MediaStreamAudioSourceNode@32000, MediaStreamAudioSourceNode@44100, MediaStreamAudioSourceNode@96000)
-webaudio/the-audio-api/the-mediastreamaudiosourcenode-interface/mediastreamaudiosourcenode-from-context-with-different-rate.https.html#Test suspending the input AudioContext silences all detectors (cloned tracks, MediaStreamAudioSourceNode@32000, MediaStreamTrackAudioSourceNode@44100, MediaStreamTrackAudioSourceNode@96000)
-webaudio/the-audio-api/the-mediastreamaudiosourcenode-interface/mediastreamaudiosourcenode-from-context-with-different-rate.https.html#Test suspending the input AudioContext silences all detectors (cloned tracks, MediaStreamTrackAudioSourceNode@32000, MediaStreamAudioSourceNode@44100, MediaStreamAudioSourceNode@96000)
-webaudio/the-audio-api/the-mediastreamaudiosourcenode-interface/mediastreamaudiosourcenode-from-context-with-different-rate.https.html#Test suspending the input AudioContext silences all detectors (cloned tracks, MediaStreamTrackAudioSourceNode@32000, MediaStreamTrackAudioSourceNode@44100, MediaStreamTrackAudioSourceNode@96000)
-webaudio/the-audio-api/the-mediastreamaudiosourcenode-interface/mediastreamaudiosourcenode-from-context-with-different-rate.https.html#Test suspending the input AudioContext silences all detectors (shared tracks, MediaStreamAudioSourceNode@32000, MediaStreamAudioSourceNode@44100, MediaStreamAudioSourceNode@96000)
-webaudio/the-audio-api/the-mediastreamaudiosourcenode-interface/mediastreamaudiosourcenode-from-context-with-different-rate.https.html#Test suspending the input AudioContext silences all detectors (shared tracks, MediaStreamAudioSourceNode@32000, MediaStreamTrackAudioSourceNode@44100, MediaStreamTrackAudioSourceNode@96000)
-webaudio/the-audio-api/the-mediastreamaudiosourcenode-interface/mediastreamaudiosourcenode-from-context-with-different-rate.https.html#Test suspending the input AudioContext silences all detectors (shared tracks, MediaStreamTrackAudioSourceNode@32000, MediaStreamAudioSourceNode@44100, MediaStreamAudioSourceNode@96000)
-webaudio/the-audio-api/the-mediastreamaudiosourcenode-interface/mediastreamaudiosourcenode-from-context-with-different-rate.https.html#Test suspending the input AudioContext silences all detectors (shared tracks, MediaStreamTrackAudioSourceNode@32000, MediaStreamTrackAudioSourceNode@44100, MediaStreamTrackAudioSourceNode@96000)
-webaudio/the-audio-api/the-mediastreamaudiosourcenode-interface/mediastreamaudiosourcenode-routing.html#MediaStreamAudioSourceNode captures the right track.
 webaudio/the-audio-api/the-offlineaudiocontext-interface/ctor-offlineaudiocontext.html## AUDIT TASK RUNNER FINISHED: 1 out of 4 tasks were failed.
 webaudio/the-audio-api/the-offlineaudiocontext-interface/ctor-offlineaudiocontext.html#Executing "options-1"
 webaudio/the-audio-api/the-offlineaudiocontext-interface/ctor-offlineaudiocontext.html#X new OfflineAudioContext({"sampleRate":12345}) incorrectly threw TypeError: "Failed to construct 'OfflineAudioContext': required member length is undefined.".
@@ -96434,9 +96350,9 @@ webrtc/RTCDataChannel-worker-GC.html#Control: detected remote PC being closed us
 webrtc/RTCDataChannel-worker-GC.html#While remote PC remains open, its worker datachannel should not be collected
 webrtc/RTCDtlsTransport-getRemoteCertificates.html#RTCDtlsTransport.prototype.getRemoteCertificates
 webrtc/RTCDtlsTransport-getRemoteCertificates.https.html#RTCDtlsTransport.getRemoteCertificates() returns the remote peer certificate
+webrtc/RTCDtlsTransport-onerror.html
 webrtc/RTCDtlsTransport-onerror.html#fingerprint error is surfaced using RTCDtlsTransport.onerror
 webrtc/RTCDtlsTransport-state.html
-webrtc/RTCDtlsTransport-state.html#DTLS transport goes to connected state
 webrtc/RTCDtlsTransport-state.html#close() causes the local transport to close immediately
 webrtc/RTCDtlsTransport-state.html#close() causes the other end's DTLS transport to close
 webrtc/RTCDtlsTransport-state.html#stop bundled transceiver retains dtls transport state
@@ -96584,9 +96500,6 @@ webrtc/RTCPeerConnection-onnegotiationneeded.html#Calling setStreams with duplic
 webrtc/RTCPeerConnection-onnegotiationneeded.html#Calling setStreams with duplicates of the same streams as before should not cause negotiationneeded to fire
 webrtc/RTCPeerConnection-onnegotiationneeded.html#Calling setStreams with the same stream as before should not cause negotiationneeded to fire
 webrtc/RTCPeerConnection-onnegotiationneeded.html#Calling setStreams with the same streams as before in a different order should not cause negotiationneeded to fire
-webrtc/RTCPeerConnection-onnegotiationneeded.html#addTrack should cause negotiationneeded to fire
-webrtc/RTCPeerConnection-onnegotiationneeded.html#removeTrack should cause negotiationneeded to fire on the callee
-webrtc/RTCPeerConnection-onnegotiationneeded.html#removeTrack should cause negotiationneeded to fire on the caller
 webrtc/RTCPeerConnection-ontrack.https.html
 webrtc/RTCPeerConnection-ontrack.https.html#Using offerToReceiveAudio and offerToReceiveVideo should only cause a audio track event to fire, if audio was the only type negotiated
 webrtc/RTCPeerConnection-ontrack.https.html#Using offerToReceiveAudio and offerToReceiveVideo should only cause a video track event to fire, if video was the only type negotiated
@@ -96678,7 +96591,6 @@ webrtc/RTCPeerConnection-setLocalDescription-parameterless.https.html#Parameterl
 webrtc/RTCPeerConnection-setLocalDescription-parameterless.https.html#RTCSessionDescription constructed without type throws TypeError
 webrtc/RTCPeerConnection-setLocalDescription-pranswer.html#setLocalDescription(answer) from have-local-pranswer state should succeed
 webrtc/RTCPeerConnection-setLocalDescription-pranswer.html#setLocalDescription(pranswer) can be applied multiple times while still in have-local-pranswer
-webrtc/RTCPeerConnection-setLocalDescription.html#Switching role from answerer to offerer after going back to stable state should succeed
 webrtc/RTCPeerConnection-setRemoteDescription-nomsid.html
 webrtc/RTCPeerConnection-setRemoteDescription-nomsid.html#setRemoteDescription with an SDP without a=msid lines triggers ontrack with a default stream.
 webrtc/RTCPeerConnection-setRemoteDescription-offer.html
@@ -96987,7 +96899,6 @@ webrtc/historical.html#RTCPeerConnection with rtcpMuxPolicy "negotiate" should t
 webrtc/historical.html#setConfiguration with rtcpMuxPolicy "negotiate" should throw TypeError
 webrtc/historical.html#webkitRTCPeerConnection interface should not exist
 webrtc/idlharness.https.window.html#idl_test setup
-webrtc/legacy/RTCPeerConnection-createOffer-offerToReceive.optional.html#offerToReceiveAudio option should be ignored if a non-stopped "sendrecv" transceiver exists
 webrtc/legacy/RTCPeerConnection-createOffer-offerToReceive.optional.html#offerToReceiveAudio set to false with a "recvonly" transceiver should change the direction to "inactive"
 webrtc/legacy/RTCPeerConnection-createOffer-offerToReceive.optional.html#offerToReceiveAudio set to false with a track should create a "sendonly" transceiver
 webrtc/legacy/RTCPeerConnection-createOffer-offerToReceive.optional.html#offerToReceiveVideo option should be ignored if a non-stopped "sendrecv" transceiver exists
@@ -97059,27 +96970,21 @@ webrtc/protocol/h265-level-id.https.html#Offer to send H265, answer to receive l
 webrtc/protocol/h265-loopback.https.html#Negotiate H265 loopback and verify frames are flowing
 webrtc/protocol/handover-datachannel.html
 webrtc/protocol/handover-datachannel.html#Handover with datachannel reinitiated from new callee completes
+webrtc/protocol/handover-failure.html
 webrtc/protocol/handover-failure.html#A handover whose new DTLS association fails to verify reports failed and stops using the previous association
 webrtc/protocol/handover-media.html#Media (audio) keeps flowing to the offerer after a DTLS handover via ICE restart
 webrtc/protocol/handover-media.html#Media (video) keeps flowing to the offerer after a DTLS handover via ICE restart
 webrtc/protocol/handover-media.html#Media keeps flowing to the offerer on every transport after a DTLS handover with multiple transports
+webrtc/protocol/handover-torture.html
 webrtc/protocol/handover-torture.html#Rapid handovers: DTLS closure alerts from retired associations do not foul the final transport
 webrtc/protocol/handover-torture.html#Rapid interleaved fingerprint-changing and non-changing ICE restarts settle
 webrtc/protocol/ice-state.https.html
 webrtc/protocol/ice-state.https.html#PC should enter disconnected state when a failing candidate is sent
 webrtc/protocol/missing-fields.html#Answer description with no mid is accepted
 webrtc/protocol/missing-fields.html#Offer description with no mid is accepted
-webrtc/protocol/msid-generate.html#AddTrack with a stream produces MSID with a stream ID
 webrtc/protocol/msid-generate.html#AddTrack with the stream twice produces single MSID with a stream ID
-webrtc/protocol/msid-generate.html#AddTrack with two streams produces two MSID lines
-webrtc/protocol/msid-generate.html#AddTrack without a stream produces MSID with no stream ID
-webrtc/protocol/msid-generate.html#AddTransceiver with a stream produces MSID with a stream ID
 webrtc/protocol/msid-generate.html#AddTransceiver with the stream twice produces single MSID with a stream ID
-webrtc/protocol/msid-generate.html#AddTransceiver with two streams produces two MSID lines
-webrtc/protocol/msid-generate.html#AddTransceiver without a stream produces MSID with no stream ID
-webrtc/protocol/msid-generate.html#SetStreams with a stream produces MSID with a stream ID
 webrtc/protocol/msid-generate.html#SetStreams with the stream twice produces single MSID with a stream ID
-webrtc/protocol/msid-generate.html#SetStreams with two streams produces two MSID lines
 webrtc/protocol/msid-parse.html#Description with msid foo but no track id is accepted
 webrtc/protocol/msid-parse.html#Description with msid:- appid produces a track with no stream
 webrtc/protocol/msid-parse.html#Description with msid:foo bar produces a stream with id foo
@@ -97109,7 +97014,6 @@ webrtc/protocol/transceiver-mline-recycling.html#Reuses m-lines in remote negoti
 webrtc/protocol/unknown-media-types-negotiation.html#An answer may not substitute one unknown media type for another
 webrtc/protocol/unknown-media-types-negotiation.html#Endpoints disagreeing about a media type can still connect and renegotiate
 webrtc/protocol/unknown-media-types-negotiation.html#Once negotiated with a rejected unknown media type both endpoints have it in both descriptions
-webrtc/protocol/unknown-mediatypes.html#Unknown media types are rejected with the port set to 0
 webrtc/protocol/vp8-fmtp.html#setRemoteDescription parses max-fr and max-fs fmtp parameters
 webrtc/receiver-track-live.https.html
 webrtc/receiver-track-live.https.html#Clean-up

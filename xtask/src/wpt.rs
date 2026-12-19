@@ -229,6 +229,8 @@ const TREES: &[&str] = &[
     "resize-observer",
     // Web Audio (OfflineAudioContext renders on a thread; the page waits).
     "webaudio",
+    // Audio Output Devices (setSinkId, selectAudioOutput).
+    "audio-output",
     // Accessibility: computed roles and names through
     // `test_driver.get_computed_role/label` (`rustomium-accessibility`).
     "accname",
@@ -1486,6 +1488,20 @@ pub(crate) fn drive(
             .iter()
             .any(|m| m.text.starts_with("__WPT_RESULTS__"));
         let frame = frame.filter(|_| !reported);
+        // Audio streams between real-time contexts: the page polls them
+        // with timers, so the clock keeps to real time until the harness
+        // reported.
+        if !reported && rustomium_bindings::webaudio::streaming(page.env()) {
+            let next = match (timer, frame) {
+                (Some(t), Some(f)) => Some(t.min(f)),
+                (t, f) => t.or(f),
+            };
+            if let Some(next) = next.filter(|n| *n > now && *n <= max_ms) {
+                std::thread::sleep(std::time::Duration::from_secs_f64(
+                    ((next - now) / 1000.0).min(0.2),
+                ));
+            }
+        }
         match (timer, frame) {
             (Some(t), f) if t <= max_ms && f.is_none_or(|f| t < f) => page.set_time(t.max(now)),
             (_, Some(f)) if f <= max_ms => {

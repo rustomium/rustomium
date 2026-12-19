@@ -85,6 +85,9 @@ pub const GLOBALS: &[&str] = &[
     "ChannelMergerNode",
     "MediaElementAudioSourceNode",
     "MediaStreamAudioSourceNode",
+    "MediaStreamTrackAudioSourceNode",
+    "MediaStreamAudioDestinationNode",
+    "AudioSinkInfo",
     "PeriodicWave",
     "ScriptProcessorNode",
     "AudioProcessingEvent",
@@ -123,6 +126,14 @@ pub enum AudioEvent {
         request: u64,
         /// Why it failed: the error's name and message.
         error: Option<(String, String)>,
+    },
+    /// Audio of a stream destination's media-process source (48 kHz
+    /// mono): forwarded to the media process.
+    SourceAudio {
+        /// The source.
+        source: u64,
+        /// The samples.
+        samples: Vec<f32>,
     },
     /// A processor failed (`processorerror`).
     ProcessorError {
@@ -204,6 +215,188 @@ impl rustomium_webaudio::External for RingSource {
     }
 }
 
+/// A `MediaStreamAudioDestinationNode`'s audio on its way to one consumer
+/// (a `MediaStreamAudioSourceNode` of this runtime): stereo frames,
+/// interleaved, at the producing context's rate.
+struct TapQueue {
+    frames: std::sync::Mutex<std::collections::VecDeque<f32>>,
+}
+
+/// Frames a [`TapQueue`] holds at most (the oldest are dropped).
+const TAP_CAPACITY: usize = 8192;
+/// Frames a [`TapSource`] waits for before it starts playing (the two
+/// contexts render on their own threads: this absorbs their jitter).
+const TAP_PRIME: usize = 1536;
+
+/// The producing end of a [`TapQueue`] (on the producer's render thread).
+struct TapWriter(Arc<TapQueue>);
+
+impl rustomium_webaudio::Tap for TapWriter {
+    fn write(&mut self, input: &[[f32; rustomium_webaudio::QUANTUM]], silent: bool) -> bool {
+        if Arc::strong_count(&self.0) < 2 {
+            return false;
+        }
+        let mut q = self
+            .0
+            .frames
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let left = input.first();
+        let right = input.get(1).or(left);
+        for i in 0..rustomium_webaudio::QUANTUM {
+            let (l, r) = match (silent, left, right) {
+                (false, Some(l), Some(r)) => (l[i], r[i]),
+                _ => (0.0, 0.0),
+            };
+            q.push_back(l);
+            q.push_back(r);
+        }
+        let over = q.len().saturating_sub(TAP_CAPACITY * 2);
+        q.drain(..over);
+        true
+    }
+}
+
+/// Samples per [`AudioEvent::SourceAudio`] (10 ms at 48 kHz).
+const PUSH_CHUNK: usize = 480;
+
+/// Feeds a stream destination's input to a source of the renderer's media
+/// process (RTP senders, `<audio>` playing the track): mixed to mono,
+/// resampled to 48 kHz and sent in 10 ms chunks through the page's inbox.
+struct PushTap {
+    inbox: Arc<crate::workers::agent::Inbox>,
+    context: u64,
+    source: u64,
+    resampler: Option<Resampler>,
+    mono: Vec<f32>,
+    pending: Vec<f32>,
+    /// Cleared when the source ends.
+    alive: Arc<AtomicBool>,
+}
+
+impl rustomium_webaudio::Tap for PushTap {
+    fn write(&mut self, input: &[[f32; rustomium_webaudio::QUANTUM]], silent: bool) -> bool {
+        if !self.alive.load(Ordering::Relaxed) {
+            return false;
+        }
+        const Q: usize = rustomium_webaudio::QUANTUM;
+        self.mono.clear();
+        let n = input.len().max(1) as f32;
+        self.mono.extend((0..Q).map(|i| {
+            if silent {
+                0.0
+            } else {
+                input.iter().map(|c| c[i]).sum::<f32>() / n
+            }
+        }));
+        match &mut self.resampler {
+            Some(r) => {
+                r.push(&self.mono);
+                let at = self.pending.len();
+                self.pending.resize(at + r.ready(), 0.0);
+                let got = r.pull(&mut self.pending[at..]);
+                self.pending.truncate(at + got);
+            }
+            None => self.pending.extend_from_slice(&self.mono),
+        }
+        while self.pending.len() >= PUSH_CHUNK {
+            let samples: Vec<f32> = self.pending.drain(..PUSH_CHUNK).collect();
+            self.inbox
+                .push(crate::workers::agent::AgentMessage::WebAudio {
+                    context: self.context,
+                    event: AudioEvent::SourceAudio {
+                        source: self.source,
+                        samples,
+                    },
+                });
+        }
+        true
+    }
+}
+
+/// The consuming end of a [`TapQueue`]: an [`External`] source, resampled
+/// to the consumer's rate.
+struct TapSource {
+    queue: Arc<TapQueue>,
+    resampler: Option<Resampler>,
+    input: Vec<f32>,
+    output: Vec<f32>,
+    /// Started playing: from now on a short queue plays as silence (the
+    /// track stays live) instead of making the node inactive.
+    primed: bool,
+    /// Has played a quantum (the queue was trimmed once).
+    started: bool,
+    /// The track is enabled (else it plays silence).
+    enabled: Arc<AtomicBool>,
+}
+
+impl TapSource {
+    fn take(&mut self, n: usize) -> usize {
+        let mut q = self
+            .queue
+            .frames
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !self.primed {
+            if q.len() / 2 < TAP_PRIME {
+                return 0;
+            }
+            self.primed = true;
+        }
+        // Keep the delay bounded (the producer ran ahead, or its clock is
+        // faster).
+        let queued = q.len() / 2;
+        if queued > TAP_PRIME * 4 || (queued > TAP_PRIME && !self.started) {
+            q.drain(..(queued - TAP_PRIME) * 2);
+        }
+        self.started = true;
+        let frames = n.min(q.len() / 2);
+        for (o, v) in self.input.iter_mut().zip(q.drain(..frames * 2)) {
+            *o = v;
+        }
+        frames
+    }
+}
+
+impl rustomium_webaudio::External for TapSource {
+    fn render(&mut self, out: &mut Vec<[f32; rustomium_webaudio::QUANTUM]>) -> bool {
+        const Q: usize = rustomium_webaudio::QUANTUM;
+        self.output.resize(Q * 2, 0.0);
+        let got = match self.resampler.take() {
+            None => {
+                self.input.resize(Q * 2, 0.0);
+                let n = self.take(Q);
+                self.output[..n * 2].copy_from_slice(&self.input[..n * 2]);
+                n
+            }
+            Some(mut r) => {
+                let need = r.input_needed(Q);
+                self.input.resize(need * 2, 0.0);
+                let n = self.take(need);
+                r.push(&self.input[..n * 2]);
+                let got = r.pull(&mut self.output);
+                self.resampler = Some(r);
+                got
+            }
+        };
+        if !self.primed || Arc::strong_count(&self.queue) < 2 {
+            // Not started yet, or the producing node is gone.
+            return false;
+        }
+        if self.enabled.load(Ordering::Relaxed) {
+            self.output[got * 2..].fill(0.0);
+        } else {
+            self.output.fill(0.0);
+        }
+        out.resize(2, [0.0; Q]);
+        for (i, [l, r]) in self.output.as_chunks::<2>().0.iter().enumerate() {
+            out[0][i] = *l;
+            out[1][i] = *r;
+        }
+        true
+    }
+}
+
 struct NodeEntry {
     obj: ObjRef,
     /// Kept alive (a started source that has not ended).
@@ -225,6 +418,15 @@ struct CtxEntry {
     nodes: HashMap<u32, NodeEntry>,
     /// The AudioWorkletGlobalScope, once started.
     worklet: Option<Worklet>,
+    /// Its output plays nothing (`sinkId` `{type: 'none'}`).
+    muted: Arc<AtomicBool>,
+    /// Its `MediaStreamAudioSourceNode`s fed by a stream destination:
+    /// node → whether the track is enabled.
+    taps: HashMap<u32, Arc<AtomicBool>>,
+    /// It has played a stream destination's track (see [`streaming`]).
+    streamed: bool,
+    /// Its stream destinations' media-process sources: id → fed.
+    pushed: Vec<(u64, Arc<AtomicBool>)>,
 }
 
 /// A context's worklet scope (stopped when the context goes away).
@@ -507,10 +709,19 @@ fn add_busy(vm: &Vm) {
 struct RingSink {
     writer: PcmRingWriter,
     latency: f64,
+    /// `sinkId` is `{type: 'none'}`: the context renders, nothing plays.
+    muted: Arc<AtomicBool>,
+    /// What the ring's gain says now.
+    gain_muted: bool,
 }
 
 impl Sink for RingSink {
     fn write(&mut self, interleaved: &[f32], channels: usize, cancel: &AtomicBool) {
+        let muted = self.muted.load(Ordering::Relaxed);
+        if muted != self.gain_muted {
+            self.gain_muted = muted;
+            self.writer.set_gain(if muted { 0.0 } else { 1.0 });
+        }
         let frames = interleaved.len() / channels.max(1);
         let mut done = 0;
         while done < frames {
@@ -574,10 +785,17 @@ fn n_ctx(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
         Context::realtime(rate, channels, sink)
     };
     let mut output = 0;
+    let muted = Arc::new(AtomicBool::new(false));
     if !offline && let Some(host) = crate::view::host_of(vm) {
         let handle = ctx.output();
+        let muted = muted.clone();
         let done: OutputDone = Box::new(move |writer, latency| {
-            handle.set_sink(Box::new(RingSink { writer, latency }));
+            handle.set_sink(Box::new(RingSink {
+                writer,
+                latency,
+                muted,
+                gain_muted: false,
+            }));
         });
         output = host.webaudio_output(ctx.sample_rate() as u32, ctx.channels() as u32, done);
     }
@@ -600,6 +818,10 @@ fn n_ctx(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
             rooted: true,
             nodes: HashMap::new(),
             worklet: None,
+            muted,
+            taps: HashMap::new(),
+            streamed: false,
+            pushed: Vec::new(),
         },
     );
     js_array(vm, out)
@@ -676,6 +898,7 @@ fn n_node(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
         },
         "shaper" => NodeKind::WaveShaper,
         "external" => NodeKind::External,
+        "streamdest" => NodeKind::StreamSink,
         "script" => {
             let size = index(vm, &a)?.unwrap_or(1024);
             let io = index(vm, &b)?.unwrap_or(202);
@@ -939,6 +1162,80 @@ fn n_capture(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     Ok(Value::Undefined)
 }
 
+/// `N.tap(fromCtx, fromNode, toCtx, toNode, enabled)`: the audio reaching
+/// `MediaStreamAudioDestinationNode` `fromNode` feeds the source node
+/// `toNode` (a `MediaStreamAudioSourceNode` playing its track).
+fn n_tap(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let from_ctx = id_of(vm, &c.arg(0))?;
+    let from = node_arg(vm, &c.arg(1))?;
+    let to_ctx = id_of(vm, &c.arg(2))?;
+    let to = node_arg(vm, &c.arg(3))?;
+    let Some(from_rate) = with_ctx(vm, from_ctx, |e| e.ctx.sample_rate()) else {
+        return Ok(Value::Undefined);
+    };
+    let Some(to_rate) = with_ctx(vm, to_ctx, |e| e.ctx.sample_rate()) else {
+        return Ok(Value::Undefined);
+    };
+    let queue = Arc::new(TapQueue {
+        frames: std::sync::Mutex::new(std::collections::VecDeque::new()),
+    });
+    let (from_rate, to_rate) = (from_rate as u32, to_rate as u32);
+    let enabled = Arc::new(AtomicBool::new(c.arg(4).to_boolean()));
+    let source = TapSource {
+        queue: queue.clone(),
+        resampler: (from_rate != to_rate).then(|| Resampler::new(from_rate, 2, to_rate, 2)),
+        input: Vec::new(),
+        output: Vec::new(),
+        primed: false,
+        started: false,
+        enabled: enabled.clone(),
+    };
+    with_ctx(vm, to_ctx, |e| {
+        e.ctx.set_external(to, Some(Box::new(source)));
+        e.taps.insert(to.0, enabled);
+        e.streamed = true;
+    });
+    with_ctx(vm, from_ctx, |e| {
+        e.ctx.output().add_tap(from, Box::new(TapWriter(queue)));
+    });
+    Ok(Value::Undefined)
+}
+
+/// `N.untap(ctx, node)`: the source node's track stopped (silence from
+/// now on; its producer drops the tap once it notices).
+fn n_untap(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let ctx = id_of(vm, &c.arg(0))?;
+    let node = node_arg(vm, &c.arg(1))?;
+    with_ctx(vm, ctx, |e| {
+        e.ctx.set_external(node, None);
+        e.taps.remove(&node.0);
+    });
+    Ok(Value::Undefined)
+}
+
+/// `N.tapEnabled(ctx, node, enabled)`: the source node's track was
+/// enabled or disabled (a disabled track plays silence).
+fn n_tap_enabled(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let ctx = id_of(vm, &c.arg(0))?;
+    let node = node_arg(vm, &c.arg(1))?;
+    let enabled = c.arg(2).to_boolean();
+    with_ctx(vm, ctx, |e| {
+        if let Some(f) = e.taps.get(&node.0) {
+            f.store(enabled, Ordering::Relaxed);
+        }
+    });
+    Ok(Value::Undefined)
+}
+
+/// `N.sinkMuted(ctx, muted)`: whether the context's output plays (its
+/// `sinkId` is `{type: 'none'}`: the graph still renders, silently).
+fn n_sink_muted(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let ctx = id_of(vm, &c.arg(0))?;
+    let muted = c.arg(1).to_boolean();
+    with_ctx(vm, ctx, |e| e.muted.store(muted, Ordering::Relaxed));
+    Ok(Value::Undefined)
+}
+
 /// `N.scriptOutput(ctx, node, channels)`: a script processor's
 /// `outputBuffer`.
 fn n_script_output(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
@@ -1174,7 +1471,59 @@ fn close_outputs(env: &crate::Env, gone: &[CtxEntry]) {
         for e in gone.iter().filter(|e| e.output != 0) {
             host.webaudio_output_closed(e.output);
         }
+        for e in gone {
+            end_pushed(&*host, &e.pushed);
+        }
     }
+}
+
+/// Ends stream destinations' media-process sources.
+fn end_pushed(host: &dyn crate::ViewHost, pushed: &[(u64, Arc<AtomicBool>)]) {
+    for (source, alive) in pushed {
+        alive.store(false, Ordering::Relaxed);
+        host.media_send(rustomium_media::protocol::RendererToMedia::EndSource { source: *source });
+    }
+}
+
+/// `N.pushSource(ctx, node)` → the id of a new media-process source fed
+/// by stream destination `node` (RTP senders and media elements play it
+/// as a capture source), or 0 (no media process, too many).
+fn n_push_source(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    use rustomium_media::protocol::{MAX_PUSHED_SOURCES, RendererToMedia};
+    let ctx = id_of(vm, &c.arg(0))?;
+    let node = node_arg(vm, &c.arg(1))?;
+    let Some(inbox) = crate::workers::agent(vm).map(|a| a.inbox.clone()) else {
+        return Ok(Value::Number(0.0));
+    };
+    let Some(host) = crate::view::host_of(vm) else {
+        return Ok(Value::Number(0.0));
+    };
+    let Some((rate, count)) = with_ctx(vm, ctx, |e| (e.ctx.sample_rate(), e.pushed.len())) else {
+        return Ok(Value::Number(0.0));
+    };
+    if count >= MAX_PUSHED_SOURCES {
+        return Ok(Value::Number(0.0));
+    }
+    let source = rustomium_media::capture::random_source_id();
+    if !host.media_send(RendererToMedia::PushSource { source }) {
+        return Ok(Value::Number(0.0));
+    }
+    let rate = rate as u32;
+    let alive = Arc::new(AtomicBool::new(true));
+    let tap = PushTap {
+        inbox,
+        context: ctx,
+        source,
+        resampler: (rate != 48_000).then(|| Resampler::new(rate, 1, 48_000, 1)),
+        mono: Vec::new(),
+        pending: Vec::new(),
+        alive: alive.clone(),
+    };
+    with_ctx(vm, ctx, |e| {
+        e.pushed.push((source, alive));
+        e.ctx.output().add_tap(node, Box::new(tap));
+    });
+    Ok(Value::Number(source as f64))
 }
 
 /// `N.time(ctx)` → `currentTime`.
@@ -1479,6 +1828,12 @@ const NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
     ("osc", 4, n_osc),
     ("scriptOutput", 3, n_script_output),
     ("capture", 3, n_capture),
+    ("tap", 5, n_tap),
+    ("untap", 2, n_untap),
+    ("tapEnabled", 3, n_tap_enabled),
+    ("pushSource", 2, n_push_source),
+    ("sinkMuted", 2, n_sink_muted),
+    ("rtcShared", 1, crate::media::n_rtc_shared),
     ("wave", 4, n_wave),
     ("biquad", 3, n_biquad),
     ("response", 6, n_response),
@@ -1523,7 +1878,21 @@ fn planar(vm: &mut Vm, channels: &[Vec<f32>]) -> JsResult<Value> {
 /// Turns an event of context `id` (from the inbox) into a task of the
 /// context's realm.
 pub(crate) fn deliver(vm: &mut Vm, id: u64, event: AudioEvent) {
+    if let AudioEvent::SourceAudio { source, samples } = event {
+        if let Some(host) = crate::view::host_of(vm) {
+            host.media_send(rustomium_media::protocol::RendererToMedia::SourceAudio {
+                source,
+                samples,
+            });
+        }
+        return;
+    }
     let env = env(vm);
+    let mut ended: Vec<(u64, Arc<AtomicBool>)> = Vec::new();
+    // A closed context's worklet scope stops (dropped after the borrow:
+    // its thread and worker slot are freed now, not when the context's
+    // object is collected).
+    let mut stopped_worklet: Option<Worklet> = None;
     let (realm, ctx_obj, node_obj) = {
         let mut wa = env.webaudio.borrow_mut();
         let Some(e) = wa.contexts.get_mut(&id) else {
@@ -1549,11 +1918,21 @@ pub(crate) fn deliver(vm: &mut Vm, id: u64, event: AudioEvent) {
         };
         match &event {
             AudioEvent::Engine(Event::Complete(_)) => e.rooted = false,
-            AudioEvent::Engine(Event::State(State::Closed)) => e.rooted = false,
+            AudioEvent::Engine(Event::State(State::Closed)) => {
+                e.rooted = false;
+                stopped_worklet = e.worklet.take();
+                ended = std::mem::take(&mut e.pushed);
+            }
             _ => {}
         }
         (e.realm, e.obj, node_obj)
     };
+    drop(stopped_worklet);
+    if !ended.is_empty()
+        && let Some(host) = crate::view::host_of(vm)
+    {
+        end_pushed(&*host, &ended);
+    }
     let Some(hook) = crate::frames::realm_hook(vm, realm, HOOK) else {
         return;
     };
@@ -1663,6 +2042,11 @@ pub(crate) fn deliver(vm: &mut Vm, id: u64, event: AudioEvent) {
             Value::Number(f64::from(error.lineno)),
             Value::Number(f64::from(error.colno)),
         ],
+        // Handled above.
+        AudioEvent::SourceAudio { .. } => {
+            vm.realm = saved;
+            return;
+        }
     };
     crate::workers::queue_task(vm, hook, args);
     vm.realm = saved;
@@ -1715,6 +2099,17 @@ pub(crate) fn after_collection(env: &crate::Env, is_live: &dyn Fn(ObjRef) -> boo
     wa.waves.retain(|_, w| is_live(w.0));
     drop(wa);
     close_outputs(env, &gone);
+}
+
+/// Whether an open real-time context has played audio from another
+/// graph through a stream (a `MediaStreamAudioSourceNode` playing a
+/// `MediaStreamAudioDestinationNode`'s track): pages watch such audio on
+/// the wall clock (an analyser polled by timers), so embedders on virtual
+/// time keep their clock to real time meanwhile.
+pub fn streaming(env: &crate::Env) -> bool {
+    env.webaudio
+        .try_borrow()
+        .is_ok_and(|wa| wa.contexts.values().any(|e| e.rooted && e.streamed))
 }
 
 /// Closes the contexts of a discarded window realm.
