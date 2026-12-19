@@ -1001,6 +1001,11 @@ pub trait ViewHost: std::fmt::Debug {
     ) -> Result<(), crate::webaudio::DecodeDone> {
         Err(done)
     }
+    /// Media jobs (`MediaRecorder` recordings) in the media process (never
+    /// in the renderer). The default has none.
+    fn media_jobs(&self) -> Option<std::sync::Arc<dyn crate::mediajobs::MediaJobs>> {
+        None
+    }
 }
 
 /// A cookie as scripts see it (see [`ViewHost::cookies`]).
@@ -2655,6 +2660,7 @@ pub(crate) fn install_prelude(vm: &mut Vm) {
     crate::workers::lazy::install(vm, crate::workers::lazy::Lazy::EventSource);
     crate::workers::lazy::install(vm, crate::workers::lazy::Lazy::WebAudio);
     crate::workers::lazy::install(vm, crate::workers::lazy::Lazy::WebRtc);
+    crate::workers::lazy::install(vm, crate::workers::lazy::Lazy::Capture);
 }
 
 /// Runs [`PRELUDE`] alone in the current realm (worker realms run it with

@@ -350,6 +350,11 @@ pub struct LoopState {
     /// Whether the browser was asked for gamepad snapshots (see
     /// `gamepad.rs`).
     pub gamepads_watched: bool,
+    /// Media jobs (recordings) by id (see `mediajobs.rs`).
+    pub(crate) media_jobs: std::collections::HashMap<u64, crate::mediajobs::JobEntry>,
+    /// Live media-process sources the pages feed (canvas and element
+    /// capture, see `capture.rs`).
+    pub(crate) pushed_sources: usize,
     /// The session history of each navigable as the Navigation API keeps
     /// it (`None`: the top-level one, else the frame element), so a frame's
     /// next document continues it (see `navigation.rs`).

@@ -44,6 +44,9 @@ pub enum Lazy {
     WebRtc,
     /// `eventsource.js` (window and worker realms).
     EventSource,
+    /// `capture.js` (window realms; loads the WebRTC and canvas preludes
+    /// first).
+    Capture,
     /// `svganimated.js` (window realms; installed by the compatibility
     /// prelude where it ran that part, see [`Lazy::in_place`]).
     SvgAnimated,
@@ -62,6 +65,7 @@ impl Lazy {
             Lazy::WebAudio => "webaudio",
             Lazy::WebRtc => "webrtc",
             Lazy::EventSource => "eventsource",
+            Lazy::Capture => "capture",
             Lazy::SvgAnimated => "svganimated",
         }
     }
@@ -88,6 +92,7 @@ impl Lazy {
             "webaudio" => Lazy::WebAudio,
             "webrtc" => Lazy::WebRtc,
             "eventsource" => Lazy::EventSource,
+            "capture" => Lazy::Capture,
             "svganimated" => Lazy::SvgAnimated,
             _ => return None,
         })
@@ -115,6 +120,7 @@ impl Lazy {
             Lazy::WebAudio => crate::webaudio::GLOBALS,
             Lazy::WebRtc => crate::webrtc::GLOBALS,
             Lazy::EventSource => &["EventSource"],
+            Lazy::Capture => crate::capture::GLOBALS,
             Lazy::SvgAnimated => SVG_ANIMATED_GLOBALS,
         }
     }
@@ -132,6 +138,7 @@ impl Lazy {
             Lazy::WebAudio => &[],
             Lazy::WebRtc => &[],
             Lazy::EventSource => &[],
+            Lazy::Capture => CAPTURE_MEMBERS,
             Lazy::SvgAnimated => SVG_ANIMATED_MEMBERS,
         }
     }
@@ -162,6 +169,12 @@ impl Lazy {
             Lazy::WebAudio => crate::webaudio::install_webaudio_prelude(vm),
             Lazy::WebRtc => crate::webrtc::install_webrtc_prelude(vm),
             Lazy::EventSource => crate::eventsource::install_eventsource_prelude(vm),
+            Lazy::Capture => {
+                // Its tracks are WebRTC's; canvas capture reads 2D contexts.
+                load(vm, Lazy::WebRtc);
+                load(vm, Lazy::Canvas);
+                crate::capture::install_capture_prelude(vm);
+            }
             Lazy::SvgAnimated => crate::view::run_prelude_module(
                 vm,
                 "rustomium:svganimated",
@@ -291,6 +304,12 @@ const CANVAS_MEMBERS: &[Member] = &[
         On::Prototype,
         false,
     ),
+];
+
+/// The element members the capture prelude defines.
+const CAPTURE_MEMBERS: &[Member] = &[
+    member("HTMLCanvasElement", "captureStream", On::Prototype, false),
+    member("HTMLMediaElement", "captureStream", On::Prototype, false),
 ];
 
 /// The globals of the SVG animated-attribute prelude.

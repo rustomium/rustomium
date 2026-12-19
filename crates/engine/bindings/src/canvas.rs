@@ -1530,6 +1530,15 @@ pub fn canvas_image(env: &crate::Env, node: NodeId) -> Option<rustomium_canvas::
     image
 }
 
+/// The picture of `<canvas>` element `node`'s 2D context and its
+/// version (it changes with every drawing), for `captureStream()`.
+pub(crate) fn capture_image(env: &crate::Env, node: NodeId) -> Option<(u64, CanvasImage)> {
+    let ctx = env.canvases.borrow().canvases.get(&node)?.upgrade()?;
+    let mut ctx = ctx.borrow_mut();
+    let v = ctx.version();
+    Some((v, ctx.as_canvas_image()?))
+}
+
 /// The number of `<canvas>` elements with a 2D context (live or not).
 pub(crate) fn canvas_count(env: &crate::Env) -> usize {
     env.canvases.borrow().canvases.len()
