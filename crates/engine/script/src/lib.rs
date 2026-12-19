@@ -1065,8 +1065,12 @@ impl Page {
             }
             let mut ran = false;
             self.guard(|vm, s| {
-                ran = loader::run_one_task(vm, s)?;
-                Ok(())
+                // Long tasks (see `rustomium_bindings::timeline`).
+                let start = rustomium_bindings::timeline::begin_task(vm);
+                let r = loader::run_one_task(vm, s);
+                ran = matches!(r, Ok(true));
+                rustomium_bindings::timeline::end_task(vm, start, ran)?;
+                r.map(|_| ())
             });
             if !ran {
                 break;
@@ -1104,7 +1108,12 @@ impl Page {
     /// Runs the `requestAnimationFrame` callbacks registered so far.
     pub fn run_animation_frame(&mut self, now: f64) {
         self.set_time(now);
-        self.guard(|vm, s| loader::run_animation_frame(vm, s, now));
+        self.guard(|vm, s| {
+            let start = rustomium_bindings::timeline::begin_task(vm);
+            let r = loader::run_animation_frame(vm, s, now);
+            rustomium_bindings::timeline::end_task(vm, start, r.is_ok())?;
+            r
+        });
         if self.dom_gc_due() {
             self.collect_dom_garbage();
         }
@@ -1581,6 +1590,24 @@ impl Page {
                 vm,
                 rustomium_bindings::observers::ObserverKind::Intersection,
             )?;
+            loader::microtask_checkpoint(vm, s)
+        });
+    }
+
+    /// Whether the performance timeline wants a rendering opportunity
+    /// (see [`rustomium_bindings::timeline::timeline_due`]): a document
+    /// that has not painted contentful content changed, or input events
+    /// wait for the frame that ends their duration.
+    pub fn timeline_due(&self) -> bool {
+        rustomium_bindings::timeline::timeline_due(&self.env)
+    }
+
+    /// "Update the rendering", after a frame was painted: queues the
+    /// frame's performance timeline entries (paint timing, largest
+    /// contentful paint, layout shifts, event timing).
+    pub fn update_timeline(&mut self) {
+        self.guard(|vm, s| {
+            rustomium_bindings::timeline::update_rendering(vm)?;
             loader::microtask_checkpoint(vm, s)
         });
     }

@@ -228,6 +228,12 @@ const PRELUDES: &[&str] = &[
     "webaudio.js",
     "webrtc.js",
     "webgl.js",
+    "scheduler.js",
+    "performance.js",
+    "locks.js",
+    "mediasession.js",
+    "wakelock.js",
+    "share.js",
 ];
 
 /// Writes the code image of every prelude and the table `images.rs`

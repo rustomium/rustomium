@@ -761,6 +761,7 @@
     'DOMMatrix', 'DOMMatrixReadOnly', 'DOMPoint', 'DOMPointReadOnly', 'DOMRect', 'DOMRectReadOnly', 'DOMQuad',
     'DOMStringList', 'Crypto', 'CryptoKey', 'SubtleCrypto', 'Performance', 'PerformanceEntry', 'PerformanceMark',
     'PerformanceMeasure', 'PerformanceObserver', 'PerformanceObserverEntryList', 'PerformanceResourceTiming',
+    'PerformanceServerTiming',
     'StorageManager', 'Cache', 'CacheStorage', 'Notification', 'FontFace', 'FontFaceSet', 'FontFaceSetLoadEvent',
     'Lock', 'LockManager', 'CompressionStream', 'DecompressionStream', 'ByteLengthQueuingStrategy',
     'CountQueuingStrategy', 'WebAssembly', 'GPU', 'NavigatorUAData', 'TrustedTypePolicyFactory', 'trustedTypes',

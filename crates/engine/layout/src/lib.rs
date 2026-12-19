@@ -72,6 +72,7 @@ mod intrinsic;
 mod multicol;
 mod observe;
 mod paged;
+mod paint_timing;
 mod positioned;
 mod replaced;
 mod scroll;
@@ -105,6 +106,7 @@ pub use geom::{Edges, Point, Rect, Size};
 pub use incremental::{IncrementalStats, KeptSize, LayoutCache};
 pub use observe::{BoxKey, ObservedAncestor, ObservedBox, accumulate_transform, map_rect};
 pub use paged::{MAX_PAGES, paginate};
+pub use paint_timing::{PaintScan, PaintedItem, PaintedKind, ShiftBox};
 pub use replaced::IMAGE_PLACEHOLDER;
 pub use scroll::{
     ScrollContainer, WHEEL_MIN_OVERFLOW, apply_scroll_offsets, is_user_scroller, max_scroll,

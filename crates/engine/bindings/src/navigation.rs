@@ -305,7 +305,7 @@ fn n_set_session(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
 /// `N.navState()`: `[fullyActive, isTopLevel]` for the current realm's
 /// window: a frame's window stops being fully active when its frame is
 /// removed or shows another document.
-fn n_state(vm: &mut Vm, _c: &CallCtx<'_>) -> JsResult<Value> {
+pub(crate) fn n_state(vm: &mut Vm, _c: &CallCtx<'_>) -> JsResult<Value> {
     let env = env(vm);
     let Some(w) = crate::frames::window_for_realm(&env, vm.realm) else {
         return Ok(Value::Object(

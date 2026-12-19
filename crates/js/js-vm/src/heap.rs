@@ -281,6 +281,7 @@ impl Trace for Cell {
                             crate::object::PromiseState::Pending => {}
                         }
                         for r in &p.reactions {
+                            trace_value(&r.context, t);
                             if let Some((a, b, c)) = &r.capability {
                                 trace_value(a, t);
                                 trace_value(b, t);

@@ -233,6 +233,8 @@ pub(super) fn sync_chrome(state: &mut WindowState) {
 /// A tab committed a new document: its pop-up list and prompts about the
 /// old page go; a page in fullscreen leaves it.
 pub(super) fn navigated(state: &mut WindowState, tab: u64) {
+    crate::media_session::tab_gone(tab);
+    crate::wake_lock::set(tab, false);
     let leave = with(|s| {
         s.popups.remove(&tab);
         s.prompts
@@ -246,6 +248,8 @@ pub(super) fn navigated(state: &mut WindowState, tab: u64) {
 
 /// A tab closed.
 pub(super) fn tab_closed(tab: u64) {
+    crate::media_session::tab_gone(tab);
+    crate::wake_lock::set(tab, false);
     with(|s| {
         s.prompts.retain(|p| p.view.tab != tab);
         s.popups.remove(&tab);
@@ -416,6 +420,49 @@ pub(super) fn request(
             match renderer {
                 Some(r) => crate::capture::devices(tab_id, r, id, origin, waker.clone()),
                 None => reply(state, PageReply::Devices(Vec::new())),
+            }
+        }
+        PageRequest::WakeLock { hold } => crate::wake_lock::set(tab_id, hold),
+        PageRequest::Share { title, text, url } => {
+            // Only the tab in front shares (the renderer checked the
+            // user activation).
+            if !active {
+                reply(state, PageReply::Shared(false));
+                return;
+            }
+            #[cfg(windows)]
+            if let Some(hwnd) = crate::gpu::window_of(&state.window)
+                && crate::share::show_sheet(
+                    hwnd,
+                    tab_id,
+                    id,
+                    (title.clone(), text.clone(), url.clone()),
+                    waker.clone(),
+                )
+            {
+                return;
+            }
+            // No share sheet: the link goes to the clipboard.
+            let copied = crate::share::clipboard_text(&title, &text, &url).to_owned();
+            crate::clipboard::SystemClipboard::default().write(&copied, None);
+            let what = if url.is_empty() { "Text" } else { "Link" };
+            queue(
+                |tag| PagePromptView {
+                    tab: tab_id,
+                    tag,
+                    icon: Icon::Bell,
+                    title: format!("{what} copied to the clipboard"),
+                    lines: vec![copied.chars().take(120).collect()],
+                    fields: Vec::new(),
+                    buttons: vec![PromptButton::new("Close", true)],
+                },
+                Action::Notification,
+            );
+            reply(state, PageReply::Shared(true));
+        }
+        PageRequest::MediaSession(info) => {
+            if info.valid() {
+                crate::media_session::update(tab_id, info, waker);
             }
         }
         PageRequest::StopCapture { source } => {
@@ -792,6 +839,28 @@ impl App {
             self.drop_files(dropped);
         }
         self.poll_capture();
+        // Finished shares (the OS share sheet).
+        for (tab, id, shared) in crate::share::finished() {
+            if let Some(t) = self
+                .windows
+                .iter_mut()
+                .flat_map(|w| w.tabs.iter_mut())
+                .find(|t| t.id == tab)
+            {
+                t.page_reply(id, rustomium_renderer::protocol::PageReply::Shared(shared));
+            }
+        }
+        // Media keys and the OS media overlay's buttons.
+        for (tab, reply) in crate::media_session::take_actions() {
+            if let Some(t) = self
+                .windows
+                .iter_mut()
+                .flat_map(|w| w.tabs.iter_mut())
+                .find(|t| t.id == tab)
+            {
+                t.page_reply(0, reply);
+            }
+        }
         for state in &mut self.windows {
             for t in &mut state.tabs {
                 t.refresh_permissions();

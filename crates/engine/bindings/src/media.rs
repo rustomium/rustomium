@@ -604,6 +604,7 @@ fn queue(vm: &mut Vm, el: NodeId, action: Action) {
         nesting: 0,
         throttle: false,
         realm: None,
+        priority: crate::scheduler::PRIORITY_NORMAL,
     });
 }
 
