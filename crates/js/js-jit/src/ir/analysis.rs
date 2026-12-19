@@ -744,6 +744,35 @@ pub(crate) const REASON_SINK: u32 = 1 << 29;
 /// bits failed (`Op::CallWasm`): the next compilation calls through the
 /// generic path there.
 pub(crate) const REASON_WASM: u32 = 1 << 30;
+/// Deopt reason of the int32 check of a counter the plan speculated to be
+/// an int32 (see [`counters`]), for the `Star` / `Mov` at the pc (in the
+/// low bits): the next compilation speculates a Float64 there.
+pub(crate) const REASON_INT: u32 = 1 << 31;
+
+/// `OXJS_IR_INT_COUNTERS=0`: counters loaded as values of no known type
+/// are speculated to be Float64, not int32.
+fn int_counters() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| super::env_flag("OXJS_IR_INT_COUNTERS").unwrap_or(true))
+}
+
+/// Registers the code increments or decrements (`Inc` / `Dec` stored back
+/// into the register): loop counters and indices. Where such a register
+/// takes a value of no known type (a parameter, an element), the plan
+/// speculates an int32 rather than a Float64, so the counter's arithmetic,
+/// compares and element indices stay integer (perf item 7 of
+/// `docs/perf-compute-20261218.md`, `am3`'s Float64 counters).
+fn counters(insns: &[Insn], nr: usize) -> Vec<bool> {
+    let mut c = vec![false; nr];
+    for w in insns.windows(2) {
+        if let [Insn::Unary(UnOp::Inc | UnOp::Dec), Insn::Star(r)] = *w
+            && let Some(b) = c.get_mut(r as usize)
+        {
+            *b = true;
+        }
+    }
+    c
+}
 
 /// Whether dense element accesses may deoptimize on a miss
 /// (design-jsir.md §14.30; `OXJS_IR_DENSE=0`: they take the VM bridge as
@@ -1351,8 +1380,15 @@ pub(crate) fn analyze(
     let mut no_packed = vec![false; n];
     let mut dense_failed = vec![false; n];
     let mut no_sink = vec![false; n];
+    let mut no_int = vec![false; n];
     for &f in failed {
         if f == crate::rt::FORCED_EXIT {
+            continue;
+        }
+        if f & REASON_INT != 0 {
+            if let Some(b) = no_int.get_mut((f & 0xff_ffff) as usize) {
+                *b = true;
+            }
             continue;
         }
         if f & REASON_SINK != 0 {
@@ -1580,6 +1616,7 @@ pub(crate) fn analyze(
     let candidate: Vec<bool> = (0..nr)
         .map(|r| evidence[r] && native_use[r] && !force_boxed[r] && !object_use[r])
         .collect();
+    let counter = if int_counters() { counters(insns, nr) } else { vec![false; nr] };
 
     // ------------------------------------------- feedback, speculation
     let feedback = code.feedback.as_deref();
@@ -1852,7 +1889,7 @@ pub(crate) fn analyze(
                         && !conservative
                         && !no_star
                     {
-                        t = Ty::F64;
+                        t = if counter[r as usize] && !no_int[pc] { Ty::I32 } else { Ty::F64 };
                     }
                     new_ty[r as usize] = new_ty[r as usize].join(t);
                 }
@@ -1864,7 +1901,7 @@ pub(crate) fn analyze(
                         && !conservative
                         && !no_star
                     {
-                        t = Ty::F64;
+                        t = if counter[dst as usize] && !no_int[pc] { Ty::I32 } else { Ty::F64 };
                     }
                     new_ty[dst as usize] = new_ty[dst as usize].join(t);
                 }

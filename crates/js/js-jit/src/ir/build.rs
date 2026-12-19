@@ -971,9 +971,19 @@ impl Builder<'_> {
     }
 
     /// Number `n` in unboxed register `r`'s representation.
-    fn num_rep(&mut self, n: Num, r: u32) -> Result<ValueId, Refusal> {
+    /// `n` in register `r`'s representation. `any`: the value is of no
+    /// known type (the plan speculated it to be a Number of `r`'s kind,
+    /// `analysis` "counters"): an `Int32` register takes it through a
+    /// checked conversion whose failure leaves before the instruction (the
+    /// next compilation does not speculate there).
+    fn num_rep(&mut self, n: Num, r: u32, any: bool) -> Result<ValueId, Refusal> {
         match self.reg_rep(r) {
             Rep::Int32 if n.int => Ok(n.v),
+            Rep::Int32 if any => {
+                let pc = self.pc as u32;
+                let st = self.state(Mode::Before, super::analysis::REASON_INT | pc, true);
+                Ok(self.push_state(Op::CheckedFloat64ToInt32, vec![n.v], Rep::Int32, st))
+            }
             Rep::Int32 => Err(format!("an f64 for i32 register r{r} at {}", self.pc)),
             _ => Ok(self.num_f64(n)),
         }
@@ -1052,8 +1062,9 @@ impl Builder<'_> {
             }
             Insn::Star(r) => {
                 if self.unboxed(r) {
+                    let any = !self.plan.acc_in[self.pc].is_num();
                     let n = self.acc_num();
-                    let v = self.num_rep(n, r)?;
+                    let v = self.num_rep(n, r, any)?;
                     self.env.regs[r as usize] = Val::V(v);
                 } else {
                     let v = match self.env.acc {
@@ -1065,8 +1076,9 @@ impl Builder<'_> {
             }
             Insn::Mov { src, dst } => {
                 if self.unboxed(dst) {
+                    let any = !self.unboxed(src) && !self.plan.reg_ty(src).is_num();
                     let n = self.reg_num(src);
-                    let v = self.num_rep(n, dst)?;
+                    let v = self.num_rep(n, dst, any)?;
                     self.env.regs[dst as usize] = Val::V(v);
                 } else {
                     let v = if self.unboxed(src) {
