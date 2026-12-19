@@ -836,6 +836,17 @@ pub fn pump(vm: &mut Vm) -> bool {
     };
     let mut any = false;
     while let Some(event) = b.poll_event() {
+        // Window realms load the storage prelude lazily: those that have
+        // not yet load it now, to take the event (`storage` listeners need
+        // no use of the API first).
+        let windows: Vec<oxide_js::vm::RealmId> =
+            env(vm).windows.borrow().iter().map(|w| w.realm).collect();
+        let saved = vm.realm;
+        for realm in windows {
+            vm.realm = realm;
+            crate::workers::lazy::load(vm, crate::workers::lazy::Lazy::WindowStorage);
+        }
+        vm.realm = saved;
         let env = env(vm);
         let hooks: Vec<(oxide_js::vm::RealmId, Value)> = env
             .state

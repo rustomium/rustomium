@@ -10,9 +10,11 @@
 //! use (`NativeSpecial::LazyProperty`), so property descriptors are the
 //! prelude's: `Object.getOwnPropertyDescriptor` (and redefinitions) load
 //! the prelude first. Used for the workers prelude in window realms (most pages never
-//! create a worker, a message channel or a service worker) and for the
-//! compatibility and storage preludes in worker realms (see
-//! [`super::scope`]).
+//! create a worker, a message channel or a service worker), the crypto
+//! prelude in window realms, the storage
+//! prelude in window realms (loaded as well when a storage event arrives,
+//! see `storage::pump`) and for the compatibility and storage preludes in
+//! worker realms (see [`super::scope`]).
 
 use oxide_js::vm::object::{NativeSpecial, ObjectKind};
 use oxide_js::vm::{CallCtx, JsResult, ObjRef, PropertyKey, Value, Vm};
@@ -28,6 +30,10 @@ pub enum Lazy {
     Compat,
     /// `storage.js` (worker realms).
     Storage,
+    /// `storage.js` (window realms: also Web Storage and the quota API).
+    WindowStorage,
+    /// `crypto.js` (window realms).
+    Crypto,
     /// `canvas.js` (window and worker realms).
     Canvas,
     /// `websocket.js` (window and worker realms).
@@ -46,6 +52,8 @@ impl Lazy {
             Lazy::Workers => "workers",
             Lazy::Compat => "compat",
             Lazy::Storage => "storage",
+            Lazy::WindowStorage => "windowstorage",
+            Lazy::Crypto => "crypto",
             Lazy::Canvas => "canvas",
             Lazy::WebSocket => "websocket",
             Lazy::WebAudio => "webaudio",
@@ -59,6 +67,8 @@ impl Lazy {
             "workers" => Lazy::Workers,
             "compat" => Lazy::Compat,
             "storage" => Lazy::Storage,
+            "windowstorage" => Lazy::WindowStorage,
+            "crypto" => Lazy::Crypto,
             "canvas" => Lazy::Canvas,
             "websocket" => Lazy::WebSocket,
             "webaudio" => Lazy::WebAudio,
@@ -74,6 +84,17 @@ impl Lazy {
             Lazy::Workers => super::WINDOW_GLOBALS,
             Lazy::Compat => super::scope::COMPAT_GLOBALS,
             Lazy::Storage => super::scope::STORAGE_GLOBALS,
+            Lazy::WindowStorage => WINDOW_STORAGE_GLOBALS,
+            Lazy::Crypto => &[
+                "crypto",
+                "Crypto",
+                "SubtleCrypto",
+                "CryptoKey",
+                "QuotaExceededError",
+                // The structured-clone hook of `CryptoKey` (read by the
+                // clone code of frames.js, workers.js and storage.js).
+                "__rustomiumCryptoClone",
+            ],
             Lazy::Canvas => CANVAS_GLOBALS,
             Lazy::WebSocket => &["WebSocket", "CloseEvent"],
             Lazy::WebAudio => crate::webaudio::GLOBALS,
@@ -88,6 +109,8 @@ impl Lazy {
             Lazy::Workers => WORKERS_MEMBERS,
             Lazy::Compat => COMPAT_MEMBERS,
             Lazy::Storage => STORAGE_MEMBERS,
+            Lazy::WindowStorage => WINDOW_STORAGE_MEMBERS,
+            Lazy::Crypto => &[],
             Lazy::Canvas => CANVAS_MEMBERS,
             Lazy::WebSocket => &[],
             Lazy::WebAudio => &[],
@@ -109,7 +132,14 @@ impl Lazy {
                     realm,
                 );
             }
-            Lazy::Storage => crate::storage::install_storage_prelude(vm),
+            Lazy::Storage | Lazy::WindowStorage => crate::storage::install_storage_prelude(vm),
+            Lazy::Crypto => {
+                crate::crypto::install_crypto_prelude(vm);
+                // Loaded after the document's URL was known: drop the
+                // `[SecureContext]` members now.
+                let realm = vm.realm;
+                crate::crypto::apply_secure_context(vm, realm);
+            }
             Lazy::Canvas => crate::canvas::install_canvas_prelude(vm),
             Lazy::WebSocket => crate::websocket::install_websocket_prelude(vm),
             Lazy::WebAudio => crate::webaudio::install_webaudio_prelude(vm),
@@ -166,6 +196,39 @@ const COMPAT_MEMBERS: &[Member] = &[
 ];
 
 const STORAGE_MEMBERS: &[Member] = &[member("Navigator", "storage", On::Prototype, false)];
+
+/// The globals of the storage prelude in window realms.
+const WINDOW_STORAGE_GLOBALS: &[&str] = &[
+    "localStorage",
+    "sessionStorage",
+    "Storage",
+    "StorageEvent",
+    "DOMStringList",
+    "indexedDB",
+    "caches",
+    "IDBFactory",
+    "IDBDatabase",
+    "IDBObjectStore",
+    "IDBIndex",
+    "IDBTransaction",
+    "IDBRequest",
+    "IDBOpenDBRequest",
+    "IDBCursor",
+    "IDBCursorWithValue",
+    "IDBKeyRange",
+    "IDBVersionChangeEvent",
+    "IDBRecord",
+    "Cache",
+    "CacheStorage",
+    "StorageManager",
+];
+
+/// `Navigator` members the storage prelude defines in window realms.
+const WINDOW_STORAGE_MEMBERS: &[Member] = &[
+    member("Navigator", "storage", On::Prototype, false),
+    member("Navigator", "webkitTemporaryStorage", On::Prototype, false),
+    member("Navigator", "webkitPersistentStorage", On::Prototype, false),
+];
 
 /// The globals of the canvas prelude.
 const CANVAS_GLOBALS: &[&str] = &[
@@ -450,12 +513,17 @@ fn lazy_set(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
         return Ok(Value::Undefined);
     };
     load(vm, which);
-    vm.define_value(
-        holder,
-        PropertyKey::from(name.as_str()),
-        c.arg(0),
-        attrs::WC,
-    );
+    let key = PropertyKey::from(name.as_str());
+    // An accessor the prelude defined (`localStorage`) takes the
+    // assignment as such (no setter: ignored).
+    if vm
+        .ordinary_get_own(holder, &key)
+        .is_some_and(|d| d.get.is_some() || d.set.is_some())
+    {
+        vm.set_v(&Value::Object(holder), key, c.arg(0), false)?;
+        return Ok(Value::Undefined);
+    }
+    vm.define_value(holder, key, c.arg(0), attrs::WC);
     Ok(Value::Undefined)
 }
 
