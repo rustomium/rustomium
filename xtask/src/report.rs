@@ -467,6 +467,8 @@ pub(crate) fn outcome_from_json(v: &serde_json::Value) -> Outcome {
 /// directory. Files directly in such a directory get `<dir>/(root)`.
 pub(crate) fn area_of(id: &str) -> String {
     let file = id.split('#').next().unwrap_or(id);
+    // A test's variant (`?…`) is not part of its path.
+    let file = file.split('?').next().unwrap_or(file);
     let parts: Vec<&str> = file.split('/').collect();
     let dirs = &parts[..parts.len().saturating_sub(1)];
     let depth = match dirs.first() {
