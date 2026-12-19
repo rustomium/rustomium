@@ -120,6 +120,19 @@ impl Senders {
                 hub.push(source, &samples);
                 None
             }
+            RendererToMedia::PushVideo { source } => {
+                hub.add_pushed_video(source, crate::protocol::MAX_PUSHED_SOURCES);
+                None
+            }
+            RendererToMedia::SourceVideo {
+                source,
+                width,
+                height,
+                data,
+            } => {
+                hub.push_video(source, width, height, data);
+                None
+            }
             RendererToMedia::EndSource { source } => {
                 hub.remove_pushed(source);
                 None

@@ -429,6 +429,7 @@ mod tests {
 pub struct InProcessMedia {
     hub: std::sync::Arc<hub::Hub>,
     senders: std::sync::Mutex<crate::live::send::Senders>,
+    jobs: std::sync::Mutex<crate::jobs::Jobs>,
 }
 
 impl std::fmt::Debug for InProcessMedia {
@@ -457,5 +458,17 @@ impl InProcessMedia {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .command(msg, Some(net), &self.hub);
+    }
+
+    /// A media job's command (`RendererToMedia::Job`); `events` takes the
+    /// job's events (from its thread).
+    pub fn job(&self, job: u64, cmd: crate::jobs::JobCommand, events: &crate::jobs::JobEvents) {
+        if cmd.validate().is_err() {
+            return;
+        }
+        self.jobs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .command(job, cmd, &self.hub, events);
     }
 }

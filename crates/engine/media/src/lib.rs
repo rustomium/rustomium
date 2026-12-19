@@ -36,6 +36,7 @@ pub mod decode;
 pub mod demux;
 pub mod element;
 pub mod host;
+pub mod jobs;
 mod live;
 pub mod mse;
 pub mod player;
