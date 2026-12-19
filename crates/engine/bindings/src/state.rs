@@ -335,6 +335,8 @@ pub struct LoopState {
     /// Web Locks requests in flight or held, by request id: the realm
     /// that made them (see `locks.rs`).
     pub lock_requests: std::collections::HashMap<u64, oxide_js::vm::RealmId>,
+    /// The media session state last sent to the browser.
+    pub media_session: Option<crate::mediasession::MediaSessionState>,
     /// The session history of each navigable as the Navigation API keeps
     /// it (`None`: the top-level one, else the frame element), so a frame's
     /// next document continues it (see `navigation.rs`).

@@ -2518,6 +2518,7 @@ pub(crate) fn install_prelude(vm: &mut Vm) {
     crate::scheduler::install_scheduler_prelude(vm);
     crate::timeline::install_performance_prelude(vm, false);
     crate::locks::install_locks_prelude(vm);
+    crate::mediasession::install_mediasession_prelude(vm);
     crate::workers::lazy::install(vm, crate::workers::lazy::Lazy::WindowStorage);
     crate::workers::install_workers_prelude(vm);
     crate::workers::lazy::install(vm, crate::workers::lazy::Lazy::Canvas);

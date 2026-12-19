@@ -233,6 +233,7 @@ pub(super) fn sync_chrome(state: &mut WindowState) {
 /// A tab committed a new document: its pop-up list and prompts about the
 /// old page go; a page in fullscreen leaves it.
 pub(super) fn navigated(state: &mut WindowState, tab: u64) {
+    crate::media_session::tab_gone(tab);
     let leave = with(|s| {
         s.popups.remove(&tab);
         s.prompts
@@ -246,6 +247,7 @@ pub(super) fn navigated(state: &mut WindowState, tab: u64) {
 
 /// A tab closed.
 pub(super) fn tab_closed(tab: u64) {
+    crate::media_session::tab_gone(tab);
     with(|s| {
         s.prompts.retain(|p| p.view.tab != tab);
         s.popups.remove(&tab);
@@ -416,6 +418,11 @@ pub(super) fn request(
             match renderer {
                 Some(r) => crate::capture::devices(tab_id, r, id, origin, waker.clone()),
                 None => reply(state, PageReply::Devices(Vec::new())),
+            }
+        }
+        PageRequest::MediaSession(info) => {
+            if info.valid() {
+                crate::media_session::update(tab_id, info, waker);
             }
         }
         PageRequest::StopCapture { source } => {
@@ -792,6 +799,17 @@ impl App {
             self.drop_files(dropped);
         }
         self.poll_capture();
+        // Media keys and the OS media overlay's buttons.
+        for (tab, reply) in crate::media_session::take_actions() {
+            if let Some(t) = self
+                .windows
+                .iter_mut()
+                .flat_map(|w| w.tabs.iter_mut())
+                .find(|t| t.id == tab)
+            {
+                t.page_reply(0, reply);
+            }
+        }
         for state in &mut self.windows {
             for t in &mut state.tabs {
                 t.refresh_permissions();

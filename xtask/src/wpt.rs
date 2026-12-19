@@ -268,6 +268,7 @@ const TREES: &[&str] = &[
     "resource-timing",
     "navigation-timing",
     "web-locks",
+    "mediasession",
 ];
 
 /// Directory names never searched below [`TREES`] (as in the WPT

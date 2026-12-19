@@ -61,6 +61,21 @@ fn to_protocol(request: BrowserRequest) -> PageRequest {
         BrowserRequest::Media { origin, request } => PageRequest::Media { origin, request },
         BrowserRequest::Devices { origin } => PageRequest::Devices { origin },
         BrowserRequest::StopCapture { source } => PageRequest::StopCapture { source },
+        BrowserRequest::MediaSession(m) => PageRequest::MediaSession(crate::protocol::MediaSessionInfo {
+            title: m.title,
+            artist: m.artist,
+            album: m.album,
+            artwork: m
+                .artwork
+                .into_iter()
+                .map(|a| (a.src, a.sizes, a.mime))
+                .collect(),
+            playback: m.playback,
+            position: m
+                .position
+                .map(|p| (p.duration, p.playback_rate, p.position)),
+            actions: m.actions,
+        }),
     }
 }
 
@@ -113,6 +128,17 @@ impl Renderer {
                     PageReply::Devices(d) => BrowserReply::Devices(d),
                     PageReply::CaptureEnded(s) => BrowserReply::CaptureEnded(s),
                     PageReply::DevicesChanged => BrowserReply::DevicesChanged,
+                    PageReply::MediaSessionAction {
+                        action,
+                        seek_offset,
+                        seek_time,
+                    } => BrowserReply::MediaSessionAction(
+                        rustomium_bindings::mediasession::MediaSessionAction {
+                            action,
+                            seek_offset,
+                            seek_time,
+                        },
+                    ),
                 };
                 self.deliver_reply(id, reply);
             }

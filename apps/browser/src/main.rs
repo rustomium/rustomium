@@ -20,6 +20,7 @@ mod gpu;
 mod headless;
 mod history;
 mod media;
+mod media_session;
 mod native_crash;
 mod omnibox;
 mod page_requests;

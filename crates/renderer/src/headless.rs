@@ -102,7 +102,8 @@ pub fn refuse_page_request(request: &PageRequest) -> Option<PageReply> {
         PageRequest::Battery => PageReply::Battery(crate::system_info::battery()),
         PageRequest::Media { .. } => PageReply::Media(Err(CaptureError::denied())),
         PageRequest::Devices { .. } => PageReply::Devices(Vec::new()),
-        PageRequest::StopCapture { .. } => return None,
+        PageRequest::StopCapture { .. }
+        | PageRequest::MediaSession(_) => return None,
     })
 }
 

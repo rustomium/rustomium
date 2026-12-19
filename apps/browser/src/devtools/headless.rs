@@ -150,7 +150,7 @@ impl Headless {
                                 rustomium_media::capture::request::CaptureError::denied(),
                             )),
                             PageRequest::Devices { .. } => PageReply::Devices(Vec::new()),
-                            PageRequest::StopCapture { .. } => continue,
+                            PageRequest::StopCapture { .. } | PageRequest::MediaSession(_) => continue,
                         };
                         tab.page_reply(id, reply);
                     }

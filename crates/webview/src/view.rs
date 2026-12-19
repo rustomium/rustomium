@@ -788,7 +788,8 @@ impl WebView {
                         rustomium_media::capture::request::CaptureError::denied(),
                     ))),
                     PageRequest::Devices { .. } => Some(PageReply::Devices(Vec::new())),
-                    PageRequest::StopCapture { .. } => None,
+                    // No OS media overlay in a web view.
+                    PageRequest::StopCapture { .. } | PageRequest::MediaSession(_) => None,
                 };
                 if let Some(reply) = reply
                     && id != 0

@@ -824,6 +824,9 @@ pub enum PageRequest {
         /// The source.
         source: u64,
     },
+    /// The top-level document's media session (not answered; see
+    /// [`MediaSessionInfo`]).
+    MediaSession(MediaSessionInfo),
 }
 
 /// The browser's answer to a [`PageRequest`].
@@ -856,6 +859,59 @@ pub enum PageReply {
     CaptureEnded(u64),
     /// (Request id 0.) Devices were added or removed.
     DevicesChanged,
+    /// (Request id 0.) A media key or OS media overlay button for the
+    /// page's media session.
+    MediaSessionAction {
+        /// `play`, `pause`, `stop`, `nexttrack`, `previoustrack`,
+        /// `seekbackward`, `seekforward` or `seekto`.
+        action: String,
+        /// `seekOffset` (seconds).
+        seek_offset: Option<f64>,
+        /// `seekTime` (seconds).
+        seek_time: Option<f64>,
+    },
+}
+
+impl MediaSessionInfo {
+    /// Whether the sizes are within bounds and the numbers are numbers.
+    pub fn valid(&self) -> bool {
+        let short = |s: &str| s.len() <= 4096;
+        self.title.as_deref().is_none_or(short)
+            && short(&self.artist)
+            && short(&self.album)
+            && self.artwork.len() <= 16
+            && self
+                .artwork
+                .iter()
+                .all(|(a, b, c)| a.len() <= 8192 && short(b) && short(c))
+            && matches!(self.playback.as_str(), "none" | "paused" | "playing")
+            && self
+                .position
+                .is_none_or(|(d, r, p)| !d.is_nan() && r.is_finite() && p.is_finite())
+            && self.actions.len() <= 32
+            && self.actions.iter().all(|a| a.len() <= 64)
+    }
+}
+
+/// A document's media session as the OS media overlay shows it
+/// (<https://w3c.github.io/mediasession/>).
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct MediaSessionInfo {
+    /// The title (`None`: no metadata).
+    pub title: Option<String>,
+    /// The artist.
+    pub artist: String,
+    /// The album.
+    pub album: String,
+    /// Artwork: (URL, `sizes`, MIME type).
+    pub artwork: Vec<(String, String, String)>,
+    /// `none`, `paused` or `playing` (the page's or the guessed one).
+    pub playback: String,
+    /// (duration, playback rate, position) in seconds at the time sent;
+    /// the duration may be infinite.
+    pub position: Option<(f64, f64, f64)>,
+    /// The actions the page handles.
+    pub actions: Vec<String>,
 }
 
 /// Most entries of a [`PageReply::KeyboardLayout`].
@@ -1750,6 +1806,7 @@ impl Validate for FromRenderer {
                     }
                     PageRequest::Devices { origin } => origin.len() <= 2048,
                     PageRequest::StopCapture { .. } => true,
+                    PageRequest::MediaSession(m) => m.valid(),
                 };
                 if ok {
                     Ok(())

@@ -96,6 +96,10 @@ pub enum BrowserRequest {
         /// The source.
         source: u64,
     },
+    /// The top-level document's media session changed (not answered):
+    /// the browser shows it in the OS media overlay and sends the OS
+    /// media keys back as [`BrowserReply::MediaSessionAction`].
+    MediaSession(crate::mediasession::MediaSessionState),
 }
 
 /// The browser's answer to a [`BrowserRequest`], or (with request id 0) an
@@ -134,6 +138,9 @@ pub enum BrowserReply {
     CaptureEnded(u64),
     /// (Request id 0.) Devices were added or removed (`devicechange`).
     DevicesChanged,
+    /// (Request id 0.) A media key or a button of the OS media overlay
+    /// (see [`BrowserRequest::MediaSession`]).
+    MediaSessionAction(crate::mediasession::MediaSessionAction),
 }
 
 /// The battery status the Battery Status API reports
@@ -354,6 +361,10 @@ pub fn deliver_browser_reply(vm: &mut Vm, id: u64, reply: BrowserReply) {
                 crate::webrtc::devices_changed(vm);
                 Ok(None)
             }
+            BrowserReply::MediaSessionAction(a) => {
+                crate::mediasession::action(vm, a);
+                Ok(None)
+            }
             _ => Ok(None),
         };
         if let Err(t) = r {
@@ -421,7 +432,8 @@ pub fn deliver_browser_reply(vm: &mut Vm, id: u64, reply: BrowserReply) {
         | BrowserReply::Done
         | BrowserReply::DropFiles(..)
         | BrowserReply::CaptureEnded(_)
-        | BrowserReply::DevicesChanged => Value::Undefined,
+        | BrowserReply::DevicesChanged
+        | BrowserReply::MediaSessionAction(_) => Value::Undefined,
     };
     if let Err(t) = vm.call(&cb, Value::Undefined, &[arg]) {
         let _ = crate::dom::events::report_exception(vm, t);

@@ -56,6 +56,7 @@ mod tests {
             crate::scheduler::SCHEDULER_PRELUDE,
             crate::timeline::PERFORMANCE_PRELUDE,
             crate::locks::LOCKS_PRELUDE,
+            crate::mediasession::MEDIASESSION_PRELUDE,
         ];
         assert_eq!(IMAGES.len(), sources.len());
         let mut lens: Vec<usize> = IMAGES.iter().map(|(n, _)| *n).collect();
