@@ -117,15 +117,34 @@ impl std::fmt::Debug for RenderOptions<'_> {
 
 /// Element ids of a document (first element in tree order wins), for
 /// resolving `href="#id"` and `url(#id)`. Build once per document state
-/// and reuse it for every `<svg>` root.
+/// and reuse it for every `<svg>` root; [`IdMap::lazy`] indexes on the
+/// first look-up (most inline icons reference nothing).
 #[derive(Debug, Default, Clone)]
 pub struct IdMap {
-    ids: HashMap<Box<str>, NodeId>,
+    /// The subtree a lazy map indexes when first asked.
+    root: Option<NodeId>,
+    ids: std::sync::OnceLock<HashMap<Box<str>, NodeId>>,
 }
 
 impl IdMap {
     /// Indexes the `id` attributes of the elements under `root` (inclusive).
     pub fn build(dom: &Dom, root: NodeId) -> IdMap {
+        IdMap {
+            root: Some(root),
+            ids: std::sync::OnceLock::from(Self::index(dom, root)),
+        }
+    }
+
+    /// The map of the elements under `root` (inclusive), indexed by the
+    /// first [`IdMap::get`] (with the same `dom`).
+    pub fn lazy(root: NodeId) -> IdMap {
+        IdMap {
+            root: Some(root),
+            ids: std::sync::OnceLock::new(),
+        }
+    }
+
+    fn index(dom: &Dom, root: NodeId) -> HashMap<Box<str>, NodeId> {
         let mut ids = HashMap::new();
         for n in dom.descendants(root) {
             if let Some(id) = dom.element(n).and_then(|e| e.attribute_ns(None, "id"))
@@ -134,17 +153,24 @@ impl IdMap {
                 ids.entry(id.into()).or_insert(n);
             }
         }
-        IdMap { ids }
+        ids
     }
 
-    /// The element with id `id`.
-    pub fn get(&self, id: &str) -> Option<NodeId> {
-        self.ids.get(id).copied()
+    fn ids(&self, dom: &Dom) -> &HashMap<Box<str>, NodeId> {
+        self.ids.get_or_init(|| match self.root {
+            Some(root) if dom.contains(root) => Self::index(dom, root),
+            _ => HashMap::new(),
+        })
+    }
+
+    /// The element with id `id` (`dom`: the document the map indexes).
+    pub fn get(&self, dom: &Dom, id: &str) -> Option<NodeId> {
+        self.ids(dom).get(id).copied()
     }
 
     /// Whether the map is empty.
-    pub fn is_empty(&self) -> bool {
-        self.ids.is_empty()
+    pub fn is_empty(&self, dom: &Dom) -> bool {
+        self.ids(dom).is_empty()
     }
 }
 

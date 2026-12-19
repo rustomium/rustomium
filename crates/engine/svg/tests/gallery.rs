@@ -234,7 +234,7 @@ fn shape_boxes_for_hit_testing() {
     };
     let styles = Stylist::new().resolve(&dom, doc, &device);
     let ids = IdMap::build(&dom, doc);
-    let id = |s: &str| ids.get(s).expect("element");
+    let id = |s: &str| ids.get(&dom, s).expect("element");
     let boxes = rustomium_svg::shape_boxes(&dom, id("root"), &styles, &ids, 100.0, 100.0);
     let find = |n| boxes.iter().find(|(b, _)| *b == n).map(|(_, r)| *r);
     let a = find(id("a")).expect("rect box");

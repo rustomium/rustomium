@@ -527,9 +527,7 @@ impl ImageProvider for Provider<'_> {
         }
         if self.is_inline_svg(node) {
             let styles = self.styles?;
-            let ids = self
-                .ids
-                .get_or_init(|| IdMap::build(self.dom, self.document));
+            let ids = self.ids.get_or_init(|| IdMap::lazy(self.document));
             let loader = InlineImages {
                 css_images: self.css_images,
             };
@@ -672,9 +670,7 @@ impl Provider<'_> {
                 return Some(out);
             }
         }
-        let ids = self
-            .ids
-            .get_or_init(|| IdMap::build(self.dom, self.document));
+        let ids = self.ids.get_or_init(|| IdMap::lazy(self.document));
         let loader = InlineImages {
             css_images: self.css_images,
         };
