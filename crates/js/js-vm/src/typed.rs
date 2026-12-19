@@ -84,6 +84,58 @@ impl Vm {
         }
     }
 
+    /// `o.length` for a typed array `o` when the lookup provably finds the
+    /// built-in getter of `%TypedArray.prototype%` (what it returns: 0
+    /// when out of bounds or detached): `o` has no own `length`, its
+    /// prototype has no own `length` and inherits from this realm's
+    /// `%TypedArray.prototype%`, whose `length` is still the built-in
+    /// getter ([`crate::guard::TYPED_ARRAY_PROTO`]). `None` otherwise (the
+    /// caller does the ordinary lookup).
+    pub(crate) fn typed_length_fast(&mut self, o: ObjRef) -> Option<usize> {
+        let ob = self.obj_for_kind(o);
+        if !matches!(ob.kind, ObjectKind::TypedArray(_)) {
+            return None;
+        }
+        let p = ob.proto?;
+        if !self.no_own_length(o) {
+            return None;
+        }
+        let ta = self.guard(crate::guard::TYPED_ARRAY_PROTO).obj()?;
+        if self.obj_for_kind(p).proto != Some(ta)
+            || !self.no_own_length(p)
+            || !self.guard_intact(crate::guard::TYPED_ARRAY_PROTO)
+        {
+            return None;
+        }
+        Some(self.typed_array_length(o).unwrap_or(0))
+    }
+
+    /// Whether `o` (a slot-table object; `false` for a compact one) has
+    /// no own `length`, through
+    /// the cache of shapes without one.
+    fn no_own_length(&mut self, o: ObjRef) -> bool {
+        let Some(h) = self.fat_of(o) else {
+            return false;
+        };
+        let crate::heap::Cell::Object(ob) = self.heap.get(h) else {
+            return false;
+        };
+        let props = &ob.props;
+        let shape = props.shape();
+        if let Some(s) = shape
+            && self.no_length_shapes[s as usize & 7] == s
+        {
+            return true;
+        }
+        if props.get(&self.shapes, &self.keys.length).is_some() {
+            return false;
+        }
+        if let Some(s) = shape {
+            self.no_length_shapes[s as usize & 7] = s;
+        }
+        true
+    }
+
     pub(crate) fn typed_array_is_fixed_length(&self, o: ObjRef) -> bool {
         match self.ta_info(o) {
             Some((_, buf, _, length)) => {

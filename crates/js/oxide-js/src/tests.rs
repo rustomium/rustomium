@@ -1899,3 +1899,29 @@ fn string_literal_members_are_named_accesses() {
         );
     }
 }
+
+/// GetIterator's shortcut for plain Arrays (`Vm::array_values_iterator`)
+/// gives way as soon as anything in the iteration protocol is replaced.
+#[test]
+fn array_iteration_shortcut_follows_the_protocol() {
+    assert_eq!(
+        run("var a = [1, 2, 3]; print([...a].join(), [0, ...a, 4].length); \
+             var [x, , y] = a; print(x, y); for (var v of a) print(v); \
+             var h = [1, , 3]; print([...h].length, 1 in [...h]); \
+             Array.prototype[1] = 'p'; print([...h].join()); delete Array.prototype[1];"),
+        ["1,2,3 5", "1 3", "1", "2", "3", "3 true", "1,p,3"]
+    );
+    assert_eq!(
+        run("var a = [1, 2]; a[Symbol.iterator] = function* () { yield 'own'; }; print([...a].join()); \
+             class B extends Array { *[Symbol.iterator]() { yield 'sub'; } } print([...B.from([1])].join()); \
+             var s = Array.prototype[Symbol.iterator]; \
+             Array.prototype[Symbol.iterator] = function* () { yield 'proto'; }; print([...[1, 2]].join()); \
+             Array.prototype[Symbol.iterator] = s; print([...[1, 2]].join()); \
+             var ip = Object.getPrototypeOf([][Symbol.iterator]()), n = ip.next; \
+             ip.next = function () { return { done: true }; }; print([...[1, 2]].length); \
+             ip.next = n; print([...[1, 2]].length); \
+             Object.defineProperty(Array.prototype, Symbol.iterator, { get() { print('getter'); return s; }, configurable: true }); \
+             print([...[7]].join());"),
+        ["own", "sub", "proto", "1,2", "0", "2", "getter", "7"]
+    );
+}

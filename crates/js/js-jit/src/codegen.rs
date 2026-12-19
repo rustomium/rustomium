@@ -129,6 +129,12 @@ pub(crate) struct Source {
     /// a compact object fails every inline guard (correct, slower), and
     /// no code for them is emitted.
     pub(crate) compact: bool,
+    /// Whether the code follows forwarded compact cells to their
+    /// slot-table cells in place (set from `Vm::jit_compact_forwarded`
+    /// when the code is submitted: some compact object was forwarded).
+    /// Without it, a forwarded cell fails the inline guards (the helpers
+    /// follow it), and the compact paths have no forward check.
+    pub(crate) follow_forwarded: bool,
     /// The `New` instructions that called a function object so far (the
     /// others never ran: `crate::inline::cold`).
     pub(crate) new_ran: Vec<u32>,
@@ -190,6 +196,7 @@ impl Source {
             stable: Vec::new(),
             layouts: Vec::new(),
             compact: true,
+            follow_forwarded: true,
             new_ran: (0..code.insns.len())
                 .filter(|&pc| {
                     matches!(code.insns[pc], Insn::New { .. }) && code.jit.new_target(pc).is_some()
@@ -220,6 +227,7 @@ impl Source {
             stable: Vec::new(),
             layouts: Vec::new(),
             compact: true,
+            follow_forwarded: true,
             new_ran: Vec::new(),
         }
     }

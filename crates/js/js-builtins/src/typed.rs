@@ -112,6 +112,13 @@ pub(crate) fn init(vm: &mut Vm) {
         },
         None,
     );
+    // Guard of the VM's `length` shortcut (`Vm::typed_length_fast`).
+    vm.guard_install(
+        oxide_js_vm::guard::TYPED_ARRAY_PROTO,
+        proto,
+        vec![PropertyKey::from_static("length")],
+        Vec::new(),
+    );
     let tag = PropertyKey::Symbol(vm.symbols.to_string_tag.clone());
     vm.define_getter(
         proto,

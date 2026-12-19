@@ -274,7 +274,14 @@ impl Vm {
                 }
                 cap
             };
-            if let Some(o) = self.c_alloc(Some(proto), cap) {
+            // A constructor that stores more names than a compact cell
+            // holds (gbemu's emulator object, with hundreds): its receivers
+            // would be forwarded to slot-table cells soon after, and every
+            // compiled access to them would go to the helpers (forwarded
+            // cells fail the inline guards).
+            if usize::from(s.stored_names_of(code)) <= oxide_js_gc::MAX_CAPACITY
+                && let Some(o) = self.c_alloc(Some(proto), cap)
+            {
                 self.compact_counters.receivers += 1;
                 return o;
             }
