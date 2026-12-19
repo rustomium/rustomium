@@ -283,7 +283,7 @@ impl LinkEnd {
         if token.local {
             return match unpark(token.a)? {
                 Parked::Link(end) => Ok(end),
-                Parked::Shm(_) | Parked::File(_) => Err(wrong_kind()),
+                Parked::Shm(_) | Parked::File(_) | Parked::OpenFile(_) => Err(wrong_kind()),
             };
         }
         Ok(LinkEnd {
@@ -384,7 +384,7 @@ impl SharedMemory {
         if token.local {
             return match unpark(token.a)? {
                 Parked::Shm(shm) => Ok(shm),
-                Parked::Link(_) | Parked::File(_) => Err(wrong_kind()),
+                Parked::Link(_) | Parked::File(_) | Parked::OpenFile(_) => Err(wrong_kind()),
             };
         }
         Ok(SharedMemory {
@@ -451,7 +451,7 @@ impl FileView {
         if token.local {
             return match unpark(token.a)? {
                 Parked::File(f) => f.view(),
-                Parked::Link(_) | Parked::Shm(_) => Err(wrong_kind()),
+                Parked::Link(_) | Parked::Shm(_) | Parked::OpenFile(_) => Err(wrong_kind()),
             };
         }
         Ok(FileView {
@@ -493,6 +493,7 @@ enum Parked {
     Link(LinkEnd),
     Shm(SharedMemory),
     File(SharedFile),
+    OpenFile(std::fs::File),
 }
 
 static NEXT_PARKED: AtomicU64 = AtomicU64::new(1);
@@ -623,6 +624,22 @@ impl Transferer {
         }
     }
 
+    /// Gives the target its own handle to the open file `file` (same
+    /// access; this process keeps `file`). Used to broker an origin private
+    /// file to the sandboxed renderer of a dedicated worker
+    /// (`createSyncAccessHandle()`), which cannot open files itself.
+    pub fn open_file(&self, file: &std::fs::File) -> io::Result<TransferToken> {
+        match &self.kind {
+            TransfererKind::Local => Ok(park(Parked::OpenFile(file.try_clone()?))),
+            TransfererKind::Os(target) => Ok(TransferToken {
+                local: false,
+                a: sys::transfer_open_file(target, file)?,
+                b: 0,
+                serial: serial(),
+            }),
+        }
+    }
+
     /// Shares `shm` with the target (this process keeps its mapping).
     pub fn shared_memory(&self, shm: &SharedMemory) -> io::Result<TransferToken> {
         match &self.kind {
@@ -638,6 +655,19 @@ impl Transferer {
             }
         }
     }
+}
+
+/// Claims a file transferred with [`Transferer::open_file`]. Each token can
+/// be claimed once.
+pub fn claim_open_file(token: TransferToken) -> io::Result<std::fs::File> {
+    claim_once(token)?;
+    if token.local {
+        return match unpark(token.a)? {
+            Parked::OpenFile(f) => Ok(f),
+            Parked::Link(_) | Parked::Shm(_) | Parked::File(_) => Err(wrong_kind()),
+        };
+    }
+    sys::claim_open_file(token.a)
 }
 
 /// Duplicates a section's mapping in this process (a second, independent
@@ -859,6 +889,7 @@ mod tests {
         Link(TransferToken),
         Shm(TransferToken),
         File(TransferToken),
+        OpenFile(TransferToken),
     }
 
     fn temp_file(name: &str, data: &[u8]) -> PathBuf {
@@ -887,6 +918,29 @@ mod tests {
         drop(view);
         let _ = std::fs::remove_file(&path);
         let _ = std::fs::remove_file(&empty);
+    }
+
+    #[test]
+    fn open_files_transfer_in_process() {
+        use std::io::{Read, Write};
+        let path = temp_file("open-local", b"12345");
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&path)
+            .unwrap();
+        let token = Transferer::local().open_file(&file).unwrap();
+        assert!(FileView::claim(token).is_err());
+        // The parked file was taken by the wrong-kind claim; a fresh one works.
+        let token = Transferer::local().open_file(&file).unwrap();
+        let mut f = claim_open_file(token).unwrap();
+        let mut s = String::new();
+        f.read_to_string(&mut s).unwrap();
+        assert_eq!(s, "12345");
+        f.write_all(b"6").unwrap();
+        drop((f, file));
+        assert_eq!(std::fs::read(&path).unwrap(), b"123456");
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
@@ -978,6 +1032,18 @@ mod tests {
                     let summary = vec![b[0], b[b.len() - 1], (b.len() % 256) as u8];
                     ep.sender.send(Msg::Blob(summary)).unwrap();
                 }
+                Msg::OpenFile(token) => {
+                    // Reads and writes through the brokered handle.
+                    use std::io::{Read, Seek, SeekFrom, Write};
+                    let mut f = claim_open_file(token).unwrap();
+                    let mut head = [0u8; 3];
+                    f.seek(SeekFrom::Start(0)).unwrap();
+                    f.read_exact(&mut head).unwrap();
+                    f.seek(SeekFrom::Start(3)).unwrap();
+                    f.write_all(b"XYZ").unwrap();
+                    f.set_len(6).unwrap();
+                    ep.sender.send(Msg::Blob(head.to_vec())).unwrap();
+                }
             }
         }
     }
@@ -1040,6 +1106,21 @@ mod tests {
             Msg::Blob(vec![1, 2, (70_001 % 256) as u8])
         );
         drop(file);
+        let _ = std::fs::remove_file(&path);
+
+        // An open file the child reads and writes (a brokered handle).
+        let path = temp_file("open", b"abcdefghij");
+        let open = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&path)
+            .unwrap();
+        ep.sender
+            .send(Msg::OpenFile(transferer.open_file(&open).unwrap()))
+            .unwrap();
+        assert_eq!(ep.receiver.recv().unwrap(), Msg::Blob(b"abc".to_vec()));
+        drop(open);
+        assert_eq!(std::fs::read(&path).unwrap(), b"abcXYZ");
         let _ = std::fs::remove_file(&path);
 
         // In-process links cannot be sent to another process.

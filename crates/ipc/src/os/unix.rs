@@ -234,6 +234,17 @@ pub(crate) fn transfer_file(target: &Target, file: &FileSection) -> io::Result<u
     target.courier.send(&file.fd)
 }
 
+/// Gives the child a duplicate of an open file's descriptor (same open
+/// file description: same access and offset).
+pub(crate) fn transfer_open_file(target: &Target, file: &std::fs::File) -> io::Result<u64> {
+    target.courier.send(file)
+}
+
+/// Takes the file descriptor the parent sent for one token.
+pub(crate) fn claim_open_file(seq: u64) -> io::Result<std::fs::File> {
+    Ok(std::fs::File::from(child_courier()?.receive(seq)?))
+}
+
 /// A file opened read-only to share with children (a font file the
 /// browser shares with renderers).
 #[derive(Debug)]
