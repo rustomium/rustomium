@@ -368,6 +368,10 @@ pub struct Env {
     /// takes the slot of a freed one counts as held too, which only keeps
     /// it until the next full collection.
     pub(crate) gc_held: RefCell<NodeMarks>,
+    /// The nodes that got a wrapper since the last collection ended: the
+    /// only wrappers a minor collection can collect (see
+    /// [`crate::rt::gc`], "Minor collections inside scripts").
+    pub(crate) young_wrappers: RefCell<Vec<NodeId>>,
     /// Verify mode of DOM collections ([`crate::set_dom_gc_verify`]).
     pub(crate) gc_verify: Cell<bool>,
     /// Verify mode: what the DOM collection that just ran would have
