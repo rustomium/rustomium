@@ -39,6 +39,8 @@ pub const MAX_NAME: usize = 64 * 1024;
 pub const MAX_BLOB: usize = 256 * 1024 * 1024;
 /// Most entries in one batch.
 pub const MAX_ITEMS: usize = 100_000;
+/// Most names on a file system path.
+pub const MAX_PATH_DEPTH: usize = 1024;
 
 /// A Web Storage area.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -157,6 +159,238 @@ pub enum CacheOp {
     },
 }
 
+/// The tree a file system entry is in ([`crate::fs`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum FsRoot {
+    /// The origin private file system of the request's storage key.
+    Private,
+    /// A file or directory the user picked (a grant the browser made for
+    /// the storage key).
+    Picked(u64),
+}
+
+/// The kind of a file system entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum FsKind {
+    /// A file.
+    File,
+    /// A directory.
+    Directory,
+}
+
+/// The lock mode of a synchronous access handle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AccessMode {
+    /// `readwrite` (exclusive).
+    ReadWrite,
+    /// `read-only` (shared with other read-only handles).
+    ReadOnly,
+    /// `readwrite-unsafe` (shared with other such handles).
+    ReadWriteUnsafe,
+}
+
+/// A file system operation (see [`crate::fs`]). Entries are named by their
+/// root and the names below it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FsOp {
+    /// The entry exists and has `kind`.
+    Resolve {
+        /// Root.
+        root: FsRoot,
+        /// Path.
+        path: Vec<String>,
+        /// Kind.
+        kind: FsKind,
+    },
+    /// `getFileHandle`/`getDirectoryHandle` of directory `path`.
+    Child {
+        /// Root.
+        root: FsRoot,
+        /// The directory.
+        path: Vec<String>,
+        /// The child's name.
+        name: String,
+        /// The child's kind.
+        kind: FsKind,
+        /// `create`.
+        create: bool,
+    },
+    /// `removeEntry(name)` of directory `path`, or `remove()` of `path`
+    /// itself (`name: None`).
+    Remove {
+        /// Root.
+        root: FsRoot,
+        /// Path.
+        path: Vec<String>,
+        /// The child to remove.
+        name: Option<String>,
+        /// `recursive`.
+        recursive: bool,
+    },
+    /// The children of directory `path` ([`Reply::FsEntries`]).
+    List {
+        /// Root.
+        root: FsRoot,
+        /// Path.
+        path: Vec<String>,
+    },
+    /// `move()`: to directory `to` (`None`: the same) under `name`.
+    Move {
+        /// Root.
+        root: FsRoot,
+        /// Path.
+        path: Vec<String>,
+        /// Kind of the entry.
+        kind: FsKind,
+        /// The destination directory.
+        to: Option<(FsRoot, Vec<String>)>,
+        /// The new name.
+        name: String,
+    },
+    /// `getFile()` ([`Reply::FsFile`]).
+    Read {
+        /// Root.
+        root: FsRoot,
+        /// Path.
+        path: Vec<String>,
+    },
+    /// `isSameEntry()` ([`Reply::Bool`]).
+    SameEntry {
+        /// Root.
+        root: FsRoot,
+        /// Path.
+        path: Vec<String>,
+        /// The other root.
+        other_root: FsRoot,
+        /// The other path.
+        other_path: Vec<String>,
+    },
+    /// `queryPermission()` ([`Reply::Value`]: `granted`, `prompt`, `denied`).
+    Permission {
+        /// Root.
+        root: FsRoot,
+        /// `mode: "readwrite"`.
+        write: bool,
+    },
+    /// `createWritable()` ([`Reply::FsStream`]).
+    OpenWritable {
+        /// Root.
+        root: FsRoot,
+        /// Path.
+        path: Vec<String>,
+        /// `keepExistingData`.
+        keep: bool,
+        /// `mode: "exclusive"` (else `siloed`).
+        exclusive: bool,
+    },
+    /// Writes to a stream's swap file.
+    WritableWrite {
+        /// Stream.
+        id: u64,
+        /// Position.
+        at: u64,
+        /// Bytes.
+        data: Vec<u8>,
+    },
+    /// Truncates (or extends) a stream's swap file.
+    WritableTruncate {
+        /// Stream.
+        id: u64,
+        /// New size.
+        size: u64,
+    },
+    /// Closes a stream: commits (replaces the file) or aborts.
+    WritableClose {
+        /// Stream.
+        id: u64,
+        /// Commit.
+        commit: bool,
+    },
+    /// `createSyncAccessHandle()` ([`Reply::FsAccess`]).
+    OpenAccess {
+        /// Root.
+        root: FsRoot,
+        /// Path.
+        path: Vec<String>,
+        /// Lock mode.
+        mode: AccessMode,
+    },
+    /// Reads through the service ([`Reply::Bytes`]).
+    AccessRead {
+        /// Handle.
+        id: u64,
+        /// Position.
+        at: u64,
+        /// Most bytes.
+        len: u64,
+    },
+    /// Writes through the service ([`Reply::Count`]).
+    AccessWrite {
+        /// Handle.
+        id: u64,
+        /// Position.
+        at: u64,
+        /// Bytes.
+        data: Vec<u8>,
+    },
+    /// Truncates (or extends) through the service.
+    AccessTruncate {
+        /// Handle.
+        id: u64,
+        /// New size.
+        size: u64,
+    },
+    /// `flush()`.
+    AccessFlush {
+        /// Handle.
+        id: u64,
+    },
+    /// `getSize()` through the service ([`Reply::Count`]).
+    AccessSize {
+        /// Handle.
+        id: u64,
+    },
+    /// A brokered handle may grow its file to `size` ([`Reply::Count`]:
+    /// the size it may now reach).
+    AccessCapacity {
+        /// Handle.
+        id: u64,
+        /// The size needed.
+        size: u64,
+    },
+    /// `close()`.
+    AccessClose {
+        /// Handle.
+        id: u64,
+    },
+}
+
+impl FsOp {
+    /// The paths the operation names.
+    fn paths(&self) -> Vec<&[String]> {
+        match self {
+            FsOp::Resolve { path, .. }
+            | FsOp::Child { path, .. }
+            | FsOp::Remove { path, .. }
+            | FsOp::List { path, .. }
+            | FsOp::Read { path, .. }
+            | FsOp::OpenWritable { path, .. }
+            | FsOp::OpenAccess { path, .. } => vec![path],
+            FsOp::Move { path, to, .. } => {
+                let mut v: Vec<&[String]> = vec![path];
+                if let Some((_, p)) = to {
+                    v.push(p);
+                }
+                v
+            }
+            FsOp::SameEntry {
+                path, other_path, ..
+            } => vec![path, other_path],
+            _ => Vec::new(),
+        }
+    }
+}
+
 /// A synchronous request.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Call {
@@ -226,6 +460,43 @@ pub enum Call {
         /// The operation.
         op: crate::service_workers::SwOp,
     },
+    /// A file system operation ([`crate::fs`]).
+    Fs {
+        /// The origin.
+        origin: String,
+        /// The operation.
+        op: FsOp,
+    },
+    /// Browser only: the user picked `path` for `origin` (a top-level
+    /// document's): answers [`Reply::Count`] with the grant id
+    /// ([`FsRoot::Picked`]).
+    FsGrant {
+        /// The origin.
+        origin: String,
+        /// The picked file or directory (absolute).
+        path: String,
+        /// A directory (else a file).
+        directory: bool,
+        /// Write permission too (a save picker, or the user allowed it).
+        write: bool,
+    },
+    /// Browser only: gives (or takes back) a grant's write permission.
+    FsSetWrite {
+        /// The origin.
+        origin: String,
+        /// The grant.
+        grant: u64,
+        /// Write permission.
+        write: bool,
+    },
+    /// Browser only: the path of a grant ([`Reply::Value`]; `None`: no
+    /// such grant for the origin).
+    FsGrantPath {
+        /// The origin.
+        origin: String,
+        /// The grant.
+        grant: u64,
+    },
 }
 
 /// The answer to a [`Call`].
@@ -256,6 +527,34 @@ pub enum Reply {
     },
     /// Usage per origin.
     Usage(Vec<(String, u64)>),
+    /// The entries of a directory, sorted by name.
+    FsEntries(Vec<(String, FsKind)>),
+    /// A file's contents (`getFile()`).
+    FsFile {
+        /// The bytes.
+        data: Vec<u8>,
+        /// Last modification (ms since the epoch).
+        modified_ms: i64,
+    },
+    /// Bytes read.
+    Bytes(Vec<u8>),
+    /// A writable stream was opened.
+    FsStream {
+        /// Its id.
+        id: u64,
+        /// The size of its swap file (the file's, with `keepExistingData`).
+        size: u64,
+    },
+    /// A synchronous access handle was opened.
+    FsAccess {
+        /// Its id.
+        id: u64,
+        /// The file's size.
+        size: u64,
+        /// The renderer's own handle to the open file, if the service
+        /// could hand it over (else every call goes through the service).
+        file: Option<rustomium_ipc::os::TransferToken>,
+    },
     /// The operation failed with a `DOMException` name (`QuotaExceededError`,
     /// `SecurityError`, `InvalidStateError`, …) and message.
     Error(String, String),
@@ -745,6 +1044,10 @@ pub enum ToStorage {
         session: u64,
         /// The service's end of the link.
         link: rustomium_ipc::os::TransferToken,
+        /// A transferer to the renderer's process registered with
+        /// [`crate::service::register_broker`] (0: none): the service may
+        /// hand that renderer open files (synchronous access handles).
+        broker: u64,
     },
     /// A synchronous request.
     Call {
@@ -896,6 +1199,26 @@ impl Validate for Call {
                 origin_ok(origin)?;
                 check(op.size() <= MAX_BLOB, "registration too large")
             }
+            Call::Fs { origin, op } => {
+                origin_ok(origin)?;
+                for p in op.paths() {
+                    check(p.len() <= MAX_PATH_DEPTH, "path too deep")?;
+                    p.iter().try_for_each(|n| name_ok(n))?;
+                }
+                match op {
+                    FsOp::Child { name, .. } | FsOp::Move { name, .. } => name_ok(name),
+                    FsOp::Remove { name, .. } => name.as_deref().map_or(Ok(()), name_ok),
+                    FsOp::WritableWrite { data, .. } | FsOp::AccessWrite { data, .. } => {
+                        check(data.len() <= MAX_BLOB, "write too large")
+                    }
+                    _ => Ok(()),
+                }
+            }
+            Call::FsGrant { origin, path, .. } => {
+                origin_ok(origin)?;
+                check(path.len() <= 32 * 1024, "path too long")
+            }
+            Call::FsSetWrite { origin, .. } | Call::FsGrantPath { origin, .. } => origin_ok(origin),
         }
     }
 }

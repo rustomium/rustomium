@@ -37,6 +37,7 @@
 //! | `22` | `ImageBitmap` | u32 width, u32 height, u32 length, bytes |
 //! | `23` | `FileList` | u32 n, n × value (its `File`s) |
 //! | `24` | `CryptoKey` | u32 length, bytes (its internal slots, opaque here) |
+//! | `25` | `FileSystemHandle` | string (kind, name, root, path and origin; checked on use) |
 //!
 //! Every value with a tag of `10` or more gets the next object id when its
 //! tag is read (before its children), so back references can describe
@@ -295,6 +296,11 @@ impl Parser<'_> {
             // `CryptoKey`: its slots, opaque to the storage service.
             0x24 => {
                 self.bytes()?;
+                Node::Other
+            }
+            // `FileSystemHandle`: names an entry (every use is checked).
+            0x25 => {
+                self.string()?;
                 Node::Other
             }
             // `FileList`: its files.
