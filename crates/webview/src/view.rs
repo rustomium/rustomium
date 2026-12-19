@@ -800,12 +800,19 @@ impl WebView {
                     PageRequest::Devices { .. } => Some(PageReply::Devices(Vec::new())),
                     // No share sheet in a web view: canceled.
                     PageRequest::Share { .. } => Some(PageReply::Shared(false)),
+                    PageRequest::PickEntries(_) => Some(PageReply::Entries(Err((
+                        "AbortError".into(),
+                        "The user aborted a request.".into(),
+                    )))),
+                    PageRequest::FsWrite { .. } => Some(PageReply::Permission("denied".into())),
+                    PageRequest::WebAuthn { op, .. } => Some(PageReply::no_authenticator(&op)),
                     // No OS media overlay in a web view.
                     PageRequest::StopCapture { .. }
                     | PageRequest::MediaSession(_)
                     | PageRequest::WakeLock { .. }
                     | PageRequest::Gamepads { .. }
-                    | PageRequest::GamepadEffect(_) => None,
+                    | PageRequest::GamepadEffect(_)
+                    | PageRequest::WebAuthnCancel => None,
                 };
                 if let Some(reply) = reply
                     && id != 0

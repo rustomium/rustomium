@@ -223,6 +223,35 @@ clipboard-apis/permissions-policy/clipboard-write/clipboard-write-enabled-by-per
 clipboard-apis/permissions-policy/clipboard-write/clipboard-write-enabled-by-permissions-policy.tentative.https.sub.html#Permissions-Policy header clipboard-write=* allows same-origin iframes.
 clipboard-apis/permissions-policy/clipboard-write/clipboard-write-enabled-on-self-origin-by-permissions-policy.tentative.https.sub.html#Permissions-Policy header clipboard-write=self allows same-origin iframes.
 clipboard-apis/permissions-policy/clipboard-write/clipboard-write-enabled-on-self-origin-by-permissions-policy.tentative.https.sub.html#Permissions-Policy header clipboard-write=self disallows cross-origin iframes.
+credential-management/credentialscontainer-frame-basics.https.html
+credential-management/credentialscontainer-frame-basics.https.html#navigator.credentials should be defined in documents generated from `data:` URLs, which are as secure as their parent.
+credential-management/federatedcredential-framed-get.sub.https.html
+credential-management/federatedcredential-framed-get.sub.https.html#Cross-origin IFrame in same-cross-origin throws 'NotAllowedError'.
+credential-management/federatedcredential-framed-get.sub.https.html#Cross-origin IFrame in same-origin IFrame throws 'NotAllowedError'.
+credential-management/federatedcredential-framed-get.sub.https.html#Cross-origin IFrame throws 'NotAllowedError'.
+credential-management/federatedcredential-framed-get.sub.https.html#Same-origin IFrame does not throw.
+credential-management/federatedcredential-framed-get.sub.https.html#Same-origin IFrame in same-origin IFrame throws 'NotAllowedError'.
+credential-management/idlharness.https.window.html#idl_test setup
+credential-management/origin-bound-opaque-origin-top-level.https.html#create() with a PasswordCredential from a top-level opaque origin rejects with SecurityError
+credential-management/origin-bound-opaque-origin-top-level.https.html#get() with a PasswordCredential from a top-level opaque origin rejects with SecurityError
+credential-management/origin-bound-opaque-origin-top-level.https.html#store() with a PasswordCredential from a top-level opaque origin rejects with SecurityError
+credential-management/origin-bound-opaque-origin.https.html#create() with a PasswordCredential from an opaque origin (iframe whose document has a Content-Security-Policy: sandbox header) rejects with SecurityError
+credential-management/origin-bound-opaque-origin.https.html#get() with a PasswordCredential from an opaque origin (iframe whose document has a Content-Security-Policy: sandbox header) rejects with SecurityError
+credential-management/origin-bound-opaque-origin.https.html#store() with a PasswordCredential from an opaque origin (iframe whose document has a Content-Security-Policy: sandbox header) rejects with SecurityError
+credential-management/otpcredential-get-basics.https.html#Basic usage
+credential-management/otpcredential-get-basics.https.html#Deal with cancelled requests
+credential-management/otpcredential-get-basics.https.html#Handle multiple requests in different order.
+credential-management/otpcredential-get-basics.https.html#Handle multiple requests with success and error.
+credential-management/otpcredential-iframe.https.html#OTPCredential disabled in cross origin iframes without permissions policy
+credential-management/otpcredential-iframe.https.html#OTPCredential enabled in cross origin iframes with permissions policy
+credential-management/otpcredential-iframe.https.html#Test OTPCredential enabled in same origin iframes
+credential-management/otpcredential-store.https.html#navigator.credentials.store() with an otp credential returns NotSupportedError
+credential-management/passwordcredential-framed-get.sub.https.html
+credential-management/passwordcredential-framed-get.sub.https.html#Cross-origin IFrame in same-cross-origin throws 'NotAllowedError'.
+credential-management/passwordcredential-framed-get.sub.https.html#Cross-origin IFrame in same-origin IFrame throws 'NotAllowedError'.
+credential-management/passwordcredential-framed-get.sub.https.html#Cross-origin IFrame throws 'NotAllowedError'.
+credential-management/passwordcredential-framed-get.sub.https.html#Same-origin IFrame does not throw.
+credential-management/passwordcredential-framed-get.sub.https.html#Same-origin IFrame in same-origin IFrame throws 'NotAllowedError'.
 css/CSS2/abspos/abspos-in-block-in-inline-in-relpos-inline-002.html#Block-in-inline alone should not contribute to inline containing block width
 css/CSS2/abspos/abspos-in-block-in-inline-in-relpos-inline-002.html#Block-in-inline at the end should not contribute to inline containing block width
 css/CSS2/abspos/abspos-in-block-in-inline-in-relpos-inline.html#position:absolute should be sized by the right ancestor
@@ -74232,6 +74261,185 @@ fetch/api/response/response-stream-with-broken-then.any.worker.html#Attempt to i
 fetch/api/response/response-stream-with-broken-then.any.worker.html#Attempt to inject value: undefined via Object.prototype.then.
 fetch/api/response/response-stream-with-broken-then.any.worker.html#Attempt to inject {done: false, value: bye} via Object.prototype.then.
 fetch/api/response/response-stream-with-broken-then.any.worker.html#intercepting arraybuffer to body readable stream conversion via Object.prototype.then should not be possible
+file-system-access/idlharness.https.any.html#idl_test setup
+file-system-access/opaque-origin.https.window.html
+file-system-access/opaque-origin.https.window.html#FileSystemDirectoryHandle must be defined for data URI iframes.
+file-system-access/opaque-origin.https.window.html#navigator.storage.getDirectory() and showDirectoryPicker() must reject in a sandboxed iframe.
+file-system-access/opaque-origin.https.window.html#navigator.storage.getDirectory() and showDirectoryPicker() must reject in a sandboxed opened window.
+file-system-access/opaque-origin.https.window.html#showDirectoryPicker() must be defined for data URI iframes.
+fs/FileSystemBaseHandle-buckets.https.any.html#Bucket quota restricts the size of a file that can be created
+fs/FileSystemBaseHandle-buckets.https.any.html#getDirectory promise rejects if bucket has been deleted
+fs/FileSystemBaseHandle-buckets.https.any.html#isSameEntry works as expected with buckets
+fs/FileSystemBaseHandle-buckets.https.any.serviceworker.html
+fs/FileSystemBaseHandle-buckets.https.any.sharedworker.html
+fs/FileSystemBaseHandle-buckets.https.any.worker.html
+fs/FileSystemBaseHandle-getUniqueId.https.any.html#a file and a directory of the same path return different IDs
+fs/FileSystemBaseHandle-getUniqueId.https.any.html#a file and a directory return different IDs
+fs/FileSystemBaseHandle-getUniqueId.https.any.html#different directories return different IDs
+fs/FileSystemBaseHandle-getUniqueId.https.any.html#different files return different IDs
+fs/FileSystemBaseHandle-getUniqueId.https.any.html#different handles for the same directory return the same ID
+fs/FileSystemBaseHandle-getUniqueId.https.any.html#different handles for the same file return the same ID
+fs/FileSystemBaseHandle-getUniqueId.https.any.html#identical directory handles return the same ID
+fs/FileSystemBaseHandle-getUniqueId.https.any.html#identical file handles return the same unique ID
+fs/FileSystemBaseHandle-getUniqueId.https.any.html#two files of the same name in different directories return different IDs
+fs/FileSystemBaseHandle-getUniqueId.https.any.html#unique ID is in GUID version 4 format
+fs/FileSystemBaseHandle-getUniqueId.https.any.html#unique ID of a file handle does not change after writes
+fs/FileSystemBaseHandle-getUniqueId.https.any.serviceworker.html#a file and a directory of the same path return different IDs
+fs/FileSystemBaseHandle-getUniqueId.https.any.serviceworker.html#a file and a directory return different IDs
+fs/FileSystemBaseHandle-getUniqueId.https.any.serviceworker.html#different directories return different IDs
+fs/FileSystemBaseHandle-getUniqueId.https.any.serviceworker.html#different files return different IDs
+fs/FileSystemBaseHandle-getUniqueId.https.any.serviceworker.html#different handles for the same directory return the same ID
+fs/FileSystemBaseHandle-getUniqueId.https.any.serviceworker.html#different handles for the same file return the same ID
+fs/FileSystemBaseHandle-getUniqueId.https.any.serviceworker.html#identical directory handles return the same ID
+fs/FileSystemBaseHandle-getUniqueId.https.any.serviceworker.html#identical file handles return the same unique ID
+fs/FileSystemBaseHandle-getUniqueId.https.any.serviceworker.html#two files of the same name in different directories return different IDs
+fs/FileSystemBaseHandle-getUniqueId.https.any.serviceworker.html#unique ID is in GUID version 4 format
+fs/FileSystemBaseHandle-getUniqueId.https.any.serviceworker.html#unique ID of a file handle does not change after writes
+fs/FileSystemBaseHandle-getUniqueId.https.any.sharedworker.html#a file and a directory of the same path return different IDs
+fs/FileSystemBaseHandle-getUniqueId.https.any.sharedworker.html#a file and a directory return different IDs
+fs/FileSystemBaseHandle-getUniqueId.https.any.sharedworker.html#different directories return different IDs
+fs/FileSystemBaseHandle-getUniqueId.https.any.sharedworker.html#different files return different IDs
+fs/FileSystemBaseHandle-getUniqueId.https.any.sharedworker.html#different handles for the same directory return the same ID
+fs/FileSystemBaseHandle-getUniqueId.https.any.sharedworker.html#different handles for the same file return the same ID
+fs/FileSystemBaseHandle-getUniqueId.https.any.sharedworker.html#identical directory handles return the same ID
+fs/FileSystemBaseHandle-getUniqueId.https.any.sharedworker.html#identical file handles return the same unique ID
+fs/FileSystemBaseHandle-getUniqueId.https.any.sharedworker.html#two files of the same name in different directories return different IDs
+fs/FileSystemBaseHandle-getUniqueId.https.any.sharedworker.html#unique ID is in GUID version 4 format
+fs/FileSystemBaseHandle-getUniqueId.https.any.sharedworker.html#unique ID of a file handle does not change after writes
+fs/FileSystemBaseHandle-getUniqueId.https.any.worker.html#a file and a directory of the same path return different IDs
+fs/FileSystemBaseHandle-getUniqueId.https.any.worker.html#a file and a directory return different IDs
+fs/FileSystemBaseHandle-getUniqueId.https.any.worker.html#different directories return different IDs
+fs/FileSystemBaseHandle-getUniqueId.https.any.worker.html#different files return different IDs
+fs/FileSystemBaseHandle-getUniqueId.https.any.worker.html#different handles for the same directory return the same ID
+fs/FileSystemBaseHandle-getUniqueId.https.any.worker.html#different handles for the same file return the same ID
+fs/FileSystemBaseHandle-getUniqueId.https.any.worker.html#identical directory handles return the same ID
+fs/FileSystemBaseHandle-getUniqueId.https.any.worker.html#identical file handles return the same unique ID
+fs/FileSystemBaseHandle-getUniqueId.https.any.worker.html#two files of the same name in different directories return different IDs
+fs/FileSystemBaseHandle-getUniqueId.https.any.worker.html#unique ID is in GUID version 4 format
+fs/FileSystemBaseHandle-getUniqueId.https.any.worker.html#unique ID of a file handle does not change after writes
+fs/FileSystemBaseHandle-postMessage-BroadcastChannel.https.window.html#Send and receive messages using a broadcast channel in an iframe, dedicated worker and service worker.
+fs/FileSystemBaseHandle-postMessage-Error.https.window.html
+fs/FileSystemBaseHandle-postMessage-Error.https.window.html#Fail to send and receive messages using a cross origin iframe.
+fs/FileSystemBaseHandle-postMessage-Error.https.window.html#Fail to send and receive messages using a cross origin message port in a window.
+fs/FileSystemBaseHandle-postMessage-Error.https.window.html#Fail to send and receive messages using a cross origin message port in an iframe.
+fs/FileSystemBaseHandle-postMessage-Error.https.window.html#Fail to send and receive messages using a cross origin window.
+fs/FileSystemBaseHandle-postMessage-Error.https.window.html#Fail to send messages to  a sandboxed window.
+fs/FileSystemBaseHandle-postMessage-Error.https.window.html#Fail to send messages to a data URI iframe.
+fs/FileSystemBaseHandle-postMessage-Error.https.window.html#Fail to send messages using a message port in a data URI iframe.
+fs/FileSystemBaseHandle-postMessage-Error.https.window.html#Fail to send messages using a message port to a sandboxed iframe.
+fs/FileSystemBaseHandle-postMessage-Error.https.window.html#Fail to send messages using a message port to a sandboxed window.
+fs/FileSystemBaseHandle-postMessage-Error.https.window.html#Fail to send to a sandboxed iframe.
+fs/FileSystemBaseHandle-postMessage-MessagePort-frames.https.window.html
+fs/FileSystemBaseHandle-postMessage-MessagePort-frames.https.window.html#Send and receive messages using a message port in a blob iframe.
+fs/FileSystemBaseHandle-postMessage-MessagePort-frames.https.window.html#Send and receive messages using a message port in a same origin iframe.
+fs/FileSystemBaseHandle-postMessage-MessagePort-frames.https.window.html#Send and receive messages using a message port in a sandboxed same origin iframe.
+fs/FileSystemBaseHandle-postMessage-MessagePort-frames.https.window.html#Send and receive messages using a message port in an iframe srcdoc.
+fs/FileSystemBaseHandle-postMessage-MessagePort-windows.https.window.html
+fs/FileSystemBaseHandle-postMessage-MessagePort-windows.https.window.html#Send and receive messages using a message port in a blob window.
+fs/FileSystemBaseHandle-postMessage-MessagePort-windows.https.window.html#Send and receive messages using a message port in a same origin window.
+fs/FileSystemBaseHandle-postMessage-MessagePort-windows.https.window.html#Send and receive messages using a message port in a sandboxed same origin window.
+fs/FileSystemBaseHandle-postMessage-frames.https.window.html
+fs/FileSystemBaseHandle-postMessage-frames.https.window.html#Send and receive messages using a blob iframe.
+fs/FileSystemBaseHandle-postMessage-frames.https.window.html#Send and receive messages using a same origin iframe.
+fs/FileSystemBaseHandle-postMessage-frames.https.window.html#Send and receive messages using a sandboxed same origin iframe.
+fs/FileSystemBaseHandle-postMessage-frames.https.window.html#Send and receive messages using an iframe srcdoc.
+fs/FileSystemBaseHandle-postMessage-insecure-context.https.window.html
+fs/FileSystemBaseHandle-postMessage-insecure-context.https.window.html#A plain object can be posted to a non-secure context of the same origin
+fs/FileSystemBaseHandle-postMessage-insecure-context.https.window.html#FileSystemDirectoryHandle cannot be posted to a non-secure context of the same origin
+fs/FileSystemBaseHandle-postMessage-insecure-context.https.window.html#FileSystemFileHandle cannot be posted to a non-secure context of the same origin
+fs/FileSystemBaseHandle-postMessage-windows.https.window.html
+fs/FileSystemBaseHandle-postMessage-windows.https.window.html#Send and receive messages using a blob window.
+fs/FileSystemBaseHandle-postMessage-windows.https.window.html#Send and receive messages using a same origin window.
+fs/FileSystemBaseHandle-postMessage-windows.https.window.html#Send and receive messages using a sandboxed same origin window.
+fs/FileSystemFileHandle-sync-access-handle-back-forward-cache.https.tentative.window.html#Creating a SAH on an active page evicts an inactive page on contention.
+fs/FileSystemFileHandle-sync-access-handle-back-forward-cache.https.tentative.window.html#Creating an SAH should not make it ineligible for the BFCache.
+fs/FileSystemFileHandle-writable-file-stream-back-forward-cache.https.tentative.window.html#Creating a WFS on an active page evicts an inactive page on contention.
+fs/FileSystemFileHandle-writable-file-stream-back-forward-cache.https.tentative.window.html#Creating an WFS should not make it ineligible for the BFCache.
+fs/FileSystemObserver-sync-access-handle.https.tentative.worker.html#FileSystemSyncAccessHandle methods that don't modify the file don't produce events
+fs/FileSystemObserver-sync-access-handle.https.tentative.worker.html#FileSystemSyncAccessHandle.truncate produces a "modified" event
+fs/FileSystemObserver-sync-access-handle.https.tentative.worker.html#FileSystemSyncAccessHandle.write produces a "modified" event
+fs/FileSystemObserver-sync-access-handle.https.tentative.worker.html#Multiple FileSystemSyncAccessHandle.writes produces the same amount of "modified" event
+fs/FileSystemObserver-writable-file-stream.https.tentative.any.html#All FileSystemWritableFileStream methods that aren't closed don't produce events
+fs/FileSystemObserver-writable-file-stream.https.tentative.any.html#Closing a FileSystemWritableFileStream that's modified the file produces a "modified" event
+fs/FileSystemObserver-writable-file-stream.https.tentative.any.sharedworker.html#All FileSystemWritableFileStream methods that aren't closed don't produce events
+fs/FileSystemObserver-writable-file-stream.https.tentative.any.sharedworker.html#Closing a FileSystemWritableFileStream that's modified the file produces a "modified" event
+fs/FileSystemObserver-writable-file-stream.https.tentative.any.worker.html#All FileSystemWritableFileStream methods that aren't closed don't produce events
+fs/FileSystemObserver-writable-file-stream.https.tentative.any.worker.html#Closing a FileSystemWritableFileStream that's modified the file produces a "modified" event
+fs/FileSystemObserver.https.tentative.any.html#Calling disconnect() without observing shouldn't throw
+fs/FileSystemObserver.https.tentative.any.html#Calling unobserve() without a corresponding observe() shouldn't throw
+fs/FileSystemObserver.https.tentative.any.html#Creating a FileSystemObserver from a supported global succeeds
+fs/FileSystemObserver.https.tentative.any.html#Creating a file through FileSystemDirectoryHandle.getFileHandle is reported as an "appeared" event if in scope
+fs/FileSystemObserver.https.tentative.any.html#Events outside the watch scope are not sent to the observer's callback
+fs/FileSystemObserver.https.tentative.any.html#Moving a file through FileSystemFileHandle.move is not reported if destination and source are not in scope
+fs/FileSystemObserver.https.tentative.any.html#Moving a file through FileSystemFileHandle.move is reported as a "appeared" event if only destination is in scope
+fs/FileSystemObserver.https.tentative.any.html#Moving a file through FileSystemFileHandle.move is reported as a "disappeared" event if only source is in scope
+fs/FileSystemObserver.https.tentative.any.html#Moving a file through FileSystemFileHandle.move is reported as a "moved" event if destination and source are in scope
+fs/FileSystemObserver.https.tentative.any.html#Observations stop after disconnect()
+fs/FileSystemObserver.https.tentative.any.html#Observations stop for all observed handles after disconnect()
+fs/FileSystemObserver.https.tentative.any.html#Removing a file through FileSystemFileHandle.remove is reported as an "disappeared" event if in scope
+fs/FileSystemObserver.https.tentative.any.html#disconnect() is idempotent
+fs/FileSystemObserver.https.tentative.any.html#observe() fails when directory does not exist
+fs/FileSystemObserver.https.tentative.any.html#observe() fails when file does not exist
+fs/FileSystemObserver.https.tentative.any.html#unobserve() is idempotent
+fs/FileSystemObserver.https.tentative.any.sharedworker.html#Calling disconnect() without observing shouldn't throw
+fs/FileSystemObserver.https.tentative.any.sharedworker.html#Calling unobserve() without a corresponding observe() shouldn't throw
+fs/FileSystemObserver.https.tentative.any.sharedworker.html#Creating a FileSystemObserver from a supported global succeeds
+fs/FileSystemObserver.https.tentative.any.sharedworker.html#Creating a file through FileSystemDirectoryHandle.getFileHandle is reported as an "appeared" event if in scope
+fs/FileSystemObserver.https.tentative.any.sharedworker.html#Events outside the watch scope are not sent to the observer's callback
+fs/FileSystemObserver.https.tentative.any.sharedworker.html#Moving a file through FileSystemFileHandle.move is not reported if destination and source are not in scope
+fs/FileSystemObserver.https.tentative.any.sharedworker.html#Moving a file through FileSystemFileHandle.move is reported as a "appeared" event if only destination is in scope
+fs/FileSystemObserver.https.tentative.any.sharedworker.html#Moving a file through FileSystemFileHandle.move is reported as a "disappeared" event if only source is in scope
+fs/FileSystemObserver.https.tentative.any.sharedworker.html#Moving a file through FileSystemFileHandle.move is reported as a "moved" event if destination and source are in scope
+fs/FileSystemObserver.https.tentative.any.sharedworker.html#Observations stop after disconnect()
+fs/FileSystemObserver.https.tentative.any.sharedworker.html#Observations stop for all observed handles after disconnect()
+fs/FileSystemObserver.https.tentative.any.sharedworker.html#Removing a file through FileSystemFileHandle.remove is reported as an "disappeared" event if in scope
+fs/FileSystemObserver.https.tentative.any.sharedworker.html#disconnect() is idempotent
+fs/FileSystemObserver.https.tentative.any.sharedworker.html#observe() fails when directory does not exist
+fs/FileSystemObserver.https.tentative.any.sharedworker.html#observe() fails when file does not exist
+fs/FileSystemObserver.https.tentative.any.sharedworker.html#unobserve() is idempotent
+fs/FileSystemObserver.https.tentative.any.worker.html#Calling disconnect() without observing shouldn't throw
+fs/FileSystemObserver.https.tentative.any.worker.html#Calling unobserve() without a corresponding observe() shouldn't throw
+fs/FileSystemObserver.https.tentative.any.worker.html#Creating a FileSystemObserver from a supported global succeeds
+fs/FileSystemObserver.https.tentative.any.worker.html#Creating a file through FileSystemDirectoryHandle.getFileHandle is reported as an "appeared" event if in scope
+fs/FileSystemObserver.https.tentative.any.worker.html#Events outside the watch scope are not sent to the observer's callback
+fs/FileSystemObserver.https.tentative.any.worker.html#Moving a file through FileSystemFileHandle.move is not reported if destination and source are not in scope
+fs/FileSystemObserver.https.tentative.any.worker.html#Moving a file through FileSystemFileHandle.move is reported as a "appeared" event if only destination is in scope
+fs/FileSystemObserver.https.tentative.any.worker.html#Moving a file through FileSystemFileHandle.move is reported as a "disappeared" event if only source is in scope
+fs/FileSystemObserver.https.tentative.any.worker.html#Moving a file through FileSystemFileHandle.move is reported as a "moved" event if destination and source are in scope
+fs/FileSystemObserver.https.tentative.any.worker.html#Observations stop after disconnect()
+fs/FileSystemObserver.https.tentative.any.worker.html#Observations stop for all observed handles after disconnect()
+fs/FileSystemObserver.https.tentative.any.worker.html#Removing a file through FileSystemFileHandle.remove is reported as an "disappeared" event if in scope
+fs/FileSystemObserver.https.tentative.any.worker.html#disconnect() is idempotent
+fs/FileSystemObserver.https.tentative.any.worker.html#observe() fails when directory does not exist
+fs/FileSystemObserver.https.tentative.any.worker.html#observe() fails when file does not exist
+fs/FileSystemObserver.https.tentative.any.worker.html#unobserve() is idempotent
+fs/FileSystemSyncAccessHandle-buckets.https.worker.html
+fs/FileSystemWritableFileStream-piped.https.any.html#can be piped to with a Blob
+fs/FileSystemWritableFileStream-piped.https.any.html#can be piped to with a param object with multiple commands
+fs/FileSystemWritableFileStream-piped.https.any.html#can be piped to with a param object with write command
+fs/FileSystemWritableFileStream-piped.https.any.html#can be piped to with a string
+fs/FileSystemWritableFileStream-piped.https.any.html#can be piped to with an ArrayBuffer
+fs/FileSystemWritableFileStream-piped.https.any.html#multiple operations can be queued
+fs/FileSystemWritableFileStream-piped.https.any.serviceworker.html
+fs/FileSystemWritableFileStream-piped.https.any.sharedworker.html
+fs/FileSystemWritableFileStream-piped.https.any.worker.html
+fs/FileSystemWritableFileStream-write.https.any.html#write() with an invalid blob to an empty file should reject
+fs/FileSystemWritableFileStream-write.https.any.serviceworker.html#write() with an invalid blob to an empty file should reject
+fs/FileSystemWritableFileStream-write.https.any.sharedworker.html#write() with an invalid blob to an empty file should reject
+fs/FileSystemWritableFileStream-write.https.any.worker.html#write() with an invalid blob to an empty file should reject
+fs/FileSystemWritableFileStream.https.any.html#createWritable() can be called on two handles representing the same file
+fs/FileSystemWritableFileStream.https.any.serviceworker.html#createWritable() can be called on two handles representing the same file
+fs/FileSystemWritableFileStream.https.any.sharedworker.html#createWritable() can be called on two handles representing the same file
+fs/FileSystemWritableFileStream.https.any.worker.html#createWritable() can be called on two handles representing the same file
+fs/idlharness.https.any.html#idl_test setup
+fs/idlharness.https.any.serviceworker.html
+fs/idlharness.https.any.sharedworker.html
+fs/idlharness.https.any.worker.html
+fs/opaque-origin.https.window.html
+fs/opaque-origin.https.window.html#FileSystemDirectoryHandle must be defined for data URI iframes.
+fs/opaque-origin.https.window.html#navigator.storage.getDirectory() must reject in a sandboxed iframe.
+fs/opaque-origin.https.window.html#navigator.storage.getDirectory() must reject in a sandboxed opened window.
+fs/opfs-shared-worker-coep.https.window.html#SharedWorker served with COOP/COEP headers can use OPFS
 fullscreen/api/document-exit-fullscreen-nested-in-direct-fullscreen-iframe.html#Exit fullscreen for nested element inside a directly-fullscreened iframe
 fullscreen/api/document-exit-fullscreen-nested-in-iframe.html#Exit fullscreen for nested fullscreen inside an iframe
 fullscreen/api/document-exit-fullscreen-nested-shadow-dom.html
@@ -96314,6 +96522,54 @@ webaudio/the-audio-api/the-scriptprocessornode-interface/scriptprocessor-renders
 webaudio/the-audio-api/the-scriptprocessornode-interface/scriptprocessor-rendersizehint.https.html#ScriptProcessor handles block size with renderSizeHint 4096 & bufferSize 4096
 webaudio/the-audio-api/the-scriptprocessornode-interface/scriptprocessor-rendersizehint.https.html#ScriptProcessor handles block size with renderSizeHint 66000 & bufferSize 16384
 webaudio/the-audio-api/the-scriptprocessornode-interface/simple-input-output.html#ScriptProcessor with stopped input source
+webauthn/conditional-mediation.https.html#Conditional create supported
+webauthn/conditional-mediation.https.html#Conditional mediation supported
+webauthn/createcredential-badargs-sharedarraybuffer.https.html
+webauthn/createcredential-cross-origin-iframe.https.sub.html
+webauthn/createcredential-cross-origin-iframe.https.sub.html#Clean up the test environment
+webauthn/createcredential-cross-origin-iframe.https.sub.html#create() in cross-origin iframe requires user activation on the iframe, not the main frame
+webauthn/createcredential-cross-origin-iframe.https.sub.html#create() in cross-origin iframe succeeds with permissions policy and user activation
+webauthn/createcredential-large-blob-supported.https.html#navigator.credentials.create() with largeBlob.support not set and supported by authenticator
+webauthn/createcredential-large-blob-supported.https.html#navigator.credentials.create() with largeBlob.support set to preferred and supported by authenticator
+webauthn/createcredential-large-blob-supported.https.html#navigator.credentials.create() with largeBlob.support set to required and supported by authenticator
+webauthn/createcredential-minpinlength.https.html#navigator.credentials.create() with minPinLength requested
+webauthn/createcredential-nested-frame.https.html
+webauthn/createcredential-nested-frame.https.html#Clean up the test environment
+webauthn/createcredential-nested-frame.https.html#navigator.credentials.create({publicKey}) in a javascript url should should succeed.
+webauthn/createcredential-nested-frame.https.html#navigator.credentials.create({publicKey}) in a same-origin frame should succeed without requiring user activation.
+webauthn/createcredential-nested-frame.https.html#navigator.credentials.create({publicKey}) in about:blank embedded in a secure context should succeed.
+webauthn/createcredential-nested-frame.https.html#navigator.credentials.create({publicKey}) in srcdoc should succeed.
+webauthn/createcredential-prf.https.html#navigator.credentials.create() with eval
+webauthn/createcredential-prf.https.html#navigator.credentials.create() with prf requested
+webauthn/createcredential-timeout.https.html#ensure create credential times out
+webauthn/credblob-supported.https.html#assertion with credBlob
+webauthn/credblob-supported.https.html#assertion without credBlob
+webauthn/getcredential-badargs-sharedarraybuffer.https.html
+webauthn/getcredential-extensions.https.html#navigator.credentials.get() with prf requested but no support in authenticator
+webauthn/getcredential-large-blob-not-supported.https.html#navigator.credentials.get() with largeBlob.read set without authenticator support
+webauthn/getcredential-large-blob-not-supported.https.html#navigator.credentials.get() with largeBlob.write set without authenticator support
+webauthn/getcredential-large-blob-supported.https.html#navigator.credentials.get() read and write blob
+webauthn/getcredential-large-blob-supported.https.html#navigator.credentials.get() with largeBlob.read set with no blob on authenticator
+webauthn/getcredential-nested-frame.https.html
+webauthn/getcredential-nested-frame.https.html#Clean up the test environment
+webauthn/getcredential-nested-frame.https.html#navigator.credentials.get({publicKey}) in a javascript url should should succeed.
+webauthn/getcredential-nested-frame.https.html#navigator.credentials.get({publicKey}) in a same-origin frame should succeed without requiring user activation.
+webauthn/getcredential-nested-frame.https.html#navigator.credentials.get({publicKey}) in about:blank embedded in a secure context should succeed.
+webauthn/getcredential-nested-frame.https.html#navigator.credentials.get({publicKey}) in srcdoc should succeed.
+webauthn/getcredential-prf.https.html#navigator.credentials.get() using credential ID with one evaluation point
+webauthn/getcredential-prf.https.html#navigator.credentials.get() using credential ID with two evaluation points
+webauthn/getcredential-prf.https.html#navigator.credentials.get() using invalid base64url credential ID
+webauthn/getcredential-prf.https.html#navigator.credentials.get() with Uint8Array credential ID not in allowedCredentials
+webauthn/getcredential-prf.https.html#navigator.credentials.get() with an empty allow list but also using evalByCredential
+webauthn/getcredential-prf.https.html#navigator.credentials.get() with credential ID not in allowedCredentials
+webauthn/getcredential-prf.https.html#navigator.credentials.get() with single evaluation point
+webauthn/getcredential-prf.https.html#navigator.credentials.get() with two distinct evaluation points
+webauthn/getcredential-prf.https.html#navigator.credentials.get() with two equal evaluation points
+webauthn/getcredential-timeout.https.html#WebAuthn navigator.credentials.get() timeout Tests
+webauthn/getcredential-ui-mode-immediate.https.html#Immediate mediation fails if allowCredentials is not empty
+webauthn/getcredential-ui-mode-immediate.https.html#Immediate mediation is incompatible with conditional mediation
+webauthn/idlharness-manual.https.window.html#idl_test setup
+webauthn/idlharness.https.window.html#idl_test setup
 webmessaging/MessageEvent.any.html#initMessageEvent with no arguments
 webmessaging/MessageEvent.any.worker.html#initMessageEvent with no arguments
 webmessaging/Transferred_objects_unusable.sub.htm#Test Description: Objects listed in transfer are transferred, not just cloned, meaning that they are no longer usable on the sending side.

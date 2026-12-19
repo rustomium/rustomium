@@ -7643,6 +7643,7 @@ dependencies = [
  "rustomium-bindings",
  "rustomium-css-parser",
  "rustomium-dom",
+ "rustomium-features",
  "rustomium-forms",
  "rustomium-gfx",
  "rustomium-html-parser",

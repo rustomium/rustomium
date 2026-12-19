@@ -467,6 +467,8 @@ pub(crate) struct WptView {
     /// Permission states set by `test_driver.set_permission()`: name →
     /// state (one origin per test).
     permissions: RefCell<HashMap<String, rustomium_bindings::browser::PermissionState>>,
+    /// WebAuthn's virtual authenticators (`test_driver`).
+    webauthn: RefCell<rustomium_features::webauthn::VirtualAuthenticators>,
     /// The clipboard of the run (`navigator.clipboard`, copy events), and
     /// read requests to answer.
     clipboard: RefCell<rustomium_bindings::editing::ClipboardData>,
@@ -540,6 +542,7 @@ impl WptView {
             sessions: RefCell::default(),
             input: RefCell::default(),
             permissions: RefCell::default(),
+            webauthn: RefCell::default(),
             clipboard: RefCell::default(),
             clipboard_reads: RefCell::default(),
         }
@@ -570,6 +573,63 @@ impl WptView {
             _ => PermissionState::Prompt,
         };
         self.permissions.borrow_mut().insert(name.to_owned(), state);
+    }
+
+    /// A WebAuthn ceremony on the virtual authenticators (none: not
+    /// allowed, as when the user cancels).
+    fn webauthn_ceremony(
+        &self,
+        op: &str,
+        caller: rustomium_features::webauthn::Caller,
+        options: &str,
+    ) -> Result<String, (String, String)> {
+        use rustomium_features::webauthn::{self as wa, Ceremony};
+        let mut v = self.webauthn.borrow_mut();
+        if op == "uvpaa" {
+            return Ok(v.user_verifying_platform().to_string());
+        }
+        if op == "signal" {
+            let s = wa::Signal::parse(options).map_err(|_| wa::not_allowed())?;
+            return v.signal(&caller, &s).map(|()| "null".to_owned());
+        }
+        let ceremony = wa::parse(op, options).map_err(|_| wa::not_allowed())?;
+        match ceremony {
+            Ceremony::Create(o) => v.create(&caller, &o)?.to_page_json(o.cred_props),
+            Ceremony::Get(o) => Ok(v.get(&caller, &o)?.to_page_json()),
+        }
+    }
+
+    /// `test_driver`'s WebAuthn commands (`add_virtual_authenticator()`,
+    /// ...): the command's result.
+    pub(crate) fn webauthn_command(
+        &self,
+        step: &serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        use serde_json::Value;
+        let mut v = self.webauthn.borrow_mut();
+        let id = step["authenticator"].as_str().unwrap_or("");
+        match step["command"].as_str().unwrap_or("") {
+            "add" => v.add(&step["config"]).map(Value::String),
+            "remove" => {
+                if v.remove(id) {
+                    Ok(Value::Null)
+                } else {
+                    Err(format!("no virtual authenticator {id:?}"))
+                }
+            }
+            "add_credential" => v
+                .add_credential(id, &step["credential"])
+                .map(|()| Value::Null),
+            "get_credentials" => v.credentials(id),
+            "remove_credential" => v
+                .remove_credential(id, step["credential"].as_str().unwrap_or(""))
+                .map(|()| Value::Null),
+            "remove_all_credentials" => v.remove_all_credentials(id).map(|()| Value::Null),
+            "set_user_verified" => v
+                .set_user_verified(id, step["verified"].as_bool().unwrap_or(false))
+                .map(|()| Value::Null),
+            other => Err(format!("unknown WebAuthn command {other:?}")),
+        }
     }
 
     /// Whether capture of the `camera` or `microphone` is allowed: unless
@@ -652,6 +712,21 @@ impl WptView {
                 // later, as by a browser, so the share stays pending for
                 // the rest of the task).
                 BrowserRequest::Share { .. } => BrowserReply::Shared(false),
+                BrowserRequest::WebAuthn {
+                    op,
+                    origin,
+                    top_origin,
+                    cross_origin,
+                    options,
+                } => BrowserReply::WebAuthn(self.webauthn_ceremony(
+                    &op,
+                    rustomium_features::webauthn::Caller {
+                        origin,
+                        top_origin,
+                        cross_origin,
+                    },
+                    &options,
+                )),
                 _ => continue,
             };
             page.deliver_browser_reply(id, reply);
@@ -1374,10 +1449,12 @@ impl ViewHost for WptView {
         match request {
             BrowserRequest::Media { .. }
             | BrowserRequest::Devices { .. }
-            | BrowserRequest::Share { .. } => {
+            | BrowserRequest::Share { .. }
+            | BrowserRequest::WebAuthn { .. } => {
                 self.capture.borrow_mut().push((id, request));
                 true
             }
+            BrowserRequest::WebAuthnCancel | BrowserRequest::StorePassword { .. } => true,
             BrowserRequest::StopCapture { source } => {
                 let mut s = self.sessions.borrow_mut();
                 if let Some(i) = s.iter().position(|(x, _)| *x == source) {

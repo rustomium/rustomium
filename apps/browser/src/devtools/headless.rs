@@ -151,11 +151,18 @@ impl Headless {
                             )),
                             PageRequest::Devices { .. } => PageReply::Devices(Vec::new()),
                             PageRequest::Share { .. } => PageReply::Shared(false),
+                            PageRequest::PickEntries(_) => PageReply::Entries(Err((
+                                "AbortError".into(),
+                                "The user aborted a request.".into(),
+                            ))),
+                            PageRequest::FsWrite { .. } => PageReply::Permission("denied".into()),
+                            PageRequest::WebAuthn { op, .. } => PageReply::no_authenticator(&op),
                             PageRequest::StopCapture { .. }
                             | PageRequest::MediaSession(_)
                             | PageRequest::WakeLock { .. }
                             | PageRequest::Gamepads { .. }
-                            | PageRequest::GamepadEffect(_) => continue,
+                            | PageRequest::GamepadEffect(_)
+                            | PageRequest::WebAuthnCancel => continue,
                         };
                         tab.page_reply(id, reply);
                     }

@@ -14,6 +14,7 @@ mod console;
 mod crash;
 mod devtools;
 mod downloads;
+mod file_access;
 mod fixup;
 mod frame_tree;
 mod gamepad;
@@ -36,6 +37,7 @@ mod taskmgr;
 mod tracing;
 mod video;
 mod wake_lock;
+mod webauthn;
 mod webgl;
 mod window;
 

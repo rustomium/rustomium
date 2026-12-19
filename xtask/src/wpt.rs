@@ -291,6 +291,14 @@ const TREES: &[&str] = &[
     "mediacapture-fromelement",
     // WebCodecs (codecs in process; window and dedicated worker variants).
     "webcodecs",
+    // The File System Standard (origin private file systems) and File
+    // System Access (pickers; the manual tests are not run).
+    "fs",
+    "file-system-access",
+    // Credential Management and WebAuthn (virtual authenticators through
+    // `test_driver`).
+    "credential-management",
+    "webauthn",
 ];
 
 /// Directory names never searched below [`TREES`] (as in the WPT
@@ -360,6 +368,8 @@ const WORKER_VARIANT_DIRS: &[&str] = &[
     "scheduler",
     "web-locks",
     "webcodecs",
+    // Synchronous access handles exist in dedicated workers only.
+    "fs",
 ];
 
 fn worker_variants(dir: &str) -> bool {

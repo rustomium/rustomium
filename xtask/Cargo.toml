@@ -29,6 +29,8 @@ rustomium-paint.workspace = true
 rustomium-renderer.workspace = true
 rustomium-script.workspace = true
 rustomium-bindings.workspace = true
+# Virtual WebAuthn authenticators (`test_driver.add_virtual_authenticator()`).
+rustomium-features.workspace = true
 rustomium-ipc.workspace = true
 # decodeAudioData in WPT runs (the browser decodes in its media process).
 # `native`: the encoders of WebRTC v3 senders in WPT runs (no media process there).

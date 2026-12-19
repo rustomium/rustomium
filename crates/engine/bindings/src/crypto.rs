@@ -1067,7 +1067,10 @@ pub fn apply_secure_context(vm: &mut Vm, realm: oxide_js::vm::RealmId) {
         "LockManager",
         "WakeLock",
         "WakeLockSentinel",
-    ] {
+    ]
+    .into_iter()
+    .chain(crate::credentials::GLOBALS.iter().copied())
+    {
         let _ = vm.delete(global, &PropertyKey::from_static(name));
     }
     for (interface, members) in [
@@ -1083,6 +1086,7 @@ pub fn apply_secure_context(vm: &mut Vm, realm: oxide_js::vm::RealmId) {
                 "wakeLock",
                 "share",
                 "canShare",
+                "credentials",
             ][..],
         ),
         ("HTMLMediaElement", &["sinkId", "setSinkId"][..]),

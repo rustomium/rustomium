@@ -22,6 +22,7 @@ pub mod search;
 pub mod session;
 pub mod settings;
 pub mod tasks;
+pub mod webauthn;
 
 pub use rustomium_storage::db::rusqlite;
 

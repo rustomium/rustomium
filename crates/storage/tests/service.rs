@@ -128,3 +128,105 @@ fn killed_writer_leaves_a_consistent_database() {
     drop(conn);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+fn watched(
+    handle: &StorageHandle,
+    site: &str,
+) -> (
+    rustomium_storage::StorageClient,
+    mpsc::Receiver<Option<String>>,
+) {
+    let (id, client) = handle
+        .connect(SiteLock::Site(site.into()), 9)
+        .expect("connect");
+    let (tx, rx) = mpsc::channel();
+    handle.watch_connection(
+        id,
+        Box::new(move |violation| {
+            let _ = tx.send(violation);
+        }),
+    );
+    (client, rx)
+}
+
+/// The file system: renderers name entries, the service decides. Grants
+/// come from the browser only and serve only their origin; a renderer that
+/// sends what its own checks reject (a `..` name) or asks for a grant is
+/// cut off.
+#[test]
+fn file_system_grants_are_the_browsers_and_paths_are_checked() {
+    use rustomium_storage::protocol::{FsKind, FsOp, FsRoot};
+    let dir = std::env::temp_dir().join(format!("rustomium-storage-fs-e2e-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let picked = dir.join("picked");
+    std::fs::create_dir_all(&picked).unwrap();
+    std::fs::write(picked.join("a.txt"), b"a").unwrap();
+    let handle =
+        StorageHandle::launch_in_process(Config::new(Some(dir.join("profile")))).expect("service");
+    let list = |root| FsOp::List { root, path: vec![] };
+    // The browser grants the picked directory to a.test.
+    let Reply::Count(grant) = handle.call(Call::FsGrant {
+        origin: "https://a.test".into(),
+        path: picked.to_string_lossy().into_owned(),
+        directory: true,
+        write: false,
+    }) else {
+        panic!("no grant");
+    };
+    let (a, a_rx) = watched(&handle, "https://a.test");
+    assert_eq!(
+        a.call(Call::Fs {
+            origin: "https://a.test".into(),
+            op: list(FsRoot::Picked(grant)),
+        }),
+        Reply::FsEntries(vec![("a.txt".into(), FsKind::File)])
+    );
+    // Writing needs the write permission.
+    assert!(matches!(
+        a.call(Call::Fs {
+            origin: "https://a.test".into(),
+            op: FsOp::Child {
+                root: FsRoot::Picked(grant),
+                path: vec![],
+                name: "b.txt".into(),
+                kind: FsKind::File,
+                create: true,
+            },
+        }),
+        Reply::Error(n, _) if n == "NotAllowedError"
+    ));
+    // Another site's renderer cannot use the grant (no violation: a handle
+    // may have been posted to it).
+    let (b, b_rx) = watched(&handle, "https://b.test");
+    assert!(matches!(
+        b.call(Call::Fs {
+            origin: "https://b.test".into(),
+            op: list(FsRoot::Picked(grant)),
+        }),
+        Reply::Error(n, _) if n == "NotAllowedError"
+    ));
+    // But it cannot grant itself anything.
+    let reply = b.call(Call::FsGrant {
+        origin: "https://b.test".into(),
+        path: picked.to_string_lossy().into_owned(),
+        directory: true,
+        write: true,
+    });
+    assert!(matches!(reply, Reply::Error(..)), "{reply:?}");
+    let violation = b_rx.recv_timeout(Duration::from_secs(10)).expect("closed");
+    assert!(violation.is_some_and(|v| v.contains("FsGrant")));
+    // A path out of the tree is a violation too.
+    let reply = a.call(Call::Fs {
+        origin: "https://a.test".into(),
+        op: FsOp::Resolve {
+            root: FsRoot::Picked(grant),
+            path: vec!["..".into()],
+            kind: FsKind::Directory,
+        },
+    });
+    assert!(matches!(reply, Reply::Error(..)), "{reply:?}");
+    let violation = a_rx.recv_timeout(Duration::from_secs(10)).expect("closed");
+    assert!(violation.is_some());
+    handle.shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
+}

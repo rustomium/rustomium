@@ -400,6 +400,13 @@
       w.u8(0x24);
       return w.bytes(new Uint8Array(N.sealedBytes(sealed)));
     }
+    // FileSystemHandle (fs.js's clone hook; none exists before it ran).
+    const fsh = G.__rustomiumFsClone && G.__rustomiumFsClone.serialize(v);
+    if (fsh) {
+      remember();
+      w.u8(0x25);
+      return w.str(fsh);
+    }
     const fileList = G.__rustomiumFileList;
     if (fileList && fileList.is(v)) {
       remember();
@@ -615,6 +622,13 @@
         const sealed = N.sealedFromBytes(r.bytes().buffer);
         if (!sealed || !G.__rustomiumCryptoClone) throw fail('DataCloneError', 'Invalid serialized data.');
         out = G.__rustomiumCryptoClone.deserialize(sealed);
+        break;
+      }
+      case 0x25: {
+        const text = r.str();
+        void G.FileSystemHandle; // Loads fs.js.
+        if (!G.__rustomiumFsClone) throw fail('DataCloneError', 'Invalid serialized data.');
+        out = G.__rustomiumFsClone.deserialize(text);
         break;
       }
       default: throw fail('DataCloneError', 'Invalid serialized data.');
@@ -2222,7 +2236,11 @@
     }
     persist() { return later(() => unwrap(N.query('persist', cacheOrigin(), true))); }
     persisted() { return later(() => unwrap(N.query('persist', cacheOrigin(), false))); }
-    getDirectory() { return Promise.reject(fail('SecurityError', 'The origin private file system is not supported.')); }
+    // The origin private file system (fs.js, loaded on first use).
+    getDirectory() {
+      const fs = G.__rustomiumFs;
+      return fs ? fs.root() : Promise.reject(fail('SecurityError', 'The origin private file system is not available.'));
+    }
   }
   tag(StorageManager, 'StorageManager');
   global('StorageManager', StorageManager);
