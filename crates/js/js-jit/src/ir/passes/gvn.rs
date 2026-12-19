@@ -40,7 +40,18 @@
 //!    `regs`; no inlined frames) may be in between. Anything else (a
 //!    bridge, a call, a safepoint, a `FrameLoad`, an operation with a slow
 //!    path into the VM, a deopt whose state leaves the slot in the frame)
-//!    keeps the store. `OXJS_IR_FRAME_STORES=0` keeps them all.
+//!    keeps the store. That is the first form (`OXJS_IR_FRAME_STORES=block`).
+//!    The default goes further, over the whole graph
+//!    ([`frame_stores_live`]): a backward liveness of the frame slots (a
+//!    `FrameLoad` reads its slot, a deopt-only operation or a back-edge
+//!    `Safepoint` reads the slots its state does not hold, a return the
+//!    accumulator, a bridge, an exit and anything else every slot) removes
+//!    the stores nothing reads; then a store read, up to the next store to
+//!    its slot in the block (or the block's end, where the slot must be
+//!    dead), only by such states is moved into them: each of those
+//!    instructions gets a copy of its state that holds the value (its
+//!    `acc`, or the register in its `regs`), so the slot is written only
+//!    when the code leaves there. `OXJS_IR_FRAME_STORES=0` keeps them all.
 //!
 //! Frame states: every replacement is a value that dominates the replaced
 //! one (an operand of it, or a dominating equal operation), so a state that
@@ -50,7 +61,7 @@
 
 use std::collections::HashMap;
 
-use super::super::graph::{BlockId, Graph, Op, Slot, ValueId};
+use super::super::graph::{BlockId, Graph, Op, Slot, Term, ValueId};
 use super::super::types::{Rep, Type};
 
 /// What the pass did.
@@ -81,6 +92,16 @@ pub(crate) fn frame_stores_enabled() -> bool {
     *ON.get_or_init(|| super::super::env_flag("OXJS_IR_FRAME_STORES").unwrap_or(true))
 }
 
+/// Whether frame stores are only removed when the same block writes the
+/// slot again (`OXJS_IR_FRAME_STORES=block`, step 4's first form) instead
+/// of by the slots' liveness over the whole graph.
+fn frame_stores_block_only() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        std::env::var("OXJS_IR_FRAME_STORES").is_ok_and(|v| v.trim().eq_ignore_ascii_case("block"))
+    })
+}
+
 /// Runs the pass on `g`.
 pub(crate) fn run(g: &mut Graph) -> Stats {
     let mut st = Stats::default();
@@ -91,7 +112,11 @@ pub(crate) fn run(g: &mut Graph) -> Stats {
     number(g, &order, &mut subst, &mut dead, &mut st);
     charges(g, &order, &mut dead, &mut st);
     if frame_stores_enabled() {
-        frame_stores(g, &order, &mut dead, &mut st);
+        if frame_stores_block_only() {
+            frame_stores(g, &order, &mut dead, &mut st);
+        } else {
+            frame_stores_live(g, &order, &mut dead, &mut st);
+        }
     }
     if st.folded + st.numbered + st.loads + st.charges + st.stores > 0 {
         for b in g.blocks.iter_mut() {
@@ -421,5 +446,260 @@ fn frame_stores(g: &Graph, order: &[BlockId], dead: &mut [bool], st: &mut Stats)
                 }
             }
         }
+    }
+}
+
+/// The frame slots an instruction may read (step 4 over the whole graph).
+enum Reads {
+    /// None (pure operations, constants, charges, frame stores).
+    Nothing,
+    /// This slot (`FrameLoad`).
+    One(Slot),
+    /// Every slot its state does not hold: the deopt-only operations,
+    /// whose exit writes the state's values, and back-edge safepoints,
+    /// which write their state to the frame before calling into the VM.
+    NotHeld(super::super::graph::StateId),
+    /// Any slot.
+    All,
+}
+
+fn reads(g: &Graph, v: ValueId) -> Reads {
+    let d = g.inst(v);
+    match d.op {
+        Op::FrameStore(_) => return Reads::Nothing,
+        Op::FrameLoad(s) => return Reads::One(s),
+        _ => {}
+    }
+    let quiet = matches!(
+        d.op,
+        Op::Safepoint(_)
+            | Op::ConstInt32(_)
+            | Op::ConstFloat64(_)
+            | Op::ConstBool(_)
+            | Op::ConstWord(_)
+            | Op::Charge(_)
+            | Op::CheckedUnboxNumber
+            | Op::CheckedFloat64ToInt32
+            | Op::CheckedInt32Arith(_)
+            | Op::CheckedInt32Rem
+            | Op::CheckedInt32Step(_)
+            | Op::CheckedInt32Neg
+            | Op::DenseView { .. }
+            | Op::DenseLength
+            | Op::DenseLoadAt { .. }
+            | Op::DenseStoreAt { .. }
+            | Op::TypedView
+            | Op::TypedLength
+            | Op::TypedKind
+            | Op::TypedLoadAt { .. }
+            | Op::TypedStoreAt { .. }
+    ) || pure_key(d.op).is_some();
+    if !quiet {
+        return Reads::All;
+    }
+    match d.state {
+        None if d.op.deopts() || matches!(d.op, Op::Safepoint(_)) => Reads::All,
+        None => Reads::Nothing,
+        Some(st) if !g.state(st).inlined.is_empty() => Reads::All,
+        Some(st) => Reads::NotHeld(st),
+    }
+}
+
+/// Step 4 over the whole graph (see the module docs): a `FrameStore` is
+/// removed when its slot is not read again before the next store to it on
+/// every path (backward liveness of the frame slots; a return reads the
+/// accumulator, a bridging or exiting terminator reads every slot).
+fn frame_stores_live(g: &mut Graph, order: &[BlockId], dead: &mut [bool], st: &mut Stats) {
+    let sinks = {
+    let g: &Graph = g;
+    // Slot numbering: the accumulator 0, register r at r + 1.
+    let mut nslots = 1usize;
+    let mut note = |s: Slot| {
+        if let Slot::Reg(r) = s {
+            nslots = nslots.max(r as usize + 2);
+        }
+    };
+    for d in &g.insts {
+        if let Op::FrameStore(s) | Op::FrameLoad(s) = d.op {
+            note(s);
+        }
+    }
+    for s in &g.states {
+        for &(r, _) in &s.regs {
+            note(Slot::Reg(r));
+        }
+    }
+    let idx = |s: Slot| match s {
+        Slot::Acc => 0,
+        Slot::Reg(r) => r as usize + 1,
+    };
+    let words = nslots.div_ceil(64);
+    let n = g.blocks.len();
+    let all = || vec![u64::MAX; words];
+    let none = || vec![0u64; words];
+    let set = |b: &mut [u64], i: usize| b[i / 64] |= 1 << (i % 64);
+    let clear = |b: &mut [u64], i: usize| b[i / 64] &= !(1 << (i % 64));
+    let get = |b: &[u64], i: usize| b[i / 64] >> (i % 64) & 1 != 0;
+    let insts: Vec<Vec<ValueId>> = g
+        .blocks
+        .iter()
+        .map(|b| b.insts.iter().copied().filter(|v| !dead[v.index()]).collect())
+        .collect();
+    // What the terminator reads.
+    let term_reads = |b: BlockId| -> Vec<u64> {
+        match &g.block(b).term {
+            Term::Jump(_) | Term::Branch { .. } => none(),
+            Term::Return { .. } => {
+                let mut x = none();
+                set(&mut x, 0);
+                x
+            }
+            _ => all(),
+        }
+    };
+    // Applies instruction `v` backwards to `live`; returns whether it is a
+    // store to a dead slot.
+    let step = |live: &mut Vec<u64>, v: ValueId| -> bool {
+        match reads(g, v) {
+            Reads::Nothing => {
+                if let Op::FrameStore(s) = g.inst(v).op {
+                    let i = idx(s);
+                    let was = get(live, i);
+                    clear(live, i);
+                    return !was;
+                }
+            }
+            Reads::One(s) => set(live, idx(s)),
+            Reads::NotHeld(sid) => {
+                let stt = g.state(sid);
+                let mut held = none();
+                if stt.acc.is_some() {
+                    set(&mut held, 0);
+                }
+                for &(r, _) in &stt.regs {
+                    set(&mut held, idx(Slot::Reg(r)));
+                }
+                for (w, h) in live.iter_mut().zip(&held) {
+                    *w |= !h;
+                }
+            }
+            Reads::All => *live = all(),
+        }
+        false
+    };
+    // Backward liveness to a fixed point.
+    let succs: Vec<Vec<BlockId>> = (0..n).map(|b| g.succs(BlockId(b as u32))).collect();
+    let mut live_in: Vec<Vec<u64>> = vec![none(); n];
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for &b in order.iter().rev() {
+            let mut live = term_reads(b);
+            for s in &succs[b.index()] {
+                for (w, x) in live.iter_mut().zip(&live_in[s.index()]) {
+                    *w |= x;
+                }
+            }
+            for &v in insts[b.index()].iter().rev() {
+                step(&mut live, v);
+            }
+            if live != live_in[b.index()] {
+                live_in[b.index()] = live;
+                changed = true;
+            }
+        }
+    }
+    // Stores to slots dead after them.
+    let mut live_out = vec![none(); n];
+    for &b in order {
+        let mut live = term_reads(b);
+        for s in &succs[b.index()] {
+            for (w, x) in live.iter_mut().zip(&live_in[s.index()]) {
+                *w |= x;
+            }
+        }
+        live_out[b.index()] = live.clone();
+        for &v in insts[b.index()].iter().rev() {
+            if step(&mut live, v) {
+                dead[v.index()] = true;
+                st.stores += 1;
+            }
+        }
+    }
+    // Stores only frame states read: a store whose slot, up to the next
+    // store to it in the block or the block's end (where the slot must be
+    // dead), is read by nothing but the states of deopt-only operations
+    // and back-edge safepoints. Those states then hold the value instead
+    // (each gets its own copy), and the store goes: the slot is written
+    // only if the code leaves there.
+    let mut sinks: Vec<(ValueId, Slot, ValueId, Vec<ValueId>)> = Vec::new();
+    for &b in order {
+        let list = &insts[b.index()];
+        for (k, &v) in list.iter().enumerate() {
+            let Op::FrameStore(slot) = g.inst(v).op else { continue };
+            if dead[v.index()] {
+                continue;
+            }
+            let i = idx(slot);
+            let mut readers = Vec::new();
+            let mut ok = None;
+            for &w in &list[k + 1..] {
+                match reads(g, w) {
+                    Reads::Nothing => {
+                        if g.inst(w).op == Op::FrameStore(slot) {
+                            ok = Some(true);
+                            break;
+                        }
+                    }
+                    Reads::One(s2) => {
+                        if s2 == slot {
+                            ok = Some(false);
+                            break;
+                        }
+                    }
+                    Reads::NotHeld(sid) => {
+                        let stt = g.state(sid);
+                        let held = match slot {
+                            Slot::Acc => stt.acc.is_some(),
+                            Slot::Reg(r) => stt.regs.iter().any(|&(q, _)| q == r),
+                        };
+                        if !held {
+                            readers.push(w);
+                        }
+                    }
+                    Reads::All => {
+                        ok = Some(false);
+                        break;
+                    }
+                }
+            }
+            let ok = ok.unwrap_or_else(|| !get(&live_out[b.index()], i));
+            if ok && !readers.is_empty() {
+                sinks.push((v, slot, g.inst(v).args[0], readers));
+            }
+        }
+    }
+    sinks
+    };
+    for (store, slot, val, readers) in sinks {
+        // A later store of the same block may have sunk into the same
+        // readers first: they hold their own value then (`held` above was
+        // computed before; recheck).
+        for w in readers {
+            let Some(sid) = g.inst(w).state else { continue };
+            let mut stt = g.state(sid).clone();
+            match slot {
+                Slot::Acc if stt.acc.is_none() => stt.acc = Some(val),
+                Slot::Reg(r) if !stt.regs.iter().any(|&(q, _)| q == r) => {
+                    stt.regs.push((r, val));
+                    stt.regs.sort_by_key(|&(q, _)| q);
+                }
+                _ => continue,
+            }
+            let ns = g.add_state(stt);
+            g.insts[w.index()].state = Some(ns);
+        }
+        dead[store.index()] = true;
+        st.stores += 1;
     }
 }

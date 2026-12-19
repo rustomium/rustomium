@@ -1601,6 +1601,11 @@ impl Vm {
         };
         if let ObjectKind::Bound(b) = &self.obj_for_kind(*co).kind {
             let t = Value::Object(b.target);
+            // A chain of bound functions recurses once per link
+            // (InstanceofOperator on the target looks @@hasInstance up
+            // again): a RangeError, not a native stack overflow, on long
+            // chains (mjsunit regress-542636068: 50000 links).
+            self.check_stack()?;
             return self.instance_of(o, &t);
         }
         let Value::Object(mut obj) = o.clone() else {

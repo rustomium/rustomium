@@ -1106,3 +1106,80 @@ fn deopts_after_removed_frame_stores_see_the_right_accumulator() {
         assert!(t[4] >= 2, "{t:?}");
     }
 }
+
+// ------------------------------------ the budget at back edges and the entry
+
+#[test]
+fn budget_at_back_edges_still_stops_loops_and_counts_straight_code() {
+    // An endless loop whose work is all in conditional arms still uses up
+    // the budget on every iteration (the back edge charges at least the
+    // header) and stops at the step limit, cold and warm.
+    let endless = "function f(n) { var s = 0, t = 0.5; for (var i = 0; i < n; i++) { if (i & 1) { s = (s + i * 3) | 0; } else { t = t * 1.5 - i; } } return s + ':' + t; } \
+                   for (var k = 0; k < 50; k++) f(100); f(Infinity)";
+    for (threshold, opt) in [(0, 0), (3, 20)] {
+        let (mut vm, jit) = vm(threshold, opt);
+        vm.steps_left = 3_000_000;
+        assert_eq!(
+            eval(&mut vm, endless),
+            format!("halt {:?}", oxide_js_vm::Halt::StepLimit),
+            "threshold {threshold}, opt {opt}"
+        );
+        assert!(jit.jsir_stats().0 > 0, "{:?}", jit.jsir_stats());
+    }
+    // A loop without branches in its body is charged exactly: about the
+    // interpreter's count (the interpreter's last partial quantum aside;
+    // the bodies of inlined calls are not charged, with or without the
+    // pass, so there are none here).
+    let src = "function sum(n) { var s = 0; for (var i = 0; i < n; i++) { s = (s * 3 + 1 + i) % 1000003; } return s; } \
+               var r = 0; for (var k = 0; k < 40; k++) r = sum(500); r";
+    let count = |vm: &mut oxide_js_vm::Vm| {
+        vm.steps_left = 50_000_000;
+        let r = eval(vm, src);
+        (r, 50_000_000 - vm.steps_left)
+    };
+    let (want, interp) = count(&mut new_vm());
+    let (mut vm, jit) = vm(3, 20);
+    let (got, steps) = count(&mut vm);
+    assert_eq!(got, want);
+    assert!(jit.jsir_stats().0 > 0);
+    if crate::ir::passes::budget::enabled() && crate::ir::passes::enabled("budget") {
+        assert!(
+            steps * 10 >= interp * 9 && steps * 10 <= interp * 11,
+            "interpreter {interp} steps, JSIR {steps}"
+        );
+    }
+}
+
+/// Frame stores that only deopt states read are moved into those states
+/// (`gvn::frame_stores_live`): leaving at such a check, in a loop, after
+/// the accumulator or a register was last written only there, resumes the
+/// interpreter with the right values.
+#[test]
+fn frame_stores_moved_into_deopt_states() {
+    // `a[i]` goes through the accumulator into the unbox check; the last
+    // element is not a Number, so the check fails late in a warm loop.
+    let src = "function f(a, b) { var s = 0, t = 0; for (var i = 0; i < a.length; i++) { var x = a[i]; s = s + (x & 0xff) * 3; t = (t + b[i] + s) | 0; } return s + ':' + t; } \
+               var a = [], b = []; for (var k = 0; k < 64; k++) { a.push(k * 7); b.push(k); } \
+               var r = ''; for (var n = 0; n < 30; n++) r = f(a, b); \
+               a[50] = 'x'; b[60] = {}; r + '/' + f(a, b) + '/' + f(a, b)";
+    let (got, _) = check_jsir(src);
+    assert!(got.contains('/'), "{got}");
+}
+
+/// Counters (registers stored back after `Inc` / `Dec`) that take a value
+/// of no known type are speculated to be int32 (`analysis::counters`):
+/// right for int arguments, a deopt and a Float64 recompilation for a
+/// fractional or out-of-range one, and the overflow of the counter itself.
+#[test]
+fn counters_speculated_int32() {
+    let src = "function f(a, i, n) { var s = 0; while (--n >= 0) { s += a[i++] | 0; } return s + ':' + i + ':' + n; } \
+               function g(x, n) { var c = 0; for (var k = 0; k < n; k++) { x++; c++; } return x + ':' + c; } \
+               function h(x, n) { for (var k = 0; k < n; k++) x--; return 1 / x; } \
+               var a = []; for (var k = 0; k < 100; k++) a.push(k); \
+               var r = ''; for (var m = 0; m < 30; m++) r = f(a, 3, 50) + '|' + g(m, 20) + '|' + h(m + 5, 3); \
+               r + '/' + f(a, 2.5, 10) + '/' + f(a, 0, 3) + '/' + g(0.25, 5) + '/' + g(2147483640, 20) \
+                 + '/' + g(1 / 0, 2) + '/' + f(a, '1', 3) + '/' + g(2147483647, 3) + '/' + f(a, 1, 2) \
+                 + '/' + h(1, 1) + '/' + h(-0, 0)";
+    let (got, _) = check_jsir(src);
+    assert!(got.contains("2147483660:20") && got.ends_with("-Infinity"), "{got}");
+}

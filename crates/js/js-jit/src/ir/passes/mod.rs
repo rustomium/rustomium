@@ -19,18 +19,21 @@
 //! 7. [`gvn`]: unboxes of boxes folded, value numbering of pure and
 //!    checked numeric operations and of element loads, one budget charge per
 //!    block (`OXJS_IR_GVN=0`: off);
-//! 8. [`roots`] (by `ir::translate`, after these): extra root slots for
+//! 8. [`budget`]: the step budget charged at back edges and the entry only
+//!    (`OXJS_IR_BUDGET_EDGES=0`: one charge per block);
+//! 9. [`roots`] (by `ir::translate`, after these): extra root slots for
 //!    values live across safepoints in no slot (§6.2).
 //!
 //! `OXJS_JIT_STATS` adds each pass's time to the process totals printed
 //! with the JSIR summary (`ir::PHASES`).
 //!
 //! `OXJS_IR_PASSES=<list>` runs only the named passes (`phis`, `licm`,
-//! `facts`, `escape`, `ranges`, `gvn`; `none`: none of them).
+//! `facts`, `escape`, `ranges`, `gvn`, `budget`; `none`: none of them).
 
 use super::graph::Graph;
 
 pub(crate) mod bounds;
+pub(crate) mod budget;
 pub(crate) mod escape;
 pub(crate) mod facts;
 pub(crate) mod gvn;
@@ -124,6 +127,13 @@ pub(crate) fn run(g: &mut Graph) -> String {
         out.push_str(&format!(
             "gvn: {} unboxes and conversions folded, {} operations and {} element loads numbered, {} charges merged, {} frame stores removed; ",
             s.folded, s.numbered, s.loads, s.charges, s.stores
+        ));
+    }
+    if budget::enabled() && enabled("budget") {
+        let s = timed(11, || budget::run(g));
+        out.push_str(&format!(
+            "budget: {} charges replaced by {} at back edges and the entry; ",
+            s.removed, s.placed
         ));
     }
     out
