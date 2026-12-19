@@ -91,6 +91,9 @@ enum WakeUp {
     /// The GPU process sent something (presented frames do not make the
     /// renderers be polled, which would draw again).
     Gpu,
+    /// The GPU device prepared at start is ready: windows drawn on the CPU
+    /// until then move to it at their next frame.
+    GpuReady,
 }
 
 impl WindowState {
@@ -244,7 +247,22 @@ pub(crate) fn run(options: WindowOptions) -> ExitCode {
         crate::webgl::use_headless_device();
         WindowRenderer::new(RenderPath::Cpu)
     } else {
-        crate::crash::window_renderer(options.render_path)
+        let mut gpu = crate::crash::window_renderer(options.render_path);
+        // The GPU device and its shaders are created while the window is:
+        // the first frames are drawn on the CPU until it is ready.
+        let proxy = Mutex::new(event_loop.create_proxy());
+        gpu.prepare_gpu(move |device| {
+            crate::webgl::prepared_gpu(device);
+            let _ = proxy
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .send_event(WakeUp::GpuReady);
+        });
+        if gpu.gpu_pending() {
+            crate::webgl::expect_gpu();
+        }
+        trace(&options, "GPU device preparing");
+        gpu
     };
     let mut app = App {
         gpu,
@@ -1658,6 +1676,13 @@ impl ApplicationHandler<WakeUp> for App {
                 self.run_automation(event_loop);
             }
             WakeUp::Gpu => self.poll_gpu(),
+            WakeUp::GpuReady => {
+                for state in &mut self.windows {
+                    if matches!(&state.surface, Presenter::Local(s) if s.is_cpu()) {
+                        state.request_redraw();
+                    }
+                }
+            }
         }
     }
 

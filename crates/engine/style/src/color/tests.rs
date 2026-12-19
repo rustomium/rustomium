@@ -196,7 +196,7 @@ fn conversions() {
     );
     assert_eq!(
         computed("hwb(from lch(none 20 none) h w b)"),
-        "hwb(none -5.952886% 86.900169%)"
+        "hwb(none -5.952886% 86.90017%)"
     );
     // Achromatic colours convert without chroma, their hue missing.
     assert_eq!(
@@ -253,4 +253,18 @@ fn lengths_in_math_functions() {
     );
     assert!(parse_color_str("rgb(calc(1em) 0 0)").is_none());
     assert!(parse_color_str("hsl(calc(sign(50%) * 1deg) 82% 43%)").is_none());
+}
+
+#[test]
+fn components_serialize_without_f32_residue() {
+    assert_eq!(specified("hsl(none 33.33 0)"), "hsl(none 33.33% 0%)");
+    assert_eq!(computed("hwb(190.7 55 none)"), "hwb(190.7 55% none)");
+    assert_eq!(computed("lab(42.1 -12.3 7.7)"), "lab(42.1 -12.3 7.7)");
+}
+
+#[test]
+fn device_cmyk_computes_to_itself() {
+    let c = parse_color_str("device-cmyk(0 81% 81% 30%)").unwrap();
+    assert_eq!(c.to_css_string(), "device-cmyk(0 0.81 0.81 0.3)");
+    assert_eq!(c.to_specified_css(), "device-cmyk(0 0.81 0.81 0.3)");
 }

@@ -22,9 +22,47 @@ fn surfaces() -> &'static SurfaceStore {
 
 static GENERATION: Mutex<Option<u64>> = Mutex::new(None);
 
+/// The window renderer's GPU device is being created on another thread
+/// (`WindowRenderer::prepare_gpu`): WebGL connections wait for it.
+static PREPARING: Mutex<bool> = Mutex::new(false);
+static PREPARED: std::sync::Condvar = std::sync::Condvar::new();
+
+/// The window renderer is preparing its GPU device.
+pub(crate) fn expect_gpu() {
+    *PREPARING.lock().unwrap_or_else(PoisonError::into_inner) = true;
+}
+
+/// The device being prepared is ready (`None`: it failed). Called on the
+/// thread that created it, so a WebGL connection waiting on the UI thread
+/// does not depend on the UI thread.
+pub(crate) fn prepared_gpu(device: Option<rustomium_gfx::SharedDevice>) {
+    if let Some((device, queue, lost, generation)) = device {
+        *GENERATION.lock().unwrap_or_else(PoisonError::into_inner) = Some(generation);
+        *GPU.lock().unwrap_or_else(PoisonError::into_inner) = Some(Gpu {
+            device,
+            queue,
+            lost,
+        });
+    }
+    *PREPARING.lock().unwrap_or_else(PoisonError::into_inner) = false;
+    PREPARED.notify_all();
+}
+
+/// Waits (a few seconds at most) for a GPU device being prepared.
+fn wait_for_prepared_gpu() {
+    let preparing = PREPARING.lock().unwrap_or_else(PoisonError::into_inner);
+    let _ = PREPARED
+        .wait_timeout_while(preparing, std::time::Duration::from_secs(10), |p| *p)
+        .unwrap_or_else(PoisonError::into_inner);
+}
+
 /// Follows the window renderer's GPU device (`None` on the CPU path:
 /// WebGL is then unavailable). Cheap; call after renders.
 pub(crate) fn sync_gpu(renderer: &rustomium_gfx::WindowRenderer) {
+    // `prepared_gpu` publishes the device being prepared.
+    if renderer.gpu_pending() {
+        return;
+    }
     let dev = renderer.shared_device();
     let generation = dev.as_ref().map(|d| d.3);
     let mut seen = GENERATION.lock().unwrap_or_else(PoisonError::into_inner);
@@ -77,6 +115,7 @@ pub(crate) fn connect(renderer: &RendererHandle) {
 
 fn start(renderer: &RendererHandle) -> Result<rustomium_ipc::os::TransferToken, String> {
     ensure_headless_device();
+    wait_for_prepared_gpu();
     let gpu = GPU
         .lock()
         .unwrap_or_else(PoisonError::into_inner)

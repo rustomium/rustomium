@@ -26,6 +26,14 @@
 //! backend (Vulkan first) to D3D12 only, then to the CPU (until the next
 //! build).
 //!
+//! Creating the GPU device costs hundreds of milliseconds (adapter
+//! enumeration, device creation, and compiling Vello's shaders: ~200 ms
+//! with DXC on D3D12). [`WindowRenderer::prepare_gpu`] starts that on a
+//! thread of its own while the caller creates its window; a surface created
+//! before it finished is drawn on the CPU (softbuffer) and moves to the GPU
+//! at the first render after the device is ready, so the first frame does
+//! not wait for the shaders (`RUSTOMIUM_CPU_FIRST_FRAME=0` waits instead).
+//!
 //! On D3D12 the DXC shader compiler shipped next to the executable is used,
 //! or FXC (`d3dcompiler_47.dll`, part of Windows) without it (see
 //! [`crate::dx12_shader_compiler`]). The Vulkan
@@ -127,6 +135,24 @@ pub struct WindowRenderer {
     /// Backends the GPU device may use (`None`: wgpu's defaults or
     /// `WGPU_BACKEND`); the crash guard narrows it to D3D12 after crashes.
     backends: Option<wgpu::Backends>,
+    /// The GPU device being created by [`WindowRenderer::prepare_gpu`].
+    pending: Option<PendingGpu>,
+}
+
+/// The device, queue, lost flag and generation of a GPU device, as
+/// [`WindowRenderer::shared_device`] gives them.
+pub type SharedDevice = (wgpu::Device, wgpu::Queue, Arc<AtomicBool>, u64);
+
+/// A GPU device created on another thread.
+struct PendingGpu {
+    thread: std::thread::JoinHandle<Result<GpuDevice, String>>,
+    software: bool,
+}
+
+/// Whether a surface created while the GPU device is still being prepared
+/// starts on the CPU (default) rather than waiting for the device.
+fn cpu_first_frame() -> bool {
+    std::env::var_os("RUSTOMIUM_CPU_FIRST_FRAME").is_none_or(|v| v != "0")
 }
 
 impl fmt::Debug for WindowRenderer {
@@ -164,6 +190,8 @@ pub struct WindowSurface {
     info: String,
     /// Why faster paths were not used (for logs).
     fallbacks: Vec<String>,
+    /// Drawn on the CPU until the GPU device being prepared is ready.
+    gpu_later: bool,
 }
 
 enum SurfaceKind {
@@ -300,7 +328,98 @@ impl WindowRenderer {
             guard: None,
             guard_fallback: false,
             backends: None,
+            pending: None,
         }
+    }
+
+    /// Starts creating the GPU device (instance, adapter, device and
+    /// Vello's pipelines) on a thread of its own, so that it overlaps with
+    /// the creation of the first window. `on_ready` is called on that
+    /// thread when it finished, with the device (`None` if it failed): the
+    /// caller then renders again, which moves CPU-drawn surfaces to the GPU
+    /// (see [`create_surface`](Self::create_surface)). Does nothing on the
+    /// CPU path or when a device exists or is being prepared.
+    pub fn prepare_gpu(&mut self, on_ready: impl FnOnce(Option<SharedDevice>) + Send + 'static) {
+        if self.gpu.is_some() || self.pending.is_some() {
+            return;
+        }
+        let software = match self.path {
+            RenderPath::Auto | RenderPath::Hardware => false,
+            RenderPath::Software => true,
+            RenderPath::Cpu => return,
+        };
+        // As in `create_kind`: pending before the driver is touched.
+        if let Some(guard) = &mut self.guard {
+            guard.begin();
+        }
+        self.generation += 1;
+        let generation = self.generation;
+        let backends = self.backends;
+        // The thread records the adapter's backend in the status file as
+        // soon as it is known (a Vulkan driver crash moves the next start
+        // to D3D12); the renderer's own guard learns it when joining.
+        let mut guard = self.guard.clone();
+        let spawned = std::thread::Builder::new()
+            .name("gpu-init".into())
+            .spawn(move || {
+                let attempt = catch_unwind(AssertUnwindSafe(|| {
+                    let mut on_adapter = |backend: wgpu::Backend| {
+                        if let Some(guard) = guard.as_mut() {
+                            guard.using(backend);
+                        }
+                    };
+                    GpuDevice::new(None, software, generation, backends, &mut on_adapter)
+                }));
+                let result = match attempt {
+                    Ok(Ok((dev, _))) => Ok(dev),
+                    Ok(Err(e)) => Err(e.to_string()),
+                    Err(p) => Err(format!("panicked: {}", panic_text(&*p))),
+                };
+                on_ready(result.as_ref().ok().map(GpuDevice::shared));
+                result
+            });
+        match spawned {
+            Ok(thread) => self.pending = Some(PendingGpu { thread, software }),
+            // `create_kind` creates the device then.
+            Err(e) => eprintln!("rustomium: cannot start the GPU setup thread: {e}"),
+        }
+    }
+
+    /// Whether a GPU device is being prepared ([`prepare_gpu`](Self::prepare_gpu)).
+    pub fn gpu_pending(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    /// Takes the device [`prepare_gpu`](Self::prepare_gpu) created, waiting
+    /// for it if `wait`. Returns `None` while it is still being created
+    /// (without `wait`), else why it failed (if it did).
+    fn finish_pending(&mut self, wait: bool) -> Option<Option<String>> {
+        let pending = self.pending.as_ref()?;
+        if !wait && !pending.thread.is_finished() {
+            return None;
+        }
+        let pending = self.pending.take().expect("checked");
+        let what = if pending.software {
+            "software adapter"
+        } else {
+            "GPU"
+        };
+        let error = match pending.thread.join() {
+            Ok(Ok(dev)) => {
+                if let Some(guard) = &mut self.guard {
+                    guard.using(dev.adapter.get_info().backend);
+                }
+                self.gpu = Some(dev);
+                return Some(None);
+            }
+            Ok(Err(e)) => format!("{what}: {e}"),
+            Err(p) => format!("{what}: panicked: {}", panic_text(&*p)),
+        };
+        // As in `create_kind`: not a crash.
+        if let Some(guard) = &mut self.guard {
+            guard.confirm();
+        }
+        Some(Some(error))
     }
 
     /// Enables the crash guard with the status file `file` (created as
@@ -381,6 +500,28 @@ impl WindowRenderer {
         let window: SharedWindow = Arc::new(window);
         let (width, height) = (width.max(1), height.max(1));
         let mut fallbacks = Vec::new();
+        // The device is still being created: the CPU draws until it is ready.
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|p| !p.thread.is_finished())
+            && cpu_first_frame()
+        {
+            match CpuSurface::new(window.clone(), width, height) {
+                Ok(c) => {
+                    return Ok(WindowSurface {
+                        window,
+                        width,
+                        height,
+                        info: String::new(),
+                        kind: SurfaceKind::Cpu(c),
+                        fallbacks,
+                        gpu_later: true,
+                    });
+                }
+                Err(e) => fallbacks.push(format!("CPU first frame: {e}")),
+            }
+        }
         let kind = self.create_kind(&window, width, height, self.path, &mut fallbacks)?;
         Ok(WindowSurface {
             window,
@@ -389,6 +530,7 @@ impl WindowRenderer {
             info: self.gpu_info(&kind),
             kind,
             fallbacks,
+            gpu_later: false,
         })
     }
 
@@ -407,6 +549,9 @@ impl WindowRenderer {
         path: RenderPath,
         fallbacks: &mut Vec<String>,
     ) -> Result<SurfaceKind, GfxError> {
+        // A device being prepared is the one to use (its failure is the
+        // GPU's: it is not tried again here).
+        let prepared_error = self.finish_pending(true).flatten();
         // wgpu reports most failures as errors, but a driver can still make
         // it panic: such panics count as failures too.
         if let Some(dev) = &self.gpu
@@ -424,10 +569,12 @@ impl WindowRenderer {
             }
         }
         let attempts: &[bool] = match path {
+            _ if prepared_error.is_some() => &[],
             RenderPath::Auto | RenderPath::Hardware => &[false],
             RenderPath::Software => &[true],
             RenderPath::Cpu => &[],
         };
+        fallbacks.extend(prepared_error);
         for &software in attempts {
             self.generation += 1;
             let generation = self.generation;
@@ -449,8 +596,14 @@ impl WindowRenderer {
                         guard.using(backend);
                     }
                 };
-                let (dev, surface) =
-                    GpuDevice::new(window, software, generation, backends, &mut on_adapter)?;
+                let (dev, surface) = GpuDevice::new(
+                    Some(window),
+                    software,
+                    generation,
+                    backends,
+                    &mut on_adapter,
+                )?;
+                let surface = surface.ok_or_else(|| GfxError::Gpu("no surface".into()))?;
                 let s = GpuSurface::new(&dev, surface, width, height)?;
                 Ok::<_, GfxError>((dev, s))
             }));
@@ -484,15 +637,8 @@ impl WindowRenderer {
     /// The GPU device, its queue, its lost flag and generation (`None` on
     /// the CPU path), for components that draw with the compositor's
     /// device (the WebGL service).
-    pub fn shared_device(&self) -> Option<(wgpu::Device, wgpu::Queue, Arc<AtomicBool>, u64)> {
-        self.gpu.as_ref().map(|d| {
-            (
-                d.device.clone(),
-                d.queue.clone(),
-                d.lost.clone(),
-                d.generation,
-            )
-        })
+    pub fn shared_device(&self) -> Option<SharedDevice> {
+        self.gpu.as_ref().map(GpuDevice::shared)
     }
 
     /// Human-readable description of the path used by `surface`.
@@ -545,6 +691,39 @@ impl WindowRenderer {
         videos: &dyn VideoFrames,
     ) -> Result<(), GfxError> {
         let size = surface.size();
+        if surface.gpu_later
+            && let Some(error) = self.finish_pending(false).or_else(|| {
+                // Another surface already took the prepared device.
+                self.pending.is_none().then_some(None)
+            })
+        {
+            surface.gpu_later = false;
+            match error {
+                Some(e) => {
+                    eprintln!("rustomium: not using {e}");
+                    surface.fallbacks.push(e);
+                }
+                None if self.gpu.is_some() => {
+                    // Release the softbuffer surface, then present with the GPU.
+                    surface.kind = SurfaceKind::None;
+                    let mut fallbacks = Vec::new();
+                    surface.kind = self.create_kind(
+                        &surface.window,
+                        size.0,
+                        size.1,
+                        self.path,
+                        &mut fallbacks,
+                    )?;
+                    surface.info = self.gpu_info(&surface.kind);
+                    for f in &fallbacks {
+                        eprintln!("rustomium: not using {f}");
+                    }
+                    eprintln!("rustomium: now rendering with {}", surface.description());
+                    surface.fallbacks.extend(fallbacks);
+                }
+                None => {}
+            }
+        }
         // Why the surface must change path; `true` if its device failed.
         let (reason, device_failed) = match &mut surface.kind {
             SurfaceKind::Cpu(c) => {
@@ -632,17 +811,27 @@ impl WindowRenderer {
 }
 
 impl GpuDevice {
+    fn shared(&self) -> SharedDevice {
+        (
+            self.device.clone(),
+            self.queue.clone(),
+            self.lost.clone(),
+            self.generation,
+        )
+    }
+
     /// Creates an instance (on `backends` if given), a surface for
-    /// `window`, an adapter that can present to it, a device and Vello's
-    /// pipelines. `on_adapter` learns the adapter's backend before the
-    /// device is created.
+    /// `window` if given, an adapter (that can present to it), a device and
+    /// Vello's pipelines. `on_adapter` learns the adapter's backend before
+    /// the device is created. Without a window, surfaces are checked when
+    /// they are created ([`GpuDevice::surface_for`]).
     fn new(
-        window: &SharedWindow,
+        window: Option<&SharedWindow>,
         software: bool,
         generation: u64,
         backends: Option<wgpu::Backends>,
         on_adapter: &mut dyn FnMut(wgpu::Backend),
-    ) -> Result<(GpuDevice, wgpu::Surface<'static>), GfxError> {
+    ) -> Result<(GpuDevice, Option<wgpu::Surface<'static>>), GfxError> {
         let gpu = |e: &dyn fmt::Display| GfxError::Gpu(e.to_string());
         // WARP is a D3D12 adapter; elsewhere the fallback adapter of the
         // default backends (e.g. lavapipe on Vulkan). Only the backends
@@ -662,14 +851,15 @@ impl GpuDevice {
                 memory_budget_thresholds: wgpu::MemoryBudgetThresholds::default(),
                 backend_options,
             });
-            let surface = instance
-                .create_surface(window.clone())
+            let surface = window
+                .map(|w| instance.create_surface(w.clone()))
+                .transpose()
                 .map_err(|e| gpu(&e))?;
             let adapter =
                 pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
                     power_preference: wgpu::PowerPreference::from_env().unwrap_or_default(),
                     force_fallback_adapter: software,
-                    compatible_surface: Some(&surface),
+                    compatible_surface: surface.as_ref(),
                     apply_limit_buckets: false,
                 }))
                 .map_err(|e| gpu(&e))?;
@@ -999,6 +1189,31 @@ impl GpuSurface {
         let mut raster =
             rustomium_base::trace::span(rustomium_base::trace::Category::Gpu, "Raster regions");
         raster.arg("regions", rects.len());
+        // One render for all regions (tinted ones, `RUSTOMIUM_SHOW_DAMAGE`,
+        // are drawn one by one).
+        if rects.iter().all(|(_, tint)| tint.is_none()) {
+            let regions: Vec<DamageRect> = rects.iter().map(|(r, _)| *r).collect();
+            let drawn = self.regions.draw_all(
+                &mut Gpu {
+                    device: &dev.device,
+                    queue: &dev.queue,
+                    renderer: &mut dev.renderer,
+                },
+                &mut dev.videos,
+                frame.list,
+                frame.scale,
+                frame.background,
+                frame.size,
+                frame.videos,
+                &regions,
+                &self.target,
+            )?;
+            if !drawn {
+                let stats = crate::scene_stats(frame.list, frame.scale, frame.size);
+                self.draw_on_cpu(dev, cpu, frame, &stats);
+            }
+            return Ok(());
+        }
         for (i, &(rect, tint)) in rects.iter().enumerate() {
             let drawn = self.regions.draw(
                 &mut Gpu {
@@ -1499,7 +1714,7 @@ enum GuardDecision {
 /// The crash guard's status file (see [`GuardState`]): `pending` while GPU
 /// rendering is unconfirmed, `ok` once it worked, `disabled` after
 /// [`CRASH_GUARD_STARTS`] unconfirmed starts in a row at the last level.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct CrashGuard {
     file: PathBuf,
     version: String,

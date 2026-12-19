@@ -200,6 +200,50 @@ impl TextureRenderer {
         }
     }
 
+    /// Draws `regions` of the frame of `list` into `target` with one render,
+    /// as windows do (see [`render_region`](Self::render_region)).
+    #[doc(hidden)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_regions(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        list: &DisplayList,
+        scale: f32,
+        background: Color,
+        target: &wgpu::Texture,
+        regions: &[crate::DamageRect],
+    ) -> Result<(), GfxError> {
+        if *device != self.device {
+            return Err(GfxError::Gpu(
+                "the texture renderer was created for another device".into(),
+            ));
+        }
+        let size = (target.width(), target.height());
+        let drawn = self.regions.draw_all(
+            &mut Gpu {
+                device,
+                queue,
+                renderer: &mut self.renderer,
+            },
+            &mut self.videos,
+            list,
+            scale,
+            background,
+            size,
+            &NoVideo,
+            regions,
+            target,
+        );
+        finish_render(&mut self.videos, &mut self.renderer);
+        match drawn? {
+            true => Ok(()),
+            false => Err(GfxError::Gpu(
+                "the regions are too complex for Vello".into(),
+            )),
+        }
+    }
+
     /// Scenes encoded so far (the others were reused; tests).
     #[doc(hidden)]
     pub fn scenes_encoded(&self) -> u64 {
@@ -397,6 +441,93 @@ pub(crate) fn encode_region_scene(
     counting.stats
 }
 
+/// Encodes the `regions` of the frame of `list` side by side into one
+/// scene: each region (window device pixels) is placed at its cell origin
+/// and clipped to its cell, so that one render draws them all (see
+/// [`RegionRaster::draw_all`]). `atlas`: the size of the cells' bounds.
+pub(crate) fn encode_atlas_scene(
+    scene: &mut Scene,
+    list: &DisplayList,
+    scale: f32,
+    size: (u32, u32),
+    regions: &[(crate::DamageRect, (u32, u32))],
+    atlas: (u32, u32),
+    videos: &mut encode::VideoResolver<'_>,
+) -> SceneStats {
+    scene.reset();
+    let mut backend = GpuBackend { scene };
+    let mut counting = encode::Counting::new(&mut backend, atlas);
+    for &(region, (cx, cy)) in regions {
+        let cell = kurbo::Rect::new(
+            f64::from(cx),
+            f64::from(cy),
+            f64::from(cx + region.width),
+            f64::from(cy + region.height),
+        );
+        // (Items crossing the region's edges would spill into the cells
+        // next to it.)
+        counting.push_layer(
+            &kurbo::Shape::to_path(&cell, 0.1),
+            Fill::NonZero,
+            1.0,
+            kurbo::Affine::IDENTITY,
+        );
+        let r = kurbo::Rect::new(
+            f64::from(region.x),
+            f64::from(region.y),
+            f64::from(region.x + region.width),
+            f64::from(region.y + region.height),
+        );
+        let origin = kurbo::Vec2::new(
+            f64::from(region.x) - f64::from(cx),
+            f64::from(region.y) - f64::from(cy),
+        );
+        encode::encode_region(
+            list,
+            kurbo::Affine::scale(f64::from(scale)),
+            size,
+            r,
+            origin,
+            &mut counting,
+            videos,
+        );
+        counting.pop_layer();
+    }
+    counting.stats
+}
+
+/// Cell origins (one per region) and the size of their bounds.
+pub(crate) type Packing = (Vec<(u32, u32)>, (u32, u32));
+
+/// Places `regions` in cells of a texture at most `limit` large (shelves
+/// of decreasing height): each cell's origin and the size of their
+/// bounds, or `None` if they do not fit.
+pub(crate) fn pack_regions(
+    regions: &[crate::DamageRect],
+    limit: (u32, u32),
+) -> Option<Packing> {
+    let mut order: Vec<usize> = (0..regions.len()).collect();
+    order.sort_by_key(|&i| std::cmp::Reverse(regions[i].height));
+    let mut cells = vec![(0, 0); regions.len()];
+    let (mut x, mut y, mut shelf, mut width) = (0u32, 0u32, 0u32, 0u32);
+    for i in order {
+        let r = regions[i];
+        if r.width > limit.0 {
+            return None;
+        }
+        if x + r.width > limit.0 {
+            y += shelf;
+            (x, shelf) = (0, 0);
+        }
+        cells[i] = (x, y);
+        x += r.width;
+        width = width.max(x);
+        shelf = shelf.max(r.height);
+    }
+    let height = y + shelf;
+    (height <= limit.1).then_some((cells, (width, height)))
+}
+
 /// Draws damaged regions of frames into a texture that keeps the rest:
 /// each region's scene (see [`encode_region_scene`]) is rasterized into a
 /// scratch texture and copied into place.
@@ -431,6 +562,8 @@ impl RegionRaster {
         if region.width == 0 || region.height == 0 {
             return Ok(true);
         }
+        let encode_span =
+            rustomium_base::trace::span(rustomium_base::trace::Category::Gpu, "Encode region");
         let stats = prepare_region_scene(
             &mut self.scene,
             videos,
@@ -442,9 +575,12 @@ impl RegionRaster {
             frames,
             gpu,
         );
+        drop(encode_span);
         if !stats.fits_gpu() {
             return Ok(false);
         }
+        let _render_span =
+            rustomium_base::trace::span(rustomium_base::trace::Category::Gpu, "Render region");
         if let Some(tint) = tint {
             self.scene.fill(
                 Fill::NonZero,
@@ -500,6 +636,131 @@ impl RegionRaster {
                 depth_or_array_layers: 1,
             },
         );
+        gpu.queue.submit([encoder.finish()]);
+        Ok(true)
+    }
+
+    /// Draws all `regions` of the frame of `list` into `target` with one
+    /// render (Vello's cost per render, all its stages and a submit, is
+    /// paid once a frame instead of once a region): the regions are
+    /// encoded side by side into the scratch texture
+    /// ([`encode_atlas_scene`]), then copied into place. One render per
+    /// region ([`draw`](Self::draw)) when they do not fit a texture as
+    /// large as `target`. `false` if the frame is too complex for Vello
+    /// (nothing was drawn); call [`crate::gpu_video::finish_render`] after.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn draw_all(
+        &mut self,
+        gpu: &mut Gpu<'_>,
+        videos: &mut GpuVideos,
+        list: &DisplayList,
+        scale: f32,
+        background: Color,
+        size: (u32, u32),
+        frames: &dyn VideoFrames,
+        regions: &[crate::DamageRect],
+        target: &wgpu::Texture,
+    ) -> Result<bool, GfxError> {
+        let regions: Vec<crate::DamageRect> = regions
+            .iter()
+            .copied()
+            .filter(|r| r.width > 0 && r.height > 0)
+            .collect();
+        let packed = match regions.len() {
+            0 => return Ok(true),
+            1 => None,
+            _ => pack_regions(&regions, (target.width(), target.height())),
+        };
+        let Some((cells, atlas)) = packed else {
+            for (i, &r) in regions.iter().enumerate() {
+                let drawn = self.draw(
+                    gpu,
+                    videos,
+                    i == 0,
+                    list,
+                    scale,
+                    background,
+                    size,
+                    frames,
+                    r,
+                    None,
+                    target,
+                )?;
+                if !drawn {
+                    return Ok(false);
+                }
+            }
+            return Ok(true);
+        };
+        let encode_span =
+            rustomium_base::trace::span(rustomium_base::trace::Category::Gpu, "Encode regions");
+        let placed: Vec<_> = regions.iter().copied().zip(cells.iter().copied()).collect();
+        let stats = crate::gpu_video::prepare_atlas_scene(
+            &mut self.scene,
+            videos,
+            list,
+            scale,
+            size,
+            &placed,
+            atlas,
+            frames,
+            gpu,
+        );
+        drop(encode_span);
+        if !stats.fits_gpu() {
+            return Ok(false);
+        }
+        let _render_span =
+            rustomium_base::trace::span(rustomium_base::trace::Category::Gpu, "Render regions");
+        let atlas_rect = crate::DamageRect::new(0, 0, atlas.0, atlas.1);
+        let view = self.scratch_for(gpu.device, atlas_rect, (target.width(), target.height()));
+        gpu.renderer
+            .render_to_texture(
+                gpu.device,
+                gpu.queue,
+                &self.scene,
+                &view,
+                &RenderParams {
+                    base_color: to_color(background),
+                    width: atlas.0,
+                    height: atlas.1,
+                    antialiasing_method: AaConfig::Area,
+                },
+            )
+            .map_err(|e| GfxError::Gpu(e.to_string()))?;
+        let Some((scratch, _)) = &self.scratch else {
+            return Ok(true);
+        };
+        let mut encoder = gpu
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("rustomium damage copy"),
+            });
+        for (region, (cx, cy)) in placed {
+            encoder.copy_texture_to_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: scratch,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d { x: cx, y: cy, z: 0 },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                wgpu::TexelCopyTextureInfo {
+                    texture: target,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d {
+                        x: region.x,
+                        y: region.y,
+                        z: 0,
+                    },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                wgpu::Extent3d {
+                    width: region.width,
+                    height: region.height,
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
         gpu.queue.submit([encoder.finish()]);
         Ok(true)
     }
@@ -678,5 +939,39 @@ impl Backend for GpuBackend<'_> {
 
     fn pop_layer(&mut self) {
         self.scene.pop_layer();
+    }
+}
+
+#[cfg(test)]
+mod pack_tests {
+    use super::pack_regions;
+    use crate::DamageRect;
+
+    #[test]
+    fn regions_are_packed_without_overlap() {
+        let regions = [
+            DamageRect::new(0, 0, 64, 32),
+            DamageRect::new(500, 300, 640, 128),
+            DamageRect::new(10, 900, 32, 32),
+            DamageRect::new(1800, 40, 96, 400),
+        ];
+        let (cells, (w, h)) = pack_regions(&regions, (1024, 1024)).unwrap();
+        let boxes: Vec<_> = regions
+            .iter()
+            .zip(&cells)
+            .map(|(r, &(x, y))| (x, y, x + r.width, y + r.height))
+            .collect();
+        for (i, a) in boxes.iter().enumerate() {
+            assert!(a.2 <= w && a.3 <= h && w <= 1024 && h <= 1024);
+            for b in &boxes[i + 1..] {
+                assert!(
+                    a.2 <= b.0 || b.2 <= a.0 || a.3 <= b.1 || b.3 <= a.1,
+                    "{a:?} {b:?}"
+                );
+            }
+        }
+        // Too large for the texture: drawn one by one.
+        assert!(pack_regions(&[DamageRect::new(0, 0, 2000, 10)], (1024, 1024)).is_none());
+        assert!(pack_regions(&[DamageRect::new(0, 0, 800, 800); 2], (1024, 1024)).is_none());
     }
 }

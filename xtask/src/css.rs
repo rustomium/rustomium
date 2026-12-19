@@ -15,7 +15,11 @@
 //!   trimmed (the current specification trims, the suite does not);
 //! - EOF-in-string/url parse errors are appended after the last token, as
 //!   the suite expects;
-//! - numbers are compared with a small tolerance.
+//! - numbers are compared with a small tolerance;
+//! - the colour files predate a few CSS Color 4/5 resolutions that WPT
+//!   (`css/css-color/parsing`) and browsers follow; their expectations are
+//!   rewritten to the current specification by
+//!   [`current_color_expectation`] (each rule cites its section).
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -131,7 +135,10 @@ fn run_job(job: &Job) -> Outcome {
         Some(v) => v,
         None => return Outcome::Fail("unsupported input".into()),
     };
-    let expected = normalize(job.file, &job.expected);
+    let mut expected = normalize(job.file, &job.expected);
+    if job.file.starts_with("color_") {
+        expected = current_color_expectation(&expected, &actual);
+    }
     if json_eq(&actual, &expected) {
         Outcome::Pass
     } else {
@@ -483,4 +490,95 @@ fn colors_eq(a: &str, b: &str) -> bool {
                     _ => false,
                 }
         })
+}
+
+/// Rewrites a colour expectation of the suite (generated with an older
+/// cssparser) to what the current specifications require. Each adjustment
+/// is narrow: it only rewrites the part the specification changed, so the
+/// rest of the value is still checked.
+///
+/// - Legacy sRGB serialization (`rgb()`/`rgba()`) writes the red, green and
+///   blue channels as integers: CSS Color 4 §15.2 "Serializing sRGB values"
+///   (<https://drafts.csswg.org/css-color-4/#serializing-sRGB-values>);
+///   WPT `color-valid-hsl.html` expects `hsl(120 30% 50%)` (green 165.75)
+///   as `rgb(89, 166, 89)`. The suite writes unrounded channels.
+/// - `lab()`/`lch()` lightness is clamped to [0, 100] and `oklab()`/`oklch()`
+///   lightness to [0, 1] at parsed-value time: CSS Color 4 §8.2 and §8.3
+///   (<https://drafts.csswg.org/css-color-4/#specifying-lab-lch>,
+///   <https://drafts.csswg.org/css-color-4/#specifying-oklab-oklch>); WPT
+///   `color-valid-lab.html` expects `lab(200 …)` as `lab(100 …)`. The suite
+///   keeps 110 and -10. Likewise a negative `lch()`/`oklch()` chroma is
+///   clamped to 0 (same sections; WPT expects `lch(20 -20 0)` as
+///   `lch(20 0 0)`), where the suite keeps it.
+/// - `hsl()`/`hwb()` with a missing component keep their own form instead
+///   of becoming `rgb()` with `none` as 0 (CSS Color 4 §15.2, legacy forms
+///   with missing components); WPT `color-valid-hsl.html` and
+///   `color-computed-hsl.html` expect `hsl(120 none 50%)` as written. The
+///   value is still checked: our serialization, with `none` read as 0, must
+///   give the suite's colour.
+/// - `device-cmyk()` computes to itself and serializes as `device-cmyk(…)`:
+///   CSS Color 5 §10.3 and §11.5
+///   (<https://drafts.csswg.org/css-color-5/#serializing-device-cmyk-values>).
+///   The suite writes `color(device-cmyk …)`.
+fn current_color_expectation(expected: &Value, actual: &Value) -> Value {
+    match (expected, actual) {
+        (Value::Array(e), Value::Array(a)) if e.len() == a.len() => Value::Array(
+            e.iter()
+                .zip(a)
+                .map(|(e, a)| current_color_expectation(e, a))
+                .collect(),
+        ),
+        (Value::String(e), a) => Value::String(current_color_string(e, a.as_str())),
+        (e, _) => e.clone(),
+    }
+}
+
+fn current_color_string(expected: &str, actual: Option<&str>) -> String {
+    if let Some(rest) = expected.strip_prefix("color(device-cmyk ") {
+        return format!("device-cmyk({rest}");
+    }
+    let Some(open) = expected.find('(') else {
+        return expected.to_owned();
+    };
+    let (name, inner) = (&expected[..open], &expected[open + 1..]);
+    let Some(inner) = inner.strip_suffix(')') else {
+        return expected.to_owned();
+    };
+    match name {
+        "rgb" | "rgba" => {
+            let mut parts: Vec<String> = inner.split(", ").map(str::to_owned).collect();
+            for p in parts.iter_mut().take(3) {
+                if let Ok(v) = p.parse::<f64>() {
+                    *p = format!("{}", v.round());
+                }
+            }
+            let rounded = format!("{name}({})", parts.join(", "));
+            // A legacy hsl()/hwb() with `none`, kept in its own form.
+            if let Some(a) = actual
+                .filter(|a| (a.starts_with("hsl(") || a.starts_with("hwb(")) && a.contains("none"))
+            {
+                let zeroed = a.replace("none", "0");
+                let resolved =
+                    rustomium_style::color::parse_color_str(&zeroed).map(|c| c.to_css_string());
+                if resolved.is_some_and(|r| r == rounded || colors_eq(&r, &rounded)) {
+                    return a.to_owned();
+                }
+            }
+            rounded
+        }
+        "lab" | "lch" | "oklab" | "oklch" => {
+            let max = if name.starts_with("ok") { 1.0 } else { 100.0 };
+            let mut parts: Vec<String> = inner.split(' ').map(str::to_owned).collect();
+            if let Some(Ok(l)) = parts.first().map(|l| l.parse::<f64>()) {
+                parts[0] = format!("{}", l.clamp(0.0, max));
+            }
+            if name.ends_with("ch")
+                && let Some(Ok(c)) = parts.get(1).map(|c| c.parse::<f64>())
+            {
+                parts[1] = format!("{}", c.max(0.0));
+            }
+            format!("{name}({})", parts.join(" "))
+        }
+        _ => expected.to_owned(),
+    }
 }

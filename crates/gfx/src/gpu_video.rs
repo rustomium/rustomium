@@ -617,6 +617,26 @@ pub(crate) fn prepare_region_scene(
     })
 }
 
+/// [`prepare_region_scene`] for all the regions of a render at once,
+/// side by side (see [`crate::gpu::encode_atlas_scene`]).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn prepare_atlas_scene(
+    scene: &mut Scene,
+    videos: &mut GpuVideos,
+    list: &DisplayList,
+    scale: f32,
+    size: (u32, u32),
+    regions: &[(crate::DamageRect, (u32, u32))],
+    atlas: (u32, u32),
+    frames: &dyn VideoFrames,
+    gpu: &mut Gpu<'_>,
+) -> SceneStats {
+    videos.begin_render();
+    crate::gpu::encode_atlas_scene(scene, list, scale, size, regions, atlas, &mut |player| {
+        videos.resolve(player, frames, gpu).image()
+    })
+}
+
 /// Ends a render of a scene made by [`prepare_scene`].
 pub(crate) fn finish_render(videos: &mut GpuVideos, renderer: &mut Renderer) {
     videos.finish_render(renderer);
