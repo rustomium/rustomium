@@ -74,6 +74,10 @@ pub trait WorkletRender: Send + Sync {
     fn process(&self, node: NodeId, io: &mut WorkletIo<'_>) -> WorkletOutcome;
     /// `node` left the graph: its processor can go.
     fn removed(&self, _node: NodeId) {}
+
+    /// A render quantum in which nodes of this renderer may have run
+    /// ended (called once per node).
+    fn quantum_end(&self) {}
 }
 
 /// The renderer of a worklet node (shared by the context's worklet nodes).
@@ -169,9 +173,10 @@ impl Processor for WorkletNode {
         for (o, out) in self.outputs.iter_mut().enumerate() {
             let n = match &self.channels {
                 OutputChannels::Fixed(v) => v.get(o).copied().unwrap_or(1),
-                OutputChannels::FollowInput => cx.inputs.first().map_or(1, |b| {
-                    if b.silent { 1 } else { b.channels() }
-                }),
+                OutputChannels::FollowInput => cx
+                    .inputs
+                    .first()
+                    .map_or(1, |b| if b.silent { 1 } else { b.channels() }),
                 OutputChannels::Mono => 1,
             };
             out.clear();
@@ -215,6 +220,14 @@ impl Processor for WorkletNode {
 
     fn attached(&mut self, node: NodeId) {
         self.node = Some(node);
+    }
+
+    fn wants_quantum_end(&self) -> bool {
+        true
+    }
+
+    fn quantum_end(&mut self) {
+        self.render.quantum_end();
     }
 
     fn as_any(&mut self) -> &mut dyn Any {

@@ -264,6 +264,28 @@ impl OutputHandle {
     }
 }
 
+/// Reads a context's rendered frame count from any thread (see
+/// [`Context::clock`]).
+#[derive(Clone)]
+pub struct FrameClock {
+    shared: Arc<Shared>,
+}
+
+impl std::fmt::Debug for FrameClock {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FrameClock")
+            .field("frames", &self.frames())
+            .finish()
+    }
+}
+
+impl FrameClock {
+    /// Frames rendered (the frame of the next render quantum).
+    pub fn frames(&self) -> u64 {
+        self.shared.frames.load(Ordering::Acquire)
+    }
+}
+
 /// An `AudioContext` or `OfflineAudioContext`'s engine.
 pub struct Context {
     shared: Arc<Shared>,
@@ -358,6 +380,13 @@ impl Context {
     /// Frames rendered (`currentTime × sampleRate`).
     pub fn frames(&self) -> u64 {
         self.shared.frames.load(Ordering::Acquire)
+    }
+
+    /// A handle reading [`Context::frames`] from other threads.
+    pub fn clock(&self) -> FrameClock {
+        FrameClock {
+            shared: self.shared.clone(),
+        }
     }
 
     /// `currentTime`.

@@ -87,6 +87,14 @@ pub(crate) trait Processor: Send {
 
     /// The node was added to the graph with this id.
     fn attached(&mut self, _node: NodeId) {}
+
+    /// Whether [`Processor::quantum_end`] should be called.
+    fn wants_quantum_end(&self) -> bool {
+        false
+    }
+
+    /// The render quantum ended (every node ran).
+    fn quantum_end(&mut self) {}
 }
 
 /// A node in the graph.
@@ -131,6 +139,8 @@ pub(crate) struct Graph {
     /// Inputs mixed into the listener's params (rare; from the previous
     /// quantum).
     listener_inputs: Vec<Vec<(NodeId, usize)>>,
+    /// Nodes told when a quantum ends ([`Processor::wants_quantum_end`]).
+    quantum_ends: Vec<u32>,
 }
 
 impl std::fmt::Debug for Graph {
@@ -170,6 +180,7 @@ impl Graph {
             listener,
             events: Vec::new(),
             listener_inputs: vec![Vec::new(); 9],
+            quantum_ends: Vec::new(),
         }
     }
 
@@ -212,6 +223,9 @@ impl Graph {
             .copied()
             .unwrap_or(self.nodes.len() as u32);
         proc.attached(NodeId(next));
+        if proc.wants_quantum_end() {
+            self.quantum_ends.push(next);
+        }
         let slot = NodeSlot {
             proc,
             inputs: vec![Vec::new(); n_inputs],
@@ -630,6 +644,11 @@ impl Graph {
         }
         self.order = order;
         self.frame += QUANTUM as u64;
+        for &i in &self.quantum_ends {
+            if let Some(Some(n)) = self.nodes.get_mut(i as usize) {
+                n.proc.quantum_end();
+            }
+        }
         self.sweep();
         &self.outs[self.destination.0 as usize][0]
     }
@@ -711,6 +730,7 @@ impl Graph {
         let Some(slot) = self.nodes[i].take() else {
             return;
         };
+        self.quantum_ends.retain(|&n| n != id.0);
         for p in &slot.params {
             if let Some(s) = self.params.get_mut(p.0 as usize) {
                 *s = None;
