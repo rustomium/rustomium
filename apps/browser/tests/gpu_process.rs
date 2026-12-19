@@ -448,6 +448,11 @@ fn offscreen_and_clipped_animations_draw_no_frames() {
                 && s["windows"][0]["tabs"][0]["title"] == "unseen"
                 && s["windows"][0]["tabs"][0]["loading"] == false
         });
+        if flag == "--gpu-process" {
+            // The window draws itself until the GPU process is up, which
+            // then draws the page anew.
+            b.wait_for("frames from the GPU process", |s| presented(s) >= 1);
+        }
         std::thread::sleep(Duration::from_secs(1));
         let frames = |s: &Value| s["windows"][0]["frames"].as_u64().unwrap();
         let before = b.state();
