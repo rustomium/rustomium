@@ -1,6 +1,6 @@
 //! Maps from attribute values (`id`, `name`) to the first element in tree
-//! order that has them, for `getElementById` and named access on the
-//! window.
+//! order that has them, for named access on the window and the document
+//! (`getElementById` uses the DOM's own id index).
 //!
 //! Building one walks the whole document. Pages mutate the DOM between
 //! lookups all the time (a class here, a text node there), so a map is not
@@ -131,9 +131,4 @@ pub(crate) fn lookup(
             found
         }
     }
-}
-
-/// `getElementById`: the `id` attribute.
-pub(crate) fn id_keys(e: &ElementData) -> [Option<&str>; 2] {
-    [e.attribute("id"), None]
 }

@@ -741,6 +741,8 @@ pub struct Dom {
     index_stamp: AtomicU32,
     /// Children visited computing cached indices (see [`Dom::index_work`]).
     index_work: AtomicU64,
+    /// Elements by id (see [`crate::ids`]).
+    pub(crate) ids: crate::ids::IdIndex,
 }
 
 /// The parsed `style` attributes left with elements (see
@@ -1054,6 +1056,12 @@ impl Dom {
         self.version = self.version.wrapping_add(1);
         self.record_change(DomChange::Data(id));
         self.version = self.version.wrapping_sub(1);
+        if self
+            .try_node(id)
+            .is_some_and(|n| matches!(n.data, NodeData::Element(_)))
+        {
+            self.ids.touch(id);
+        }
         self.node_mut_unrecorded(id)
     }
 
@@ -1083,6 +1091,7 @@ impl Dom {
         if is_html_image(&data) {
             self.html_images += 1;
         }
+        let element = matches!(data, NodeData::Element(_));
         let make = |id: NodeId| Node {
             parent: None,
             first_child: None,
@@ -1104,6 +1113,9 @@ impl Dom {
                 generation: slot.generation,
             };
             slot.node = Some(make(id));
+            if element {
+                self.ids.touch(id);
+            }
             return id;
         }
         let index = u32::try_from(self.slots.len()).expect("fewer than 2^32 nodes");
@@ -1115,6 +1127,9 @@ impl Dom {
             generation: 0,
             node: Some(make(id)),
         });
+        if element {
+            self.ids.touch(id);
+        }
         id
     }
 
@@ -1126,6 +1141,7 @@ impl Dom {
         {
             let image = is_html_image(&node.data);
             let document = matches!(node.data, NodeData::Document(_));
+            let element = matches!(node.data, NodeData::Element(_));
             let reflected = node.reflector.is_some();
             // Dropped in place: taking the node out first copied all of it
             // (a page replacing large subtrees frees thousands at a time).
@@ -1139,6 +1155,9 @@ impl Dom {
             }
             if reflected {
                 set_bit(&mut self.reflected, id.index, false);
+            }
+            if element {
+                self.ids.touch(id);
             }
             if !self.inline_styles.0.is_empty() {
                 self.inline_styles.0.remove(&id);

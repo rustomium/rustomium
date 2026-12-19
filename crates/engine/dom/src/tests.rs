@@ -1247,3 +1247,62 @@ fn descendant_elements_are_the_element_descendants() {
     }
     assert!(nodes > 12);
 }
+
+/// The id index follows id changes, insertions, removals and scopes, and
+/// answers with the first element in tree order.
+#[test]
+fn elements_by_id() {
+    let mut dom = Dom::new();
+    let document = parse_document(
+        &mut dom,
+        "<div id=a></div><p><span id=b></span><i id=a></i></p>",
+        ParseOptions::default(),
+    );
+    let body = dom
+        .descendant_elements(document)
+        .find(|&(_, e)| &*e.local_name == "body")
+        .unwrap()
+        .0;
+    let div = dom.first_child(body).unwrap();
+    let p = dom.next_sibling(div).unwrap();
+    let span = dom.first_child(p).unwrap();
+    let i = dom.next_sibling(span).unwrap();
+    assert_eq!(dom.first_element_with_id(document, "a"), Some(div));
+    assert_eq!(dom.elements_with_id(document, "a"), vec![div, i]);
+    assert_eq!(dom.first_element_with_id(p, "a"), Some(i));
+    assert_eq!(dom.first_element_with_id(document, "A"), None);
+    assert_eq!(dom.first_element_with_id(document, ""), None);
+    // The scope itself is not below itself.
+    assert_eq!(dom.first_element_with_id(span, "b"), None);
+    // Id changes.
+    dom.set_attribute(div, "id", "c");
+    assert_eq!(dom.first_element_with_id(document, "a"), Some(i));
+    assert_eq!(dom.first_element_with_id(document, "c"), Some(div));
+    dom.remove_attribute(div, "id");
+    assert_eq!(dom.first_element_with_id(document, "c"), None);
+    // Moves: the first in tree order wins.
+    dom.set_attribute(div, "id", "b");
+    assert_eq!(dom.first_element_with_id(document, "b"), Some(div));
+    dom.remove(div);
+    assert_eq!(dom.first_element_with_id(document, "b"), Some(span));
+    assert_eq!(dom.first_element_with_id(div, "b"), None);
+    dom.append_child(body, div).unwrap();
+    assert_eq!(dom.first_element_with_id(document, "b"), Some(span));
+    assert_eq!(dom.elements_with_id(document, "b"), vec![span, div]);
+    // Detached subtrees are scopes of their own.
+    let frag = dom.create_document_fragment(document);
+    let x = dom.create_html_element(document, "b");
+    dom.set_attribute(x, "id", "a");
+    dom.append_child(frag, x).unwrap();
+    assert_eq!(dom.first_element_with_id(frag, "a"), Some(x));
+    assert_eq!(dom.elements_with_id(document, "a"), vec![i]);
+    // Clones carry their ids.
+    let copy = dom.clone_node(i, false);
+    dom.append_child(frag, copy).unwrap();
+    assert_eq!(dom.elements_with_id(frag, "a"), vec![x, copy]);
+    // A namespaced `id` is not the id.
+    let y = dom.create_html_element(document, "b");
+    dom.set_attribute_ns(y, Some(Namespace::Xml), Some("xml"), "id", "z");
+    dom.append_child(body, y).unwrap();
+    assert_eq!(dom.first_element_with_id(document, "z"), None);
+}

@@ -141,7 +141,6 @@ fn install_with(
         url: std::cell::RefCell::new(url.to_owned()),
         global: std::cell::Cell::new(None),
         windows: std::cell::RefCell::new(Vec::new()),
-        id_cache: std::cell::RefCell::new(None),
         view: std::cell::RefCell::new(None),
         custom: std::cell::RefCell::new(Default::default()),
         undo: std::cell::RefCell::new(Default::default()),
