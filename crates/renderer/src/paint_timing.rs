@@ -36,18 +36,21 @@ impl Engine {
         key: u64,
         boxes: bool,
     ) -> Option<PaintedFrame> {
-        if !self.children.is_empty() || dom.node_document(document) != document {
-            self.sync_frame_engines(dom, document, 0);
-        }
-        let child = self
-            .children
-            .iter()
-            .find(|(_, c)| c.document == document || c.engine.contains_document(document))
-            .map(|(k, _)| *k);
-        if let Some(frame) = child {
-            let c = self.children.get_mut(&frame)?;
-            return c.engine.painted(dom, document, key, boxes);
-        }
+        // A frame document is laid out by its frame's engine (never by
+        // this one: that would replace the page's layout and styles, and
+        // with them the before-change styles of its transitions).
+        self.engine_for_document(dom, document)
+            .painted_here(dom, document, key, boxes)
+    }
+
+    /// [`Engine::painted`] for this engine's own document.
+    fn painted_here(
+        &mut self,
+        dom: &Dom,
+        document: NodeId,
+        key: u64,
+        boxes: bool,
+    ) -> Option<PaintedFrame> {
         self.ensure_layout(dom, document);
         let mut h = std::collections::hash_map::DefaultHasher::new();
         self.layout_count.hash(&mut h);
