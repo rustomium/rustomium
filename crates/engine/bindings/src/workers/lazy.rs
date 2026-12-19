@@ -54,6 +54,8 @@ pub enum Lazy {
     WorkerFs,
     /// `credentials.js` (window realms, secure contexts).
     Credentials,
+    /// `webcodecs.js` (window and dedicated worker realms).
+    WebCodecs,
     /// `svganimated.js` (window realms; installed by the compatibility
     /// prelude where it ran that part, see [`Lazy::in_place`]).
     SvgAnimated,
@@ -73,6 +75,7 @@ impl Lazy {
             Lazy::WebRtc => "webrtc",
             Lazy::EventSource => "eventsource",
             Lazy::Capture => "capture",
+            Lazy::WebCodecs => "webcodecs",
             Lazy::SvgAnimated => "svganimated",
             Lazy::Fs => "fs",
             Lazy::WorkerFs => "workerfs",
@@ -103,6 +106,7 @@ impl Lazy {
             "webrtc" => Lazy::WebRtc,
             "eventsource" => Lazy::EventSource,
             "capture" => Lazy::Capture,
+            "webcodecs" => Lazy::WebCodecs,
             "svganimated" => Lazy::SvgAnimated,
             "fs" => Lazy::Fs,
             "workerfs" => Lazy::WorkerFs,
@@ -134,6 +138,7 @@ impl Lazy {
             Lazy::WebRtc => crate::webrtc::GLOBALS,
             Lazy::EventSource => &["EventSource"],
             Lazy::Capture => crate::capture::GLOBALS,
+            Lazy::WebCodecs => crate::webcodecs::GLOBALS,
             Lazy::SvgAnimated => SVG_ANIMATED_GLOBALS,
             Lazy::Fs => crate::fs::WINDOW_GLOBALS,
             Lazy::WorkerFs => crate::fs::WORKER_GLOBALS,
@@ -155,6 +160,7 @@ impl Lazy {
             Lazy::WebRtc => &[],
             Lazy::EventSource => &[],
             Lazy::Capture => CAPTURE_MEMBERS,
+            Lazy::WebCodecs => &[],
             Lazy::SvgAnimated => SVG_ANIMATED_MEMBERS,
             Lazy::Fs => FS_MEMBERS,
             Lazy::WorkerFs => &[],
@@ -196,6 +202,7 @@ impl Lazy {
             }
             Lazy::Fs | Lazy::WorkerFs => crate::fs::install_fs_prelude(vm),
             Lazy::Credentials => crate::credentials::install_credentials_prelude(vm),
+            Lazy::WebCodecs => crate::webcodecs::install_webcodecs_prelude(vm),
             Lazy::SvgAnimated => crate::view::run_prelude_module(
                 vm,
                 "rustomium:svganimated",

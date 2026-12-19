@@ -1419,6 +1419,22 @@ pub fn set_image_decoder(decoder: ImageDecoder) {
     let _ = DECODER.set(decoder);
 }
 
+/// Decodes encoded image bytes to unpremultiplied RGBA8 pixels (for
+/// `ImageDecoder`): `(pixels, width, height)`.
+pub(crate) fn decode_rgba(bytes: &[u8]) -> Option<(Vec<u8>, u32, u32)> {
+    let decode = DECODER.get()?;
+    let image = decode(bytes).and_then(|i| CanvasImage::from_image(&i))?;
+    let (w, h) = (image.width(), image.height());
+    let px = image.premultiplied_pixels()?;
+    let out = px
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .flat_map(|&p| rustomium_canvas::unpremultiply(p))
+        .collect();
+    Some((out, w, h))
+}
+
 /// `N.decodeBitmap(buffer)` → bitmap handle, or `null` if the bytes are not
 /// a decodable image (or no decoder is installed).
 fn n_decode_bitmap(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {

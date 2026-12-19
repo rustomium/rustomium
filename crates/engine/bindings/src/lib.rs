@@ -64,6 +64,7 @@ mod urlpattern;
 pub mod view;
 pub mod wakelock;
 pub mod webaudio;
+pub mod webcodecs;
 pub mod webgl;
 pub mod webrtc;
 pub mod websocket;

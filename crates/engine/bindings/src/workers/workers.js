@@ -776,6 +776,10 @@
     'TrustedHTML', 'TrustedScript', 'TrustedScriptURL', 'TrustedTypePolicy', 'Iterator', 'scheduler', 'Scheduler',
     'TaskController', 'TaskSignal', 'TaskPriorityChangeEvent']);
   const WORKER_FAMILIES = /^(IDB|Readable|Writable|Transform|FileSystem|__rustomium)/;
+  // WebCodecs: [Exposed=(Window,DedicatedWorker)].
+  const DEDICATED_NAMES = new Set(['VideoColorSpace', 'EncodedVideoChunk', 'EncodedAudioChunk', 'AudioData',
+    'VideoFrame', 'VideoDecoder', 'AudioDecoder', 'VideoEncoder', 'AudioEncoder', 'ImageDecoder', 'ImageTrack',
+    'ImageTrackList']);
 
   N.setHook('workerScope', function workerScope(kind) {
     if (kind === 'audioworklet') { workletScope(); return; }
@@ -785,7 +789,9 @@
     const isModule = info[2];
     const scope = info[3];
     const es = new Set(N.esGlobals());
-    const allowed = (name) => es.has(name) || WORKER_NAMES.has(name) || WORKER_FAMILIES.test(name);
+    const dedicated = kind !== 'shared' && kind !== 'service';
+    const allowed = (name) => es.has(name) || WORKER_NAMES.has(name) || WORKER_FAMILIES.test(name) ||
+      (dedicated && DEDICATED_NAMES.has(name));
 
     // Capture what the worker keeps from the window environment.
     let fontSet = null;

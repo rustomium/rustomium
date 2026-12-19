@@ -222,7 +222,12 @@
       if (info[0] !== 1) return null;
       return [image, info[1], info[2], info[3] !== false];
     }
-    if (G.VideoFrame && image instanceof G.VideoFrame) return null;
+    // A VideoFrame draws its visible rect at its display size.
+    if (G.VideoFrame && image instanceof G.VideoFrame) {
+      const px = G.VideoFrame[Symbol.for('rustomium.videoFramePixels')](image);
+      if (!px) return null;
+      return [N.bitmapFromData(px[0], 0, px[1], px[2]), px[1], px[2], true];
+    }
     throw new TypeError(`Failed to execute '${method}' on '${iface}': The provided value is not of type '(CSSImageValue or HTMLCanvasElement or HTMLImageElement or HTMLVideoElement or ImageBitmap or OffscreenCanvas or SVGImageElement or VideoFrame)'.`);
   }
 
