@@ -44,6 +44,9 @@ pub enum Lazy {
     WebRtc,
     /// `eventsource.js` (window and worker realms).
     EventSource,
+    /// `svganimated.js` (window realms; installed by the compatibility
+    /// prelude where it ran that part, see [`Lazy::in_place`]).
+    SvgAnimated,
 }
 
 impl Lazy {
@@ -59,7 +62,18 @@ impl Lazy {
             Lazy::WebAudio => "webaudio",
             Lazy::WebRtc => "webrtc",
             Lazy::EventSource => "eventsource",
+            Lazy::SvgAnimated => "svganimated",
         }
+    }
+
+    /// The prelude defines its properties over its stubs (which stay in
+    /// place while it runs, as plain accessors), so the order of the
+    /// properties is the one of a prelude run at start-up; it defines
+    /// nothing where no stub of its own is (`N.isStub`). Its globals are
+    /// stubbed only where missing, its members are enumerable (as it
+    /// defines them) and take assignments (loading first).
+    fn in_place(self) -> bool {
+        self == Lazy::SvgAnimated
     }
 
     fn from_name(s: &str) -> Option<Lazy> {
@@ -74,6 +88,7 @@ impl Lazy {
             "webaudio" => Lazy::WebAudio,
             "webrtc" => Lazy::WebRtc,
             "eventsource" => Lazy::EventSource,
+            "svganimated" => Lazy::SvgAnimated,
             _ => return None,
         })
     }
@@ -100,6 +115,7 @@ impl Lazy {
             Lazy::WebAudio => crate::webaudio::GLOBALS,
             Lazy::WebRtc => crate::webrtc::GLOBALS,
             Lazy::EventSource => &["EventSource"],
+            Lazy::SvgAnimated => SVG_ANIMATED_GLOBALS,
         }
     }
 
@@ -116,6 +132,7 @@ impl Lazy {
             Lazy::WebAudio => &[],
             Lazy::WebRtc => &[],
             Lazy::EventSource => &[],
+            Lazy::SvgAnimated => SVG_ANIMATED_MEMBERS,
         }
     }
 
@@ -145,6 +162,12 @@ impl Lazy {
             Lazy::WebAudio => crate::webaudio::install_webaudio_prelude(vm),
             Lazy::WebRtc => crate::webrtc::install_webrtc_prelude(vm),
             Lazy::EventSource => crate::eventsource::install_eventsource_prelude(vm),
+            Lazy::SvgAnimated => crate::view::run_prelude_module(
+                vm,
+                "rustomium:svganimated",
+                SVG_ANIMATED_PRELUDE,
+                SVG_ANIMATED_NATIVES,
+            ),
         }
     }
 }
@@ -277,6 +300,1440 @@ const CANVAS_MEMBERS: &[Member] = &[
     ),
 ];
 
+/// The globals of the SVG animated-attribute prelude.
+const SVG_ANIMATED_GLOBALS: &[&str] = &[
+    "SVGAnimatedString",
+    "SVGAnimatedEnumeration",
+    "SVGAnimatedNumber",
+    "SVGAnimatedInteger",
+    "SVGAnimatedBoolean",
+    "SVGLength",
+    "SVGAnimatedLength",
+    "SVGNumber",
+    "SVGNumberList",
+    "SVGAnimatedNumberList",
+    "SVGUnitTypes",
+];
+
+/// The interface members the SVG animated-attribute prelude defines (in
+/// its order).
+const SVG_ANIMATED_MEMBERS: &[Member] = &[
+    member("SVGFilterElement", "filterUnits", On::Prototype, false),
+    member("SVGFilterElement", "primitiveUnits", On::Prototype, false),
+    member("SVGFilterElement", "x", On::Prototype, false),
+    member("SVGFilterElement", "y", On::Prototype, false),
+    member("SVGFilterElement", "width", On::Prototype, false),
+    member("SVGFilterElement", "height", On::Prototype, false),
+    member("SVGFilterElement", "href", On::Prototype, false),
+    member("SVGFEBlendElement", "x", On::Prototype, false),
+    member("SVGFEBlendElement", "y", On::Prototype, false),
+    member("SVGFEBlendElement", "width", On::Prototype, false),
+    member("SVGFEBlendElement", "height", On::Prototype, false),
+    member("SVGFEBlendElement", "result", On::Prototype, false),
+    member("SVGFEColorMatrixElement", "x", On::Prototype, false),
+    member("SVGFEColorMatrixElement", "y", On::Prototype, false),
+    member("SVGFEColorMatrixElement", "width", On::Prototype, false),
+    member("SVGFEColorMatrixElement", "height", On::Prototype, false),
+    member("SVGFEColorMatrixElement", "result", On::Prototype, false),
+    member("SVGFEComponentTransferElement", "x", On::Prototype, false),
+    member("SVGFEComponentTransferElement", "y", On::Prototype, false),
+    member(
+        "SVGFEComponentTransferElement",
+        "width",
+        On::Prototype,
+        false,
+    ),
+    member(
+        "SVGFEComponentTransferElement",
+        "height",
+        On::Prototype,
+        false,
+    ),
+    member(
+        "SVGFEComponentTransferElement",
+        "result",
+        On::Prototype,
+        false,
+    ),
+    member("SVGFECompositeElement", "x", On::Prototype, false),
+    member("SVGFECompositeElement", "y", On::Prototype, false),
+    member("SVGFECompositeElement", "width", On::Prototype, false),
+    member("SVGFECompositeElement", "height", On::Prototype, false),
+    member("SVGFECompositeElement", "result", On::Prototype, false),
+    member("SVGFEConvolveMatrixElement", "x", On::Prototype, false),
+    member("SVGFEConvolveMatrixElement", "y", On::Prototype, false),
+    member("SVGFEConvolveMatrixElement", "width", On::Prototype, false),
+    member("SVGFEConvolveMatrixElement", "height", On::Prototype, false),
+    member("SVGFEConvolveMatrixElement", "result", On::Prototype, false),
+    member("SVGFEDiffuseLightingElement", "x", On::Prototype, false),
+    member("SVGFEDiffuseLightingElement", "y", On::Prototype, false),
+    member("SVGFEDiffuseLightingElement", "width", On::Prototype, false),
+    member(
+        "SVGFEDiffuseLightingElement",
+        "height",
+        On::Prototype,
+        false,
+    ),
+    member(
+        "SVGFEDiffuseLightingElement",
+        "result",
+        On::Prototype,
+        false,
+    ),
+    member("SVGFEDisplacementMapElement", "x", On::Prototype, false),
+    member("SVGFEDisplacementMapElement", "y", On::Prototype, false),
+    member("SVGFEDisplacementMapElement", "width", On::Prototype, false),
+    member(
+        "SVGFEDisplacementMapElement",
+        "height",
+        On::Prototype,
+        false,
+    ),
+    member(
+        "SVGFEDisplacementMapElement",
+        "result",
+        On::Prototype,
+        false,
+    ),
+    member("SVGFEDropShadowElement", "x", On::Prototype, false),
+    member("SVGFEDropShadowElement", "y", On::Prototype, false),
+    member("SVGFEDropShadowElement", "width", On::Prototype, false),
+    member("SVGFEDropShadowElement", "height", On::Prototype, false),
+    member("SVGFEDropShadowElement", "result", On::Prototype, false),
+    member("SVGFEFloodElement", "x", On::Prototype, false),
+    member("SVGFEFloodElement", "y", On::Prototype, false),
+    member("SVGFEFloodElement", "width", On::Prototype, false),
+    member("SVGFEFloodElement", "height", On::Prototype, false),
+    member("SVGFEFloodElement", "result", On::Prototype, false),
+    member("SVGFEGaussianBlurElement", "x", On::Prototype, false),
+    member("SVGFEGaussianBlurElement", "y", On::Prototype, false),
+    member("SVGFEGaussianBlurElement", "width", On::Prototype, false),
+    member("SVGFEGaussianBlurElement", "height", On::Prototype, false),
+    member("SVGFEGaussianBlurElement", "result", On::Prototype, false),
+    member("SVGFEImageElement", "x", On::Prototype, false),
+    member("SVGFEImageElement", "y", On::Prototype, false),
+    member("SVGFEImageElement", "width", On::Prototype, false),
+    member("SVGFEImageElement", "height", On::Prototype, false),
+    member("SVGFEImageElement", "result", On::Prototype, false),
+    member("SVGFEMergeElement", "x", On::Prototype, false),
+    member("SVGFEMergeElement", "y", On::Prototype, false),
+    member("SVGFEMergeElement", "width", On::Prototype, false),
+    member("SVGFEMergeElement", "height", On::Prototype, false),
+    member("SVGFEMergeElement", "result", On::Prototype, false),
+    member("SVGFEMorphologyElement", "x", On::Prototype, false),
+    member("SVGFEMorphologyElement", "y", On::Prototype, false),
+    member("SVGFEMorphologyElement", "width", On::Prototype, false),
+    member("SVGFEMorphologyElement", "height", On::Prototype, false),
+    member("SVGFEMorphologyElement", "result", On::Prototype, false),
+    member("SVGFEOffsetElement", "x", On::Prototype, false),
+    member("SVGFEOffsetElement", "y", On::Prototype, false),
+    member("SVGFEOffsetElement", "width", On::Prototype, false),
+    member("SVGFEOffsetElement", "height", On::Prototype, false),
+    member("SVGFEOffsetElement", "result", On::Prototype, false),
+    member("SVGFESpecularLightingElement", "x", On::Prototype, false),
+    member("SVGFESpecularLightingElement", "y", On::Prototype, false),
+    member(
+        "SVGFESpecularLightingElement",
+        "width",
+        On::Prototype,
+        false,
+    ),
+    member(
+        "SVGFESpecularLightingElement",
+        "height",
+        On::Prototype,
+        false,
+    ),
+    member(
+        "SVGFESpecularLightingElement",
+        "result",
+        On::Prototype,
+        false,
+    ),
+    member("SVGFETileElement", "x", On::Prototype, false),
+    member("SVGFETileElement", "y", On::Prototype, false),
+    member("SVGFETileElement", "width", On::Prototype, false),
+    member("SVGFETileElement", "height", On::Prototype, false),
+    member("SVGFETileElement", "result", On::Prototype, false),
+    member("SVGFETurbulenceElement", "x", On::Prototype, false),
+    member("SVGFETurbulenceElement", "y", On::Prototype, false),
+    member("SVGFETurbulenceElement", "width", On::Prototype, false),
+    member("SVGFETurbulenceElement", "height", On::Prototype, false),
+    member("SVGFETurbulenceElement", "result", On::Prototype, false),
+    member("SVGFEBlendElement", "in1", On::Prototype, false),
+    member("SVGFEColorMatrixElement", "in1", On::Prototype, false),
+    member("SVGFEComponentTransferElement", "in1", On::Prototype, false),
+    member("SVGFECompositeElement", "in1", On::Prototype, false),
+    member("SVGFEConvolveMatrixElement", "in1", On::Prototype, false),
+    member("SVGFEDiffuseLightingElement", "in1", On::Prototype, false),
+    member("SVGFEDisplacementMapElement", "in1", On::Prototype, false),
+    member("SVGFEDropShadowElement", "in1", On::Prototype, false),
+    member("SVGFEGaussianBlurElement", "in1", On::Prototype, false),
+    member("SVGFEMergeNodeElement", "in1", On::Prototype, false),
+    member("SVGFEMorphologyElement", "in1", On::Prototype, false),
+    member("SVGFEOffsetElement", "in1", On::Prototype, false),
+    member("SVGFESpecularLightingElement", "in1", On::Prototype, false),
+    member("SVGFETileElement", "in1", On::Prototype, false),
+    member("SVGFEBlendElement", "in2", On::Prototype, false),
+    member("SVGFECompositeElement", "in2", On::Prototype, false),
+    member("SVGFEDisplacementMapElement", "in2", On::Prototype, false),
+    member("SVGFEBlendElement", "mode", On::Prototype, false),
+    member(
+        "SVGFEBlendElement",
+        "SVG_FEBLEND_MODE_UNKNOWN",
+        On::Interface,
+        false,
+    ),
+    member(
+        "SVGFEBlendElement",
+        "SVG_FEBLEND_MODE_UNKNOWN",
+        On::Prototype,
+        false,
+    ),
+    member(
+        "SVGFEBlendElement",
+        "SVG_FEBLEND_MODE_NORMAL",
+        On::Interface,
+        false,
+    ),
+    member(
+        "SVGFEBlendElement",
+        "SVG_FEBLEND_MODE_NORMAL",
+        On::Prototype,
+        false,
+    ),
+    member(
+        "SVGFEBlendElement",
+        "SVG_FEBLEND_MODE_MULTIPLY",
+        On::Interface,
+        false,
+    ),
+    member(
+        "SVGFEBlendElement",
+        "SVG_FEBLEND_MODE_MULTIPLY",
+        On::Prototype,
+        false,
+    ),
+    member(
+        "SVGFEBlendElement",
+        "SVG_FEBLEND_MODE_SCREEN",
+        On::Interface,
+        false,
+    ),
+    member(
+        "SVGFEBlendElement",
+        "SVG_FEBLEND_MODE_SCREEN",
+        On::Prototype,
+        false,
+    ),
+    member(
+        "SVGFEBlendElement",
+        "SVG_FEBLEND_MODE_DARKEN",
+        On::Interface,
+        false,
+    ),
+    member(
+        "SVGFEBlendElement",
+        "SVG_FEBLEND_MODE_DARKEN",
+        On::Prototype,
+        false,
+    ),
+    member(
+        "SVGFEBlendElement",
+        "SVG_FEBLEND_MODE_LIGHTEN",
+        On::Interface,
+        false,
+    ),
+    member(
+        "SVGFEBlendElement",
+        "SVG_FEBLEND_MODE_LIGHTEN",
+        On::Prototype,
+        false,
+    ),
+    member(
+        "SVGFEBlendElement",
+        "SVG_FEBLEND_MODE_OVERLAY",
+        On::Interface,
+        false,
+    ),
+    member(
+        "SVGFEBlendElement",
+        "SVG_FEBLEND_MODE_OVERLAY",
+        On::Prototype,
+        false,
+    ),
+    member(
+        "SVGFEBlendElement",
+        "SVG_FEBLEND_MODE_COLOR_DODGE",
+        On::Interface,
+        false,
+    ),
+    member(
+        "SVGFEBlendElement",
+        "SVG_FEBLEND_MODE_COLOR_DODGE",
+        On::Prototype,
+        false,
+    ),
+    member(
+        "SVGFEBlendElement",
+        "SVG_FEBLEND_MODE_COLOR_BURN",
+        On::Interface,
+        false,
+    ),
+    member(
+        "SVGFEBlendElement",
+        "SVG_FEBLEND_MODE_COLOR_BURN",
+        On::Prototype,
+        false,
+    ),
+    member(
+        "SVGFEBlendElement",
+        "SVG_FEBLEND_MODE_HARD_LIGHT",
+        On::Interface,
+        false,
+    ),
+    member(
+        "SVGFEBlendElement",
+        "SVG_FEBLEND_MODE_HARD_LIGHT",
+        On::Prototype,
+        false,
+    ),
+    member(
+        "SVGFEBlendElement",
+        "SVG_FEBLEND_MODE_SOFT_LIGHT",
+        On::Interface,
+        false,
+    ),
+    member(
+        "SVGFEBlendElement",
+        "SVG_FEBLEND_MODE_SOFT_LIGHT",
+        On::Prototype,
+        false,
+    ),
+    member(
+        "SVGFEBlendElement",
+        "SVG_FEBLEND_MODE_DIFFERENCE",
+        On::Interface,
+        false,
+    ),
+    member(
+        "SVGFEBlendElement",
+        "SVG_FEBLEND_MODE_DIFFERENCE",
+        On::Prototype,
+        false,
+    ),
+    member(
+        "SVGFEBlendElement",
+        "SVG_FEBLEND_MODE_EXCLUSION",
+        On::Interface,
+        false,
+    ),
+    member(
+        "SVGFEBlendElement",
+        "SVG_FEBLEND_MODE_EXCLUSION",
+        On::Prototype,
+        false,
+    ),
+    member(
+        "SVGFEBlendElement",
+        "SVG_FEBLEND_MODE_HUE",
+        On::Interface,
+        false,
+    ),
+    member(
+        "SVGFEBlendElement",
+        "SVG_FEBLEND_MODE_HUE",
+        On::Prototype,
+        false,
+    ),
+    member(
+        "SVGFEBlendElement",
+        "SVG_FEBLEND_MODE_SATURATION",
+        On::Interface,
+        false,
+    ),
+    member(
+        "SVGFEBlendElement",
+        "SVG_FEBLEND_MODE_SATURATION",
+        On::Prototype,
+        false,
+    ),
+    member(
+        "SVGFEBlendElement",
+        "SVG_FEBLEND_MODE_COLOR",
+        On::Interface,
+        false,
+    ),
+    member(
+        "SVGFEBlendElement",
+        "SVG_FEBLEND_MODE_COLOR",
+        On::Prototype,
+        false,
+    ),
+    member(
+        "SVGFEBlendElement",
+        "SVG_FEBLEND_MODE_LUMINOSITY",
+        On::Interface,
+        false,
+    ),
+    member(
+        "SVGFEBlendElement",
+        "SVG_FEBLEND_MODE_LUMINOSITY",
+        On::Prototype,
+        false,
+    ),
+    member("SVGFEColorMatrixElement", "type", On::Prototype, false),
+    member("SVGFEColorMatrixElement", "values", On::Prototype, false),
+    member(
+        "SVGFEColorMatrixElement",
+        "SVG_FECOLORMATRIX_TYPE_UNKNOWN",
+        On::Interface,
+        false,
+    ),
+    member(
+        "SVGFEColorMatrixElement",
+        "SVG_FECOLORMATRIX_TYPE_UNKNOWN",
+        On::Prototype,
+        false,
+    ),
+    member(
+        "SVGFEColorMatrixElement",
+        "SVG_FECOLORMATRIX_TYPE_MATRIX",
+        On::Interface,
+        false,
+    ),
+    member(
+        "SVGFEColorMatrixElement",
+        "SVG_FECOLORMATRIX_TYPE_MATRIX",
+        On::Prototype,
+        false,
+    ),
+    member(
+        "SVGFEColorMatrixElement",
+        "SVG_FECOLORMATRIX_TYPE_SATURATE",
+        On::Interface,
+        false,
+    ),
+    member(
+        "SVGFEColorMatrixElement",
+        "SVG_FECOLORMATRIX_TYPE_SATURATE",
+        On::Prototype,
+        false,
+    ),
+    member(
+        "SVGFEColorMatrixElement",
+        "SVG_FECOLORMATRIX_TYPE_HUEROTATE",
+        On::Interface,
+        false,
+    ),
+    member(
+        "SVGFEColorMatrixElement",
+        "SVG_FECOLORMATRIX_TYPE_HUEROTATE",
+        On::Prototype,
+        false,
+    ),
+    member(
+        "SVGFEColorMatrixElement",
+        "SVG_FECOLORMATRIX_TYPE_LUMINANCETOALPHA",
+        On::Interface,
+        false,
+    ),
+    member(
+        "SVGFEColorMatrixElement",
+        "SVG_FECOLORMATRIX_TYPE_LUMINANCETOALPHA",
+        On::Prototype,
+        false,
+    ),
+    member(
+        "SVGComponentTransferFunctionElement",
+        "type",
+        On::Prototype,
+        false,
+    ),
+    member(
+        "SVGComponentTransferFunctionElement",
+        "tableValues",
+        On::Prototype,
+        false,
+    ),
+    member(
+        "SVGComponentTransferFunctionElement",
+        "slope",
+        On::Prototype,
+        false,
+    ),
+    member(
+        "SVGComponentTransferFunctionElement",
+        "intercept",
+        On::Prototype,
+        false,
+    ),
+    member(
+        "SVGComponentTransferFunctionElement",
+        "amplitude",
+        On::Prototype,
+        false,
+    ),
+    member(
+        "SVGComponentTransferFunctionElement",
+        "exponent",
+        On::Prototype,
+        false,
+    ),
+    member(
+        "SVGComponentTransferFunctionElement",
+        "offset",
+        On::Prototype,
+        false,
+    ),
+    member(
+        "SVGComponentTransferFunctionElement",
+        "SVG_FECOMPONENTTRANSFER_TYPE_UNKNOWN",
+        On::Interface,
+        false,
+    ),
+    member(
+        "SVGComponentTransferFunctionElement",
+        "SVG_FECOMPONENTTRANSFER_TYPE_UNKNOWN",
+        On::Prototype,
+        false,
+    ),
+    member(
+        "SVGComponentTransferFunctionElement",
+        "SVG_FECOMPONENTTRANSFER_TYPE_IDENTITY",
+        On::Interface,
+        false,
+    ),
+    member(
+        "SVGComponentTransferFunctionElement",
+        "SVG_FECOMPONENTTRANSFER_TYPE_IDENTITY",
+        On::Prototype,
+        false,
+    ),
+    member(
+        "SVGComponentTransferFunctionElement",
+        "SVG_FECOMPONENTTRANSFER_TYPE_TABLE",
+        On::Interface,
+        false,
+    ),
+    member(
+        "SVGComponentTransferFunctionElement",
+        "SVG_FECOMPONENTTRANSFER_TYPE_TABLE",
+        On::Prototype,
+        false,
+    ),
+    member(
+        "SVGComponentTransferFunctionElement",
+        "SVG_FECOMPONENTTRANSFER_TYPE_DISCRETE",
+        On::Interface,
+        false,
+    ),
+    member(
+        "SVGComponentTransferFunctionElement",
+        "SVG_FECOMPONENTTRANSFER_TYPE_DISCRETE",
+        On::Prototype,
+        false,
+    ),
+    member(
+        "SVGComponentTransferFunctionElement",
+        "SVG_FECOMPONENTTRANSFER_TYPE_LINEAR",
+        On::Interface,
+        false,
+    ),
+    member(
+        "SVGComponentTransferFunctionElement",
+        "SVG_FECOMPONENTTRANSFER_TYPE_LINEAR",
+        On::Prototype,
+        false,
+    ),
+    member(
+        "SVGComponentTransferFunctionElement",
+        "SVG_FECOMPONENTTRANSFER_TYPE_GAMMA",
+        On::Interface,
+        false,
+    ),
+    member(
+        "SVGComponentTransferFunctionElement",
+        "SVG_FECOMPONENTTRANSFER_TYPE_GAMMA",
+        On::Prototype,
+        false,
+    ),
+    member("SVGFECompositeElement", "operator", On::Prototype, false),
+    member("SVGFECompositeElement", "k1", On::Prototype, false),
+    member("SVGFECompositeElement", "k2", On::Prototype, false),
+    member("SVGFECompositeElement", "k3", On::Prototype, false),
+    member("SVGFECompositeElement", "k4", On::Prototype, false),
+    member(
+        "SVGFECompositeElement",
+        "SVG_FECOMPOSITE_OPERATOR_UNKNOWN",
+        On::Interface,
+        false,
+    ),
+    member(
+        "SVGFECompositeElement",
+        "SVG_FECOMPOSITE_OPERATOR_UNKNOWN",
+        On::Prototype,
+        false,
+    ),
+    member(
+        "SVGFECompositeElement",
+        "SVG_FECOMPOSITE_OPERATOR_OVER",
+        On::Interface,
+        false,
+    ),
+    member(
+        "SVGFECompositeElement",
+        "SVG_FECOMPOSITE_OPERATOR_OVER",
+        On::Prototype,
+        false,
+    ),
+    member(
+        "SVGFECompositeElement",
+        "SVG_FECOMPOSITE_OPERATOR_IN",
+        On::Interface,
+        false,
+    ),
+    member(
+        "SVGFECompositeElement",
+        "SVG_FECOMPOSITE_OPERATOR_IN",
+        On::Prototype,
+        false,
+    ),
+    member(
+        "SVGFECompositeElement",
+        "SVG_FECOMPOSITE_OPERATOR_OUT",
+        On::Interface,
+        false,
+    ),
+    member(
+        "SVGFECompositeElement",
+        "SVG_FECOMPOSITE_OPERATOR_OUT",
+        On::Prototype,
+        false,
+    ),
+    member(
+        "SVGFECompositeElement",
+        "SVG_FECOMPOSITE_OPERATOR_ATOP",
+        On::Interface,
+        false,
+    ),
+    member(
+        "SVGFECompositeElement",
+        "SVG_FECOMPOSITE_OPERATOR_ATOP",
+        On::Prototype,
+        false,
+    ),
+    member(
+        "SVGFECompositeElement",
+        "SVG_FECOMPOSITE_OPERATOR_XOR",
+        On::Interface,
+        false,
+    ),
+    member(
+        "SVGFECompositeElement",
+        "SVG_FECOMPOSITE_OPERATOR_XOR",
+        On::Prototype,
+        false,
+    ),
+    member(
+        "SVGFECompositeElement",
+        "SVG_FECOMPOSITE_OPERATOR_ARITHMETIC",
+        On::Interface,
+        false,
+    ),
+    member(
+        "SVGFECompositeElement",
+        "SVG_FECOMPOSITE_OPERATOR_ARITHMETIC",
+        On::Prototype,
+        false,
+    ),
+    member("SVGFEConvolveMatrixElement", "orderX", On::Prototype, false),
+    member("SVGFEConvolveMatrixElement", "orderY", On::Prototype, false),
+    member(
+        "SVGFEConvolveMatrixElement",
+        "kernelMatrix",
+        On::Prototype,
+        false,
+    ),
+    member(
+        "SVGFEConvolveMatrixElement",
+        "divisor",
+        On::Prototype,
+        false,
+    ),
+    member("SVGFEConvolveMatrixElement", "bias", On::Prototype, false),
+    member(
+        "SVGFEConvolveMatrixElement",
+        "targetX",
+        On::Prototype,
+        false,
+    ),
+    member(
+        "SVGFEConvolveMatrixElement",
+        "targetY",
+        On::Prototype,
+        false,
+    ),
+    member(
+        "SVGFEConvolveMatrixElement",
+        "edgeMode",
+        On::Prototype,
+        false,
+    ),
+    member(
+        "SVGFEConvolveMatrixElement",
+        "kernelUnitLengthX",
+        On::Prototype,
+        false,
+    ),
+    member(
+        "SVGFEConvolveMatrixElement",
+        "kernelUnitLengthY",
+        On::Prototype,
+        false,
+    ),
+    member(
+        "SVGFEConvolveMatrixElement",
+        "preserveAlpha",
+        On::Prototype,
+        false,
+    ),
+    member(
+        "SVGFEConvolveMatrixElement",
+        "SVG_EDGEMODE_UNKNOWN",
+        On::Interface,
+        false,
+    ),
+    member(
+        "SVGFEConvolveMatrixElement",
+        "SVG_EDGEMODE_UNKNOWN",
+        On::Prototype,
+        false,
+    ),
+    member(
+        "SVGFEConvolveMatrixElement",
+        "SVG_EDGEMODE_DUPLICATE",
+        On::Interface,
+        false,
+    ),
+    member(
+        "SVGFEConvolveMatrixElement",
+        "SVG_EDGEMODE_DUPLICATE",
+        On::Prototype,
+        false,
+    ),
+    member(
+        "SVGFEConvolveMatrixElement",
+        "SVG_EDGEMODE_WRAP",
+        On::Interface,
+        false,
+    ),
+    member(
+        "SVGFEConvolveMatrixElement",
+        "SVG_EDGEMODE_WRAP",
+        On::Prototype,
+        false,
+    ),
+    member(
+        "SVGFEConvolveMatrixElement",
+        "SVG_EDGEMODE_NONE",
+        On::Interface,
+        false,
+    ),
+    member(
+        "SVGFEConvolveMatrixElement",
+        "SVG_EDGEMODE_NONE",
+        On::Prototype,
+        false,
+    ),
+    member(
+        "SVGFEGaussianBlurElement",
+        "SVG_EDGEMODE_UNKNOWN",
+        On::Interface,
+        false,
+    ),
+    member(
+        "SVGFEGaussianBlurElement",
+        "SVG_EDGEMODE_UNKNOWN",
+        On::Prototype,
+        false,
+    ),
+    member(
+        "SVGFEGaussianBlurElement",
+        "SVG_EDGEMODE_DUPLICATE",
+        On::Interface,
+        false,
+    ),
+    member(
+        "SVGFEGaussianBlurElement",
+        "SVG_EDGEMODE_DUPLICATE",
+        On::Prototype,
+        false,
+    ),
+    member(
+        "SVGFEGaussianBlurElement",
+        "SVG_EDGEMODE_WRAP",
+        On::Interface,
+        false,
+    ),
+    member(
+        "SVGFEGaussianBlurElement",
+        "SVG_EDGEMODE_WRAP",
+        On::Prototype,
+        false,
+    ),
+    member(
+        "SVGFEGaussianBlurElement",
+        "SVG_EDGEMODE_NONE",
+        On::Interface,
+        false,
+    ),
+    member(
+        "SVGFEGaussianBlurElement",
+        "SVG_EDGEMODE_NONE",
+        On::Prototype,
+        false,
+    ),
+    member(
+        "SVGFEDiffuseLightingElement",
+        "surfaceScale",
+        On::Prototype,
+        false,
+    ),
+    member(
+        "SVGFEDiffuseLightingElement",
+        "diffuseConstant",
+        On::Prototype,
+        false,
+    ),
+    member(
+        "SVGFEDiffuseLightingElement",
+        "kernelUnitLengthX",
+        On::Prototype,
+        false,
+    ),
+    member(
+        "SVGFEDiffuseLightingElement",
+        "kernelUnitLengthY",
+        On::Prototype,
+        false,
+    ),
+    member(
+        "SVGFESpecularLightingElement",
+        "surfaceScale",
+        On::Prototype,
+        false,
+    ),
+    member(
+        "SVGFESpecularLightingElement",
+        "specularConstant",
+        On::Prototype,
+        false,
+    ),
+    member(
+        "SVGFESpecularLightingElement",
+        "specularExponent",
+        On::Prototype,
+        false,
+    ),
+    member(
+        "SVGFESpecularLightingElement",
+        "kernelUnitLengthX",
+        On::Prototype,
+        false,
+    ),
+    member(
+        "SVGFESpecularLightingElement",
+        "kernelUnitLengthY",
+        On::Prototype,
+        false,
+    ),
+    member("SVGFEDisplacementMapElement", "scale", On::Prototype, false),
+    member(
+        "SVGFEDisplacementMapElement",
+        "xChannelSelector",
+        On::Prototype,
+        false,
+    ),
+    member(
+        "SVGFEDisplacementMapElement",
+        "yChannelSelector",
+        On::Prototype,
+        false,
+    ),
+    member(
+        "SVGFEDisplacementMapElement",
+        "SVG_CHANNEL_UNKNOWN",
+        On::Interface,
+        false,
+    ),
+    member(
+        "SVGFEDisplacementMapElement",
+        "SVG_CHANNEL_UNKNOWN",
+        On::Prototype,
+        false,
+    ),
+    member(
+        "SVGFEDisplacementMapElement",
+        "SVG_CHANNEL_R",
+        On::Interface,
+        false,
+    ),
+    member(
+        "SVGFEDisplacementMapElement",
+        "SVG_CHANNEL_R",
+        On::Prototype,
+        false,
+    ),
+    member(
+        "SVGFEDisplacementMapElement",
+        "SVG_CHANNEL_G",
+        On::Interface,
+        false,
+    ),
+    member(
+        "SVGFEDisplacementMapElement",
+        "SVG_CHANNEL_G",
+        On::Prototype,
+        false,
+    ),
+    member(
+        "SVGFEDisplacementMapElement",
+        "SVG_CHANNEL_B",
+        On::Interface,
+        false,
+    ),
+    member(
+        "SVGFEDisplacementMapElement",
+        "SVG_CHANNEL_B",
+        On::Prototype,
+        false,
+    ),
+    member(
+        "SVGFEDisplacementMapElement",
+        "SVG_CHANNEL_A",
+        On::Interface,
+        false,
+    ),
+    member(
+        "SVGFEDisplacementMapElement",
+        "SVG_CHANNEL_A",
+        On::Prototype,
+        false,
+    ),
+    member("SVGFEDistantLightElement", "azimuth", On::Prototype, false),
+    member(
+        "SVGFEDistantLightElement",
+        "elevation",
+        On::Prototype,
+        false,
+    ),
+    member("SVGFEPointLightElement", "x", On::Prototype, false),
+    member("SVGFEPointLightElement", "y", On::Prototype, false),
+    member("SVGFEPointLightElement", "z", On::Prototype, false),
+    member("SVGFESpotLightElement", "x", On::Prototype, false),
+    member("SVGFESpotLightElement", "y", On::Prototype, false),
+    member("SVGFESpotLightElement", "z", On::Prototype, false),
+    member("SVGFESpotLightElement", "pointsAtX", On::Prototype, false),
+    member("SVGFESpotLightElement", "pointsAtY", On::Prototype, false),
+    member("SVGFESpotLightElement", "pointsAtZ", On::Prototype, false),
+    member(
+        "SVGFESpotLightElement",
+        "specularExponent",
+        On::Prototype,
+        false,
+    ),
+    member(
+        "SVGFESpotLightElement",
+        "limitingConeAngle",
+        On::Prototype,
+        false,
+    ),
+    member("SVGFEGaussianBlurElement", "edgeMode", On::Prototype, false),
+    member(
+        "SVGFEGaussianBlurElement",
+        "stdDeviationX",
+        On::Prototype,
+        false,
+    ),
+    member(
+        "SVGFEGaussianBlurElement",
+        "stdDeviationY",
+        On::Prototype,
+        false,
+    ),
+    member("SVGFEDropShadowElement", "dx", On::Prototype, false),
+    member("SVGFEDropShadowElement", "dy", On::Prototype, false),
+    member(
+        "SVGFEDropShadowElement",
+        "stdDeviationX",
+        On::Prototype,
+        false,
+    ),
+    member(
+        "SVGFEDropShadowElement",
+        "stdDeviationY",
+        On::Prototype,
+        false,
+    ),
+    member(
+        "SVGFEGaussianBlurElement",
+        "setStdDeviation",
+        On::Prototype,
+        false,
+    ),
+    member(
+        "SVGFEDropShadowElement",
+        "setStdDeviation",
+        On::Prototype,
+        false,
+    ),
+    member("SVGFEImageElement", "href", On::Prototype, false),
+    member("SVGFEImageElement", "crossOrigin", On::Prototype, false),
+    member("SVGFEMorphologyElement", "operator", On::Prototype, false),
+    member("SVGFEMorphologyElement", "radiusX", On::Prototype, false),
+    member("SVGFEMorphologyElement", "radiusY", On::Prototype, false),
+    member(
+        "SVGFEMorphologyElement",
+        "SVG_MORPHOLOGY_OPERATOR_UNKNOWN",
+        On::Interface,
+        false,
+    ),
+    member(
+        "SVGFEMorphologyElement",
+        "SVG_MORPHOLOGY_OPERATOR_UNKNOWN",
+        On::Prototype,
+        false,
+    ),
+    member(
+        "SVGFEMorphologyElement",
+        "SVG_MORPHOLOGY_OPERATOR_ERODE",
+        On::Interface,
+        false,
+    ),
+    member(
+        "SVGFEMorphologyElement",
+        "SVG_MORPHOLOGY_OPERATOR_ERODE",
+        On::Prototype,
+        false,
+    ),
+    member(
+        "SVGFEMorphologyElement",
+        "SVG_MORPHOLOGY_OPERATOR_DILATE",
+        On::Interface,
+        false,
+    ),
+    member(
+        "SVGFEMorphologyElement",
+        "SVG_MORPHOLOGY_OPERATOR_DILATE",
+        On::Prototype,
+        false,
+    ),
+    member("SVGFEOffsetElement", "dx", On::Prototype, false),
+    member("SVGFEOffsetElement", "dy", On::Prototype, false),
+    member(
+        "SVGFETurbulenceElement",
+        "baseFrequencyX",
+        On::Prototype,
+        false,
+    ),
+    member(
+        "SVGFETurbulenceElement",
+        "baseFrequencyY",
+        On::Prototype,
+        false,
+    ),
+    member("SVGFETurbulenceElement", "numOctaves", On::Prototype, false),
+    member("SVGFETurbulenceElement", "seed", On::Prototype, false),
+    member(
+        "SVGFETurbulenceElement",
+        "stitchTiles",
+        On::Prototype,
+        false,
+    ),
+    member("SVGFETurbulenceElement", "type", On::Prototype, false),
+    member(
+        "SVGFETurbulenceElement",
+        "SVG_TURBULENCE_TYPE_UNKNOWN",
+        On::Interface,
+        false,
+    ),
+    member(
+        "SVGFETurbulenceElement",
+        "SVG_TURBULENCE_TYPE_UNKNOWN",
+        On::Prototype,
+        false,
+    ),
+    member(
+        "SVGFETurbulenceElement",
+        "SVG_TURBULENCE_TYPE_FRACTALNOISE",
+        On::Interface,
+        false,
+    ),
+    member(
+        "SVGFETurbulenceElement",
+        "SVG_TURBULENCE_TYPE_FRACTALNOISE",
+        On::Prototype,
+        false,
+    ),
+    member(
+        "SVGFETurbulenceElement",
+        "SVG_TURBULENCE_TYPE_TURBULENCE",
+        On::Interface,
+        false,
+    ),
+    member(
+        "SVGFETurbulenceElement",
+        "SVG_TURBULENCE_TYPE_TURBULENCE",
+        On::Prototype,
+        false,
+    ),
+    member(
+        "SVGFETurbulenceElement",
+        "SVG_STITCHTYPE_UNKNOWN",
+        On::Interface,
+        false,
+    ),
+    member(
+        "SVGFETurbulenceElement",
+        "SVG_STITCHTYPE_UNKNOWN",
+        On::Prototype,
+        false,
+    ),
+    member(
+        "SVGFETurbulenceElement",
+        "SVG_STITCHTYPE_STITCH",
+        On::Interface,
+        false,
+    ),
+    member(
+        "SVGFETurbulenceElement",
+        "SVG_STITCHTYPE_STITCH",
+        On::Prototype,
+        false,
+    ),
+    member(
+        "SVGFETurbulenceElement",
+        "SVG_STITCHTYPE_NOSTITCH",
+        On::Interface,
+        false,
+    ),
+    member(
+        "SVGFETurbulenceElement",
+        "SVG_STITCHTYPE_NOSTITCH",
+        On::Prototype,
+        false,
+    ),
+    member("SVGTextContentElement", "textLength", On::Prototype, false),
+    member(
+        "SVGTextContentElement",
+        "lengthAdjust",
+        On::Prototype,
+        false,
+    ),
+    member(
+        "SVGTextContentElement",
+        "LENGTHADJUST_UNKNOWN",
+        On::Interface,
+        false,
+    ),
+    member(
+        "SVGTextContentElement",
+        "LENGTHADJUST_UNKNOWN",
+        On::Prototype,
+        false,
+    ),
+    member(
+        "SVGTextContentElement",
+        "LENGTHADJUST_SPACING",
+        On::Interface,
+        false,
+    ),
+    member(
+        "SVGTextContentElement",
+        "LENGTHADJUST_SPACING",
+        On::Prototype,
+        false,
+    ),
+    member(
+        "SVGTextContentElement",
+        "LENGTHADJUST_SPACINGANDGLYPHS",
+        On::Interface,
+        false,
+    ),
+    member(
+        "SVGTextContentElement",
+        "LENGTHADJUST_SPACINGANDGLYPHS",
+        On::Prototype,
+        false,
+    ),
+    member("SVGTextPathElement", "startOffset", On::Prototype, false),
+    member("SVGTextPathElement", "method", On::Prototype, false),
+    member("SVGTextPathElement", "spacing", On::Prototype, false),
+    member("SVGTextPathElement", "href", On::Prototype, false),
+    member(
+        "SVGTextPathElement",
+        "TEXTPATH_METHODTYPE_UNKNOWN",
+        On::Interface,
+        false,
+    ),
+    member(
+        "SVGTextPathElement",
+        "TEXTPATH_METHODTYPE_UNKNOWN",
+        On::Prototype,
+        false,
+    ),
+    member(
+        "SVGTextPathElement",
+        "TEXTPATH_METHODTYPE_ALIGN",
+        On::Interface,
+        false,
+    ),
+    member(
+        "SVGTextPathElement",
+        "TEXTPATH_METHODTYPE_ALIGN",
+        On::Prototype,
+        false,
+    ),
+    member(
+        "SVGTextPathElement",
+        "TEXTPATH_METHODTYPE_STRETCH",
+        On::Interface,
+        false,
+    ),
+    member(
+        "SVGTextPathElement",
+        "TEXTPATH_METHODTYPE_STRETCH",
+        On::Prototype,
+        false,
+    ),
+    member(
+        "SVGTextPathElement",
+        "TEXTPATH_SPACINGTYPE_UNKNOWN",
+        On::Interface,
+        false,
+    ),
+    member(
+        "SVGTextPathElement",
+        "TEXTPATH_SPACINGTYPE_UNKNOWN",
+        On::Prototype,
+        false,
+    ),
+    member(
+        "SVGTextPathElement",
+        "TEXTPATH_SPACINGTYPE_AUTO",
+        On::Interface,
+        false,
+    ),
+    member(
+        "SVGTextPathElement",
+        "TEXTPATH_SPACINGTYPE_AUTO",
+        On::Prototype,
+        false,
+    ),
+    member(
+        "SVGTextPathElement",
+        "TEXTPATH_SPACINGTYPE_EXACT",
+        On::Interface,
+        false,
+    ),
+    member(
+        "SVGTextPathElement",
+        "TEXTPATH_SPACINGTYPE_EXACT",
+        On::Prototype,
+        false,
+    ),
+    member("SVGClipPathElement", "clipPathUnits", On::Prototype, false),
+    member("SVGMaskElement", "maskUnits", On::Prototype, false),
+    member("SVGMaskElement", "maskContentUnits", On::Prototype, false),
+    member("SVGPatternElement", "patternUnits", On::Prototype, false),
+    member(
+        "SVGPatternElement",
+        "patternContentUnits",
+        On::Prototype,
+        false,
+    ),
+    member("SVGGradientElement", "gradientUnits", On::Prototype, false),
+    member("SVGGradientElement", "spreadMethod", On::Prototype, false),
+    member(
+        "SVGGradientElement",
+        "SVG_SPREADMETHOD_UNKNOWN",
+        On::Interface,
+        false,
+    ),
+    member(
+        "SVGGradientElement",
+        "SVG_SPREADMETHOD_UNKNOWN",
+        On::Prototype,
+        false,
+    ),
+    member(
+        "SVGGradientElement",
+        "SVG_SPREADMETHOD_PAD",
+        On::Interface,
+        false,
+    ),
+    member(
+        "SVGGradientElement",
+        "SVG_SPREADMETHOD_PAD",
+        On::Prototype,
+        false,
+    ),
+    member(
+        "SVGGradientElement",
+        "SVG_SPREADMETHOD_REFLECT",
+        On::Interface,
+        false,
+    ),
+    member(
+        "SVGGradientElement",
+        "SVG_SPREADMETHOD_REFLECT",
+        On::Prototype,
+        false,
+    ),
+    member(
+        "SVGGradientElement",
+        "SVG_SPREADMETHOD_REPEAT",
+        On::Interface,
+        false,
+    ),
+    member(
+        "SVGGradientElement",
+        "SVG_SPREADMETHOD_REPEAT",
+        On::Prototype,
+        false,
+    ),
+    member("SVGMarkerElement", "markerUnits", On::Prototype, false),
+    member(
+        "SVGMarkerElement",
+        "SVG_MARKERUNITS_UNKNOWN",
+        On::Interface,
+        false,
+    ),
+    member(
+        "SVGMarkerElement",
+        "SVG_MARKERUNITS_UNKNOWN",
+        On::Prototype,
+        false,
+    ),
+    member(
+        "SVGMarkerElement",
+        "SVG_MARKERUNITS_USERSPACEONUSE",
+        On::Interface,
+        false,
+    ),
+    member(
+        "SVGMarkerElement",
+        "SVG_MARKERUNITS_USERSPACEONUSE",
+        On::Prototype,
+        false,
+    ),
+    member(
+        "SVGMarkerElement",
+        "SVG_MARKERUNITS_STROKEWIDTH",
+        On::Interface,
+        false,
+    ),
+    member(
+        "SVGMarkerElement",
+        "SVG_MARKERUNITS_STROKEWIDTH",
+        On::Prototype,
+        false,
+    ),
+    member(
+        "SVGMarkerElement",
+        "SVG_MARKER_ORIENT_UNKNOWN",
+        On::Interface,
+        false,
+    ),
+    member(
+        "SVGMarkerElement",
+        "SVG_MARKER_ORIENT_UNKNOWN",
+        On::Prototype,
+        false,
+    ),
+    member(
+        "SVGMarkerElement",
+        "SVG_MARKER_ORIENT_AUTO",
+        On::Interface,
+        false,
+    ),
+    member(
+        "SVGMarkerElement",
+        "SVG_MARKER_ORIENT_AUTO",
+        On::Prototype,
+        false,
+    ),
+    member(
+        "SVGMarkerElement",
+        "SVG_MARKER_ORIENT_ANGLE",
+        On::Interface,
+        false,
+    ),
+    member(
+        "SVGMarkerElement",
+        "SVG_MARKER_ORIENT_ANGLE",
+        On::Prototype,
+        false,
+    ),
+    member("SVGMarkerElement", "orientType", On::Prototype, false),
+    member("SVGRectElement", "x", On::Prototype, false),
+    member("SVGRectElement", "y", On::Prototype, false),
+    member("SVGRectElement", "width", On::Prototype, false),
+    member("SVGRectElement", "height", On::Prototype, false),
+    member("SVGRectElement", "rx", On::Prototype, false),
+    member("SVGRectElement", "ry", On::Prototype, false),
+    member("SVGCircleElement", "cx", On::Prototype, false),
+    member("SVGCircleElement", "cy", On::Prototype, false),
+    member("SVGCircleElement", "r", On::Prototype, false),
+    member("SVGEllipseElement", "cx", On::Prototype, false),
+    member("SVGEllipseElement", "cy", On::Prototype, false),
+    member("SVGEllipseElement", "rx", On::Prototype, false),
+    member("SVGEllipseElement", "ry", On::Prototype, false),
+    member("SVGLineElement", "x1", On::Prototype, false),
+    member("SVGLineElement", "y1", On::Prototype, false),
+    member("SVGLineElement", "x2", On::Prototype, false),
+    member("SVGLineElement", "y2", On::Prototype, false),
+    member("SVGImageElement", "x", On::Prototype, false),
+    member("SVGImageElement", "y", On::Prototype, false),
+    member("SVGImageElement", "width", On::Prototype, false),
+    member("SVGImageElement", "height", On::Prototype, false),
+    member("SVGUseElement", "x", On::Prototype, false),
+    member("SVGUseElement", "y", On::Prototype, false),
+    member("SVGUseElement", "width", On::Prototype, false),
+    member("SVGUseElement", "height", On::Prototype, false),
+    member("SVGForeignObjectElement", "x", On::Prototype, false),
+    member("SVGForeignObjectElement", "y", On::Prototype, false),
+    member("SVGForeignObjectElement", "width", On::Prototype, false),
+    member("SVGForeignObjectElement", "height", On::Prototype, false),
+    member("SVGSVGElement", "x", On::Prototype, false),
+    member("SVGSVGElement", "y", On::Prototype, false),
+    member("SVGSVGElement", "width", On::Prototype, false),
+    member("SVGSVGElement", "height", On::Prototype, false),
+];
+
+/// The SVG animated-attribute part of the compatibility prelude.
+const SVG_ANIMATED_PRELUDE: &str = include_str!("../svganimated.js");
+
+const SVG_ANIMATED_NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[("isStub", 2, n_is_stub)];
+
+/// `N.isStub(o, name)` (svganimated.js): whether `o[name]` is its stub.
+fn n_is_stub(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let Value::Object(o) = c.arg(0) else {
+        return Ok(Value::Bool(false));
+    };
+    let name = vm.to_string(&c.arg(1))?.to_rust_string();
+    Ok(Value::Bool(
+        stub_at(vm, o, &name, Lazy::SvgAnimated).is_some(),
+    ))
+}
+
+/// `N.lazySvgAnimated()` (compat.js): the stubs of svganimated.js.
+pub(crate) fn n_lazy_svg_animated(vm: &mut Vm, _c: &CallCtx<'_>) -> JsResult<Value> {
+    install(vm, Lazy::SvgAnimated);
+    Ok(Value::Undefined)
+}
+
 // Stub slots: [prelude name, property name, holder object, then (global
 // stubs) the prototype of each of the prelude's members, or undefined].
 const SLOT_WHICH: usize = 0;
@@ -399,20 +1856,34 @@ pub(crate) fn install(vm: &mut Vm, which: Lazy) {
         };
         protos.push(Value::Object(holder));
         let get = stub_getter(vm, which, member.name, holder, &[]);
-        let enumerable = if member.on == On::Prototype {
+        let enumerable = if member.on == On::Prototype || which.in_place() {
             attrs::ENUMERABLE
         } else {
             0
         };
+        let set = which
+            .in_place()
+            .then(|| stub(vm, which, member.name, holder, &[], lazy_member_set));
         vm.define_accessor(
             holder,
             PropertyKey::from(member.name),
             Some(get),
-            None,
+            set,
             attrs::CONFIGURABLE | enumerable,
         );
     }
+    if which.in_place() {
+        // (Its load finds the members' holders by their interfaces.)
+        protos.clear();
+    }
     for name in which.globals() {
+        if which.in_place()
+            && vm
+                .ordinary_get_own(global, &PropertyKey::from(*name))
+                .is_some()
+        {
+            continue;
+        }
         let get = stub_getter(vm, which, name, global, &protos);
         let set = stub(vm, which, name, global, &[], lazy_set);
         vm.define_accessor(
@@ -428,6 +1899,9 @@ pub(crate) fn install(vm: &mut Vm, which: Lazy) {
 /// Runs the prelude `which` in the current realm (once): removes its stubs
 /// and evaluates it. Returns whether it ran now.
 pub(crate) fn load(vm: &mut Vm, which: Lazy) -> bool {
+    if which.in_place() {
+        return load_in_place(vm, which);
+    }
     let global = vm.current_realm().global;
     let mut any = false;
     let mut protos: Vec<Value> = Vec::new();
@@ -478,6 +1952,82 @@ pub(crate) fn load(vm: &mut Vm, which: Lazy) -> bool {
         let _ = vm.delete(global, &PropertyKey::from(iface));
     }
     any
+}
+
+/// [`load`] of a prelude that defines its properties over its stubs (see
+/// [`Lazy::in_place`]): the stubs become plain accessors while it runs
+/// (reading one then answers `undefined`), and the ones it did not
+/// replace are removed afterwards.
+fn load_in_place(vm: &mut Vm, which: Lazy) -> bool {
+    thread_local! {
+        /// A prelude loaded in place is running (its stubs are still there).
+        static RUNNING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+    if RUNNING.get() {
+        return false;
+    }
+    let global = vm.current_realm().global;
+    let mut stubs: Vec<(ObjRef, &'static str)> = Vec::new();
+    for name in which.globals() {
+        if stub_at(vm, global, name, which).is_some() {
+            stubs.push((global, name));
+        }
+    }
+    for member in which.members() {
+        if let Some(holder) = holder_of(vm, global, member)
+            && stub_at(vm, holder, member.name, which).is_some()
+        {
+            stubs.push((holder, member.name));
+        }
+    }
+    if stubs.is_empty() {
+        return false;
+    }
+    let accessors = |vm: &Vm, holder: ObjRef, name: &str| {
+        vm.ordinary_get_own(holder, &PropertyKey::from(name))
+            .map(|d| [d.get, d.set])
+            .unwrap_or_default()
+    };
+    for &(holder, name) in &stubs {
+        for f in accessors(vm, holder, name).into_iter().flatten() {
+            if let Value::Object(f) = f {
+                vm.set_native_special(f, NativeSpecial::None);
+            }
+        }
+    }
+    RUNNING.set(true);
+    which.run(vm);
+    RUNNING.set(false);
+    for &(holder, name) in &stubs {
+        if stub_at(vm, holder, name, which).is_some() {
+            let _ = vm.delete(holder, &PropertyKey::from(name));
+        }
+    }
+    // The prelude's classes get enumerable members (as at start-up, see
+    // `view::enumerable_members`).
+    for name in which.globals() {
+        if let Some(Value::Object(c)) = vm
+            .ordinary_get_own(global, &PropertyKey::from(*name))
+            .and_then(|d| d.value)
+        {
+            crate::view::members_enumerable(vm, c);
+        }
+    }
+    true
+}
+
+/// The setter of a member stub of a prelude loaded in place: loads it,
+/// then assigns to the receiver again.
+fn lazy_member_set(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let Some((which, name, holder)) = slots(vm, c.callee) else {
+        return Ok(Value::Undefined);
+    };
+    load(vm, which);
+    if stub_at(vm, holder, &name, which).is_some() || c.this.is_nullish() {
+        return Ok(Value::Undefined);
+    }
+    vm.set_v(&c.this, PropertyKey::from(name.as_str()), c.arg(0), false)?;
+    Ok(Value::Undefined)
 }
 
 /// The getter of a stub: loads the prelude, then reads the property.
