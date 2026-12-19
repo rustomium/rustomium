@@ -789,7 +789,9 @@ impl WebView {
                     ))),
                     PageRequest::Devices { .. } => Some(PageReply::Devices(Vec::new())),
                     // No OS media overlay in a web view.
-                    PageRequest::StopCapture { .. } | PageRequest::MediaSession(_) => None,
+                    PageRequest::StopCapture { .. }
+                    | PageRequest::MediaSession(_)
+                    | PageRequest::WakeLock { .. } => None,
                 };
                 if let Some(reply) = reply
                     && id != 0

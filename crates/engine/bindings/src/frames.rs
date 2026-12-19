@@ -780,6 +780,8 @@ fn discard_window(vm: &mut Vm, w: &WindowInfo, detached: bool) {
     }
     // Its Web Locks are released, its lock requests dropped.
     crate::locks::release_realm(vm, w.realm);
+    // Its screen wake locks too.
+    crate::wakelock::discard_realm(vm, w.realm);
     let env = env(vm);
     let realm = w.realm;
     let doc = w.document.get();

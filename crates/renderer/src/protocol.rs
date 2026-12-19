@@ -827,6 +827,12 @@ pub enum PageRequest {
     /// The top-level document's media session (not answered; see
     /// [`MediaSessionInfo`]).
     MediaSession(MediaSessionInfo),
+    /// The page took its first screen wake lock (`hold`) or released its
+    /// last one (not answered).
+    WakeLock {
+        /// Whether a lock is held now.
+        hold: bool,
+    },
 }
 
 /// The browser's answer to a [`PageRequest`].
@@ -1807,6 +1813,7 @@ impl Validate for FromRenderer {
                     PageRequest::Devices { origin } => origin.len() <= 2048,
                     PageRequest::StopCapture { .. } => true,
                     PageRequest::MediaSession(m) => m.valid(),
+                    PageRequest::WakeLock { .. } => true,
                 };
                 if ok {
                     Ok(())

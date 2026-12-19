@@ -1064,6 +1064,8 @@ pub fn apply_secure_context(vm: &mut Vm, realm: oxide_js::vm::RealmId) {
         "BatteryManager",
         "Lock",
         "LockManager",
+        "WakeLock",
+        "WakeLockSentinel",
     ] {
         let _ = vm.delete(global, &PropertyKey::from_static(name));
     }
@@ -1077,6 +1079,7 @@ pub fn apply_secure_context(vm: &mut Vm, realm: oxide_js::vm::RealmId) {
                 "registerProtocolHandler",
                 "unregisterProtocolHandler",
                 "locks",
+                "wakeLock",
             ][..],
         ),
     ] {

@@ -234,6 +234,7 @@ pub(super) fn sync_chrome(state: &mut WindowState) {
 /// old page go; a page in fullscreen leaves it.
 pub(super) fn navigated(state: &mut WindowState, tab: u64) {
     crate::media_session::tab_gone(tab);
+    crate::wake_lock::set(tab, false);
     let leave = with(|s| {
         s.popups.remove(&tab);
         s.prompts
@@ -248,6 +249,7 @@ pub(super) fn navigated(state: &mut WindowState, tab: u64) {
 /// A tab closed.
 pub(super) fn tab_closed(tab: u64) {
     crate::media_session::tab_gone(tab);
+    crate::wake_lock::set(tab, false);
     with(|s| {
         s.prompts.retain(|p| p.view.tab != tab);
         s.popups.remove(&tab);
@@ -420,6 +422,7 @@ pub(super) fn request(
                 None => reply(state, PageReply::Devices(Vec::new())),
             }
         }
+        PageRequest::WakeLock { hold } => crate::wake_lock::set(tab_id, hold),
         PageRequest::MediaSession(info) => {
             if info.valid() {
                 crate::media_session::update(tab_id, info, waker);

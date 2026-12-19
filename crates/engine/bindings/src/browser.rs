@@ -100,6 +100,13 @@ pub enum BrowserRequest {
     /// the browser shows it in the OS media overlay and sends the OS
     /// media keys back as [`BrowserReply::MediaSessionAction`].
     MediaSession(crate::mediasession::MediaSessionState),
+    /// The page took its first screen wake lock (`hold`) or released its
+    /// last one (not answered): the browser keeps the display on while
+    /// any page holds one.
+    WakeLock {
+        /// Whether a lock is held now.
+        hold: bool,
+    },
 }
 
 /// The browser's answer to a [`BrowserRequest`], or (with request id 0) an
@@ -542,7 +549,7 @@ fn n_set_files(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
 
 /// `N.permission(name)`: the state of permission `name` for the running
 /// script's document. Documents in cross-origin frames get `denied`.
-fn n_permission(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+pub(crate) fn n_permission(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     let name = vm.to_string(&c.arg(0))?.to_rust_string();
     let (origin, top) = origins(vm);
     // A feature the document's permissions policy disables is "denied"
@@ -731,7 +738,7 @@ fn n_fullscreen_allowed(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
 /// allows `document` (see [`policy_allows`]).
 ///
 /// <https://w3c.github.io/webappsec-permissions-policy/#algo-is-feature-enabled>
-fn n_policy_allowed(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+pub(crate) fn n_policy_allowed(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     let Some(doc) = node_arg(vm, &c.arg(0)) else {
         return Ok(Value::Bool(false));
     };

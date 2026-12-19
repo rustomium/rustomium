@@ -61,6 +61,7 @@ fn to_protocol(request: BrowserRequest) -> PageRequest {
         BrowserRequest::Media { origin, request } => PageRequest::Media { origin, request },
         BrowserRequest::Devices { origin } => PageRequest::Devices { origin },
         BrowserRequest::StopCapture { source } => PageRequest::StopCapture { source },
+        BrowserRequest::WakeLock { hold } => PageRequest::WakeLock { hold },
         BrowserRequest::MediaSession(m) => PageRequest::MediaSession(crate::protocol::MediaSessionInfo {
             title: m.title,
             artist: m.artist,
