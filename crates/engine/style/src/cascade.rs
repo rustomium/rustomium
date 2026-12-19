@@ -175,6 +175,9 @@ pub(crate) struct CascadeKey {
     pub layer: u32,
     /// Specificity.
     pub specificity: u32,
+    /// Scope proximity (`@scope`): 255 minus the hops between the scoping
+    /// root and the element; 0 unscoped.
+    pub proximity: u8,
     /// Order of appearance.
     pub order: u32,
 }
@@ -997,6 +1000,7 @@ const PARENT_MAP_KEY: CascadeKey = CascadeKey {
     attached: true,
     layer: u32::MAX,
     specificity: u32::MAX,
+    proximity: 0,
     order: u32::MAX,
 };
 

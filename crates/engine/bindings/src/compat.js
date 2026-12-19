@@ -1534,6 +1534,43 @@
       'layer', 'container', 'property', 'counter-style', 'font-feature-values', 'font-palette-values', 'scope',
       'starting-style', 'view-transition', 'position-try', 'custom-media', 'function', 'navigation', 'location',
       'route']);
+    // An `@scope` prelude, `[(<scope-start>)]? [to (<scope-end>)]?`: the
+    // selector lists serialized ({ start, end }, null when absent), or null
+    // when invalid. Roots and limits are elements: no pseudo-elements.
+    const scopePrelude = (t) => {
+      let s = t.trim();
+      const out = { start: null, end: null };
+      const paren = () => {
+        let depth = 0;
+        for (let i = 0; i < s.length; i++) {
+          const c = s[i];
+          if (c === '\\') { i++; continue; }
+          if (c === '(') depth++;
+          else if (c === ')' && --depth === 0) {
+            const v = s.slice(1, i);
+            s = s.slice(i + 1).trim();
+            return v;
+          }
+        }
+        return null;
+      };
+      const list = (v, relative) => {
+        const r = N.cssSelector(v, relative ? 1 : 0, '');
+        return r === null || /::|:(before|after|first-line|first-letter)\b/i.test(r) ? null : r;
+      };
+      if (s[0] === '(') {
+        const v = paren();
+        if (v === null || (out.start = list(v, false)) === null) return null;
+      }
+      if (s) {
+        const m = /^to\s*(?=\()/i.exec(s);
+        if (!m) return null;
+        s = s.slice(m[0].length);
+        const v = paren();
+        if (v === null || (out.end = list(v, true)) === null) return null;
+      }
+      return s ? null : out;
+    };
     // `@custom-media <extension-name> [<media-query-list> | true | false];`
     const customMediaValid = (r) => {
       const m = /^@custom-media\s+(--[-\w]*)(\s[^]*)$/i.exec(r.replace(/\/\*[^]*?\*\//g, ' ').replace(/;\s*$/, ''));
@@ -1737,6 +1774,7 @@
       if (name === 'font-feature-values') return parseFontFeatureValues(r) !== null;
       if (name === 'page') return pageSelectorsValid(r.slice(m[0].length, blockStart(r)));
       if (name === 'position-try') return POSITION_TRY_RULE.test(r);
+      if (name === 'scope') return blockStart(r) >= 0 && scopePrelude(r.slice(m[0].length, blockStart(r))) !== null;
       return name !== 'property' || N.cssPropertyRule(r) !== null;
     };
     // `<page-selector-list>?` (css-page §3): each selector a page name
@@ -1953,10 +1991,13 @@
     // Whether `r` is inside a style rule (CSS Nesting).
     const inStyleRule = (r) => {
       for (let p = ruleParents.get(r); p && p.rule; p = ruleParents.get(p.rule)) {
-        if (p.rule instanceof CSSStyleRule) return true;
+        if (p.rule instanceof CSSStyleRule || p.rule instanceof CSSScopeRule) return true;
       }
       return false;
     };
+    // Whether the rules inside `r` have relative selectors (in a style
+    // rule, or in an `@scope` rule: relative to the scoping root).
+    const nestsRules = (r) => r instanceof CSSStyleRule || r instanceof CSSScopeRule || inStyleRule(r);
     getter(BaseRule.prototype, 'parentRule', function () {
       const p = ruleParents.get(this);
       return (p && p.rule) || null;
@@ -2004,7 +2045,7 @@
         let l = groupLists.get(this);
         if (!l) {
           // (`@import` and `@namespace` are not allowed in a group.)
-          l = ruleList(splitRules(inner(srcText(this)), false, this instanceof CSSStyleRule || inStyleRule(this))
+          l = ruleList(splitRules(inner(srcText(this)), false, nestsRules(this))
             .filter((r) => !/^@(import|namespace)/i.test(r)).map(makeRule));
           for (const r of l) ruleParents.set(r, { rule: this });
           groupLists.set(this, l);
@@ -2016,7 +2057,7 @@
         const l = this.cssRules;
         index = index >>> 0;
         if (index > l.length) throw new DOMException('The index is out of range.', 'IndexSizeError');
-        const text = parseOneRule(rule, this instanceof CSSStyleRule || inStyleRule(this));
+        const text = parseOneRule(rule, nestsRules(this));
         if (/^@(import|namespace)\b/i.test(text)) throw new DOMException('Failed to insert the rule.', 'HierarchyRequestError');
         const r = makeRule(text);
         ruleParents.set(r, { rule: this });
@@ -2222,6 +2263,19 @@
       get cssText() {
         const m = this.media.mediaText;
         return groupText(`@media ${m}`, this);
+      }
+    }
+    const scopeOf = (r) => {
+      const t = srcText(r);
+      return scopePrelude(t.slice(6, blockStart(t))) || { start: null, end: null };
+    };
+    class CSSScopeRule extends CSSGroupingRule {
+      get type() { return 0; }
+      get start() { return scopeOf(this).start; }
+      get end() { return scopeOf(this).end; }
+      get cssText() {
+        const { start, end } = scopeOf(this);
+        return groupText(`@scope${start !== null ? ` (${start})` : ''}${end !== null ? ` to (${end})` : ''}`, this);
       }
     }
     class CSSSupportsRule extends CSSConditionRule {
@@ -2739,6 +2793,7 @@
     makeRule = (t) => {
       if (/^@property\b/i.test(t)) return new CSSPropertyRule(t);
       if (/^@position-try\b/i.test(t)) return new CSSPositionTryRule(t);
+      if (/^@scope\b/i.test(t)) return new CSSScopeRule(t);
       if (/^@(-(webkit|moz|o|ms)-)?font-feature-values\b/i.test(t)) return new CSSFontFeatureValuesRule(t);
       switch (ruleKind(t)) {
         case 1: return new CSSStyleRule(t);
@@ -2758,7 +2813,7 @@
       ['CSSFontFeatureValuesRule', CSSFontFeatureValuesRule], ['CSSFontFeatureValuesMap', CSSFontFeatureValuesMap],
       ['CSSConditionRule', CSSConditionRule], ['MediaList', MediaList], ['CSSRuleList', CSSRuleList],
       ['CSSNamespaceRule', CSSNamespaceRule], ['CSSPageRule', CSSPageRule], ['CSSMarginRule', CSSMarginRule],
-      ['CSSPositionTryRule', CSSPositionTryRule], ['CSSPositionTryDescriptors', CSSPositionTryDescriptors]]) {
+      ['CSSPositionTryRule', CSSPositionTryRule], ['CSSScopeRule', CSSScopeRule], ['CSSPositionTryDescriptors', CSSPositionTryDescriptors]]) {
       if (missing(n)) global(n, c);
     }
     for (const [k, v] of [['STYLE_RULE', 1], ['CHARSET_RULE', 2], ['IMPORT_RULE', 3], ['MEDIA_RULE', 4], ['FONT_FACE_RULE', 5],

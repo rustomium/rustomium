@@ -5420,3 +5420,33 @@ fn zoom_scales_computed_lengths() {
     assert_eq!(styled("zoom: normal").zoom, 1.0);
     assert_eq!(styled("zoom: -1").zoom, 1.0);
 }
+
+#[test]
+fn scope_rules_roots_limits_and_proximity() {
+    let html = r#"<style>
+           @scope (.card) to (.content) {
+             p { color: rgb(0, 128, 0) }
+             :scope { color: rgb(0, 0, 255) }
+           }
+           @scope (.light) { p { background-color: rgb(255, 255, 255) } }
+           @scope (.dark) { p { background-color: rgb(0, 0, 0) } }
+         </style>
+         <div class="card" id="card">
+           <p id="in">in</p>
+           <div class="content"><p id="below">below limit</p></div>
+         </div>
+         <p id="out">out</p>
+         <div class="dark"><div class="light"><p id="near-light">x</p></div></div>
+         <div class="light"><div class="dark"><p id="near-dark">x</p></div></div>
+         <div><style>@scope { p { color: rgb(255, 0, 0) } }</style><p id="implicit">x</p></div>"#;
+    assert_eq!(style_of(html, "in").color, rgb(0, 128, 0));
+    assert_eq!(style_of(html, "card").color, rgb(0, 0, 255));
+    // (Below the limit: only inherited from the root.)
+    assert_eq!(style_of(html, "below").color, rgb(0, 0, 255));
+    assert_eq!(style_of(html, "out").color, rgb(0, 0, 0));
+    // The nearer root wins at equal specificity, whatever the order.
+    assert_eq!(style_of(html, "near-light").background_color, rgb(255, 255, 255));
+    assert_eq!(style_of(html, "near-dark").background_color, rgb(0, 0, 0));
+    // `@scope` without a start: the owner `<style>`'s parent.
+    assert_eq!(style_of(html, "implicit").color, rgb(255, 0, 0));
+}

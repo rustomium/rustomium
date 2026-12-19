@@ -85,6 +85,7 @@ pub(crate) fn serialize_selector_list(text: &str, flags: u32, ns_rules: &str) ->
         namespaces: prefixes,
         default_namespace: default_ns.then_some(Namespace::Html),
         parent: (flags & NESTED != 0).then(|| Box::from([])),
+        scoped: false,
     };
     let out = parse_selector_list(&values, &ctx)
         .filter(|l| !l.is_empty())

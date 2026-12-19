@@ -584,6 +584,22 @@ pub struct SelectorContext {
     pub default_namespace: Option<Namespace>,
     /// The parent rule's selectors, inside a nested style rule.
     pub parent: Option<Box<[Selector]>>,
+    /// Whether the parent is an `@scope` rule's scoping root
+    /// ([`scope_parent_selector`]): a selector with `:scope` is then not
+    /// made relative to it.
+    pub scoped: bool,
+}
+
+/// `:where(:scope)`: what the rules of an `@scope` rule are relative to
+/// (and what `&` stands for in them).
+pub fn scope_parent_selector() -> Selector {
+    finish(
+        vec![Component::Where(Box::new([finish(
+            vec![Component::Scope],
+            None,
+        )]))],
+        None,
+    )
 }
 
 struct Parser<'a> {
@@ -739,6 +755,10 @@ impl Parser<'_> {
                 components.push(Component::Combinator(c));
             }
         }
+        // (In an `@scope` rule, `:scope` marks the selector as relative
+        // to the root as `&` does.)
+        let uses_nesting = uses_nesting
+            || (self.ctx.scoped && components.iter().any(|c| matches!(c, Component::Scope)));
         if nest_relative && (!uses_nesting || leading.is_some()) {
             // Implicit `&` (or `& <leading>`) on the left.
             components.push(Component::Combinator(
@@ -1340,6 +1360,7 @@ impl Parser<'_> {
         // Parse the remainder as an ordinary complex selector (no nesting).
         let ctx = SelectorContext {
             parent: None,
+            scoped: false,
             ..self.ctx.clone()
         };
         let inner = Parser {

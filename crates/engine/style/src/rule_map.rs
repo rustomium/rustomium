@@ -39,6 +39,8 @@ pub(crate) struct RuleEntry {
     pub(crate) order: u32,
     /// Enclosing `@container` conditions (all must hold).
     pub(crate) containers: Option<Arc<[Arc<ContainerCondition>]>>,
+    /// Enclosing `@scope` rules (outermost first).
+    pub(crate) scopes: Option<Arc<[Arc<crate::stylesheet::ScopeRule>]>>,
     /// Whether whether it applies depends on more than what the style
     /// sharing cache compares (see [`needs_revalidation`]; rules inside
     /// `@container` too).
@@ -448,6 +450,7 @@ impl RuleMap {
                     layer: 0,
                     order: u32::try_from(i).unwrap_or(u32::MAX),
                     containers: None,
+                    scopes: None,
                     revalidate: false,
                     revalidate_siblings: false,
                     ancestor_memo: false,
@@ -506,11 +509,20 @@ impl RuleMap {
     /// Adds a rule (its `revalidate` and `ancestor_memo` flags are
     /// computed here).
     pub(crate) fn insert(&mut self, mut entry: RuleEntry, quirks: bool) {
-        entry.revalidate = entry.containers.is_some() || needs_revalidation(entry.selector());
+        // (Whether a scoped rule matches depends on the element's
+        // ancestors and the element itself as roots and limits.)
+        let scoped = entry.scopes.is_some();
+        entry.revalidate =
+            scoped || entry.containers.is_some() || needs_revalidation(entry.selector());
         entry.revalidate_siblings =
-            entry.revalidate && needs_sibling_revalidation(entry.selector());
-        entry.ancestor_memo = crate::matching::ancestor_memo(entry.selector());
+            entry.revalidate && (scoped || needs_sibling_revalidation(entry.selector()));
+        entry.ancestor_memo = !scoped && crate::matching::ancestor_memo(entry.selector());
         selector_ids(entry.selector(), &mut self.ids);
+        for s in entry.scopes.iter().flat_map(|s| s.iter()) {
+            for sel in s.start.iter().chain(&s.end).flat_map(|l| l.iter()) {
+                selector_ids(sel, &mut self.ids);
+            }
+        }
         let compound = entry.selector().rightmost_compound();
         let key = bucket_key(compound, quirks);
         let tags = tag_keys(compound);

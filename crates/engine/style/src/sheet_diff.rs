@@ -112,6 +112,8 @@ fn selectors_of(
                 selectors_of(sheet, c, out, depth)?;
             }
         }
+        // (What its rules match depends on the scope too.)
+        CssRule::Scope(..) => return Err("a scope rule changed"),
         CssRule::LayerBlock(..) | CssRule::LayerStatement(_) => {
             return Err("a cascade layer rule changed");
         }
@@ -166,6 +168,7 @@ fn rules_equal(a: &Stylesheet, x: &CssRule, b: &Stylesheet, y: &CssRule) -> bool
             (Arc::ptr_eq(cx, cy) || cx == cy) && all(x, y)
         }
         (CssRule::Supports(sx, x), CssRule::Supports(sy, y)) => sx == sy && all(x, y),
+        (CssRule::Scope(sx, x), CssRule::Scope(sy, y)) => sx == sy && all(x, y),
         (CssRule::LayerBlock(nx, x), CssRule::LayerBlock(ny, y)) => nx == ny && all(x, y),
         (CssRule::LayerStatement(x), CssRule::LayerStatement(y)) => x == y,
         (CssRule::Import(i), CssRule::Import(j)) => match (a.imports.get(*i), b.imports.get(*j)) {
