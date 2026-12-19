@@ -1008,8 +1008,9 @@ impl NavigatorMethods for Imp {
     }
     // https://w3c.github.io/pointerevents/#dom-navigator-maxtouchpoints
     // (no touch input is supported).
-    fn max_touch_points(_vm: &mut Vm, _this: ObjRef) -> JsResult<i32> {
-        Ok(0)
+    fn max_touch_points(vm: &mut Vm, _this: ObjRef) -> JsResult<i32> {
+        let n = crate::view::host(vm).map_or(0, |h| h.max_touch_points());
+        Ok(i32::try_from(n).unwrap_or(0))
     }
     // https://html.spec.whatwg.org/multipage/system-state.html#pdf-viewing-support
     // (the renderer shows PDFs inline, in tabs and in frames).

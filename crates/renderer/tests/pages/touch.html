@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>touch</title>
+<style>
+html, body { margin: 0; }
+#tap { position: absolute; left: 20px; top: 20px; width: 200px; height: 60px; background: #36c; }
+#pan { position: absolute; left: 20px; top: 120px; width: 200px; height: 100px; overflow: auto; touch-action: pan-y; }
+#pan div { height: 1000px; }
+</style>
+</head>
+<body>
+<div id="tap"></div>
+<div id="pan"><div></div></div>
+<script>
+  var events = [];
+  var log = function (e) {
+    var s = e.type;
+    if (e.pointerType) s += ':' + e.pointerType;
+    if (e.changedTouches) s += ':' + e.changedTouches.length + '@' + e.changedTouches[0].clientX + ',' + e.changedTouches[0].clientY;
+    events.push(s);
+  };
+  var tap = document.getElementById('tap');
+  ['pointerdown', 'pointerup', 'touchstart', 'touchend', 'mousedown', 'mouseup', 'click'].forEach(function (t) {
+    tap.addEventListener(t, log);
+  });
+  tap.addEventListener('click', function () {
+    document.title = 'tap ' + events.join(' ');
+    events = [];
+  });
+  var pan = document.getElementById('pan');
+  ['pointercancel', 'touchend', 'click'].forEach(function (t) { pan.addEventListener(t, log); });
+  pan.addEventListener('touchend', function () {
+    setTimeout(function () { document.title = 'pan ' + pan.scrollTop + ' ' + events.join(' '); }, 0);
+  });
+</script>
+</body>
+</html>

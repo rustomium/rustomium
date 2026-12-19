@@ -1224,6 +1224,12 @@ impl ViewHost for WptView {
         self.webgl.borrow().as_ref().map(|l| l.0.clone())
     }
 
+    /// A touch screen (as Chrome's touch emulation): `ontouch*` handlers
+    /// exist, and test_driver touch input is dispatched.
+    fn max_touch_points(&self) -> u32 {
+        10
+    }
+
     fn has_user_activation(&self) -> bool {
         self.activation
             .get()
@@ -1254,17 +1260,15 @@ impl ViewHost for WptView {
     /// `navigator.clipboard.write()`: images are kept as PNG encoded from
     /// the decoded pixels (as the browser does).
     fn write_clipboard_items(&self, data: rustomium_bindings::editing::ClipboardWrite) -> bool {
-        let png = data
-            .image
-            .and_then(|(width, height, data)| {
-                rustomium_gfx::RgbaImage {
-                    width,
-                    height,
-                    data,
-                }
-                .to_png()
-                .ok()
-            });
+        let png = data.image.and_then(|(width, height, data)| {
+            rustomium_gfx::RgbaImage {
+                width,
+                height,
+                data,
+            }
+            .to_png()
+            .ok()
+        });
         *self.clipboard.borrow_mut() = rustomium_bindings::editing::ClipboardData {
             text: data.text,
             html: data.html,
@@ -1470,6 +1474,10 @@ impl ViewHost for WptView {
     fn hit_test(&self, dom: &Dom, document: NodeId, x: f64, y: f64) -> Option<NodeId> {
         self.sync(dom, document);
         self.layout.hit_test(dom, document, x, y)
+    }
+
+    fn pointer_state(&self) -> (Option<NodeId>, Option<NodeId>) {
+        self.layout.pointer_state()
     }
 
     fn computed_style(

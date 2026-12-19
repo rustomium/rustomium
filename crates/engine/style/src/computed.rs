@@ -2221,6 +2221,8 @@ pub struct ComputedValues {
     pub user_select: crate::ui::UserSelect,
     /// `pointer-events` *(inherited)*.
     pub pointer_events: crate::ui::PointerEvents,
+    /// `touch-action`.
+    pub touch_action: crate::ui::TouchAction,
 
     // --- SVG ---
     /// SVG painting, marker, stop and geometry properties (shared; see
@@ -2388,6 +2390,7 @@ impl ComputedValues {
             clamp_lines: 0,
             scrollbar_color: None,
             user_select: crate::ui::UserSelect::Auto,
+            touch_action: crate::ui::TouchAction::AUTO,
             pointer_events: crate::ui::PointerEvents::Auto,
             svg: crate::svg::initial_svg(),
             animations: crate::animation::initial_animations(),

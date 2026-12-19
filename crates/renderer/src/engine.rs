@@ -3984,6 +3984,7 @@ fn serialize_computed(
     p("line-break", keyword(&cv.line_break));
     p("wrap-inside", keyword(&cv.wrap_inside));
     p("contain", cv.contain.to_css());
+    p("touch-action", cv.touch_action.to_css());
     p("content-visibility", keyword(&cv.content_visibility));
     {
         use rustomium_style::counters::{CounterProperty as C, to_css};

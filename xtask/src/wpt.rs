@@ -259,6 +259,10 @@ const TREES: &[&str] = &[
     // The Async Clipboard API and clipboard events (an in-memory
     // clipboard; `test_driver` input gives transient activation).
     "clipboard-apis",
+    // Touch Events and Pointer Events (`touch-action`; touch input through
+    // `test_driver.action_sequence()` with `pointerType: "touch"`).
+    "touch-events",
+    "pointerevents",
 ];
 
 /// Directory names never searched below [`TREES`] (as in the WPT

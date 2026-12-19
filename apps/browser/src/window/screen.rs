@@ -45,6 +45,7 @@ pub(super) fn screen_info(window: &Window) -> Option<ScreenInfo> {
         window_y: css(wy),
         window_width: css(f64::from(outer_size.width)),
         window_height: css(f64::from(outer_size.height)),
+        max_touch_points: super::touch::max_touch_points(),
     })
 }
 

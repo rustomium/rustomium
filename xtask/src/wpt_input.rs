@@ -23,6 +23,8 @@ use crate::wpt_serve::WptView;
 /// Double clicks: presses at most this far apart (ms of page time, px).
 const DOUBLE_CLICK_MS: f64 = 500.0;
 const DOUBLE_CLICK_PX: f64 = 4.0;
+/// Animation frames during `pause()` ticks: every 16 ms (as `wpt::drive`).
+const FRAME_MS: f64 = 16.0;
 
 /// The input devices' state, kept across requests (WebDriver's input
 /// state).
@@ -52,6 +54,14 @@ pub(crate) struct InputState {
     pointer_modality: bool,
     /// The `pointerType` of the pointer events being dispatched.
     pointer_type: String,
+    /// Touch input sources (`action_sequence()` sources of `pointerType`
+    /// "touch", by source id): position, touching, contact id.
+    touches: Vec<(String, (f64, f64), bool, u64)>,
+    /// Contact ids handed out so far.
+    touch_contacts: u64,
+    /// The compatibility mouse events of a tap are being dispatched: no
+    /// pointer events (the touch contact had its own), no capture.
+    compat_mouse: bool,
 }
 
 impl InputState {
@@ -108,7 +118,14 @@ fn perform(page: &mut Page, view: &WptView, steps: &[Value]) -> Result<(), Strin
         if let Some(t) = step["pointerType"].as_str() {
             view.input.borrow_mut().pointer_type = t.to_owned();
         }
-        match step["t"].as_str().unwrap_or("") {
+        let kind = step["t"].as_str().unwrap_or("");
+        if step["pointerType"].as_str() == Some("touch") && matches!(kind, "move" | "down" | "up") {
+            let src = step["src"].as_str().unwrap_or("default");
+            touch_step(page, view, src, kind, num("x"), num("y"));
+            sync_state(view);
+            continue;
+        }
+        match kind {
             "move" => pointer_move(page, view, num("x"), num("y")),
             "down" => button(page, view, true, num("button") as i16),
             "up" => button(page, view, false, num("button") as i16),
@@ -131,11 +148,21 @@ fn perform(page: &mut Page, view: &WptView, steps: &[Value]) -> Result<(), Strin
             "wheel" => wheel(page, view, num("x"), num("y"), num("dx"), num("dy")),
             "tick" => {
                 // The tasks the actions queued run between ticks; a tick
-                // lasts as long as its longest action.
+                // lasts as long as its longest action, with the animation
+                // frames due in that time (scroll events, `pause()`).
                 let ms = num("ms");
-                let now = page.time() + ms.max(0.0);
-                page.set_time(now);
-                page.run_virtual(now);
+                let end = page.time() + ms.max(0.0);
+                let mut t = page.time() + FRAME_MS;
+                while t <= end && page.has_animation_frame_callbacks() {
+                    page.run_virtual(t);
+                    page.run_animation_frame(t);
+                    view.tick_animations(page);
+                    page.update_resize_observations();
+                    page.update_intersection_observations();
+                    t += FRAME_MS;
+                }
+                page.set_time(end.max(page.time()));
+                page.run_virtual(end);
             }
             // `test_driver.set_permission()` (not input; queued alike so it
             // takes effect in order with the page's tasks).
@@ -258,6 +285,22 @@ fn sync_state(view: &WptView) {
     view.layout_host().set_pointer_state(hover, active);
 }
 
+/// Dispatches a trusted input event (pointer events not while the
+/// compatibility mouse events of a tap are dispatched); returns `false`
+/// if canceled.
+fn dispatch(
+    page: &mut Page,
+    view: &WptView,
+    target: NodeId,
+    ty: &str,
+    init: &[(&'static str, InitValue)],
+) -> bool {
+    if ty.starts_with("pointer") && view.input.borrow().compat_mouse {
+        return true;
+    }
+    page.dispatch_input(target, ty, init)
+}
+
 /// Pointer capture processing before a pointer event over `hit`: the
 /// capture target, if the pointer is captured.
 fn capture_target(
@@ -266,6 +309,9 @@ fn capture_target(
     hit: Option<NodeId>,
     release: bool,
 ) -> Option<NodeId> {
+    if view.input.borrow().compat_mouse {
+        return None;
+    }
     let (probe, pos) = {
         let s = view.input.borrow();
         (hit.or(s.hover), s.pointer.unwrap_or((0.0, 0.0)))
@@ -283,11 +329,14 @@ fn boundary(page: &mut Page, view: &WptView, target: Option<NodeId>) {
     if target == old {
         return;
     }
+    // `:hover` follows before the boundary events (as in the renderer).
+    let active = view.input.borrow().active;
+    view.layout_host().set_pointer_state(target, active);
     let old_chain = element_chain(page, old);
     let new_chain = element_chain(page, target);
     let fire = |page: &mut Page, n: NodeId, ty: &str, related: Option<NodeId>| {
         let init = mouse_init(page, view, n, pos, 0, 0, related);
-        page.dispatch_input(n, ty, &init);
+        dispatch(page, view, n, ty, &init);
     };
     if let Some(&o) = old_chain.first() {
         fire(page, o, "pointerout", target);
@@ -327,9 +376,9 @@ fn pointer_move(page: &mut Page, view: &WptView, x: f64, y: f64) {
     if let Some(t) = target {
         let init = mouse_init(page, view, t, (x, y), 0, 0, None);
         let prevent = view.input.borrow().prevent_mouse;
-        page.dispatch_input(t, "pointermove", &init);
+        dispatch(page, view, t, "pointermove", &init);
         if !prevent {
-            page.dispatch_input(t, "mousemove", &init);
+            dispatch(page, view, t, "mousemove", &init);
         }
     }
 }
@@ -352,6 +401,8 @@ fn button(page: &mut Page, view: &WptView, down: bool, button: i16) {
     let hit = element_at(page, view, pos.0, pos.1);
     if button == 0 {
         view.input.borrow_mut().active = if down { hit } else { None };
+        // `:active` changes before the press / release events.
+        sync_state(view);
     }
     let captured = capture_target(page, view, hit, false);
     let Some(target) = captured.or(hit) else {
@@ -367,12 +418,12 @@ fn button(page: &mut Page, view: &WptView, down: bool, button: i16) {
     };
     let init = mouse_init(page, view, target, pos, button, detail.max(1), None);
     if down {
-        let p = page.dispatch_input(target, "pointerdown", &init);
+        let p = dispatch(page, view, target, "pointerdown", &init);
         if button == 0 {
             page.call_hook("lightDismiss", &[InitValue::Node(Some(target))]);
         }
         let m = if p {
-            page.dispatch_input(target, "mousedown", &init)
+            dispatch(page, view, target, "mousedown", &init)
         } else {
             view.input.borrow_mut().prevent_mouse = true;
             true
@@ -384,14 +435,14 @@ fn button(page: &mut Page, view: &WptView, down: bool, button: i16) {
         view.input.borrow_mut().press_target = Some(target);
         return;
     }
-    page.dispatch_input(target, "pointerup", &init);
+    dispatch(page, view, target, "pointerup", &init);
     let after = capture_target(page, view, hit, true);
     if captured.is_some() && after.is_none() {
         boundary(page, view, hit);
     }
     let prevent = std::mem::take(&mut view.input.borrow_mut().prevent_mouse);
     if !prevent {
-        page.dispatch_input(target, "mouseup", &init);
+        dispatch(page, view, target, "mouseup", &init);
     }
     // `click` goes to the nearest common inclusive ancestor of the press
     // and release targets (UI Events §3.5).
@@ -413,21 +464,130 @@ fn button(page: &mut Page, view: &WptView, down: bool, button: i16) {
             // A link is followed like the browser's renderer does (frames
             // and same-document navigations; the runner has no top-level
             // navigation).
-            if page.dispatch_input(common, "click", &init) {
+            if dispatch(page, view, common, "click", &init) {
                 let _ = page.follow_link(common, None);
             }
             if count == 2 {
-                page.dispatch_input(common, "dblclick", &init);
+                dispatch(page, view, common, "dblclick", &init);
             }
         }
         2 => {
-            page.dispatch_input(common, "contextmenu", &init);
-            page.dispatch_input(common, "auxclick", &init);
+            dispatch(page, view, common, "contextmenu", &init);
+            dispatch(page, view, common, "auxclick", &init);
         }
         _ => {
-            page.dispatch_input(common, "auxclick", &init);
+            dispatch(page, view, common, "auxclick", &init);
         }
     }
+}
+
+// ---------------------------------------------------------------- touch
+
+/// A step of a touch input source (as the renderer's `touch`): the
+/// page's `touchInput` hook dispatches pointer and touch events and pans;
+/// a tap then gets the compatibility mouse events and `click`.
+fn touch_step(page: &mut Page, view: &WptView, src: &str, kind: &str, x: f64, y: f64) {
+    let (phase, id, (x, y)) = {
+        let mut s = view.input.borrow_mut();
+        let i = match s.touches.iter().position(|t| t.0 == src) {
+            Some(i) => i,
+            None => {
+                s.touches.push((src.to_owned(), (0.0, 0.0), false, 0));
+                s.touches.len() - 1
+            }
+        };
+        let next = s.touch_contacts + 1;
+        let t = &mut s.touches[i];
+        let phase = match kind {
+            "move" => {
+                t.1 = (x, y);
+                if !t.2 {
+                    return;
+                }
+                "move"
+            }
+            "down" => {
+                if t.2 {
+                    return;
+                }
+                t.2 = true;
+                t.3 = next;
+                "start"
+            }
+            _ => {
+                if !t.2 {
+                    return;
+                }
+                t.2 = false;
+                "end"
+            }
+        };
+        let r = (phase, t.3, t.1);
+        if phase == "start" {
+            s.touch_contacts = next;
+        }
+        r
+    };
+    if phase == "end" {
+        view.activate();
+    }
+    let hit = element_at(page, view, x, y);
+    let (sx, sy) = view.scroll_offset();
+    let (ctrl, shift, alt, meta) = {
+        let s = view.input.borrow();
+        (
+            s.modifier("Control"),
+            s.modifier("Shift"),
+            s.modifier("Alt"),
+            s.modifier("Meta"),
+        )
+    };
+    let n = InitValue::Number;
+    let args = [
+        InitValue::Str(phase.into()),
+        n(id as f64),
+        InitValue::Node(hit),
+        n(x),
+        n(y),
+        n(x + sx),
+        n(y + sy),
+        InitValue::Bool(ctrl),
+        InitValue::Bool(shift),
+        InitValue::Bool(alt),
+        InitValue::Bool(meta),
+    ];
+    if !page.call_hook("touchInput", &args).unwrap_or(false) {
+        return;
+    }
+    let mouse = page.call_hook("touchTapMouse", &[]).unwrap_or(true);
+    // The compatibility mouse events (Touch Events §8): a move there, a
+    // press and a release, then `click` (the release's).
+    // Taps are single clicks (no `dblclick`).
+    let (saved, last_click) = {
+        let mut s = view.input.borrow_mut();
+        s.compat_mouse = true;
+        (
+            std::mem::replace(&mut s.pointer_type, "touch".into()),
+            s.last_click.take(),
+        )
+    };
+    if mouse {
+        pointer_move(page, view, x, y);
+        button(page, view, true, 0);
+        button(page, view, false, 0);
+    } else {
+        // `click` only (`pointerdown` was canceled).
+        if let Some(t) = element_at(page, view, x, y) {
+            let init = mouse_init(page, view, t, (x, y), 0, 1, None);
+            if page.dispatch_input(t, "click", &init) {
+                let _ = page.follow_link(t, None);
+            }
+        }
+    }
+    let mut s = view.input.borrow_mut();
+    s.compat_mouse = false;
+    s.pointer_type = saved;
+    s.last_click = last_click;
 }
 
 /// The click count a press of `button` at `pos` has (double and triple
@@ -795,7 +955,10 @@ fn clipboard_shortcut(page: &mut Page, view: &WptView, key: &str) -> bool {
         args.push(InitValue::Str(t.clone()));
     }
     let done = page.call_hook("clipboardAction", &args).unwrap_or(false);
-    if done && action == "cut" && let Some(el) = control {
+    if done
+        && action == "cut"
+        && let Some(el) = control
+    {
         edit(page, view, el, |ed| ed.delete(false, false));
     }
     true

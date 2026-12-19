@@ -598,6 +598,15 @@ impl Page {
         rt.vm_mut().truncate_roots(mark);
         env.state.borrow_mut().console_to_stderr = options.console_to_stderr;
         rustomium_bindings::view::set_view_host(&env, options.view.clone());
+        // A touch screen exposes the `ontouch*` handlers (the preludes ran
+        // before the host was known).
+        if options
+            .view
+            .as_ref()
+            .is_some_and(|v| v.max_touch_points() > 0)
+        {
+            let _ = rustomium_bindings::view::call_hook(rt.vm_mut(), "exposeTouch", &[]);
+        }
         let shared = Shared::new(env.clone(), document, options);
         let weak = Rc::downgrade(&shared);
         rt.vm_mut().module_loader = Some(Box::new(

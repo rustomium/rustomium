@@ -221,7 +221,7 @@
               for (let k = 1; k < n; k++) {
                 steps.push({
                   t: 'move', x: Math.round(p.x + (x - p.x) * k / n),
-                  y: Math.round(p.y + (y - p.y) * k / n), pointerType,
+                  y: Math.round(p.y + (y - p.y) * k / n), pointerType, src: id,
                 });
                 steps.push({ t: 'tick', ms: d / n });
               }
@@ -229,11 +229,11 @@
             }
             p.x = x;
             p.y = y;
-            steps.push({ t: 'move', x, y, pointerType });
+            steps.push({ t: 'move', x, y, pointerType, src: id });
           } else if (a.type === 'pointerDown') {
-            steps.push({ t: 'down', button: a.button | 0, pointerType });
+            steps.push({ t: 'down', button: a.button | 0, pointerType, src: id });
           } else if (a.type === 'pointerUp') {
-            steps.push({ t: 'up', button: a.button | 0, pointerType });
+            steps.push({ t: 'up', button: a.button | 0, pointerType, src: id });
           }
         } else if (type === 'wheel') {
           if (a.type === 'scroll') {

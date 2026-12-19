@@ -17,7 +17,7 @@ use rustomium_renderer::{
 use rustomium_text::FontContext;
 use rustomium_ui::{
     BrowserShell, CursorKind, InputEvent, Key, KeyEvent, Modifiers, NamedKey, PageView,
-    PointerButton, ResizeEdge, ShellCommand, ShellOptions, TabInfo, Theme, ThemeMode,
+    PointerButton, ResizeEdge, ShellCommand, ShellOptions, TabInfo, Theme, ThemeMode, TouchPhase,
 };
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition};
@@ -44,6 +44,7 @@ pub(crate) use print::page_html as print_preview_html;
 mod screen;
 mod session;
 mod tasks;
+mod touch;
 
 use manager::{NewWindow, TabMove};
 
@@ -122,6 +123,8 @@ struct WindowState {
     surface: Presenter,
     shell: BrowserShell,
     cursor: PhysicalPosition<f64>,
+    /// The touch contact working the browser UI like the mouse.
+    ui_touch: Option<u64>,
     cursor_icon: CursorKind,
     frames: u64,
     tabs: Vec<Tab>,
@@ -428,6 +431,7 @@ impl App {
             surface,
             shell,
             cursor: PhysicalPosition::new(-1.0, -1.0),
+            ui_touch: None,
             cursor_icon: CursorKind::Default,
             frames: 0,
             tabs: Vec::new(),
@@ -1281,6 +1285,22 @@ impl App {
                     t.pointer(pos.map(|p| (p.x, p.y)));
                 }
             }
+            ShellCommand::ContentTouch {
+                phase,
+                id,
+                pos,
+                mods,
+            } => {
+                let phase = match phase {
+                    TouchPhase::Start => rustomium_renderer::TouchPhase::Start,
+                    TouchPhase::Move => rustomium_renderer::TouchPhase::Move,
+                    TouchPhase::End => rustomium_renderer::TouchPhase::End,
+                    TouchPhase::Cancel => rustomium_renderer::TouchPhase::Cancel,
+                };
+                if let Some(t) = tab {
+                    t.touch(phase, id, pos.x, pos.y, content_modifiers(mods));
+                }
+            }
             ShellCommand::ContentClick { pos, button, mods } => {
                 let Some(button) = content_button(button) else {
                     return;
@@ -1455,6 +1475,60 @@ impl App {
             if state.shell.needs_redraw() {
                 state.window.request_redraw();
             }
+        }
+    }
+
+    /// A touch contact: on the page it goes to the page (touch events,
+    /// pointer events, panning); elsewhere the first contact works the
+    /// browser UI like the mouse.
+    fn touch(&mut self, event_loop: &ActiveEventLoop, t: winit::event::Touch) {
+        use winit::event::TouchPhase as P;
+        touch::touch_seen();
+        let pos = self.logical(t.location);
+        let phase = match t.phase {
+            P::Started => TouchPhase::Start,
+            P::Moved => TouchPhase::Move,
+            P::Ended => TouchPhase::End,
+            P::Cancelled => TouchPhase::Cancel,
+        };
+        let Some(state) = self.windows.get_mut(self.current) else {
+            return;
+        };
+        state
+            .shell
+            .set_time(self.options.start.elapsed().as_secs_f64());
+        if state.shell.touch(phase, t.id, pos) {
+            let commands = state.shell.take_commands();
+            for command in commands {
+                self.execute(event_loop, command);
+            }
+            return;
+        }
+        // The browser UI: the first contact is the pointer.
+        let event = match (phase, state.ui_touch) {
+            (TouchPhase::Start, None) => {
+                state.ui_touch = Some(t.id);
+                self.input(event_loop, InputEvent::PointerMove(pos));
+                InputEvent::PointerDown {
+                    pos,
+                    button: PointerButton::Primary,
+                }
+            }
+            (TouchPhase::Move, Some(id)) if id == t.id => InputEvent::PointerMove(pos),
+            (TouchPhase::End | TouchPhase::Cancel, Some(id)) if id == t.id => {
+                state.ui_touch = None;
+                InputEvent::PointerUp {
+                    pos,
+                    button: PointerButton::Primary,
+                }
+            }
+            _ => return,
+        };
+        let up = matches!(event, InputEvent::PointerUp { .. });
+        self.input(event_loop, event);
+        // A lifted finger does not hover.
+        if up {
+            self.input(event_loop, InputEvent::PointerLeave);
         }
     }
 
@@ -1761,6 +1835,11 @@ impl ApplicationHandler<WakeUp> for App {
                     state.occluded = occluded;
                 }
             }
+            // Windows makes up mouse input from touch and pen contacts: the
+            // contacts come as `Touch` events.
+            WindowEvent::CursorMoved { .. } | WindowEvent::MouseInput { .. }
+                if touch::promoted_mouse() => {}
+            WindowEvent::Touch(t) => self.touch(event_loop, t),
             WindowEvent::CursorMoved { position, .. } => {
                 if let Some(state) = self.windows.get_mut(self.current) {
                     state.cursor = position;

@@ -148,7 +148,7 @@ fn blobs_messages_and_geometry() {
             "function function",
             "2 2 10 5 -5",
             "12 7",
-            "function mouse undefined",
+            "function mouse function",
             "function number true",
             "text abc",
         ]

@@ -21,7 +21,8 @@ use rustomium_ipc::{ThreadLauncher, Transport};
 use rustomium_net::{NetClient, NetConfig};
 use rustomium_renderer::{
     ClickModifiers, Disposition, Frame, FromRenderer, LoadOutcome, MouseButton, NavigationId,
-    RendererHandle, RendererOptions, ToRenderer, Viewport, load_blocking, spawn_renderer,
+    RendererHandle, RendererOptions, ToRenderer, TouchPhase, Viewport, load_blocking,
+    spawn_renderer,
 };
 
 const CHANNEL_TOLERANCE: u8 = 24;
@@ -304,6 +305,70 @@ fn clicks_reach_handlers_and_repaint() {
         |m| matches!(m, FromRenderer::Title(t) if t.starts_with("key:")),
     );
     assert_eq!(title_of(&msgs).as_deref(), Some("key:A:KeyA:65:true"));
+    let _ = r.shutdown();
+}
+
+/// A touch contact at `points` (start, moves, end).
+fn touch_path(r: &RendererHandle, id: u64, points: &[(f32, f32)]) {
+    let last = points.len() - 1;
+    for (i, &(x, y)) in points.iter().enumerate() {
+        let phase = match i {
+            0 => TouchPhase::Start,
+            i if i == last => TouchPhase::End,
+            _ => TouchPhase::Move,
+        };
+        r.send(ToRenderer::Touch {
+            phase,
+            id,
+            x,
+            y,
+            modifiers: ClickModifiers::default(),
+        });
+    }
+}
+
+#[test]
+fn touches_tap_with_compatibility_mouse_events_and_pan() {
+    let r = renderer(true);
+    let out = load(&r, &page_url("touch.html"));
+    assert_eq!(out.title, "touch");
+    // A tap: pointer and touch events, then the compatibility mouse
+    // events and the click.
+    touch_path(&r, 7, &[(50.0, 40.0), (50.0, 40.0)]);
+    let (msgs, _) = wait_for(
+        &r,
+        Duration::from_secs(10),
+        |m| matches!(m, FromRenderer::Title(t) if t.starts_with("tap")),
+    );
+    assert_eq!(
+        title_of(&msgs).as_deref(),
+        Some(
+            "tap pointerdown:touch touchstart:1@50,40 pointerup:touch touchend:1@50,40 \
+             mousedown mouseup click"
+        )
+    );
+    // A vertical drag on `touch-action: pan-y` pans the scroller by the
+    // moves (20 + 30 px; the lift is not a move): the pointer is canceled
+    // and no click follows.
+    touch_path(
+        &r,
+        8,
+        &[
+            (100.0, 200.0),
+            (100.0, 180.0),
+            (100.0, 150.0),
+            (100.0, 120.0),
+        ],
+    );
+    let (msgs, _) = wait_for(
+        &r,
+        Duration::from_secs(10),
+        |m| matches!(m, FromRenderer::Title(t) if t.starts_with("pan")),
+    );
+    assert_eq!(
+        title_of(&msgs).as_deref(),
+        Some("pan 50 pointercancel:touch touchend:1@100,120")
+    );
     let _ = r.shutdown();
 }
 

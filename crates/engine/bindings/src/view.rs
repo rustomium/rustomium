@@ -46,6 +46,8 @@ pub struct ScreenInfo {
     pub color_depth: u8,
     /// The browser window's outer rectangle.
     pub window: RectF,
+    /// Simultaneous touch contacts the device supports (0: no touch).
+    pub max_touch_points: u8,
 }
 
 /// A rectangle in CSS px.
@@ -491,6 +493,17 @@ pub trait ViewHost: std::fmt::Debug {
     /// stands in for both).
     fn screen(&self) -> Option<ScreenInfo> {
         None
+    }
+    /// The element under the pointer and the one being pressed (`:hover`
+    /// and `:active` in `matches()` / `querySelector()`).
+    fn pointer_state(&self) -> (Option<NodeId>, Option<NodeId>) {
+        (None, None)
+    }
+    /// `navigator.maxTouchPoints`: the touch contacts the device supports
+    /// (0: none; the `ontouch*` event handler attributes are exposed only
+    /// otherwise, as in Chrome).
+    fn max_touch_points(&self) -> u32 {
+        self.screen().map_or(0, |s| u32::from(s.max_touch_points))
     }
     /// The document's scroll offset.
     fn scroll_offset(&self) -> (f64, f64) {
@@ -1113,6 +1126,44 @@ fn n_screen(vm: &mut Vm, _c: &CallCtx<'_>) -> JsResult<Value> {
     v.push(f64::from(s.color_depth));
     v.extend(r(s.window));
     Ok(numbers(vm, &v))
+}
+
+/// `N.touchPoints()`: `navigator.maxTouchPoints`.
+fn n_touch_points(vm: &mut Vm, _c: &CallCtx<'_>) -> JsResult<Value> {
+    Ok(Value::Number(f64::from(
+        host(vm).map_or(0, |h| h.max_touch_points()),
+    )))
+}
+
+/// `N.handlerGet(target, type)`: the event handler of an event target
+/// (event handler IDL attributes the preludes define).
+fn n_handler_get(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let Value::Object(o) = c.arg(0) else {
+        return Ok(Value::Null);
+    };
+    if !crate::dom::events::is_event_target(vm, o) {
+        return Err(vm.type_error("Illegal invocation"));
+    }
+    let event = string(vm, &c.arg(1))?;
+    let o = crate::dom::events::forwarded_handler_target(vm, o, &event);
+    Ok(crate::dom::events::get_event_handler(vm, o, &event))
+}
+
+/// `N.handlerSet(target, type, value)`: sets an event handler (non-objects
+/// clear it).
+fn n_handler_set(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let Value::Object(o) = c.arg(0) else {
+        return Ok(Value::Undefined);
+    };
+    if !crate::dom::events::is_event_target(vm, o) {
+        return Err(vm.type_error("Illegal invocation"));
+    }
+    let event = string(vm, &c.arg(1))?;
+    let o = crate::dom::events::forwarded_handler_target(vm, o, &event);
+    let v = c.arg(2);
+    let handler = if v.is_object() { v } else { Value::Null };
+    crate::dom::events::set_event_handler(vm, o, &event, handler);
+    Ok(Value::Undefined)
 }
 
 fn n_scroll(vm: &mut Vm, _c: &CallCtx<'_>) -> JsResult<Value> {
@@ -2227,6 +2278,11 @@ fn n_focused(vm: &mut Vm, _c: &CallCtx<'_>) -> JsResult<Value> {
 /// The focused element of the main document, if it is still connected
 /// and not inert (the focus fixup rule: an element that became inert, or
 /// is outside a modal dialog shown since, loses the focus).
+/// The host's `:hover` and `:active` elements.
+pub fn pointer_state(vm: &Vm) -> (Option<NodeId>, Option<NodeId>) {
+    host(vm).map_or((None, None), |h| h.pointer_state())
+}
+
 pub fn focused(vm: &Vm) -> Option<NodeId> {
     let env = env(vm);
     let f = env.state.borrow().focused?;
@@ -2360,6 +2416,9 @@ const NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
     ("viewport", 0, n_viewport),
     ("screen", 0, n_screen),
     ("scroll", 0, n_scroll),
+    ("touchPoints", 0, n_touch_points),
+    ("handlerGet", 2, n_handler_get),
+    ("handlerSet", 3, n_handler_set),
     ("scrollTo", 3, n_scroll_to),
     ("snapPosition", 4, n_snap_position),
     ("scrollStyle", 1, n_scroll_style),

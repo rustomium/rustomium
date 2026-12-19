@@ -2136,11 +2136,21 @@ pub struct ScriptElementState<'a> {
     pub dom: &'a Dom,
     /// The focused element.
     pub focused: Option<NodeId>,
+    /// The element under the pointer.
+    pub hover: Option<NodeId>,
+    /// The element being pressed.
+    pub active: Option<NodeId>,
 }
 
 impl rustomium_style::matching::ElementStateProvider for ScriptElementState<'_> {
     fn focused(&self) -> Option<NodeId> {
         self.focused
+    }
+    fn hovered(&self) -> Option<NodeId> {
+        self.hover
+    }
+    fn active(&self) -> Option<NodeId> {
+        self.active
     }
     fn checked(&self, el: NodeId) -> Option<bool> {
         let d = self.dom;

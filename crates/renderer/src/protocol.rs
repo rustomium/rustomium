@@ -93,6 +93,11 @@ pub struct ScreenInfo {
     pub window_width: f32,
     /// The browser window's outer height.
     pub window_height: f32,
+    /// The number of simultaneous touch contacts the device supports
+    /// (`navigator.maxTouchPoints`; 0: no touch input, and no
+    /// `ontouchstart` handlers, as in Chrome on desktops).
+    #[serde(default)]
+    pub max_touch_points: u8,
 }
 
 impl ScreenInfo {
@@ -114,6 +119,7 @@ impl ScreenInfo {
             window_y: 0.0,
             window_width: w,
             window_height: h,
+            max_touch_points: 0,
         }
     }
 
@@ -151,6 +157,7 @@ impl ScreenInfo {
             window_y: pos(self.window_y),
             window_width: size(self.window_width),
             window_height: size(self.window_height),
+            max_touch_points: self.max_touch_points.min(32),
         }
     }
 }
@@ -219,6 +226,31 @@ impl MouseButton {
             MouseButton::Primary => 1,
             MouseButton::Secondary => 2,
             MouseButton::Middle => 4,
+        }
+    }
+}
+
+/// What happened to a touch contact ([`ToRenderer::Touch`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TouchPhase {
+    /// It touched the surface.
+    Start,
+    /// It moved.
+    Move,
+    /// It was lifted.
+    End,
+    /// The system canceled it.
+    Cancel,
+}
+
+impl TouchPhase {
+    /// The phase's name for the page's `touchInput` hook.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TouchPhase::Start => "start",
+            TouchPhase::Move => "move",
+            TouchPhase::End => "end",
+            TouchPhase::Cancel => "cancel",
         }
     }
 }
@@ -340,7 +372,10 @@ impl ClipboardContents {
         let text_ok = |t: &Option<String>| t.as_ref().is_none_or(|t| t.len() <= MAX_CLIPBOARD_LEN);
         if !text_ok(&self.text)
             || !text_ok(&self.html)
-            || self.png.as_ref().is_some_and(|p| p.len() > MAX_CLIPBOARD_IMAGE_LEN)
+            || self
+                .png
+                .as_ref()
+                .is_some_and(|p| p.len() > MAX_CLIPBOARD_IMAGE_LEN)
         {
             return Err(ValidationError::new("clipboard data too large"));
         }
@@ -489,6 +524,23 @@ pub enum ToRenderer {
         y: f32,
         /// Button.
         button: MouseButton,
+        /// Modifiers.
+        modifiers: ClickModifiers,
+    },
+    /// A touch contact over the content (document position): touch
+    /// input (Touch Events, Pointer Events of `pointerType` `touch`,
+    /// `touch-action` panning, and the compatibility mouse events of a
+    /// tap). The browser does not also send the mouse events the system
+    /// synthesizes from touches.
+    Touch {
+        /// What happened to the contact.
+        phase: TouchPhase,
+        /// The contact (unique while it touches).
+        id: u64,
+        /// X.
+        x: f32,
+        /// Y.
+        y: f32,
         /// Modifiers.
         modifiers: ClickModifiers,
     },
@@ -1894,6 +1946,7 @@ impl ToRenderer {
             ToRenderer::PointerMove(_)
                 | ToRenderer::Click { .. }
                 | ToRenderer::MouseButton { .. }
+                | ToRenderer::Touch { .. }
                 | ToRenderer::Key { .. }
                 | ToRenderer::Wheel { .. }
                 | ToRenderer::Scroll { .. }
@@ -1917,6 +1970,7 @@ impl ToRenderer {
             ToRenderer::PointerMove { .. } => "PointerMove",
             ToRenderer::Click { .. } => "Click",
             ToRenderer::MouseButton { .. } => "MouseButton",
+            ToRenderer::Touch { .. } => "Touch",
             ToRenderer::Key { .. } => "Key",
             ToRenderer::Wheel { .. } => "Wheel",
             ToRenderer::Edit { .. } => "Edit",
@@ -1979,6 +2033,7 @@ impl Validate for ToRenderer {
             ToRenderer::Scroll { x, y }
             | ToRenderer::Click { x, y, .. }
             | ToRenderer::MouseButton { x, y, .. }
+            | ToRenderer::Touch { x, y, .. }
                 if !x.is_finite() || !y.is_finite() =>
             {
                 Err(ValidationError::new("non-finite coordinate"))
@@ -2007,7 +2062,9 @@ impl Validate for ToRenderer {
             ToRenderer::Edit(EditCommand::Paste { text, html, png })
                 if text.len() > MAX_CLIPBOARD_LEN
                     || html.as_ref().is_some_and(|h| h.len() > MAX_CLIPBOARD_LEN)
-                    || png.as_ref().is_some_and(|p| p.len() > MAX_CLIPBOARD_IMAGE_LEN) =>
+                    || png
+                        .as_ref()
+                        .is_some_and(|p| p.len() > MAX_CLIPBOARD_IMAGE_LEN) =>
             {
                 Err(ValidationError::new("clipboard data too large"))
             }

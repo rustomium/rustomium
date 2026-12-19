@@ -91,6 +91,7 @@ fn screen_and_window_come_from_the_embedder() {
         window_y: 20.0,
         window_width: 800.0,
         window_height: 600.0,
+        max_touch_points: 0,
     };
     assert_eq!(
         title(Some(screen)),

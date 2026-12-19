@@ -873,6 +873,28 @@ impl Tab {
         });
     }
 
+    /// A touch contact over the page (document coordinates). Contacts go
+    /// to the top renderer (not to out-of-process frames).
+    pub(crate) fn touch(
+        &mut self,
+        phase: rustomium_renderer::TouchPhase,
+        id: u64,
+        x: f32,
+        y: f32,
+        modifiers: ClickModifiers,
+    ) {
+        if phase == rustomium_renderer::TouchPhase::Start {
+            self.last_input = Some(Instant::now());
+        }
+        self.send(ToRenderer::Touch {
+            phase,
+            id,
+            x,
+            y,
+            modifiers,
+        });
+    }
+
     /// A mouse button went down or up over the page.
     pub(crate) fn mouse_button(
         &mut self,

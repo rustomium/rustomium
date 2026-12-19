@@ -136,6 +136,7 @@ fn screen_info() -> Option<rustomium_bindings::ScreenInfo> {
         avail: rect(s.avail_x, s.avail_y, s.avail_width, s.avail_height),
         color_depth: s.color_depth,
         window: rect(s.window_x, s.window_y, s.window_width, s.window_height),
+        max_touch_points: s.max_touch_points,
     })
 }
 
@@ -369,6 +370,11 @@ impl ViewHost for RendererView {
 
     fn screen(&self) -> Option<rustomium_bindings::ScreenInfo> {
         screen_info()
+    }
+
+    fn pointer_state(&self) -> (Option<NodeId>, Option<NodeId>) {
+        let s = self.engine.borrow().element_state;
+        (s.hover, s.active)
     }
 
     fn scroll_offset(&self) -> (f64, f64) {

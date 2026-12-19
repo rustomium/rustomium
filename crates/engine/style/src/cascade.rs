@@ -2083,6 +2083,7 @@ impl Computer<'_, '_> {
                 });
             }
             (L::UserSelect, V::Ui(crate::ui::UiValue::UserSelect(u))) => cv.user_select = *u,
+            (L::TouchAction, V::Ui(crate::ui::UiValue::TouchAction(t))) => cv.touch_action = *t,
             (L::PointerEvents, V::Ui(crate::ui::UiValue::PointerEvents(u))) => {
                 cv.pointer_events = *u;
             }
@@ -2281,6 +2282,7 @@ pub(crate) fn copy_field(id: LonghandId, src: &ComputedValues, dst: &mut Compute
         L::CounterSet => dst.counter_set = src.counter_set.clone(),
         L::ScrollbarColor => dst.scrollbar_color = src.scrollbar_color,
         L::UserSelect => dst.user_select = src.user_select,
+        L::TouchAction => dst.touch_action = src.touch_action,
         L::PointerEvents => dst.pointer_events = src.pointer_events,
         // Font longhands are handled by `apply_font`; logical ones are mapped
         // to physical before reaching here.
