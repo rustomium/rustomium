@@ -461,6 +461,9 @@ pub fn parse_fragment_with(
     declarative_shadow_roots: bool,
 ) -> NodeId {
     let context_document = dom.node_document(context);
+    if is_plain_text_fragment(dom, context, input) {
+        return text_fragment(dom, context_document, input);
+    }
     let scripting = dom.scripting_enabled(context_document);
     let (namespace, local_name, attributes) = match dom.element(context) {
         Some(e) => {
@@ -534,6 +537,63 @@ pub fn parse_fragment_with(
         if !dom.has_children(owner) {
             dom.free_subtree(owner);
         }
+    }
+    fragment
+}
+
+/// Whether parsing `input` as a fragment in `context` gives one text node
+/// with `input` as its data (none for empty input), so the parser can be
+/// skipped: no markup, character references, carriage returns or NULs,
+/// and a context whose insertion mode inserts characters as they come
+/// ("in body", or the text states of `<textarea>`, `<style>`, … where
+/// the input has nothing that ends them). Table, select, head, html,
+/// frameset and template contexts and foreign elements take the parser,
+/// as do contexts that may drop a leading newline.
+fn is_plain_text_fragment(dom: &Dom, context: NodeId, input: &str) -> bool {
+    if input
+        .bytes()
+        .any(|b| matches!(b, b'<' | b'&' | b'\r' | b'\0'))
+    {
+        return false;
+    }
+    let Some(e) = dom.element(context) else {
+        // (The `body` context.)
+        return true;
+    };
+    if matches!(e.namespace, Some(Namespace::Svg | Namespace::MathMl)) {
+        return false;
+    }
+    let leading_newline = input.starts_with('\n');
+    !matches!(
+        &*e.local_name,
+        "table"
+            | "tbody"
+            | "thead"
+            | "tfoot"
+            | "tr"
+            | "td"
+            | "th"
+            | "caption"
+            | "colgroup"
+            | "col"
+            | "select"
+            | "html"
+            | "head"
+            | "frameset"
+            | "frame"
+            | "template"
+    ) && !(leading_newline && matches!(&*e.local_name, "pre" | "listing" | "textarea"))
+}
+
+/// The fragment of [`is_plain_text_fragment`] input: a text node.
+fn text_fragment(dom: &mut Dom, document: NodeId, input: &str) -> NodeId {
+    let fragment = dom.create_document_fragment(document);
+    if !input.is_empty() {
+        // (As for a parsed fragment: its construction is not logged.)
+        dom.stop_logging(fragment);
+        let text = dom.create_text(document, input);
+        dom.link_before(text, fragment, None);
+        dom.resume_logging(fragment);
     }
     fragment
 }
