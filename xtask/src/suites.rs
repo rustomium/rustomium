@@ -141,6 +141,16 @@ pub(crate) const WPT: Suite = Suite {
         "/audio-output/",
         "/custom-state-pseudo-class/",
         "/css/css-highlight-api/",
+        // Missing-API batch 2: gamepad, recording and element capture,
+        // WebCodecs, credentials and WebAuthn, the origin private file system.
+        "/gamepad/",
+        "/mediacapture-record/",
+        "/mediacapture-fromelement/",
+        "/webcodecs/",
+        "/credential-management/",
+        "/webauthn/",
+        "/fs/",
+        "/file-system-access/",
     ],
 };
 
