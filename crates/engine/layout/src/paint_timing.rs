@@ -199,8 +199,8 @@ impl FragmentTree {
                     let element = b.node.filter(|_| b.pseudo.is_none());
                     // Fixed and sticky boxes move with the viewport: their
                     // moves are not layout shifts (nor their contents').
-                    let stuck = stuck
-                        || matches!(b.style.position, Position::Fixed | Position::Sticky);
+                    let stuck =
+                        stuck || matches!(b.style.position, Position::Fixed | Position::Sticky);
                     if boxes
                         && !stuck
                         && let Some(n) = element

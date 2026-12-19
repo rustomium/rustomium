@@ -183,7 +183,13 @@ fn n_register_hook(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
 /// the default play/pause behaviour).
 pub(crate) fn action(vm: &mut Vm, a: MediaSessionAction) {
     let env = env(vm);
-    let Some(top) = env.windows.borrow().iter().find(|w| w.frame.is_none()).map(|w| w.realm) else {
+    let Some(top) = env
+        .windows
+        .borrow()
+        .iter()
+        .find(|w| w.frame.is_none())
+        .map(|w| w.realm)
+    else {
         return;
     };
     drop(env);
@@ -242,8 +248,9 @@ mod tests {
         assert!(p.duration.is_infinite());
         assert_eq!(p.position, 3.5);
         assert_eq!(s.actions, vec!["play", "pause"]);
-        let none = parse_state(r#"{"title":null,"playbackState":"none","position":null,"actions":[]}"#)
-            .expect("parses");
+        let none =
+            parse_state(r#"{"title":null,"playbackState":"none","position":null,"actions":[]}"#)
+                .expect("parses");
         assert_eq!(none.title, None);
         assert!(none.position.is_none());
     }

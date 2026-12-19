@@ -280,12 +280,13 @@ pub fn timeline_due(env: &Env) -> bool {
             || w.held_pointerdown.as_ref().is_some_and(|d| d.end.is_none())
             || (waiting(w) && st.timeline_version != version)
     }) || (st.timeline.windows.iter().any(waiting)
-        && crate::canvas::canvas_count(env) != st.timeline.canvases) || (st.timeline_version != version
-        && env
-            .windows
-            .borrow()
-            .iter()
-            .any(|w| !st.timeline.windows.iter().any(|t| t.realm == Some(w.realm))))
+        && crate::canvas::canvas_count(env) != st.timeline.canvases)
+        || (st.timeline_version != version
+            && env
+                .windows
+                .borrow()
+                .iter()
+                .any(|w| !st.timeline.windows.iter().any(|t| t.realm == Some(w.realm))))
 }
 
 /// "Update the rendering", after a frame was painted: queues the paint
@@ -391,6 +392,10 @@ fn list(vm: &mut Vm, items: Vec<Value>) -> Value {
     Value::Object(vm.new_array(items))
 }
 
+/// A layout shift source: the element, its rects before and after
+/// (viewport coordinates).
+type ShiftSource = (NodeId, RectF, RectF);
+
 /// The paint, LCP and layout shift entries of a new frame.
 fn frame_entries(
     vm: &mut Vm,
@@ -416,7 +421,11 @@ fn frame_entries(
     // Paint timing. A `<canvas>` with a context is contentful.
     let canvases = || {
         let mut c = crate::canvas::canvas_nodes(env);
-        c.extend(crate::webgl::webgl_canvases(env).into_iter().map(|(n, _)| n));
+        c.extend(
+            crate::webgl::webgl_canvases(env)
+                .into_iter()
+                .map(|(n, _)| n),
+        );
         c
     };
     let contentful = frame
@@ -460,17 +469,17 @@ fn frame_entries(
         let mut text: Vec<(NodeId, RectF)> = Vec::new();
         for c in &frame.content {
             match c.kind {
-                PaintedContentKind::Text => {
-                    match text.iter_mut().find(|(n, _)| *n == c.node) {
-                        Some((_, r)) => *r = union(r, &c.visible),
-                        None => text.push((c.node, c.visible)),
-                    }
-                }
+                PaintedContentKind::Text => match text.iter_mut().find(|(n, _)| *n == c.node) {
+                    Some((_, r)) => *r = union(r, &c.visible),
+                    None => text.push((c.node, c.visible)),
+                },
                 PaintedContentKind::Image => {
                     // Background images of the root and the body paint
                     // the page's background, not content.
                     if c.url.is_some()
-                        && dom.element(c.node).is_some_and(|e| e.is_html("html") || e.is_html("body"))
+                        && dom
+                            .element(c.node)
+                            .is_some_and(|e| e.is_html("html") || e.is_html("body"))
                     {
                         continue;
                     }
@@ -525,7 +534,7 @@ fn frame_entries(
     // whose layout position and visual position both moved by 3 px or
     // more (a transform or a scroll that counters a move is no shift, nor
     // a transform change alone), visible before or after.
-    let mut shift: Option<(f64, Vec<(NodeId, RectF, RectF)>)> = None;
+    let mut shift: Option<(f64, Vec<ShiftSource>)> = None;
     if measured {
         let st = env.state.borrow();
         if let Some(w) = st.timeline.windows.iter().find(|w| w.realm == Some(realm)) {
@@ -555,7 +564,11 @@ fn frame_entries(
                     .collect();
                 let impact = region_area(&rects) / (vw * vh).max(1.0);
                 // The move distance counts within the viewport.
-                let distance = unstable.iter().map(|u| u.3).fold(0.0, f64::max).min(vw.max(vh))
+                let distance = unstable
+                    .iter()
+                    .map(|u| u.3)
+                    .fold(0.0, f64::max)
+                    .min(vw.max(vh))
                     / vw.max(vh).max(1.0);
                 let score = impact * distance;
                 if score > 0.0 {
@@ -613,11 +626,7 @@ fn frame_entries(
         if let Some(l) = &lcp {
             w.lcp_size = l.0;
         }
-        w.boxes = frame
-            .boxes
-            .iter()
-            .map(|b| (b.node, *b))
-            .collect();
+        w.boxes = frame.boxes.iter().map(|b| (b.node, *b)).collect();
         w.measured = true;
     }
     if let Some((size, node, url, image)) = lcp {
@@ -668,10 +677,7 @@ fn event_entries(vm: &mut Vm, env: &Env, realm: RealmId, now: f64, batch: &mut V
         if let Some(down) = &mut w.held_pointerdown {
             down.end.get_or_insert(now);
         }
-        (
-            std::mem::take(&mut w.events),
-            std::mem::take(&mut w.counts),
-        )
+        (std::mem::take(&mut w.events), std::mem::take(&mut w.counts))
     };
     for (type_, interactions) in counts {
         batch.push(list(

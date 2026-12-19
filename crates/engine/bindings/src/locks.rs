@@ -32,11 +32,22 @@ fn n_request(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
         // No storage service (storage disabled): nothing is ever granted
         // across environments, but `ifAvailable` requests still answer.
         if c.arg(4).to_boolean() {
-            answer(vm, vm.realm, "notAvailable", request, Value::Null, Value::Null);
+            answer(
+                vm,
+                vm.realm,
+                "notAvailable",
+                request,
+                Value::Null,
+                Value::Null,
+            );
         }
         return Ok(Value::Undefined);
     };
-    env(vm).state.borrow_mut().lock_requests.insert(request, vm.realm);
+    env(vm)
+        .state
+        .borrow_mut()
+        .lock_requests
+        .insert(request, vm.realm);
     b.post(Post::LockRequest {
         request,
         origin,
@@ -71,7 +82,11 @@ fn n_query(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
         answer(vm, vm.realm, "snapshot", request, empty, empty2);
         return Ok(Value::Undefined);
     };
-    env(vm).state.borrow_mut().lock_requests.insert(request, vm.realm);
+    env(vm)
+        .state
+        .borrow_mut()
+        .lock_requests
+        .insert(request, vm.realm);
     b.post(Post::LockQuery { request, origin });
     crate::storage::pump(vm);
     Ok(Value::Undefined)
@@ -93,7 +108,8 @@ fn n_register_hook(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     let realm = vm.realm;
     let env = env(vm);
     let mut st = env.state.borrow_mut();
-    st.realm_hooks.retain(|(r, n, _)| !(*r == realm && n == "locks"));
+    st.realm_hooks
+        .retain(|(r, n, _)| !(*r == realm && n == "locks"));
     st.realm_hooks.push((realm, "locks".into(), c.arg(0)));
     Ok(Value::Undefined)
 }

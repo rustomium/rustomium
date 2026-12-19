@@ -210,7 +210,10 @@ impl Overlay {
             info: MediaSessionInfo::default(),
             track: 0,
         };
-        let name = format!("org.mpris.MediaPlayer2.rustomium.instance{}", std::process::id());
+        let name = format!(
+            "org.mpris.MediaPlayer2.rustomium.instance{}",
+            std::process::id()
+        );
         // No session bus (a headless machine): no overlay.
         let conn = connection::Builder::session()
             .ok()?
@@ -227,10 +230,7 @@ impl Overlay {
 
     fn set(&self, tab: u64, info: MediaSessionInfo) -> zbus::Result<()> {
         self.tab.store(tab, Ordering::Release);
-        let iface = self
-            .conn
-            .object_server()
-            .interface::<_, Player>(PATH)?;
+        let iface = self.conn.object_server().interface::<_, Player>(PATH)?;
         {
             let mut p = iface.get_mut();
             if p.info.title != info.title {

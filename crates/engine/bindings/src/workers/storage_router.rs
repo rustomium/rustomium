@@ -107,7 +107,11 @@ impl StorageRouter {
             cleanup.extend(conns.into_iter().map(|conn| Post::Close { conn }));
             // Its locks are released, its lock requests dropped.
             locks.sort_unstable();
-            cleanup.extend(locks.into_iter().map(|request| Post::LockRelease { request }));
+            cleanup.extend(
+                locks
+                    .into_iter()
+                    .map(|request| Post::LockRelease { request }),
+            );
         }
         self.post_cleanup(cleanup);
     }
@@ -261,7 +265,9 @@ impl StorageBackend for RoutedBackend {
                 self.router.own(self.id, Owned::Lock(*request));
             }
             Post::LockRelease { request } => {
-                lock(&self.router.state).owners.remove(&Owned::Lock(*request));
+                lock(&self.router.state)
+                    .owners
+                    .remove(&Owned::Lock(*request));
             }
             _ => {}
         }

@@ -97,7 +97,8 @@ impl Locks {
                 out.push((e.client, Event::LockStolen { request: e.request }));
             }
             res.held.push(entry);
-            self.index.insert((client, request), (key.to_owned(), name.clone()));
+            self.index
+                .insert((client, request), (key.to_owned(), name.clone()));
             out.push((client, Event::LockGranted { request }));
             self.process(key, &name, out);
             return;
@@ -110,7 +111,8 @@ impl Locks {
             return;
         }
         res.queue.push_back(entry);
-        self.index.insert((client, request), (key.to_owned(), name.clone()));
+        self.index
+            .insert((client, request), (key.to_owned(), name.clone()));
         self.process(key, &name, out);
     }
 
@@ -145,7 +147,8 @@ impl Locks {
             return;
         };
         if let Some(res) = self.managers.get_mut(&key).and_then(|m| m.get_mut(&name)) {
-            res.held.retain(|e| !(e.client == client && e.request == request));
+            res.held
+                .retain(|e| !(e.client == client && e.request == request));
             res.queue
                 .retain(|e| !(e.client == client && e.request == request));
         }
@@ -177,7 +180,6 @@ impl Locks {
         }
         (held, pending)
     }
-
 }
 
 #[cfg(test)]
@@ -197,8 +199,28 @@ mod tests {
     fn exclusive_locks_are_granted_in_order() {
         let mut l = Locks::default();
         let mut out = Vec::new();
-        l.request("o", 1, 1, "a".into(), true, false, false, "c1".into(), &mut out);
-        l.request("o", 2, 2, "a".into(), true, false, false, "c2".into(), &mut out);
+        l.request(
+            "o",
+            1,
+            1,
+            "a".into(),
+            true,
+            false,
+            false,
+            "c1".into(),
+            &mut out,
+        );
+        l.request(
+            "o",
+            2,
+            2,
+            "a".into(),
+            true,
+            false,
+            false,
+            "c2".into(),
+            &mut out,
+        );
         assert_eq!(granted(&out), vec![1]);
         out.clear();
         l.release(1, 1, &mut out);
@@ -213,10 +235,50 @@ mod tests {
     fn shared_locks_wait_behind_exclusive_requests() {
         let mut l = Locks::default();
         let mut out = Vec::new();
-        l.request("o", 1, 1, "a".into(), false, false, false, "c".into(), &mut out);
-        l.request("o", 1, 2, "a".into(), false, false, false, "c".into(), &mut out);
-        l.request("o", 1, 3, "a".into(), true, false, false, "c".into(), &mut out);
-        l.request("o", 1, 4, "a".into(), false, false, false, "c".into(), &mut out);
+        l.request(
+            "o",
+            1,
+            1,
+            "a".into(),
+            false,
+            false,
+            false,
+            "c".into(),
+            &mut out,
+        );
+        l.request(
+            "o",
+            1,
+            2,
+            "a".into(),
+            false,
+            false,
+            false,
+            "c".into(),
+            &mut out,
+        );
+        l.request(
+            "o",
+            1,
+            3,
+            "a".into(),
+            true,
+            false,
+            false,
+            "c".into(),
+            &mut out,
+        );
+        l.request(
+            "o",
+            1,
+            4,
+            "a".into(),
+            false,
+            false,
+            false,
+            "c".into(),
+            &mut out,
+        );
         assert_eq!(granted(&out), vec![1, 2]);
         out.clear();
         l.release(1, 1, &mut out);
@@ -231,20 +293,73 @@ mod tests {
     fn if_available_steal_and_client_removal() {
         let mut l = Locks::default();
         let mut out = Vec::new();
-        l.request("o", 1, 1, "a".into(), true, false, false, "c".into(), &mut out);
-        l.request("o", 2, 2, "a".into(), true, true, false, "d".into(), &mut out);
-        assert!(matches!(out[1], (2, Event::LockNotAvailable { request: 2 })));
+        l.request(
+            "o",
+            1,
+            1,
+            "a".into(),
+            true,
+            false,
+            false,
+            "c".into(),
+            &mut out,
+        );
+        l.request(
+            "o",
+            2,
+            2,
+            "a".into(),
+            true,
+            true,
+            false,
+            "d".into(),
+            &mut out,
+        );
+        assert!(matches!(
+            out[1],
+            (2, Event::LockNotAvailable { request: 2 })
+        ));
         out.clear();
-        l.request("o", 2, 3, "a".into(), true, false, true, "d".into(), &mut out);
+        l.request(
+            "o",
+            2,
+            3,
+            "a".into(),
+            true,
+            false,
+            true,
+            "d".into(),
+            &mut out,
+        );
         assert!(matches!(out[0], (1, Event::LockStolen { request: 1 })));
         assert_eq!(granted(&out), vec![3]);
         out.clear();
-        l.request("o", 1, 4, "a".into(), true, false, false, "c".into(), &mut out);
+        l.request(
+            "o",
+            1,
+            4,
+            "a".into(),
+            true,
+            false,
+            false,
+            "c".into(),
+            &mut out,
+        );
         l.remove_client(2, &mut out);
         assert_eq!(granted(&out), vec![4]);
         // Other storage keys are separate.
         out.clear();
-        l.request("p", 2, 5, "a".into(), true, false, false, "d".into(), &mut out);
+        l.request(
+            "p",
+            2,
+            5,
+            "a".into(),
+            true,
+            false,
+            false,
+            "d".into(),
+            &mut out,
+        );
         assert_eq!(granted(&out), vec![5]);
     }
 }
