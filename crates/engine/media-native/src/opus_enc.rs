@@ -13,11 +13,23 @@ struct OpusEncoderRaw {
     _private: [u8; 0],
 }
 
+/// libopus's repacketizer state (opaque).
+#[repr(C)]
+struct OpusRepacketizerRaw {
+    _private: [u8; 0],
+}
+
 // SAFETY: the documented libopus 1.5 encoder entry points
 // (`include/opus.h`), compiled into this crate by build.rs. `opus_int32`
 // is `int` on every supported target; `opus_encoder_ctl` is variadic and
-// takes one `opus_int32` for the setters used here.
+// takes one `opus_int32` for the setters used here (one `opus_int32 *`
+// for the getter). The repacketizer joins frames into one packet.
 unsafe extern "C" {
+    fn opus_repacketizer_create() -> *mut OpusRepacketizerRaw;
+    fn opus_repacketizer_cat(rp: *mut OpusRepacketizerRaw, data: *const c_uchar, len: i32)
+    -> c_int;
+    fn opus_repacketizer_out(rp: *mut OpusRepacketizerRaw, data: *mut c_uchar, maxlen: i32) -> i32;
+    fn opus_repacketizer_destroy(rp: *mut OpusRepacketizerRaw);
     fn opus_encoder_create(
         fs: i32,
         channels: c_int,
@@ -37,6 +49,8 @@ unsafe extern "C" {
 
 /// `OPUS_APPLICATION_VOIP`.
 const APPLICATION_VOIP: c_int = 2048;
+/// `OPUS_APPLICATION_AUDIO`.
+const APPLICATION_AUDIO: c_int = 2049;
 /// `OPUS_SET_BITRATE_REQUEST`.
 const SET_BITRATE: c_int = 4002;
 /// `OPUS_SET_COMPLEXITY_REQUEST`.
@@ -47,10 +61,17 @@ const SET_INBAND_FEC: c_int = 4012;
 const SET_PACKET_LOSS_PERC: c_int = 4014;
 /// `OPUS_SET_DTX_REQUEST`.
 const SET_DTX: c_int = 4016;
+/// `OPUS_SET_VBR_REQUEST`.
+const SET_VBR: c_int = 4006;
+/// `OPUS_GET_LOOKAHEAD_REQUEST`.
+const GET_LOOKAHEAD: c_int = 4027;
 
 /// The frame length the encoder takes: 20 ms at 48 kHz (WebRTC's
 /// `ptime`).
 pub const FRAME_SAMPLES: usize = 960;
+/// The frame sizes [`OpusEncoder::encode_frame`] takes (samples per
+/// channel at 48 kHz).
+pub const FRAME_SIZES: [usize; 9] = [120, 240, 480, 960, 1920, 2880, 3840, 4800, 5760];
 /// Lowest and highest bitrates accepted (bit/s).
 pub const MIN_BITRATE: u32 = 6_000;
 /// See [`MIN_BITRATE`].
@@ -69,6 +90,9 @@ pub struct OpusEncoderConfig {
     pub fec: bool,
     /// Discontinuous transmission (`usedtx=1`).
     pub dtx: bool,
+    /// `OPUS_APPLICATION_AUDIO` (general audio, as WebCodecs encodes)
+    /// instead of `OPUS_APPLICATION_VOIP` (speech, as WebRTC sends).
+    pub music: bool,
 }
 
 impl Default for OpusEncoderConfig {
@@ -79,6 +103,7 @@ impl Default for OpusEncoderConfig {
             bitrate: 32_000,
             fec: true,
             dtx: false,
+            music: false,
         }
     }
 }
@@ -115,7 +140,11 @@ impl OpusEncoder {
             opus_encoder_create(
                 OPUS_RATE as i32,
                 c_int::from(config.channels),
-                APPLICATION_VOIP,
+                if config.music {
+                    APPLICATION_AUDIO
+                } else {
+                    APPLICATION_VOIP
+                },
                 &mut error,
             )
         };
@@ -146,6 +175,76 @@ impl OpusEncoder {
         unsafe { opus_encoder_ctl(self.raw, request, value) }
     }
 
+    /// Samples (per channel, at 48 kHz) the encoder delays its input by:
+    /// the `OpusHead` pre-skip a decoder drops.
+    pub fn lookahead(&mut self) -> u32 {
+        let mut v: i32 = 0;
+        // SAFETY: `self.raw` is a live encoder; OPUS_GET_LOOKAHEAD takes
+        // exactly one `opus_int32 *`, which points at `v` (live for the
+        // call).
+        let r = unsafe { opus_encoder_ctl(self.raw, GET_LOOKAHEAD, &mut v as *mut i32) };
+        if r < 0 { 0 } else { v.max(0) as u32 }
+    }
+
+    /// Variable (the default) or constant bitrate.
+    pub fn set_vbr(&mut self, vbr: bool) {
+        self.ctl(SET_VBR, i32::from(vbr));
+    }
+
+    /// Encodes `samples` samples per channel (interleaved): any multiple
+    /// of 2.5 ms up to 120 ms. Durations Opus has are one frame; others
+    /// are frames of a size that divides them, joined into one packet.
+    pub fn encode_packet(&mut self, pcm: &[f32], samples: usize) -> Result<Vec<u8>, OpusError> {
+        if FRAME_SIZES.contains(&samples) {
+            return self.encode_frame(pcm, samples);
+        }
+        let Some(&size) = FRAME_SIZES[..6]
+            .iter()
+            .rev()
+            .find(|&&n| samples.is_multiple_of(n) && samples / n <= 48)
+        else {
+            return Err(OpusError::BadPacket(-1));
+        };
+        if pcm.len() != samples * self.channels {
+            return Err(OpusError::BadPacket(-1));
+        }
+        let frames = pcm
+            .chunks_exact(size * self.channels)
+            .map(|f| self.encode_frame(f, size))
+            .collect::<Result<Vec<_>, _>>()?;
+        let total: usize = frames.iter().map(Vec::len).sum::<usize>() + 2 * frames.len() + 8;
+        let mut out = vec![0u8; total];
+        // SAFETY: the repacketizer is created, used and destroyed here;
+        // each `cat` points at a packet of `frames`, which outlives the
+        // `out` call that reads them; `out` has `total` writable bytes,
+        // the bound passed.
+        let n = unsafe {
+            let rp = opus_repacketizer_create();
+            if rp.is_null() {
+                return Err(OpusError::Alloc);
+            }
+            let mut r = 0;
+            for f in &frames {
+                r = opus_repacketizer_cat(rp, f.as_ptr(), f.len() as i32);
+                if r != 0 {
+                    break;
+                }
+            }
+            let n = if r == 0 {
+                opus_repacketizer_out(rp, out.as_mut_ptr(), total as i32)
+            } else {
+                r
+            };
+            opus_repacketizer_destroy(rp);
+            n
+        };
+        if n < 0 {
+            return Err(OpusError::BadPacket(n));
+        }
+        out.truncate(n as usize);
+        Ok(out)
+    }
+
     /// Channels of the PCM it takes.
     pub fn channels(&self) -> usize {
         self.channels
@@ -168,20 +267,29 @@ impl OpusEncoder {
     /// Encodes one 20 ms frame ([`FRAME_SAMPLES`] samples per channel,
     /// interleaved) into a packet.
     pub fn encode(&mut self, pcm: &[f32]) -> Result<Vec<u8>, OpusError> {
-        if pcm.len() != FRAME_SAMPLES * self.channels {
+        self.encode_frame(pcm, FRAME_SAMPLES)
+    }
+
+    /// Encodes one frame of `samples` samples per channel (interleaved):
+    /// 2.5, 5, 10, 20, 40, 60, 80, 100 or 120 ms at 48 kHz (see
+    /// [`FRAME_SIZES`]).
+    pub fn encode_frame(&mut self, pcm: &[f32], samples: usize) -> Result<Vec<u8>, OpusError> {
+        if !FRAME_SIZES.contains(&samples) || pcm.len() != samples * self.channels {
             return Err(OpusError::BadPacket(-1));
         }
-        let mut out = vec![0u8; MAX_PACKET];
-        // SAFETY: `self.raw` is live; `pcm` holds `FRAME_SAMPLES` frames
-        // of `channels` floats (checked above); `out` has `MAX_PACKET`
-        // writable bytes, the bound passed.
+        // A packet of up to 120 ms holds several frames.
+        let max = MAX_PACKET * samples.div_ceil(FRAME_SAMPLES);
+        let mut out = vec![0u8; max];
+        // SAFETY: `self.raw` is live; `pcm` holds `samples` frames of
+        // `channels` floats (checked above); `out` has `max` writable
+        // bytes, the bound passed.
         let n = unsafe {
             opus_encode_float(
                 self.raw,
                 pcm.as_ptr(),
-                FRAME_SAMPLES as c_int,
+                samples as c_int,
                 out.as_mut_ptr(),
-                MAX_PACKET as i32,
+                max as i32,
             )
         };
         if n < 0 {
@@ -243,6 +351,24 @@ mod tests {
         let seconds = tail.len() as f32 / 48_000.0;
         let freq = crossings as f32 / 2.0 / seconds;
         assert!((freq - 440.0).abs() < 10.0, "{freq} Hz");
+    }
+
+    #[test]
+    fn packets_of_multiples_of_2_5_ms() {
+        let mut enc = OpusEncoder::new(OpusEncoderConfig {
+            music: true,
+            ..OpusEncoderConfig::default()
+        })
+        .unwrap();
+        assert!(enc.lookahead() > 0);
+        let mut dec = OpusDecoder::new(&OpusLayout::simple(1).unwrap()).unwrap();
+        let mut out = Vec::new();
+        // 7.5 ms (3 × 2.5 ms) and 30 ms (3 × 10 ms) in one packet each.
+        for samples in [360, 1440, 960, 5760] {
+            let packet = enc.encode_packet(&tone(samples, 0), samples).unwrap();
+            assert_eq!(dec.decode(&packet, &mut out).unwrap(), samples);
+        }
+        assert!(enc.encode_packet(&tone(100, 0), 100).is_err());
     }
 
     #[test]
