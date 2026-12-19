@@ -1149,3 +1149,19 @@ fn budget_at_back_edges_still_stops_loops_and_counts_straight_code() {
         );
     }
 }
+
+/// Frame stores that only deopt states read are moved into those states
+/// (`gvn::frame_stores_live`): leaving at such a check, in a loop, after
+/// the accumulator or a register was last written only there, resumes the
+/// interpreter with the right values.
+#[test]
+fn frame_stores_moved_into_deopt_states() {
+    // `a[i]` goes through the accumulator into the unbox check; the last
+    // element is not a Number, so the check fails late in a warm loop.
+    let src = "function f(a, b) { var s = 0, t = 0; for (var i = 0; i < a.length; i++) { var x = a[i]; s = s + (x & 0xff) * 3; t = (t + b[i] + s) | 0; } return s + ':' + t; } \
+               var a = [], b = []; for (var k = 0; k < 64; k++) { a.push(k * 7); b.push(k); } \
+               var r = ''; for (var n = 0; n < 30; n++) r = f(a, b); \
+               a[50] = 'x'; b[60] = {}; r + '/' + f(a, b) + '/' + f(a, b)";
+    let (got, _) = check_jsir(src);
+    assert!(got.contains('/'), "{got}");
+}
