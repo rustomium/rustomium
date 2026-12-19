@@ -839,6 +839,10 @@ const MARK_ALLOC_STEP: usize = 8 * 1024;
 const MARK_ALLOC_WORK: usize = 4 * MARK_ALLOC_STEP;
 /// The end of a lazy sweep cuts the slot table only up to this many slots
 /// (the cut copies it: about 3 ms for this many).
+/// Slots below which the table doubles when it grows (see
+/// `Heap::push_slot`).
+const SMALL_TABLE: usize = 1 << 16;
+
 const LAZY_CUT_MAX: usize = 128 * 1024;
 /// An incremental marking step traces the remembered cells again when at
 /// least this many are (see `Collection::preclean`); the marking ends
@@ -1595,7 +1599,15 @@ impl<T: Trace> Heap<T> {
             // Grow by a quarter rather than doubling: the table is the
             // largest allocation of a big page's heap (one slot per cell,
             // live or free) and its spare capacity is committed memory.
-            let more = (self.slots.len() / 4).max(1024);
+            // A small table (a realm being set up) doubles: growing by a
+            // quarter from 1024 slots copied it about 15 times before the
+            // first page ran.
+            let len = self.slots.len();
+            let more = if len < SMALL_TABLE {
+                len.max(4096)
+            } else {
+                len / 4
+            };
             self.slots.reserve_exact(more);
             self.flags
                 .reserve_exact(self.slots.capacity() - self.flags.len());
