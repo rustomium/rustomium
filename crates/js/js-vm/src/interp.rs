@@ -2704,6 +2704,14 @@ impl Vm {
             ObjectKind::Array { length, .. } => length as usize,
             _ => 0,
         };
+        // The compiler's arrays are dense and without holes: read the
+        // elements directly when they are.
+        if let Some(d) = obj.props.dense()
+            && d.len() >= len
+            && d[..len].iter().all(|r| !r.is_empty())
+        {
+            return d[..len].iter().map(|r| self.shapes.prims.val(r)).collect();
+        }
         let mut out = Vec::with_capacity(len);
         for i in 0..len {
             out.push(
