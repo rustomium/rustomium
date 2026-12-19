@@ -168,6 +168,7 @@ pub(crate) fn setup_worker_realm(vm: &mut Vm, realm: RealmId) -> ObjRef {
     crate::streams::install_streams_prelude(vm);
     crate::scheduler::install_scheduler_prelude(vm);
     crate::timeline::install_performance_prelude(vm, true);
+    crate::locks::install_locks_prelude(vm);
     super::lazy::install(vm, super::lazy::Lazy::Compat);
     super::lazy::install(vm, super::lazy::Lazy::Storage);
     super::lazy::install(vm, super::lazy::Lazy::Canvas);

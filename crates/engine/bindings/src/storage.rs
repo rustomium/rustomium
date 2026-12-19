@@ -51,7 +51,7 @@ pub fn set_backend(env: &Rc<Env>, backend: Option<Rc<dyn StorageBackend>>) {
     });
 }
 
-fn backend(vm: &Vm) -> Option<Rc<dyn StorageBackend>> {
+pub(crate) fn backend(vm: &Vm) -> Option<Rc<dyn StorageBackend>> {
     let env = vm.embedder::<Env>()?;
     BACKENDS.with(|b| {
         b.borrow()
@@ -329,7 +329,7 @@ fn n_available(vm: &mut Vm, _c: &CallCtx<'_>) -> JsResult<Value> {
 
 /// `N.origin()`: the current window's origin (`null` if opaque or not
 /// allowed to use storage here).
-fn n_origin(vm: &mut Vm, _c: &CallCtx<'_>) -> JsResult<Value> {
+pub(crate) fn n_origin(vm: &mut Vm, _c: &CallCtx<'_>) -> JsResult<Value> {
     let origin = crate::frames::current_window(vm)
         .map(|w| w.origin.borrow().clone())
         .unwrap_or_else(crate::frames::opaque_origin);
@@ -339,7 +339,7 @@ fn n_origin(vm: &mut Vm, _c: &CallCtx<'_>) -> JsResult<Value> {
 }
 
 /// `N.nextId()`: a process-unique id.
-fn n_next_id(_vm: &mut Vm, _c: &CallCtx<'_>) -> JsResult<Value> {
+pub(crate) fn n_next_id(_vm: &mut Vm, _c: &CallCtx<'_>) -> JsResult<Value> {
     Ok(Value::Number(NEXT_ID.fetch_add(1, Ordering::Relaxed) as f64))
 }
 
@@ -602,7 +602,7 @@ pub(crate) fn n_queue_task(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     Ok(Value::Undefined)
 }
 
-fn queue(vm: &mut Vm, callback: Value, args: Vec<Value>) {
+pub(crate) fn queue(vm: &mut Vm, callback: Value, args: Vec<Value>) {
     let env = env(vm);
     let mut st = env.state.borrow_mut();
     st.next_timer_id = st.next_timer_id.wrapping_add(1).max(1);
@@ -824,6 +824,11 @@ fn event_value(vm: &mut Vm, e: Event) -> Value {
             };
             vec![Value::str("txndone"), n(txn), err]
         }
+        // Handled by `locks::deliver`.
+        Event::LockGranted { .. }
+        | Event::LockNotAvailable { .. }
+        | Event::LockStolen { .. }
+        | Event::LockSnapshot { .. } => Vec::new(),
     };
     Value::Object(vm.new_array(items))
 }
@@ -837,6 +842,11 @@ pub fn pump(vm: &mut Vm) -> bool {
     };
     let mut any = false;
     while let Some(event) = b.poll_event() {
+        // Web Locks answers go to the realm that asked.
+        if crate::locks::deliver(vm, &event) {
+            any = true;
+            continue;
+        }
         // Window realms load the storage prelude lazily: those that have
         // not yet load it now, to take the event (`storage` listeners need
         // no use of the API first).

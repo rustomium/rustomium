@@ -46,6 +46,7 @@ pub mod observers;
 pub mod oopif;
 pub mod rt;
 pub mod scheduler;
+pub mod locks;
 pub mod timeline;
 pub mod state;
 pub mod storage;

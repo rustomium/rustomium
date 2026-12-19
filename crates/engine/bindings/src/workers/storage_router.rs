@@ -19,6 +19,8 @@ enum Owned {
     Request(u64),
     Conn(u64),
     Txn(u64),
+    /// A Web Locks request (held or queued) or query.
+    Lock(u64),
 }
 
 pub type ConsumerWaker = Arc<dyn Fn() + Send + Sync>;
@@ -84,6 +86,7 @@ impl StorageRouter {
             let mut txns = Vec::new();
             let mut conns = Vec::new();
             let mut requests = Vec::new();
+            let mut locks = Vec::new();
             st.owners.retain(|k, c| {
                 if *c != id {
                     return true;
@@ -92,6 +95,7 @@ impl StorageRouter {
                     Owned::Txn(t) => txns.push(t),
                     Owned::Conn(c) => conns.push(c),
                     Owned::Request(r) => requests.push(r),
+                    Owned::Lock(r) => locks.push(r),
                 }
                 false
             });
@@ -101,6 +105,9 @@ impl StorageRouter {
             conns.sort_unstable();
             cleanup.extend(txns.into_iter().map(|txn| Post::Abort { txn }));
             cleanup.extend(conns.into_iter().map(|conn| Post::Close { conn }));
+            // Its locks are released, its lock requests dropped.
+            locks.sort_unstable();
+            cleanup.extend(locks.into_iter().map(|request| Post::LockRelease { request }));
         }
         self.post_cleanup(cleanup);
     }
@@ -182,6 +189,16 @@ impl StorageRouter {
                     StorageEvent::TxnDone { txn, .. } => {
                         owner(&st, Owned::Txn(*txn)).into_iter().collect()
                     }
+                    StorageEvent::LockGranted { request } => {
+                        owner(&st, Owned::Lock(*request)).into_iter().collect()
+                    }
+                    StorageEvent::LockNotAvailable { request }
+                    | StorageEvent::LockStolen { request }
+                    | StorageEvent::LockSnapshot { request, .. } => st
+                        .owners
+                        .remove(&Owned::Lock(*request))
+                        .into_iter()
+                        .collect(),
                     #[allow(unreachable_patterns)]
                     _ => st.queues.keys().copied().collect(),
                 };
@@ -239,6 +256,12 @@ impl StorageBackend for RoutedBackend {
             Post::Op { txn, request, .. } => {
                 self.router.own(self.id, Owned::Txn(*txn));
                 self.router.own(self.id, Owned::Request(*request));
+            }
+            Post::LockRequest { request, .. } | Post::LockQuery { request, .. } => {
+                self.router.own(self.id, Owned::Lock(*request));
+            }
+            Post::LockRelease { request } => {
+                lock(&self.router.state).owners.remove(&Owned::Lock(*request));
             }
             _ => {}
         }

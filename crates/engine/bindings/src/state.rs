@@ -332,6 +332,9 @@ pub struct LoopState {
     /// Functions registered per realm by the frames prelude
     /// (`crossOriginWindow`, `receiveMessage`).
     pub realm_hooks: Vec<(oxide_js::vm::RealmId, String, Value)>,
+    /// Web Locks requests in flight or held, by request id: the realm
+    /// that made them (see `locks.rs`).
+    pub lock_requests: std::collections::HashMap<u64, oxide_js::vm::RealmId>,
     /// The session history of each navigable as the Navigation API keeps
     /// it (`None`: the top-level one, else the frame element), so a frame's
     /// next document continues it (see `navigation.rs`).

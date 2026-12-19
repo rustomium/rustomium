@@ -267,6 +267,7 @@ const TREES: &[&str] = &[
     "event-timing",
     "resource-timing",
     "navigation-timing",
+    "web-locks",
 ];
 
 /// Directory names never searched below [`TREES`] (as in the WPT
@@ -334,6 +335,7 @@ const WORKER_VARIANT_DIRS: &[&str] = &[
     "eventsource",
     "fetch/api",
     "scheduler",
+    "web-locks",
 ];
 
 fn worker_variants(dir: &str) -> bool {

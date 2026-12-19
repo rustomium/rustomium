@@ -495,6 +495,46 @@ pub enum Post {
         /// Transaction id.
         txn: u64,
     },
+    /// Web Locks: `navigator.locks.request()` (see [`crate::locks`]).
+    LockRequest {
+        /// Request id (renderer-chosen; names the lock once granted).
+        request: u64,
+        /// The origin.
+        origin: String,
+        /// The lock name.
+        name: String,
+        /// `mode: "exclusive"` (otherwise shared).
+        exclusive: bool,
+        /// `ifAvailable`: not granted at once, [`Event::LockNotAvailable`].
+        if_available: bool,
+        /// `steal`: the held locks of the name are released.
+        steal: bool,
+        /// The requesting environment (`clientId` in `query()`).
+        client_id: String,
+    },
+    /// Web Locks: releases a held lock or drops a queued request.
+    LockRelease {
+        /// The request.
+        request: u64,
+    },
+    /// Web Locks: `navigator.locks.query()` ([`Event::LockSnapshot`]).
+    LockQuery {
+        /// Request id.
+        request: u64,
+        /// The origin.
+        origin: String,
+    },
+}
+
+/// A held lock or a pending lock request (Web Locks `query()`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LockInfo {
+    /// The lock name.
+    pub name: String,
+    /// `exclusive` (otherwise `shared`).
+    pub exclusive: bool,
+    /// The environment that asked for it.
+    pub client_id: String,
 }
 
 /// The schema of a store.
@@ -651,6 +691,31 @@ pub enum Event {
         txn: u64,
         /// The error if aborted (`DOMException` name, message).
         error: Option<(String, String)>,
+    },
+    /// Web Locks: the lock of a request was granted.
+    LockGranted {
+        /// The request.
+        request: u64,
+    },
+    /// Web Locks: an `ifAvailable` request could not be granted at once.
+    LockNotAvailable {
+        /// The request.
+        request: u64,
+    },
+    /// Web Locks: a held lock was released by a `steal` request.
+    LockStolen {
+        /// The request.
+        request: u64,
+    },
+    /// Web Locks: the answer to [`Post::LockQuery`] (`None` lists: the
+    /// origin may not use locks).
+    LockSnapshot {
+        /// The request.
+        request: u64,
+        /// Held locks, by name, in grant order.
+        held: Option<Vec<LockInfo>>,
+        /// Pending requests, by name, in queue order.
+        pending: Option<Vec<LockInfo>>,
     },
 }
 
@@ -954,6 +1019,18 @@ impl Validate for Post {
                 scope.iter().try_for_each(|s| name_ok(s))
             }
             Post::Op { op, .. } => op.validate(),
+            Post::LockRequest {
+                origin,
+                name,
+                client_id,
+                ..
+            } => {
+                origin_ok(origin)?;
+                check(name.len() <= MAX_STRING, "lock name too long")?;
+                check(client_id.len() <= 256, "client id too long")
+            }
+            Post::LockQuery { origin, .. } => origin_ok(origin),
+            Post::LockRelease { .. } => Ok(()),
         }
     }
 }
