@@ -282,6 +282,15 @@ const TREES: &[&str] = &[
     "screen-wake-lock",
     "vibration",
     "web-share",
+    // Gamepad (no pads in WPT runs: the API surface, the permissions
+    // policy and inactive documents).
+    "gamepad",
+    // MediaRecorder and element capture (`canvas.captureStream()`; the
+    // encoders run in process, as the senders do).
+    "mediacapture-record",
+    "mediacapture-fromelement",
+    // WebCodecs (codecs in process; window and dedicated worker variants).
+    "webcodecs",
 ];
 
 /// Directory names never searched below [`TREES`] (as in the WPT
@@ -350,6 +359,7 @@ const WORKER_VARIANT_DIRS: &[&str] = &[
     "fetch/api",
     "scheduler",
     "web-locks",
+    "webcodecs",
 ];
 
 fn worker_variants(dir: &str) -> bool {
