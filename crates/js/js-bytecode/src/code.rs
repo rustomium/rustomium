@@ -1025,6 +1025,35 @@ pub struct AllocSite {
     pub cache_proto: Cell<u64>,
     /// ... and that capacity, with the VM's sizing epoch above bit 8.
     pub cache_cap: Cell<u32>,
+    /// Receivers: how many different names the constructor's code stores
+    /// with `SetNamed`, plus 1 (0: not counted yet; saturating).
+    pub stored_names: Cell<u8>,
+}
+
+impl AllocSite {
+    /// The number of different property names `code` stores with
+    /// `SetNamed` (an upper bound of the properties a constructor adds to
+    /// its receiver, if it adds them by name), saturating at 254; counted
+    /// once and kept in [`AllocSite::stored_names`].
+    pub fn stored_names_of(&self, code: &CodeBlock) -> u8 {
+        let n = self.stored_names.get();
+        if n != 0 {
+            return n - 1;
+        }
+        let mut names: Vec<u32> = code
+            .insns
+            .iter()
+            .filter_map(|i| match *i {
+                Insn::SetNamed { name, .. } => Some(name),
+                _ => None,
+            })
+            .collect();
+        names.sort_unstable();
+        names.dedup();
+        let c = u8::try_from(names.len()).unwrap_or(u8::MAX).min(254);
+        self.stored_names.set(c + 1);
+        c
+    }
 }
 
 impl AllocSite {

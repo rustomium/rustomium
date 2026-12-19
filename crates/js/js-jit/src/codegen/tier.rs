@@ -276,19 +276,22 @@ impl Tx<'_, '_> {
     ) {
         let wa = self.spill(w, 0);
         let xa = self.spill(x, 1);
-        let repr = self.repr_of(w, known);
-        let va = self.split_repr(
-            repr,
+        let va = self.split_live(
+            o,
+            w,
+            known,
             PTR,
-            |t| {
+            |t, w| {
+                // `w` is the slot-table object's word, also when the
+                // object's own word names a forwarded compact cell.
+                let wa = t.spill(w, 0);
                 t.table_barrier(o, w, x, wa, xa);
                 // Heap addresses after the call.
                 let ob = t.word_known_object(o, w);
                 t.data_slot_addr_const(o, ob, slot, fail)
             },
-            |t| {
+            |t, cell| {
                 // The cell does not move: its address survives the call.
-                let cell = t.compact_cell(o, w, None);
                 let needs = t.compact_needs_barrier(cell);
                 let tr = t.w_needs_trace(x);
                 let dirty = t.b.ins().band(needs, tr);

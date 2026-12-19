@@ -177,6 +177,101 @@ impl Tx<'_, '_> {
         epoch: bool,
     ) -> ORef {
         let repr = self.repr_of(bits, known);
+        if !self.code.follow_forwarded && !matches!(repr, Repr::Fat) {
+            return self.handle_oref_unfollowed(o, bits, ig, slow, repr, stored, epoch);
+        }
+        if let Repr::Fat = repr {
+            let (index, generation) = match ig {
+                Some(x) => x,
+                None => self.word_handle(bits),
+            };
+            let addr = self.cell_at(o, index, generation, CELL_OBJECT, o.l.object, slow, stored);
+            return ORef { addr, repr };
+        }
+        // A compact cell forwarded to a slot-table cell (it outgrew its
+        // capacity) is followed: the reference is then the slot-table
+        // object's, and the flag of the result says which one it is.
+        let fb = self.b.create_block();
+        let index_p = self.b.append_block_param(fb, types::I32);
+        let gen_p = self.b.append_block_param(fb, types::I32);
+        let cb = self.b.create_block();
+        let done = self.b.create_block();
+        let addr = self.b.append_block_param(done, PTR);
+        let flag = self.b.append_block_param(done, types::I8);
+        match repr {
+            Repr::Either(f) => {
+                let (index, generation) = match ig {
+                    Some(x) => x,
+                    None => self.word_handle(bits),
+                };
+                self.b.ins().brif(
+                    f,
+                    cb,
+                    &[],
+                    fb,
+                    &[BlockArg::Value(index), BlockArg::Value(generation)],
+                );
+            }
+            _ => {
+                self.b.ins().jump(cb, &[]);
+            }
+        }
+        self.b.switch_to_block(cb);
+        let cell = self.compact_cell(o, bits, Some(slow));
+        if epoch {
+            let h = self.b.ins().load(types::I64, mem(), cell, 0);
+            let e = self.b.ins().ushr_imm_s(h, i64::from(H::EPOCH_SHIFT));
+            let e = self.b.ins().band_imm_s(e, 0xFFFF);
+            let g = self.b.ins().ushr_imm_s(bits, 32);
+            let g = self.b.ins().band_imm_s(g, 0xFFFF);
+            let ok = self.b.ins().icmp(IntCC::Equal, e, g);
+            self.guard(ok, slow);
+        }
+        let (fwd, next) = self.compact_forward(cell);
+        let (fi, fg) = self.word_handle(next);
+        let nb = self.b.create_block();
+        self.b
+            .ins()
+            .brif(fwd, fb, &[BlockArg::Value(fi), BlockArg::Value(fg)], nb, &[]);
+        self.b.switch_to_block(nb);
+        if let Some(sv) = stored {
+            let needs = self.compact_needs_barrier(cell);
+            let sw = self.word(sv);
+            let tr = self.w_needs_trace(sw);
+            let dirty = self.b.ins().band(needs, tr);
+            let clean = self.b.ins().icmp_imm_s(IntCC::Equal, dirty, 0);
+            self.guard(clean, slow);
+        }
+        let one = self.b.ins().iconst(types::I8, 1);
+        self.b
+            .ins()
+            .jump(done, &[BlockArg::Value(cell), BlockArg::Value(one)]);
+        self.b.switch_to_block(fb);
+        let ob = self.cell_at(o, index_p, gen_p, CELL_OBJECT, o.l.object, slow, stored);
+        let zero = self.b.ins().iconst(types::I8, 0);
+        self.b
+            .ins()
+            .jump(done, &[BlockArg::Value(ob), BlockArg::Value(zero)]);
+        self.b.switch_to_block(done);
+        ORef {
+            addr,
+            repr: Repr::Either(flag),
+        }
+    }
+
+    /// [`Tx::handle_oref`] for code that does not follow forwarded cells
+    /// (a forwarded cell then has no shape and fails the guards).
+    #[allow(clippy::too_many_arguments)]
+    fn handle_oref_unfollowed(
+        &mut self,
+        o: &ObjLayout,
+        bits: V,
+        ig: Option<(V, V)>,
+        slow: Block,
+        repr: Repr,
+        stored: Option<V>,
+        epoch: bool,
+    ) -> ORef {
         let addr = self.split_repr(
             repr,
             PTR,
@@ -216,6 +311,79 @@ impl Tx<'_, '_> {
             },
         );
         ORef { addr, repr }
+    }
+
+    /// Whether compact cell `cell` is forwarded (a flag), and its second
+    /// word (the slot-table object's word when it is).
+    pub(crate) fn compact_forward(&mut self, cell: V) -> (V, V) {
+        let shape = self.b.ins().load(types::I32, mem(), cell, 0);
+        let fwd = self.b.ins().icmp_imm_s(
+            IntCC::Equal,
+            shape,
+            i64::from(COMPACT_FORWARDED as i32),
+        );
+        let next = self.b.ins().load(types::I64, mem(), cell, 8);
+        (fwd, next)
+    }
+
+    /// Runs `fat` on the slot-table object word and `compact` on the
+    /// compact cell of live object word `w` (a dominating check), and
+    /// joins their results (of type `ty`). A forwarded compact cell takes
+    /// the `fat` path with its slot-table object's word, as
+    /// [`Tx::handle_oref`] does, so the two always agree on the object.
+    pub(crate) fn split_live<F, C>(
+        &mut self,
+        o: &ObjLayout,
+        w: V,
+        known: Option<bool>,
+        ty: Type,
+        fat: F,
+        compact: C,
+    ) -> V
+    where
+        F: FnOnce(&mut Self, V) -> V,
+        C: FnOnce(&mut Self, V) -> V,
+    {
+        let repr = self.repr_of(w, known);
+        if let Repr::Fat = repr {
+            return fat(self, w);
+        }
+        if !self.code.follow_forwarded {
+            // A dominating guard passed on the compact header: not
+            // forwarded.
+            return self.split_repr(repr, ty, |t| fat(t, w), |t| {
+                let cell = t.compact_cell(o, w, None);
+                compact(t, cell)
+            });
+        }
+        let fb = self.b.create_block();
+        let wp = self.b.append_block_param(fb, types::I64);
+        let cb = self.b.create_block();
+        let done = self.b.create_block();
+        let r = self.b.append_block_param(done, ty);
+        match repr {
+            Repr::Either(f) => {
+                self.b.ins().brif(f, cb, &[], fb, &[BlockArg::Value(w)]);
+            }
+            _ => {
+                self.b.ins().jump(cb, &[]);
+            }
+        }
+        self.b.switch_to_block(cb);
+        let cell = self.compact_cell(o, w, None);
+        let (fwd, next) = self.compact_forward(cell);
+        let nb = self.b.create_block();
+        self.b
+            .ins()
+            .brif(fwd, fb, &[BlockArg::Value(next)], nb, &[]);
+        self.b.switch_to_block(nb);
+        let y = compact(self, cell);
+        self.b.ins().jump(done, &[BlockArg::Value(y)]);
+        self.b.switch_to_block(fb);
+        let x = fat(self, wp);
+        self.b.ins().jump(done, &[BlockArg::Value(x)]);
+        self.b.switch_to_block(done);
+        r
     }
 
     /// The object referenced by word `w`, or a jump to `slow` if it is not
@@ -385,31 +553,76 @@ impl Tx<'_, '_> {
         slot: u64,
         fail: Block,
     ) -> V {
-        let repr = self.repr_of(w, known);
-        self.split_repr(
-            repr,
+        self.split_live(
+            o,
+            w,
+            known,
             PTR,
-            |t| {
+            |t, w| {
                 let ob = t.word_known_object(o, w);
                 t.data_slot_addr_const(o, ob, slot, fail)
             },
-            |t| {
-                let cell = t.compact_cell(o, w, None);
-                t.b.ins().iadd_imm_s(cell, SLOTS + 8 * slot as i64)
-            },
+            |t, cell| t.b.ins().iadd_imm_s(cell, SLOTS + 8 * slot as i64),
         )
     }
 
     /// The live object of word `w` (a dominating check), for operations
     /// that look at it more than once.
     pub(crate) fn word_known_oref(&mut self, o: &ObjLayout, w: V, known: Option<bool>) -> ORef {
-        let repr = self.repr_of(w, known);
-        let addr = self.split_repr(
-            repr,
-            PTR,
-            |t| t.word_known_object(o, w),
-            |t| t.compact_cell(o, w, None),
-        );
-        ORef { addr, repr }
+        if let Repr::Fat = self.repr_of(w, known) {
+            let addr = self.word_known_object(o, w);
+            return ORef {
+                addr,
+                repr: Repr::Fat,
+            };
+        }
+        if !self.code.follow_forwarded {
+            let repr = self.repr_of(w, known);
+            let addr = self.split_repr(
+                repr,
+                PTR,
+                |t| t.word_known_object(o, w),
+                |t| t.compact_cell(o, w, None),
+            );
+            return ORef { addr, repr };
+        }
+        // As `split_live`, with the representation of the result.
+        let fb = self.b.create_block();
+        let wp = self.b.append_block_param(fb, types::I64);
+        let cb = self.b.create_block();
+        let done = self.b.create_block();
+        let addr = self.b.append_block_param(done, PTR);
+        let flag = self.b.append_block_param(done, types::I8);
+        match self.repr_of(w, known) {
+            Repr::Either(f) => {
+                self.b.ins().brif(f, cb, &[], fb, &[BlockArg::Value(w)]);
+            }
+            _ => {
+                self.b.ins().jump(cb, &[]);
+            }
+        }
+        self.b.switch_to_block(cb);
+        let cell = self.compact_cell(o, w, None);
+        let (fwd, next) = self.compact_forward(cell);
+        let nb = self.b.create_block();
+        self.b
+            .ins()
+            .brif(fwd, fb, &[BlockArg::Value(next)], nb, &[]);
+        self.b.switch_to_block(nb);
+        let one = self.b.ins().iconst(types::I8, 1);
+        self.b
+            .ins()
+            .jump(done, &[BlockArg::Value(cell), BlockArg::Value(one)]);
+        self.b.switch_to_block(fb);
+        let ob = self.word_known_object(o, wp);
+        let zero = self.b.ins().iconst(types::I8, 0);
+        self.b
+            .ins()
+            .jump(done, &[BlockArg::Value(ob), BlockArg::Value(zero)]);
+        self.b.switch_to_block(done);
+        ORef {
+            addr,
+            repr: Repr::Either(flag),
+        }
     }
 }
