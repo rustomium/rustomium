@@ -29,12 +29,12 @@
       take() {
         return queue.length ? JSON.stringify(queue.shift()) : '';
       },
-      done(id, error) {
+      done(id, error, value) {
         const w = waiting.get(id);
         if (!w) return;
         waiting.delete(id);
         if (error) w.reject(new Error(error));
-        else w.resolve();
+        else w.resolve(value);
       },
     }),
   });
@@ -269,4 +269,16 @@
     }
     return perform([{ t: 'permission', name, state }]);
   };
+
+  // ------------------------------------------------------------- webauthn
+
+  // WebDriver's virtual authenticators (https://w3c.github.io/webauthn/#sctn-automation).
+  const webauthn = (command, args) => perform([Object.assign({ t: 'webauthn', command }, args)]);
+  internal.add_virtual_authenticator = (config) => webauthn('add', { config });
+  internal.remove_virtual_authenticator = (authenticator) => webauthn('remove', { authenticator });
+  internal.add_credential = (authenticator, credential) => webauthn('add_credential', { authenticator, credential });
+  internal.get_credentials = (authenticator) => webauthn('get_credentials', { authenticator });
+  internal.remove_credential = (authenticator, credential) => webauthn('remove_credential', { authenticator, credential });
+  internal.remove_all_credentials = (authenticator) => webauthn('remove_all_credentials', { authenticator });
+  internal.set_user_verified = (authenticator, uv) => webauthn('set_user_verified', { authenticator, verified: !!(uv && uv.isUserVerified) });
 })();

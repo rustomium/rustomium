@@ -126,19 +126,25 @@ pub(crate) fn pump(page: &mut Page, view: &WptView) -> bool {
         return false;
     };
     let id = request["id"].as_u64().unwrap_or(0);
+    let mut value = Value::Null;
     let error = match request["steps"].as_array() {
-        Some(steps) => perform(page, view, steps).err(),
+        Some(steps) => perform(page, view, steps, &mut value).err(),
         None => Some("malformed input request".to_owned()),
     };
     let error = match error {
         Some(e) => serde_json::to_string(&e).unwrap_or_else(|_| "\"error\"".into()),
         None => "null".into(),
     };
-    let _ = page.eval(&format!("__rustomium_input.done({id}, {error})"));
+    let _ = page.eval(&format!("__rustomium_input.done({id}, {error}, {value})"));
     true
 }
 
-fn perform(page: &mut Page, view: &WptView, steps: &[Value]) -> Result<(), String> {
+fn perform(
+    page: &mut Page,
+    view: &WptView,
+    steps: &[Value],
+    value: &mut Value,
+) -> Result<(), String> {
     for step in steps {
         if page.is_halted() {
             return Err("the page stopped".into());
@@ -197,6 +203,9 @@ fn perform(page: &mut Page, view: &WptView, steps: &[Value]) -> Result<(), Strin
             // `test_driver.set_permission()` (not input; queued alike so it
             // takes effect in order with the page's tasks).
             "permission" => view.set_permission(&text("name"), &text("state")),
+            // `test_driver`'s WebAuthn commands: their result is the
+            // request's value.
+            "webauthn" => *value = view.webauthn_command(step)?,
             other => return Err(format!("unknown input step {other:?}")),
         }
         sync_state(view);
