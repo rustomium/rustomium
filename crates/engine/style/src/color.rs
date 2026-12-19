@@ -827,7 +827,9 @@ impl SpecifiedColor {
     /// `currentcolor` (and the specified value otherwise), as registered
     /// custom properties of syntax `<color>` do.
     pub fn to_css_string(&self) -> String {
-        if self.uses_current_color() {
+        // device-cmyk() and custom colour spaces compute to themselves (CSS
+        // Color 5 §10.3, §11.4).
+        if self.uses_current_color() || matches!(self, SpecifiedColor::Other { .. }) {
             return self.to_specified_css();
         }
         let c = self.resolve(&ResolveContext {
@@ -841,7 +843,7 @@ impl SpecifiedColor {
     /// Like [`to_css_string`](Self::to_css_string), but legacy sRGB colours
     /// are written as `color(srgb …)`.
     pub fn to_css_string_modern(&self) -> String {
-        if self.uses_current_color() {
+        if self.uses_current_color() || matches!(self, SpecifiedColor::Other { .. }) {
             return self.to_specified_css();
         }
         let c = self.resolve(&ResolveContext {
@@ -908,11 +910,16 @@ impl SpecifiedColor {
 }
 
 /// Formats a number for serialization (at most six decimals).
+///
+/// Components are kept as `f32`; widening one to `f64` directly would write
+/// its binary residue (`33.33` would become `33.330002`), so it goes through
+/// the shortest decimal that round-trips the `f32` first.
 fn num(v: f32) -> String {
+    let wide = v.to_string().parse::<f64>().unwrap_or(f64::from(v));
     if v.is_finite() {
-        calc::number(f64::from(v))
+        calc::number(wide)
     } else {
-        format!("calc({})", calc::number(f64::from(v)))
+        format!("calc({})", calc::number(wide))
     }
 }
 
