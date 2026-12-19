@@ -1046,6 +1046,13 @@ impl Tab {
                     ))),
                     R::Devices { .. } => Some(PageReply::Devices(Vec::new())),
                     R::StopCapture { .. } => None,
+                    // File pickers are for top-level documents (as
+                    // Chrome: cross-origin frames may not show them).
+                    R::PickEntries(_) => Some(PageReply::Entries(Err((
+                        "SecurityError".into(),
+                        "Cross origin sub frames aren't allowed to show a file picker.".into(),
+                    )))),
+                    R::FsWrite { .. } => Some(PageReply::Permission("denied".into())),
                     _ => Some(PageReply::Done),
                 };
                 if let (Some(reply), true) = (reply, id != 0) {

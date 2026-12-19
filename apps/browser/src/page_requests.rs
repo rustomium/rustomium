@@ -52,7 +52,7 @@ pub(crate) struct ChooserRequest {
 
 /// The test override (`RUSTOMIUM_FILE_CHOOSER`): `Some(paths)` (empty:
 /// cancel), `None`: show the dialog.
-fn test_choice() -> Option<Vec<PathBuf>> {
+pub(crate) fn test_choice() -> Option<Vec<PathBuf>> {
     let v = std::env::var_os("RUSTOMIUM_FILE_CHOOSER")?;
     if v == "cancel" || v.is_empty() {
         return Some(Vec::new());

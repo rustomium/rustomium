@@ -9,7 +9,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use rustomium_renderer::protocol::{PageReply, PageRequest};
 use rustomium_ui::{PagePromptView, PromptAnswer, PromptButton, PromptField, icons::Icon};
@@ -29,6 +29,11 @@ enum Action {
     Popups(String),
     /// A notification (closing it does nothing).
     Notification,
+    /// Let a page change a picked entry: (request id, origin, grant).
+    FsWrite(u64, String, u64),
+    /// Let a page change the directory it just picked: (request id,
+    /// origin, the picked entry).
+    PickWrite(u64, String, rustomium_storage::protocol::PickedEntry),
     /// A camera/microphone prompt (WebRTC v3): (request id, origin, the
     /// request).
     Media(
@@ -429,6 +434,99 @@ pub(super) fn request(
             }
         }
         PageRequest::WakeLock { hold } => crate::wake_lock::set(tab_id, hold),
+        PageRequest::PickEntries(request) => {
+            let refuse = |n: &str, m: &str| PageReply::Entries(Err((n.into(), m.into())));
+            // The active tab's top-level document, a secure context, right
+            // after a click; one picker or chooser per tab.
+            if origin_of(url).as_deref() != Some(request.origin.as_str())
+                || !secure_origin(&request.origin)
+            {
+                reply(
+                    state,
+                    refuse("SecurityError", "This document can't show a file picker."),
+                );
+                return;
+            }
+            if !active || !activation {
+                reply(
+                    state,
+                    refuse(
+                        "SecurityError",
+                        "Must be handling a user gesture to show a file picker.",
+                    ),
+                );
+                return;
+            }
+            if with(|s| s.choosers.contains_key(&tab_id)) {
+                reply(
+                    state,
+                    refuse("AbortError", "A file picker is already showing."),
+                );
+                return;
+            }
+            let asked = tab_of(state, tab_id)
+                .map(|t| (t.renderer_starts(), t.url.clone()))
+                .unwrap_or_default();
+            with(|s| s.choosers.insert(tab_id, (id, asked.0, asked.1)));
+            let storage = crate::partition::storage(partition);
+            let start = crate::file_access::start_dir(&request, storage.as_ref());
+            let parent = rfd::FileDialog::new().set_parent(&*state.window);
+            crate::file_access::spawn_picker(
+                tab_id,
+                id,
+                request,
+                start,
+                Some(parent),
+                waker.clone(),
+            );
+        }
+        PageRequest::FsWrite { origin, grant } => {
+            use rustomium_storage::protocol::{Call, Reply};
+            let storage = crate::partition::storage(partition);
+            let path = match storage.as_ref().map(|s| {
+                s.call(Call::FsGrantPath {
+                    origin: origin.clone(),
+                    grant,
+                })
+            }) {
+                Some(Reply::Value(Some(p))) => p,
+                _ => {
+                    reply(state, PageReply::Permission("denied".into()));
+                    return;
+                }
+            };
+            // Grants are made for top-level documents; only they ask.
+            if origin_of(url).as_deref() != Some(origin.as_str()) || !active {
+                reply(state, PageReply::Permission("denied".into()));
+                return;
+            }
+            if !activation {
+                reply(state, PageReply::Permission("prompt".into()));
+                return;
+            }
+            let name = Path::new(&path)
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or(path);
+            let host = host_of(&origin).to_owned();
+            queue(
+                |tag| PagePromptView {
+                    tab: tab_id,
+                    tag,
+                    icon: Icon::Lock,
+                    title: format!("Save changes to {name}?"),
+                    lines: vec![format!(
+                        "{host} will be able to edit {name} until you close all tabs for this site"
+                    )],
+                    fields: Vec::new(),
+                    buttons: vec![
+                        PromptButton::new("Don't allow", false),
+                        PromptButton::new("Allow", true),
+                    ],
+                },
+                Action::FsWrite(id, origin, grant),
+            );
+        }
         PageRequest::Share { title, text, url } => {
             // Only the tab in front shares (the renderer checked the
             // user activation).
@@ -754,6 +852,32 @@ impl App {
                 }
             }
             Action::Notification => {}
+            Action::FsWrite(id, origin, grant) => {
+                let allow = answer.button == Some(1);
+                if allow && let Some(storage) = crate::partition::storage(partition) {
+                    storage.call(rustomium_storage::protocol::Call::FsSetWrite {
+                        origin,
+                        grant,
+                        write: true,
+                    });
+                }
+                let state = if allow { "granted" } else { "denied" };
+                tab.page_reply(id, PageReply::Permission(state.into()));
+            }
+            Action::PickWrite(id, origin, entry) => {
+                if answer.button == Some(1)
+                    && let Some(storage) = crate::partition::storage(partition)
+                {
+                    storage.call(rustomium_storage::protocol::Call::FsSetWrite {
+                        origin,
+                        grant: entry.grant,
+                        write: true,
+                    });
+                    tab.page_reply(id, PageReply::Entries(Ok(vec![entry])));
+                } else {
+                    tab.page_reply(id, PageReply::Entries(Err(crate::file_access::aborted())));
+                }
+            }
             Action::Media(id, origin, request) => {
                 use rustomium_media::capture::request::CaptureError;
                 let names = crate::capture::permissions_of(&request);
@@ -810,6 +934,79 @@ impl App {
                 .filter(|t| t.renderer_starts() == starts && origin_of(&t.url) == origin_of(&url))
             {
                 t.page_reply(id, PageReply::Files(files));
+            }
+        }
+        let mut prompted = false;
+        for (tab, id, request, paths) in crate::file_access::finished_pickers() {
+            let asked = with(|s| match s.choosers.get(&tab) {
+                Some(c) if c.0 == id => s.choosers.remove(&tab),
+                _ => None,
+            });
+            let Some((_, starts, url)) = asked else {
+                continue;
+            };
+            let Some(t) = self
+                .windows
+                .iter_mut()
+                .flat_map(|w| w.tabs.iter_mut())
+                .find(|t| t.id == tab)
+                // The document that asked is still there.
+                .filter(|t| t.renderer_starts() == starts && origin_of(&t.url) == origin_of(&url))
+            else {
+                continue;
+            };
+            let storage = crate::partition::storage(t.partition());
+            let (result, notice) =
+                crate::file_access::grant_picked(storage.as_ref(), &request, &paths);
+            if let Some(line) = notice {
+                prompted = true;
+                queue(
+                    |tag| PagePromptView {
+                        tab,
+                        tag,
+                        icon: Icon::Lock,
+                        title: "Can't open this".into(),
+                        lines: vec![line],
+                        fields: Vec::new(),
+                        buttons: vec![PromptButton::new("Close", true)],
+                    },
+                    Action::Notification,
+                );
+            }
+            match result {
+                // A directory with write access: ask first.
+                Ok(mut entries) if request.write && entries.len() == 1 => {
+                    prompted = true;
+                    let entry = entries.remove(0);
+                    let host = host_of(&request.origin).to_owned();
+                    let name = entry.name.clone();
+                    queue(
+                        |tag| PagePromptView {
+                            tab,
+                            tag,
+                            icon: Icon::Lock,
+                            title: format!("Let {host} edit files?"),
+                            lines: vec![format!(
+                                "{host} will be able to edit files in {name} until you close all tabs for this site"
+                            )],
+                            fields: Vec::new(),
+                            buttons: vec![
+                                PromptButton::new("Cancel", false),
+                                PromptButton::new("Edit files", true),
+                            ],
+                        },
+                        Action::PickWrite(id, request.origin.clone(), entry),
+                    );
+                }
+                r => t.page_reply(id, PageReply::Entries(r)),
+            }
+        }
+        if prompted {
+            for state in &mut self.windows {
+                sync_chrome(state);
+                if state.shell.needs_redraw() {
+                    state.window.request_redraw();
+                }
             }
         }
         for state in &mut self.windows {

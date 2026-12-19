@@ -74232,6 +74232,12 @@ fetch/api/response/response-stream-with-broken-then.any.worker.html#Attempt to i
 fetch/api/response/response-stream-with-broken-then.any.worker.html#Attempt to inject value: undefined via Object.prototype.then.
 fetch/api/response/response-stream-with-broken-then.any.worker.html#Attempt to inject {done: false, value: bye} via Object.prototype.then.
 fetch/api/response/response-stream-with-broken-then.any.worker.html#intercepting arraybuffer to body readable stream conversion via Object.prototype.then should not be possible
+file-system-access/idlharness.https.any.html#idl_test setup
+file-system-access/opaque-origin.https.window.html
+file-system-access/opaque-origin.https.window.html#FileSystemDirectoryHandle must be defined for data URI iframes.
+file-system-access/opaque-origin.https.window.html#navigator.storage.getDirectory() and showDirectoryPicker() must reject in a sandboxed iframe.
+file-system-access/opaque-origin.https.window.html#navigator.storage.getDirectory() and showDirectoryPicker() must reject in a sandboxed opened window.
+file-system-access/opaque-origin.https.window.html#showDirectoryPicker() must be defined for data URI iframes.
 fs/FileSystemBaseHandle-buckets.https.any.html#Bucket quota restricts the size of a file that can be created
 fs/FileSystemBaseHandle-buckets.https.any.html#getDirectory promise rejects if bucket has been deleted
 fs/FileSystemBaseHandle-buckets.https.any.html#isSameEntry works as expected with buckets
