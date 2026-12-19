@@ -31,8 +31,10 @@ pub const REGEXP_CTOR: usize = 1;
 pub const ARRAY_PROTO: usize = 2;
 /// Guard of `%Array%` (`@@species`).
 pub const ARRAY_CTOR: usize = 3;
+/// Guard of `%TypedArray.prototype%` (the `length` getter).
+pub const TYPED_ARRAY_PROTO: usize = 4;
 /// Number of guards per realm.
-pub const COUNT: usize = 4;
+pub const COUNT: usize = 5;
 
 /// The recorded properties of one object (see the module docs).
 #[derive(Debug, Default, Clone)]
@@ -50,6 +52,12 @@ pub struct PropGuard {
 }
 
 impl PropGuard {
+    /// The guarded object (`None` if the guard was never installed or
+    /// failed when it was).
+    pub fn obj(&self) -> Option<ObjRef> {
+        self.obj
+    }
+
     pub(crate) fn trace(&self, t: &mut Tracer) {
         if let Some(o) = self.obj {
             t.mark(o.0);

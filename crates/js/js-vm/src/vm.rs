@@ -544,6 +544,9 @@ pub struct Vm {
     /// Moves on whenever a capacity `recv_sizes` gives may change (the
     /// receiver sites' caches check it).
     pub(crate) recv_epoch: u32,
+    /// Shapes known to have no `length` key (`Vm::typed_length_fast`;
+    /// shape ids are never reused), direct-mapped by the id's low bits.
+    pub(crate) no_length_shapes: [crate::shape::ShapeId; 8],
     /// What [`Vm::obj_for_kind`] answers for a compact object: an ordinary
     /// object (only its kind is meaningful).
     pub(crate) kind_template: JsObject,
@@ -753,6 +756,7 @@ impl Vm {
             compact_counters: Default::default(),
             recv_sizes: Default::default(),
             recv_epoch: 0,
+            no_length_shapes: [crate::shape::ShapeId::MAX; 8],
             kind_template: JsObject::new(None, ObjectKind::Ordinary),
             host_data: HashMap::new(),
             idle_hook: None,
