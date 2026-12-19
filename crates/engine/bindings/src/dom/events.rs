@@ -1371,7 +1371,7 @@ pub fn report_unhandled_rejections(vm: &mut Vm) {
 
 /// Script URL, line and column where thrown value `v` was created (error
 /// objects) or thrown.
-fn top_frame_location(vm: &Vm, v: &Value) -> (String, u32, u32) {
+pub(crate) fn top_frame_location(vm: &Vm, v: &Value) -> (String, u32, u32) {
     let st = match v {
         Value::Object(o) if matches!(vm.obj_for_kind(*o).kind, ObjectKind::Error(_)) => {
             vm.error_stack_frames(*o)

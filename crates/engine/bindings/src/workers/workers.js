@@ -461,6 +461,22 @@
     });
   }
 
+  // Serialization for the other preludes (webaudio.js, audioworklet.js:
+  // AudioWorkletNodeOptions and the processors' ports).
+  Object.defineProperty(G, '__rustomiumClone', {
+    value: Object.freeze({
+      serialize(value, transfer) {
+        const { record, ports } = serialize(value, transfer, null);
+        const ids = ports.map((p) => PORTS.get(p).id);
+        for (const p of ports) shipLocal(p);
+        return [record, ids];
+      },
+      deserialize(record, ids) { return deserialize(record, Array.from(ids || [], portFor)); },
+      port(id) { return portFor(id); },
+    }),
+    configurable: true,
+  });
+
   // ------------------------------------------------------------ BroadcastChannel
 
   // https://html.spec.whatwg.org/multipage/web-messaging.html#broadcasting-to-other-browsing-contexts
@@ -689,6 +705,44 @@
     });
   }
 
+  // ------------------------------------------------------------ worklet global scopes
+
+  // https://html.spec.whatwg.org/multipage/worklets.html#worklet-global-scopes:
+  // no `self`, timers or networking; the interfaces exposed to
+  // AudioWorklet (Web Audio §1.33) and the ECMAScript globals. The audio
+  // prelude (audioworklet.js) adds AudioWorkletGlobalScope's members.
+  const WORKLET_NAMES = new Set(['console', 'EventTarget', 'Event', 'MessageEvent', 'MessagePort',
+    'DOMException', 'TextEncoder', 'TextDecoder', 'WebAssembly', 'Iterator']);
+  function workletScope() {
+    const es = new Set(N.esGlobals());
+    const allowed = (name) => es.has(name) || WORKLET_NAMES.has(name) || /^__rustomium/.test(name);
+    for (const k of WORKLET_NAMES) { try { void G[k]; } catch (e) { /* lazy global */ } }
+    const chain = [];
+    for (let p = Object.getPrototypeOf(G); p && p !== Object.prototype; p = Object.getPrototypeOf(p)) chain.push(p);
+    for (const p of chain) {
+      for (const k of Object.getOwnPropertyNames(p)) {
+        if (k === 'constructor' || !allowed(k) || hasOwn(G, k)) continue;
+        try { Object.defineProperty(G, k, Object.getOwnPropertyDescriptor(p, k)); } catch (e) { /* keep going */ }
+      }
+    }
+    for (const k of Object.getOwnPropertyNames(G)) {
+      if (!allowed(k)) {
+        try { delete G[k]; } catch (e) { /* non-configurable */ }
+      }
+    }
+    const WorkletGlobalScope = function WorkletGlobalScope() { illegal(); };
+    Object.defineProperty(WorkletGlobalScope.prototype, Symbol.toStringTag, { value: 'WorkletGlobalScope', configurable: true });
+    const AudioWorkletGlobalScope = function AudioWorkletGlobalScope() { illegal(); };
+    AudioWorkletGlobalScope.prototype = Object.create(WorkletGlobalScope.prototype, {
+      constructor: { value: AudioWorkletGlobalScope, writable: true, configurable: true },
+    });
+    Object.setPrototypeOf(AudioWorkletGlobalScope, WorkletGlobalScope);
+    Object.defineProperty(AudioWorkletGlobalScope.prototype, Symbol.toStringTag, { value: 'AudioWorkletGlobalScope', configurable: true });
+    Object.setPrototypeOf(G, AudioWorkletGlobalScope.prototype);
+    global('WorkletGlobalScope', WorkletGlobalScope);
+    global('AudioWorkletGlobalScope', AudioWorkletGlobalScope);
+  }
+
   // ------------------------------------------------------------ worker global scopes
 
   let closing = false;
@@ -715,6 +769,7 @@
   const WORKER_FAMILIES = /^(IDB|Readable|Writable|Transform|__rustomium)/;
 
   N.setHook('workerScope', function workerScope(kind) {
+    if (kind === 'audioworklet') { workletScope(); return; }
     const info = N.info();
     workerUrl = info[0];
     const workerName = info[1];
