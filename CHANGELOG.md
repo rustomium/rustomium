@@ -20,6 +20,17 @@ libraries have their own changelogs and versions.
 
 ### Changed
 
+- **Faster JavaScript and WebAssembly:** JavaScript calls exported
+  WebAssembly functions directly, also from optimized code, and indirect
+  calls through a WebAssembly table no longer leave compiled code; regular
+  expressions skip ahead faster to where a match can start and repeat
+  single characters without saving a backtracking point for each one;
+  `instanceof`, `Math` functions and loops over arrays take shorter paths;
+  optimized code drops duplicate number conversions and computations.
+  JetStream 2.2 is about 17% faster than on 2026-12-18 (35.9 to 42.1): its
+  regex-dna test almost four times faster, ai-astar almost four times,
+  the JSON and wasm `richards` tests 1.6 to 1.7 times; n-body is 8%
+  slower. Speedometer about 2% faster.
 - **Faster JSON, selectors and frozen objects:** `JSON.parse` and
   `JSON.stringify` handle lists of similar objects two to three times
   faster, `querySelector` with an attribute selector skips elements
