@@ -76,6 +76,26 @@
 //! (or another host object) that grew old and died since: its id stays in
 //! the held set until the next full collection.
 //!
+//! # Minor collections inside scripts
+//!
+//! A minor collection that is not quiescent frees no node, so it only has
+//! to decide which young wrappers live. It does not walk the DOM from the
+//! roots and the held nodes (a whole page per collection): a young
+//! wrapper lives if its node is not *isolated*, if the node is held or a
+//! node root, or if a traced host object reports the node. Isolated means
+//! that the node has no edge in
+//! [`Dom::trace_node`](rustomium_dom::Dom::trace_node) but the one to its
+//! node document, and is not a document, a fragment or a `template`
+//! element (the targets of the edges that have no reverse edge). Any
+//! other node may be reachable through the DOM, so its young wrapper is
+//! kept (later collections decide about it once it is old); an isolated
+//! node is reachable only through its own wrapper or a host object, which
+//! the collector traces. Observers are all kept. Only the young wrappers
+//! can die in a minor collection, so the collected ones are looked for
+//! among them (`Env::young_wrappers`), not among every reflected node.
+//! `RUSTOMIUM_DOM_GC_LIGHT=0` makes such collections walk the DOM as
+//! quiescent ones do.
+//!
 //! In verify mode ([`crate::set_dom_gc_verify`]) a quiescent minor
 //! collection frees no node; the full collection that follows it at once
 //! checks that its own marking reaches none of the nodes the minor
@@ -105,6 +125,9 @@ pub struct DomGc {
     /// Verify mode: the nodes whose wrappers the last minor collection
     /// collected, until the next marking pass begins.
     lost: Vec<NodeId>,
+    /// Whether the marking pass in progress is a minor collection inside
+    /// a script, which does not walk the DOM (module docs).
+    light: bool,
 }
 
 impl DomGc {
@@ -116,6 +139,7 @@ impl DomGc {
             minor: false,
             marking: false,
             lost: Vec::new(),
+            light: false,
         }
     }
 }
@@ -164,6 +188,43 @@ impl DomGc {
         }
     }
 
+    /// A minor collection inside a script (module docs): marks the
+    /// wrappers of the node `roots`, of the young wrappers that may be
+    /// reachable through the DOM, and every observer.
+    fn mark_light(&mut self, env: &Env, marker: &mut GcMarker<'_>, roots: &[NodeId]) {
+        let dom = env.dom.borrow();
+        let held = env.gc_held.borrow();
+        let mut marks = env.gc_marks.borrow_mut();
+        for &n in roots {
+            if dom.contains(n) && marks.insert(n) {
+                marker.add_work(1);
+                if let Some(Reflector(bits)) = dom.reflector(n) {
+                    marker.mark_object(ObjRef::from_bits(bits));
+                }
+            }
+        }
+        for &n in env.young_wrappers.borrow().iter() {
+            if !dom.contains(n) || marks.contains(&n) {
+                continue;
+            }
+            let Some(Reflector(bits)) = dom.reflector(n) else {
+                continue;
+            };
+            if held.contains(&n) || !isolated(&dom, n) {
+                marks.insert(n);
+                marker.add_work(1);
+                marker.mark_object(ObjRef::from_bits(bits));
+            }
+        }
+        let state = env.state.borrow();
+        for (v, _) in &state.mutation_observers {
+            marker.mark(v);
+        }
+        for o in &state.layout_observers {
+            marker.mark(&o.observer);
+        }
+    }
+
     /// Verify mode: panics if a node of `nodes` is marked. `what` says why
     /// none may be.
     fn check_unmarked(env: &Env, nodes: &[NodeId], what: &str) {
@@ -188,6 +249,24 @@ impl DomGc {
             "DOM collection verification: a full marking pass reaches {what}: {bad:?}"
         );
     }
+}
+
+/// Whether node `n` is isolated (module docs, "Minor collections inside
+/// scripts"): its only edge is to its node document, and it is no target
+/// of an edge without a reverse edge.
+fn isolated(dom: &rustomium_dom::Dom, n: NodeId) -> bool {
+    use rustomium_dom::NodeType;
+    if !matches!(
+        dom.node_type(n),
+        NodeType::Element | NodeType::Text | NodeType::Comment | NodeType::ProcessingInstruction
+    ) || dom.element(n).is_some_and(|e| &*e.local_name == "template")
+    {
+        return false;
+    }
+    let doc = dom.node_document(n);
+    let mut other = false;
+    dom.trace_node(n, &mut |m: NodeId| other |= m != doc);
+    !other
 }
 
 /// Reports the `<img>` elements outside the tree (`new Image()`) of the
@@ -273,9 +352,14 @@ impl GcHooks for DomGc {
             self.lost.clear();
         }
         let minor = marker.is_minor();
+        let light = minor
+            && !diagnostic
+            && light_minor()
+            && !self.quiescent(&env, &env.state.borrow());
         if !diagnostic {
             self.minor = minor;
             self.marking = true;
+            self.light = light;
         }
         env.gc_marks.borrow_mut().clear();
         // Node roots, marked at the end (they are not "held": a root is
@@ -284,7 +368,9 @@ impl GcHooks for DomGc {
         // Where each kind of node root starts in `roots`, for the
         // retaining paths of `Vm::retention` (see the end).
         let mut groups: Vec<(&'static str, usize)> = Vec::new();
-        if minor {
+        if light {
+            // The held nodes are tested per young wrapper (`mark_light`).
+        } else if minor {
             groups.push(("nodes held by old host objects (minor collections)", 0));
             // Old host objects are not traced: the nodes they may hold.
             let dom = env.dom.borrow();
@@ -428,11 +514,15 @@ impl GcHooks for DomGc {
                 }
             }
         }
-        if state.parsing > 0 {
+        if state.parsing > 0 && !light {
             let dom = env.dom.borrow();
             roots.extend(dom.all_nodes());
         }
         drop(state);
+        if light {
+            self.mark_light(&env, marker, &roots);
+            return;
+        }
         if marker.is_diagnostic() {
             // A retention walk: one kind of node root at a time, so that
             // the wrappers and observers each kind reaches carry its name
@@ -485,8 +575,18 @@ impl GcHooks for DomGc {
                 // minor collections will not ask it again.
                 held.insert(id);
                 if marks.insert(id) {
-                    self.pending.push(id);
+                    if self.light {
+                        // No walk (module docs): the node's own wrapper.
+                        if let Some(Reflector(b)) = dom.reflector(id) {
+                            marker.mark_object(ObjRef::from_bits(b));
+                        }
+                    } else {
+                        self.pending.push(id);
+                    }
                 }
+            }
+            if self.light {
+                return;
             }
         }
         self.mark_pending(&env, marker);
@@ -567,6 +667,7 @@ impl GcHooks for DomGc {
             .retain(|o| o.observer.as_object().is_some_and(is_live));
         crate::webaudio::after_collection(&env, is_live);
         self.marking = false;
+        self.light = false;
         let minor = self.minor;
         // The wrappers that survived are old now.
         env.state.borrow_mut().listening.clear();
@@ -585,14 +686,22 @@ impl GcHooks for DomGc {
         let mut dom = env.dom.borrow_mut();
         let marks = env.gc_marks.borrow();
         let quiescent = self.quiescent(&env, &env.state.borrow());
-        // Clear reflector slots whose wrapper was collected.
-        let stale: Vec<NodeId> = dom
-            .reflected_nodes()
-            .filter(|&n| {
-                dom.reflector(n)
+        // Clear reflector slots whose wrapper was collected (a minor
+        // collection collects young wrappers only).
+        let young = std::mem::take(&mut *env.young_wrappers.borrow_mut());
+        let dead = |n: &NodeId| {
+            dom.contains(*n)
+                && dom
+                    .reflector(*n)
                     .is_some_and(|Reflector(b)| !is_live(ObjRef::from_bits(b)))
-            })
-            .collect();
+        };
+        let mut stale: Vec<NodeId> = if minor {
+            young.into_iter().filter(dead).collect()
+        } else {
+            dom.reflected_nodes().filter(dead).collect()
+        };
+        stale.sort_unstable_by_key(|n| n.to_bits());
+        stale.dedup();
         for &n in &stale {
             dom.set_reflector(n, None);
         }
@@ -613,4 +722,11 @@ impl GcHooks for DomGc {
             false => Vec::new(),
         };
     }
+}
+
+/// Whether minor collections inside scripts skip the DOM walk
+/// (`RUSTOMIUM_DOM_GC_LIGHT=0` turns it off).
+fn light_minor() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("RUSTOMIUM_DOM_GC_LIGHT").map_or(true, |v| v != "0"))
 }

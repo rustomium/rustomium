@@ -1317,13 +1317,23 @@ fn with_scratch<R>(mut f: impl FnMut(&mut Scratch) -> R) -> R {
 struct Exec<'a> {
     prog: &'a Program,
     input: &'a [u16],
-    s: &'a mut Scratch,
+    /// The buffers, moved out of `home` for the search (fields of the
+    /// executor itself, one load away in the matching loop) and back when
+    /// it ends.
+    s: Scratch,
+    home: &'a mut Scratch,
     /// Number of resumable (non-undo) frames on `bt`. While it is zero no
     /// undo entries are needed: nothing could ever restore them.
     resumable: usize,
     pc: usize,
     pos: usize,
     budget: &'a mut u64,
+}
+
+impl Drop for Exec<'_> {
+    fn drop(&mut self) {
+        *self.home = std::mem::take(&mut self.s);
+    }
 }
 
 fn is_lead(c: u32) -> bool {
@@ -1576,8 +1586,9 @@ impl<'a> Exec<'a> {
         prog: &'a Program,
         input: &'a [u16],
         budget: &'a mut u64,
-        s: &'a mut Scratch,
+        home: &'a mut Scratch,
     ) -> Exec<'a> {
+        let mut s = std::mem::take(home);
         // `run` fills them.
         s.caps.resize(prog.slots, NONE);
         s.caps.truncate(prog.slots);
@@ -1587,6 +1598,7 @@ impl<'a> Exec<'a> {
             prog,
             input,
             s,
+            home,
             resumable: 0,
             pc: 0,
             pos: 0,

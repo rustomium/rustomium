@@ -217,29 +217,41 @@ enum Mode {
     DomVerified,
     /// Full collections (the reference behaviour).
     Full,
+    /// DOM collections, with the scripts run in stress mode (collections
+    /// inside scripts, mostly minor ones that do not walk the DOM).
+    Stressed,
 }
 
 /// Loads `html`, runs `setup`, then collects several times while new nodes
 /// take the freed slots, runs `after` and returns what the page logged.
 fn scenario(html: &str, setup: &str, after: &str, mode: Mode) -> Vec<String> {
     let mut p = page();
-    p.set_dom_gc_verify(mode == Mode::DomVerified);
+    p.set_dom_gc_verify(matches!(mode, Mode::DomVerified | Mode::Stressed));
     p.load(&format!("{html}<div id=churn></div>"), 0.0);
     // Everything created by the page so far grows old, as on a page that
     // has been running for a while.
     p.collect_garbage();
-    if let Err(e) = p.eval(setup) {
+    let stress = |p: &mut Page, on: bool| {
+        if mode == Mode::Stressed {
+            p.with_vm(|vm| vm.set_gc_stress(on));
+        }
+    };
+    stress(&mut p, true);
+    let r = p.eval(setup);
+    stress(&mut p, false);
+    if let Err(e) = r {
         panic!("setup: {e}");
     }
     p.run_until_idle();
     let collect = |p: &mut Page| match mode {
-        Mode::Dom | Mode::DomVerified => p.collect_dom_garbage(),
+        Mode::Dom | Mode::DomVerified | Mode::Stressed => p.collect_dom_garbage(),
         Mode::Full => p.collect_garbage(),
     };
     for _ in 0..4 {
         collect(&mut p);
         // New nodes reuse the slots just freed: a stale id would now name
         // another node.
+        stress(&mut p, true);
         p.eval(
             "(function () {
                var c = document.getElementById('churn'), s = '';
@@ -251,9 +263,13 @@ fn scenario(html: &str, setup: &str, after: &str, mode: Mode) -> Vec<String> {
              })();",
         )
         .unwrap();
+        stress(&mut p, false);
     }
     collect(&mut p);
-    if let Err(e) = p.eval(after) {
+    stress(&mut p, true);
+    let r = p.eval(after);
+    stress(&mut p, false);
+    if let Err(e) = r {
         panic!("after: {e}");
     }
     p.run_until_idle();
@@ -261,7 +277,7 @@ fn scenario(html: &str, setup: &str, after: &str, mode: Mode) -> Vec<String> {
 }
 
 fn check(html: &str, setup: &str, after: &str, expected: &[&str]) {
-    for mode in [Mode::Full, Mode::Dom, Mode::DomVerified] {
+    for mode in [Mode::Full, Mode::Dom, Mode::DomVerified, Mode::Stressed] {
         let out = scenario(html, setup, after, mode);
         assert_eq!(out, expected, "{mode:?}");
     }

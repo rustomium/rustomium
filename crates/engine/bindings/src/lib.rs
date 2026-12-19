@@ -134,6 +134,7 @@ fn install_with(
         quiescent: std::cell::Cell::new(false),
         gc_marks: std::cell::RefCell::new(Default::default()),
         gc_held: std::cell::RefCell::new(Default::default()),
+        young_wrappers: std::cell::RefCell::new(Vec::new()),
         gc_verify: std::cell::Cell::new(
             std::env::var_os("RUSTOMIUM_DOM_GC_VERIFY").is_some_and(|v| v == "1"),
         ),

@@ -86,6 +86,7 @@ pub fn wrap_node(vm: &mut Vm, id: NodeId) -> ObjRef {
     env.dom
         .borrow_mut()
         .set_reflector(id, Some(Reflector(o.to_bits())));
+    env.young_wrappers.borrow_mut().push(id);
     o
 }
 
