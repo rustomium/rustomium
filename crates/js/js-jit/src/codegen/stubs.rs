@@ -307,8 +307,7 @@ pub(crate) fn enabled() -> bool {
 /// build them on the JavaScript thread (it waits if the build is still
 /// running).
 pub(crate) fn prebuild(o: &ObjLayout) {
-    static STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    if STUBS.get().is_some() || STARTED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+    if STUBS.get().is_some() || PREBUILD.swap(true, std::sync::atomic::Ordering::Relaxed) {
         return;
     }
     let o = *o;
@@ -317,6 +316,20 @@ pub(crate) fn prebuild(o: &ObjLayout) {
         .spawn(move || {
             let _ = stubs(&o);
         });
+}
+
+/// Whether [`prebuild`] started the build.
+static PREBUILD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether [`stubs`] would wait for the build [`prebuild`] started (it is
+/// still running): a caller that can do without the stubs for now asks
+/// again later instead of blocking the JavaScript thread on it
+/// (`OXJS_STUBS_WAIT=1` waits, as before).
+pub(crate) fn building() -> bool {
+    static WAIT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    PREBUILD.load(std::sync::atomic::Ordering::Relaxed)
+        && STUBS.get().is_none()
+        && !*WAIT.get_or_init(|| std::env::var("OXJS_STUBS_WAIT").is_ok_and(|v| v.trim() == "1"))
 }
 
 pub(crate) fn stubs(o: &ObjLayout) -> Option<&'static StubSet> {

@@ -1399,6 +1399,11 @@ impl Inner {
         if self.stubs_tried || !(codegen::stubs::enabled() || self.tpl.stubs_on()) {
             return;
         }
+        // Still being built: this compilation goes without them (its
+        // code calls the helpers), a later one installs them.
+        if codegen::stubs::building() {
+            return;
+        }
         self.stubs_tried = true;
         if let Some(s) = self.tpl.stubs() {
             self.helpers.stubs = s;
@@ -3278,6 +3283,7 @@ impl Inner {
 
     /// See [`Self::poll`].
     fn poll_results(&mut self) {
+        self.tpl_deferred();
         self.cancel_unwanted(None);
         let Some(Ok(m)) = self.module.as_mut() else {
             return;
