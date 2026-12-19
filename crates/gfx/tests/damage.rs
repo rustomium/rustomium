@@ -707,7 +707,9 @@ mod gpu {
         let kept = target(&device);
         let mut worst = 0u8;
         let mut off = 0usize;
-        for seed in [3u64, 77] {
+        // One render per region, then all regions of a frame in one render
+        // (side by side in a scratch texture, as windows draw them).
+        for (seed, together) in [(3u64, false), (77, false), (3, true), (77, true)] {
             let mut t = tracker();
             for (n, list) in fuzz_frames(seed, 25).iter().enumerate() {
                 renderer
@@ -718,6 +720,9 @@ mod gpu {
                         .render(&device, &queue, list, 1.0, Color::WHITE, &kept)
                         .unwrap(),
                     Damage::None => {}
+                    Damage::Rects(rects) if together => renderer
+                        .render_regions(&device, &queue, list, 1.0, Color::WHITE, &kept, &rects)
+                        .unwrap(),
                     Damage::Rects(rects) => {
                         for r in rects {
                             renderer
@@ -736,7 +741,7 @@ mod gpu {
                 }
                 assert!(
                     worst <= 2,
-                    "seed {seed}, frame {n}: worst {worst}, {off} off"
+                    "seed {seed} (together: {together}), frame {n}: worst {worst}, {off} off"
                 );
             }
         }

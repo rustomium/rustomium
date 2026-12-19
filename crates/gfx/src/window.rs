@@ -1189,6 +1189,31 @@ impl GpuSurface {
         let mut raster =
             rustomium_base::trace::span(rustomium_base::trace::Category::Gpu, "Raster regions");
         raster.arg("regions", rects.len());
+        // One render for all regions (tinted ones, `RUSTOMIUM_SHOW_DAMAGE`,
+        // are drawn one by one).
+        if rects.iter().all(|(_, tint)| tint.is_none()) {
+            let regions: Vec<DamageRect> = rects.iter().map(|(r, _)| *r).collect();
+            let drawn = self.regions.draw_all(
+                &mut Gpu {
+                    device: &dev.device,
+                    queue: &dev.queue,
+                    renderer: &mut dev.renderer,
+                },
+                &mut dev.videos,
+                frame.list,
+                frame.scale,
+                frame.background,
+                frame.size,
+                frame.videos,
+                &regions,
+                &self.target,
+            )?;
+            if !drawn {
+                let stats = crate::scene_stats(frame.list, frame.scale, frame.size);
+                self.draw_on_cpu(dev, cpu, frame, &stats);
+            }
+            return Ok(());
+        }
         for (i, &(rect, tint)) in rects.iter().enumerate() {
             let drawn = self.regions.draw(
                 &mut Gpu {
