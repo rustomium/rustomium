@@ -160,6 +160,35 @@ fn fragment_parsing_uses_the_context_element() {
     assert_eq!(frag("body", "</html><!--c-->"), lines(&["<!-- c -->"]));
 }
 
+/// Text without markup in a context that inserts it as it comes is one
+/// text node (no parser); other contexts still parse it.
+#[test]
+fn plain_text_fragments() {
+    for context in ["div", "p", "textarea", "style", "pre", "span"] {
+        for input in ["a b", "  ", "x\ny", "\u{e9}\u{1F600}"] {
+            assert_eq!(
+                frag(context, input),
+                lines(&[&format!("\"{input}\"")]),
+                "{context} {input:?}"
+            );
+        }
+        assert_eq!(frag(context, ""), "", "{context}");
+    }
+    assert_eq!(frag("body", "x"), lines(&["\"x\""]));
+    // Character references and carriage returns: the parser.
+    assert_eq!(frag("p", "a&amp;b"), lines(&["\"a&b\""]));
+    assert_eq!(frag("p", "a\r\nb"), lines(&["\"a\nb\""]));
+    let mut dom = Dom::new();
+    let document = dom.create_document();
+    let div = dom.create_html_element(document, "div");
+    let before = dom.len();
+    let fragment = parse_fragment(&mut dom, div, "text");
+    assert_eq!(dom.node_document(fragment), document);
+    let text = dom.first_child(fragment).expect("text");
+    assert_eq!(dom.node_document(text), document);
+    assert_eq!(dom.len(), before + 2);
+}
+
 #[test]
 fn fragment_result_belongs_to_the_context_document() {
     let mut dom = Dom::new();

@@ -1077,8 +1077,13 @@ pub fn apply_secure_context(vm: &mut Vm, realm: oxide_js::vm::RealmId) {
             ][..],
         ),
     ] {
-        let class = vm.get_v(&Value::Object(global), &PropertyKey::from_static(interface));
-        if let Ok(Value::Object(c)) = class
+        // Own data properties only: a lazily loaded prelude's stub (the
+        // crypto prelude, see `workers::lazy`) is not loaded for this; the
+        // prelude removes its members itself when it loads.
+        let class = vm
+            .ordinary_get_own(global, &PropertyKey::from_static(interface))
+            .and_then(|d| d.value);
+        if let Some(Value::Object(c)) = class
             && let Ok(Value::Object(proto)) =
                 vm.get_v(&Value::Object(c), &PropertyKey::from_static("prototype"))
         {

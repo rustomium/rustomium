@@ -55,7 +55,10 @@
 //!
 //! Not kept: subtrees with a fieldset's rendered legend (their legend gap
 //! is a side table), subgrids (their tracks come from the parent grid),
-//! and everything after a font change (the cache is dropped).
+//! and after web fonts were registered, the layouts of the boxes whose
+//! `font-family` names one of their families and of the boxes around
+//! them (the box tree stays); after other font changes everything (the
+//! cache is dropped).
 
 use std::rc::Rc;
 
@@ -296,15 +299,20 @@ impl LayoutCache {
     }
 
     /// The kept box tree and the results recorded for it, if they were
-    /// made with the fonts of `font_generation`.
+    /// made with the fonts of `fonts`' generation, or with an earlier one
+    /// that only lacked web fonts of some families: then without the
+    /// results of the boxes that may use those families and of their
+    /// ancestors (see [`forget_font_users`]).
     pub(crate) fn take_previous(
         &mut self,
-        font_generation: u64,
+        fonts: &rustomium_text::FontContext,
     ) -> Option<(BoxTree, PreviousPass)> {
-        self.prev
-            .take()
-            .filter(|p| p.font_generation == font_generation)
-            .map(|p| (p.tree, PreviousPass(p.results)))
+        let mut p = self.prev.take()?;
+        if p.font_generation != fonts.generation() {
+            let families = fonts.families_changed_since(p.font_generation)?;
+            forget_font_users(&p.tree, &mut p.results, &families);
+        }
+        Some((p.tree, PreviousPass(p.results)))
     }
 
     pub(crate) fn store(&mut self, tree: BoxTree, font_generation: u64, rec: Recorded) {
@@ -313,6 +321,41 @@ impl LayoutCache {
             font_generation,
             results: rec,
         });
+    }
+}
+
+/// Forgets the results of the boxes of `tree` whose text may use a face of
+/// one of `families` (their own `font-family` names one: text boxes have
+/// their parent's values) and of all their ancestors, whose layouts
+/// depend on theirs. The other boxes keep theirs: their layouts do not
+/// depend on those faces (web fonts are not used for fallback).
+fn forget_font_users(tree: &BoxTree, rec: &mut Recorded, families: &[String]) {
+    if families.is_empty() {
+        return;
+    }
+    let mut forget = |id: BoxId| {
+        if let Some(r) = rec.boxes.get_mut(id.index()) {
+            *r = BoxResults::default();
+        }
+    };
+    let Some(root) = tree.root() else { return };
+    // Post-order: (box, next child to visit, a descendant uses them).
+    let mut stack: Vec<(BoxId, usize, bool)> = vec![(root, 0, false)];
+    while let Some(top) = stack.last_mut() {
+        let (id, next) = (top.0, top.1);
+        if let Some(&child) = tree.get(id).children.get(next) {
+            top.1 += 1;
+            stack.push((child, 0, false));
+            continue;
+        }
+        let (id, _, below) = stack.pop().expect("not empty");
+        let uses = below || crate::fonts::font_uses_family(&tree.get(id).style.font, families);
+        if uses {
+            forget(id);
+            if let Some(parent) = stack.last_mut() {
+                parent.2 = true;
+            }
+        }
     }
 }
 
@@ -918,6 +961,50 @@ mod tests {
         layout_incremental(&dom, doc, &styles, &mut fonts, options, &mut cache);
         let now = cache.kept_size();
         assert!(now.fc + now.block < 10, "{now:?}");
+    }
+
+    /// After a web font is registered, only the boxes whose
+    /// `font-family` names its family (and the boxes around them) are laid
+    /// out again; the result is a full layout's with the new font.
+    #[test]
+    fn web_fonts_relay_out_the_boxes_that_use_them() {
+        use std::fmt::Write as _;
+        const AHEM: &[u8] = include_bytes!("../../text/tests/fixtures/ahem-subset.woff2");
+        let mut html =
+            String::from("<div id=icon><span style='font-family: Web Ahem'>AB</span></div>");
+        for i in 0..50 {
+            let _ = write!(html, "<div><p>item {i}</p></div>");
+        }
+        let (dom, doc) = Dom::parse_html(&html, Default::default());
+        let mut fonts = FontContext::bundled_only();
+        let options = LayoutOptions {
+            viewport: Size::new(800.0, 600.0),
+            intrinsic_sizes: None,
+        };
+        let mut cache = LayoutCache::new();
+        cache.set_partial_builds(true);
+        let styles = restyle(&dom, doc, "", &Stable(HashMap::new()));
+        layout_incremental(&dom, doc, &styles, &mut fonts, options, &mut cache);
+        let all = cache.stats.laid_out;
+        assert!(all > 100, "{all}");
+        fonts
+            .register_web_font(AHEM, &rustomium_text::WebFontFace::new("Web Ahem"))
+            .expect("registers");
+        let incremental = layout_incremental(&dom, doc, &styles, &mut fonts, options, &mut cache);
+        let full = layout_with_options(&dom, doc, &styles, &mut fonts, options);
+        assert_eq!(first_difference(&incremental, &full, &dom), None);
+        assert!(cache.stats.laid_out < 10, "{:?}", cache.stats);
+        assert_eq!(
+            cache.stats.built, 0,
+            "the box tree stays: {:?}",
+            cache.stats
+        );
+        // Other font changes drop everything.
+        fonts.clear_web_fonts();
+        let incremental = layout_incremental(&dom, doc, &styles, &mut fonts, options, &mut cache);
+        let full = layout_with_options(&dom, doc, &styles, &mut fonts, options);
+        assert_eq!(first_difference(&incremental, &full, &dom), None);
+        assert_eq!(cache.stats.laid_out, all);
     }
 
     /// Says which `<object>` elements show a document.

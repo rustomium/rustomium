@@ -102,6 +102,17 @@ fn host_like(input: &str) -> Option<bool> {
     None
 }
 
+/// Whether `input` is a `data:` URL: the scheme, then a media type
+/// without whitespace up to the comma.
+fn is_data_url(input: &str) -> bool {
+    input
+        .get(..5)
+        .is_some_and(|s| s.eq_ignore_ascii_case("data:"))
+        && input
+            .split_once(',')
+            .is_some_and(|(head, _)| !head.contains(char::is_whitespace))
+}
+
 /// Turns omnibox input into a URL to navigate to. `cwd` resolves relative
 /// paths (command line); `None` disables relative path lookup.
 pub(crate) fn fixup(input: &str, search_template: &str, cwd: Option<&Path>) -> Option<String> {
@@ -122,6 +133,13 @@ pub(crate) fn fixup(input: &str, search_template: &str, cwd: Option<&Path>) -> O
         {
             return path_to_file_url(&abs);
         }
+    }
+    // A `data:` URL keeps the spaces of its data (`data:text/html,<p
+    // id=a>`); its media type has none (`data: x` is a search).
+    if is_data_url(input)
+        && let Ok(url) = Url::parse(input)
+    {
+        return Some(url.href());
     }
     if !input.contains(char::is_whitespace) {
         if let Ok(url) = Url::parse(input)
@@ -162,6 +180,11 @@ mod tests {
         assert_eq!(fix("rustomium://newtab"), "rustomium://newtab");
         assert_eq!(fix("HTTP://EXAMPLE.COM/A"), "http://example.com/A");
         assert_eq!(fix("news.ycombinator.com"), "https://news.ycombinator.com/");
+        assert_eq!(
+            fix("data:text/html,<p id=a>x  y</p>"),
+            "data:text/html,<p id=a>x  y</p>"
+        );
+        assert_eq!(fix("DATA:,a b"), "data:,a b");
     }
 
     #[test]
@@ -177,6 +200,10 @@ mod tests {
         );
         assert_eq!(fix("foo.bar baz"), "https://duckduckgo.com/?q=foo.bar+baz");
         assert_eq!(fix("v1.2"), "https://duckduckgo.com/?q=v1.2");
+        assert_eq!(
+            fix("data: the new oil, really"),
+            "https://duckduckgo.com/?q=data%3A+the+new+oil%2C+really"
+        );
         assert_eq!(
             fix("javascript:alert(1)"),
             "https://duckduckgo.com/?q=javascript%3Aalert%281%29"

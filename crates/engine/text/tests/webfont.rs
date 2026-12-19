@@ -135,3 +135,24 @@ fn face_descriptors_set_variations_and_features() {
     let zero = cx.shape("0", &style("Heavy")).width;
     assert!((one - zero).abs() < 0.01, "{one} vs {zero}");
 }
+
+#[test]
+fn the_families_of_registered_web_fonts_are_known() {
+    let mut cx = FontContext::bundled_only();
+    let start = cx.generation();
+    assert_eq!(cx.families_changed_since(start), Some(Vec::new()));
+    cx.register_web_font(WOFF2, &WebFontFace::new("Web Ahem"))
+        .expect("registers");
+    cx.register_web_font(WOFF, &WebFontFace::new(" Other Ahem "))
+        .expect("registers");
+    let after = cx.generation();
+    assert_eq!(
+        cx.families_changed_since(start),
+        Some(vec!["web ahem".to_owned(), "other ahem".to_owned()])
+    );
+    assert_eq!(cx.families_changed_since(after), Some(Vec::new()));
+    // Clearing them changes other fonts too: unknown.
+    cx.clear_web_fonts();
+    assert_eq!(cx.families_changed_since(start), None);
+    assert_eq!(cx.families_changed_since(after), None);
+}

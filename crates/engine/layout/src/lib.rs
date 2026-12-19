@@ -188,8 +188,9 @@ fn sanitize(v: f32) -> f32 {
 /// [`layout_with_options`] keeping the layouts of unchanged subtrees
 /// between calls in `cache` (incremental relayout, see the
 /// `incremental` module): the result is the same as a full layout's.
-/// `font_generation` must change whenever fonts were added to `fonts`
-/// (the cache is dropped then).
+/// When the fonts of `fonts` changed since the last call (its generation),
+/// the layouts of the boxes that may use the web font families registered
+/// since are dropped, or the whole cache when other fonts changed.
 pub fn layout_incremental(
     dom: &Dom,
     document: NodeId,
@@ -202,7 +203,7 @@ pub fn layout_incremental(
     let font_generation = fonts.generation();
     // The kept tree is updated in place: the boxes of unchanged subtrees
     // keep their ids.
-    let (mut tree, prev) = match cache.take_previous(font_generation) {
+    let (mut tree, prev) = match cache.take_previous(fonts) {
         Some((tree, prev)) => (tree, Some(prev)),
         None => (BoxTree::default(), None),
     };

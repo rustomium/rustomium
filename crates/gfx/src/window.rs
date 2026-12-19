@@ -302,6 +302,9 @@ struct GpuSurface {
     regions: RegionRaster,
     /// `target` changed since it was last presented.
     unpresented: bool,
+    /// The last configuration of the surface was accepted (wgpu panics
+    /// when the texture of an unconfigured surface is asked for).
+    configured: bool,
 }
 
 struct CpuSurface {
@@ -368,7 +371,7 @@ impl WindowRenderer {
                             guard.using(backend);
                         }
                     };
-                    GpuDevice::new(None, software, generation, backends, &mut on_adapter)
+                    GpuDevice::new(None, software, false, generation, backends, &mut on_adapter)
                 }));
                 let result = match attempt {
                     Ok(Ok((dev, _))) => Ok(dev),
@@ -587,6 +590,7 @@ impl WindowRenderer {
                 guard.begin();
             }
             let backends = self.backends;
+            let after_loss = self.gpu_losses > 0;
             let guard = &mut self.guard;
             let attempt = catch_unwind(AssertUnwindSafe(|| {
                 // Recorded before the device and pipelines are created: a
@@ -599,6 +603,7 @@ impl WindowRenderer {
                 let (dev, surface) = GpuDevice::new(
                     Some(window),
                     software,
+                    after_loss,
                     generation,
                     backends,
                     &mut on_adapter,
@@ -767,6 +772,10 @@ impl WindowRenderer {
             },
         };
         let mut path = self.path;
+        // Release the old swap chain first, before its device: a window
+        // has one swap chain at a time, and the new one is made for the
+        // same window.
+        surface.kind = SurfaceKind::None;
         if device_failed {
             // Recreate the device once, then use the CPU.
             self.gpu = None;
@@ -787,8 +796,6 @@ impl WindowRenderer {
                 }
             );
         }
-        // Release the old swap chain before anything else presents to the window.
-        surface.kind = SurfaceKind::None;
         let mut fallbacks = Vec::new();
         surface.kind = self.create_kind(&surface.window, size.0, size.1, path, &mut fallbacks)?;
         surface.info = self.gpu_info(&surface.kind);
@@ -824,10 +831,14 @@ impl GpuDevice {
     /// `window` if given, an adapter (that can present to it), a device and
     /// Vello's pipelines. `on_adapter` learns the adapter's backend before
     /// the device is created. Without a window, surfaces are checked when
-    /// they are created ([`GpuDevice::surface_for`]).
+    /// they are created ([`GpuDevice::surface_for`]). `after_loss`: a lost
+    /// device came before, whose D3D12 swap chain may still hold the window
+    /// (a window has one swap chain of its own; D3D12 then presents through
+    /// DirectComposition, which has no such limit).
     fn new(
         window: Option<&SharedWindow>,
         software: bool,
+        after_loss: bool,
         generation: u64,
         backends: Option<wgpu::Backends>,
         on_adapter: &mut dyn FnMut(wgpu::Backend),
@@ -844,6 +855,9 @@ impl GpuDevice {
         let open = |shader_compiler: wgpu::Dx12Compiler| {
             let mut backend_options = wgpu::BackendOptions::from_env_or_default();
             backend_options.dx12.shader_compiler = shader_compiler;
+            if after_loss {
+                backend_options.dx12.presentation_system = wgpu::Dx12SwapchainKind::DxgiFromVisual;
+            }
             let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
                 display: None,
                 backends,
@@ -977,6 +991,25 @@ impl GpuDevice {
     }
 }
 
+/// Configures `surface` for `dev`. wgpu reports a rejected configuration
+/// (e.g. D3D12 cannot create a swap chain for the window) as an error of
+/// the device, not to the caller: it is caught here and returned.
+fn configure_surface(
+    dev: &GpuDevice,
+    surface: &wgpu::Surface<'static>,
+    config: &wgpu::SurfaceConfiguration,
+) -> Result<(), GfxError> {
+    let scope = dev.device.push_error_scope(wgpu::ErrorFilter::Validation);
+    surface.configure(&dev.device, config);
+    match pollster::block_on(scope.pop()) {
+        None => Ok(()),
+        Some(e) => Err(GfxError::Gpu(format!(
+            "{}: configuring the surface failed: {e}",
+            dev.info
+        ))),
+    }
+}
+
 impl GpuSurface {
     fn new(
         dev: &GpuDevice,
@@ -1007,7 +1040,7 @@ impl GpuSurface {
             alpha_mode: wgpu::CompositeAlphaMode::Auto,
             view_formats: vec![],
         };
-        surface.configure(&dev.device, &config);
+        configure_surface(dev, &surface, &config)?;
         let target = create_target(&dev.device, width, height);
         Ok(GpuSurface {
             target: target.clone(),
@@ -1024,13 +1057,25 @@ impl GpuSurface {
             damage: DamageTracker::new(),
             regions: RegionRaster::default(),
             unpresented: true,
+            configured: true,
         })
+    }
+
+    /// Configures the surface again with `config` (see [`configure_surface`]).
+    fn reconfigure(&mut self, dev: &GpuDevice) {
+        self.configured = match configure_surface(dev, &self.surface, &self.config) {
+            Ok(()) => true,
+            Err(e) => {
+                eprintln!("rustomium: {e}");
+                false
+            }
+        };
     }
 
     fn resize(&mut self, dev: &GpuDevice, width: u32, height: u32) {
         self.config.width = width;
         self.config.height = height;
-        self.surface.configure(&dev.device, &self.config);
+        self.reconfigure(dev);
         self.target = create_target(&dev.device, width, height);
         self.target_view = self
             .target
@@ -1247,6 +1292,15 @@ impl GpuSurface {
             rustomium_base::trace::Category::Gpu,
             "Acquire surface texture",
         );
+        if !self.configured {
+            // Configuring it failed (a swap chain for a window whose old
+            // one is still held by a lost device): another try, else the
+            // frame fails and enough failures replace the surface.
+            self.reconfigure(dev);
+            if !self.configured {
+                return Err(GfxError::Gpu("the surface is not configured".into()));
+            }
+        }
         let surface_texture = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(t)
             | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
@@ -1257,7 +1311,7 @@ impl GpuSurface {
                 return Ok(());
             }
             wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
-                self.surface.configure(&dev.device, &self.config);
+                self.reconfigure(dev);
                 return Ok(());
             }
             other => return Err(GfxError::Gpu(format!("surface error: {other:?}"))),

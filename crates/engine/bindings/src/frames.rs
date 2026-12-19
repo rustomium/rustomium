@@ -54,14 +54,19 @@ pub(crate) fn setup_window_realm(vm: &mut Vm, realm: RealmId) -> ObjRef {
         .borrow_mut()
         .time_origins
         .insert(realm, origin);
+    let _span =
+        rustomium_base::trace::span(rustomium_base::trace::Category::Js, "Set up window realm");
     let saved = vm.realm;
     vm.realm = realm;
     let global = vm.current_realm().global;
     // Interface objects and prototypes are built as one batch (see
     // `Vm::begin_building`).
     vm.begin_building();
+    let span =
+        rustomium_base::trace::span(rustomium_base::trace::Category::Js, "Install interfaces");
     crate::rt::install::install_all(vm, global, crate::generated::INTERFACES);
     crate::rt::install::install_all(vm, global, crate::dom::svg::INTERFACES);
+    drop(span);
     let proto = crate::rt::interface_proto(vm, &crate::generated::WINDOW_SPEC);
     let mut hd = HostData::new(&crate::generated::WINDOW_CLASS);
     hd.payload = Some(Box::new(crate::dom::events::EventTargetData::default()));

@@ -1862,6 +1862,48 @@ fn set_paint(
     }
 }
 
+/// Strokes at most this wide (device pixels) stroke the flattened path
+/// (see [`flatten_thin_stroke`]).
+const THIN_STROKE: f64 = 4.0;
+
+/// The tolerance (device pixels) of [`flatten_thin_stroke`]: as fine as
+/// the rasterizer's own for stroke outlines.
+const THIN_STROKE_TOLERANCE: f64 = 0.2;
+
+/// `path` with its curves flattened into lines, for a thin stroke of
+/// curves without dashes under `tf` (geometry space → device): stroking
+/// the lines is much cheaper than offsetting the curves (charts stroke
+/// many short curves and circles, 1–2 px wide), and the outlines differ
+/// by less than the rasterizer's tolerance. The joins at the added
+/// vertices are between nearly parallel lines (they add nothing visible
+/// whatever their style); the subpaths keep their ends, so caps stay.
+/// `None` when the path should be stroked as it is.
+fn flatten_thin_stroke(path: &BezPath, stroke: &Stroke, tf: kurbo::Affine) -> Option<BezPath> {
+    use kurbo::PathEl;
+    if !stroke.dash_pattern.is_empty()
+        || !path
+            .elements()
+            .iter()
+            .any(|e| matches!(e, PathEl::CurveTo(..) | PathEl::QuadTo(..)))
+    {
+        return None;
+    }
+    // The largest scale of `tf` along an axis (column norms bound it well
+    // enough for the width test and the tolerance).
+    let [a, b, c, d, _, _] = tf.as_coeffs();
+    let scale = a.hypot(b).max(c.hypot(d));
+    if !scale.is_finite() || scale <= 0.0 || stroke.width * scale > THIN_STROKE {
+        return None;
+    }
+    let mut lines = BezPath::new();
+    kurbo::flatten(
+        path.elements().iter().copied(),
+        THIN_STROKE_TOLERANCE / scale,
+        |el| lines.push(el),
+    );
+    Some(lines)
+}
+
 fn emit(
     ctx: &mut RenderContext,
     resources: &mut Resources,
@@ -1917,7 +1959,10 @@ fn emit(
         }
         Cmd::Stroke(path, stroke) => {
             ctx.set_stroke((*stroke).clone());
-            ctx.stroke_path(path);
+            match flatten_thin_stroke(path, stroke, geom_tf) {
+                Some(lines) => ctx.stroke_path(&lines),
+                None => ctx.stroke_path(path),
+            }
         }
         Cmd::Glyphs(runs, _, stroke) => {
             ctx.set_fill_rule(Fill::NonZero);

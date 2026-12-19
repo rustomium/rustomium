@@ -2424,7 +2424,7 @@ const NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
 pub(crate) fn install_prelude(vm: &mut Vm) {
     run_main_prelude(vm);
     crate::dom::forms::install_forms_prelude(vm);
-    crate::crypto::install_crypto_prelude(vm);
+    crate::workers::lazy::install(vm, crate::workers::lazy::Lazy::Crypto);
     crate::fonts::install_fonts_prelude(vm);
     crate::frames::install_frames_prelude(vm);
     crate::editing::install_editing_prelude(vm);
@@ -2433,7 +2433,7 @@ pub(crate) fn install_prelude(vm: &mut Vm) {
     crate::browser::install_browser_prelude(vm);
     crate::cookies::install_cookies_prelude(vm);
     crate::streams::install_streams_prelude(vm);
-    crate::storage::install_storage_prelude(vm);
+    crate::workers::lazy::install(vm, crate::workers::lazy::Lazy::WindowStorage);
     crate::workers::install_workers_prelude(vm);
     crate::workers::lazy::install(vm, crate::workers::lazy::Lazy::Canvas);
     crate::workers::lazy::install(vm, crate::workers::lazy::Lazy::WebSocket);
@@ -2459,6 +2459,10 @@ pub(crate) fn run_main_prelude(vm: &mut Vm) {
             Value::Object(func),
             attrs::WEC,
         );
+    }
+    let mut span = rustomium_base::trace::span(rustomium_base::trace::Category::Js, "Prelude");
+    if span.is_recording() {
+        span.arg("path", "rustomium:prelude");
     }
     let saved_path = std::mem::replace(&mut vm.script_path, "rustomium:prelude".into());
     let realm = vm.realm;
@@ -2505,6 +2509,10 @@ pub(crate) fn run_prelude_module(
             Value::Object(func),
             attrs::WEC,
         );
+    }
+    let mut span = rustomium_base::trace::span(rustomium_base::trace::Category::Js, "Prelude");
+    if span.is_recording() {
+        span.arg("path", path.to_owned());
     }
     let saved_path = std::mem::replace(&mut vm.script_path, path.into());
     let realm = vm.realm;
