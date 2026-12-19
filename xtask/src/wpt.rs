@@ -436,6 +436,13 @@ impl WptHost {
         }
         let rest = &after_scheme[slash..];
         let rest = rest.split(['?', '#']).next()?;
+        // wptserve's alias: the WebIDL parser idlharness.js needs
+        // (`WebIDL2`) lives in `resources/webidl2/lib/` upstream.
+        let rest = if rest == "/resources/WebIDLParser.js" {
+            "/resources/webidl2/lib/webidl2.js"
+        } else {
+            rest
+        };
         let mut path = self.root.clone();
         for seg in rest.split('/').filter(|s| !s.is_empty()) {
             if seg == ".." {
