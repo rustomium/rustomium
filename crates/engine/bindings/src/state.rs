@@ -204,6 +204,14 @@ impl Timer {
 pub struct LoopState {
     /// Out-of-process iframes (see [`crate::oopif`]).
     pub oopif: crate::oopif::Oopif,
+    /// The target name of this renderer's top-level navigable (or of the
+    /// out-of-process frame it shows) once set by `window.name` (or kept
+    /// from the previous document, see [`crate::frames::set_top_name`]).
+    pub top_name: Option<String>,
+    /// Target names set by `window.name` in in-process nested navigables,
+    /// by container element: the container's `name` attribute when it was
+    /// set, and the name. A later change of the attribute takes over.
+    pub frame_names: std::collections::HashMap<NodeId, (Option<String>, String)>,
     /// Current host time in ms (set by the event loop).
     pub now: f64,
     /// The last value of the high-resolution clock (`performance.now()`,

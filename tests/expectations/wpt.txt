@@ -75452,7 +75452,6 @@ html/browsers/windows/browsing-context-names/choose-_parent-003.html
 html/browsers/windows/browsing-context-names/choose-_parent-003.html#_parent should reuse window.parent context
 html/browsers/windows/browsing-context-names/choose-_parent-004.html
 html/browsers/windows/browsing-context-names/choose-_self-001.html
-html/browsers/windows/browsing-context-names/choose-_self-001.html#The current browsing context must be chosen if the given name is "_self"
 html/browsers/windows/browsing-context-names/choose-_self-002.html
 html/browsers/windows/browsing-context-names/choose-_top-001.html
 html/browsers/windows/browsing-context-names/choose-_top-001.html#Should choose current browsing context for "_top" if current is top

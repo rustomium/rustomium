@@ -409,21 +409,12 @@ impl WindowMethods for Imp {
         }
     }
     fn name(vm: &mut Vm, this: ObjRef) -> JsResult<String> {
-        // A nested browsing context is named by its frame's `name`.
-        let env = env(vm);
-        if let Some(w) = crate::frames::window_for_global(&env, this)
-            && crate::oopif::is_frame_root(&env, &w)
-        {
-            return Ok(crate::oopif::context(&env)
-                .map(|c| c.name)
-                .unwrap_or_default());
-        }
-        Ok(crate::frames::window_for_global(&env, this)
-            .and_then(|w| w.frame)
-            .and_then(|f| env.dom.borrow().get_attribute(f, "name").map(str::to_owned))
-            .unwrap_or_default())
+        // The navigable's target name (a nested one's starts as its
+        // container's `name`).
+        Ok(crate::frames::navigable_name(&env(vm), this))
     }
-    fn set_name(_vm: &mut Vm, _this: ObjRef, _value: String) -> JsResult<()> {
+    fn set_name(vm: &mut Vm, this: ObjRef, value: String) -> JsResult<()> {
+        crate::frames::set_navigable_name(&env(vm), this, value);
         Ok(())
     }
     fn location(vm: &mut Vm, this: ObjRef) -> JsResult<ObjRef> {

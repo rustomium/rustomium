@@ -92,6 +92,73 @@ pub fn window_for_realm(env: &Env, realm: RealmId) -> Option<WindowInfo> {
 }
 
 /// The window whose global object is `global`.
+/// The target name of the navigable whose active window is `global`
+/// (`window.name`): what the page set, or its container's `name`
+/// attribute.
+pub fn navigable_name(env: &Env, global: ObjRef) -> String {
+    let w = window_for_global(env, global);
+    let frame = w.as_ref().and_then(|w| w.frame);
+    if let Some(f) = frame {
+        return frame_target_name(env, f).unwrap_or_default();
+    }
+    if let Some(n) = env.state.borrow().top_name.clone() {
+        return n;
+    }
+    // An out-of-process frame is named by its iframe's `name`.
+    if w.is_some_and(|w| crate::oopif::is_frame_root(env, &w)) {
+        return crate::oopif::context(env)
+            .map(|c| c.name)
+            .unwrap_or_default();
+    }
+    String::new()
+}
+
+/// The target name of the nested navigable of the container `frame`:
+/// what its page set (while the `name` attribute stayed), or the `name`
+/// attribute. `None` without either (or once the element is gone).
+pub(crate) fn frame_target_name(env: &Env, frame: NodeId) -> Option<String> {
+    let attr = {
+        let dom = env.dom.borrow();
+        if !dom.contains(frame) {
+            return None;
+        }
+        dom.get_attribute(frame, "name").map(str::to_owned)
+    };
+    if let Some((at, name)) = env.state.borrow().frame_names.get(&frame)
+        && *at == attr
+    {
+        return Some(name.clone());
+    }
+    attr
+}
+
+/// Sets the target name of the navigable whose active window is `global`.
+pub fn set_navigable_name(env: &Env, global: ObjRef, name: String) {
+    let Some(w) = window_for_global(env, global) else {
+        return;
+    };
+    match w.frame {
+        Some(f) => {
+            let attr = env.dom.borrow().get_attribute(f, "name").map(str::to_owned);
+            env.state.borrow_mut().frame_names.insert(f, (attr, name));
+        }
+        None => env.state.borrow_mut().top_name = Some(name),
+    }
+}
+
+/// The top-level navigable's target name if a page set it (to keep it for
+/// the next document of the navigable).
+pub fn top_name(env: &Env) -> Option<String> {
+    env.state.borrow().top_name.clone()
+}
+
+/// Gives the top-level navigable the target name `name` (kept from the
+/// previous document: same-site navigations keep it, see HTML's
+/// navigation and browsing context names).
+pub fn set_top_name(env: &Env, name: Option<String>) {
+    env.state.borrow_mut().top_name = name;
+}
+
 pub fn window_for_global(env: &Env, global: ObjRef) -> Option<WindowInfo> {
     env.windows
         .borrow()
@@ -1062,7 +1129,7 @@ pub fn find_named_frame(env: &Env, global: ObjRef, name: &str) -> Option<NodeId>
         }
         for c in env.windows.borrow().iter().filter(|w| w.parent == Some(g)) {
             if let Some(f) = c.frame
-                && env.dom.borrow().get_attribute(f, "name") == Some(name)
+                && frame_target_name(env, f).as_deref() == Some(name)
             {
                 return Some(f);
             }
@@ -1324,11 +1391,9 @@ fn named_get_own(
         .cloned()
         .collect();
     for f in frames {
+        // A removed frame's element may already be collected.
         if let Some(fr) = f.frame
-            && crate::dom::node::with_dom(vm, |d| {
-                // A removed frame's element may already be collected.
-                d.contains(fr) && d.get_attribute(fr, "name") == Some(name.as_str())
-            })
+            && frame_target_name(&env, fr).as_deref() == Some(name.as_str())
         {
             let value = window_value(vm, f.global);
             return Ok(Some(oxide_js::vm::PropertyDescriptor::data(
@@ -1501,10 +1566,8 @@ fn n_child_named(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
         .iter()
         .filter(|w| w.parent == Some(g))
         .find(|w| {
-            w.frame.is_some_and(|f| {
-                let dom = env.dom.borrow();
-                dom.contains(f) && dom.get_attribute(f, "name") == Some(name.as_str())
-            })
+            w.frame
+                .is_some_and(|f| frame_target_name(&env, f).as_deref() == Some(name.as_str()))
         })
         .map(|w| w.global);
     Ok(match child {

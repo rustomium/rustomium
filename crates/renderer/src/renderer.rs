@@ -2217,7 +2217,23 @@ impl Renderer {
         }
     }
 
-    fn commit(&mut self, doc: Document, error: bool) {
+    fn commit(&mut self, mut doc: Document, error: bool) {
+        // The navigable's target name (`window.name`) stays for the next
+        // document of the same site; a cross-site navigation clears it.
+        let name = self.doc.as_mut().and_then(|old| {
+            let same_site = match (old.url.origin().site(), doc.url.origin().site()) {
+                (Some(a), Some(b)) => a == b,
+                _ => old.url.scheme() == "file" && doc.url.scheme() == "file",
+            };
+            if !same_site {
+                return None;
+            }
+            old.with_page(|p| rustomium_bindings::frames::top_name(p.env()))
+                .flatten()
+        });
+        if name.is_some() {
+            doc.with_page(|p| rustomium_bindings::frames::set_top_name(p.env(), name));
+        }
         self.send(FromRenderer::Committed {
             id: doc.navigation,
             url: doc.url.href(),
