@@ -95,6 +95,7 @@ pub fn refuse_page_request(request: &PageRequest) -> Option<PageReply> {
         PageRequest::ChooseFiles { .. } => PageReply::Files(Vec::new()),
         PageRequest::Permission { .. } => PageReply::Permission("denied".into()),
         PageRequest::Fullscreen { .. } => PageReply::Fullscreen(false),
+        PageRequest::PointerLock { .. } => PageReply::PointerLock(false),
         PageRequest::Print | PageRequest::Notification { .. } => PageReply::Done,
         PageRequest::KeyboardLayout => {
             PageReply::KeyboardLayout(crate::system_info::keyboard_layout())

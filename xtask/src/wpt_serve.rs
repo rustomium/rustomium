@@ -739,6 +739,10 @@ impl WptView {
                 // later, as by a browser, so the share stays pending for
                 // the rest of the task).
                 BrowserRequest::Share { .. } => BrowserReply::Shared(false),
+                // There is no cursor to hold: locks are granted.
+                BrowserRequest::PointerLock { lock, .. } => BrowserReply::PointerLock(lock),
+                // No window to resize: fullscreen is granted at once.
+                BrowserRequest::Fullscreen { enter } => BrowserReply::Fullscreen(enter),
                 BrowserRequest::WebAuthn {
                     op,
                     origin,
@@ -1383,6 +1387,9 @@ impl ViewHost for WptView {
     fn has_sticky_activation(&self) -> bool {
         self.input.borrow().sticky_activation()
     }
+    fn user_activations(&self) -> u64 {
+        self.input.borrow().activations
+    }
     /// WebRTC on a network service of this process (loopback tests connect
     /// two peer connections of the page over real UDP).
     fn rtc_open(
@@ -1476,7 +1483,8 @@ impl ViewHost for WptView {
         true
     }
 
-    /// Capture requests: fake devices, granted (as WPT runs Chrome with
+    /// Capture, pointer lock and fullscreen requests: granted, with fake
+    /// devices (as WPT runs Chrome with
     /// `--use-fake-device-for-media-stream --use-fake-ui-for-media-stream`).
     fn browser_request(
         &self,
@@ -1488,6 +1496,8 @@ impl ViewHost for WptView {
             BrowserRequest::Media { .. }
             | BrowserRequest::Devices { .. }
             | BrowserRequest::Share { .. }
+            | BrowserRequest::PointerLock { .. }
+            | BrowserRequest::Fullscreen { .. }
             | BrowserRequest::WebAuthn { .. } => {
                 self.capture.borrow_mut().push((id, request));
                 true

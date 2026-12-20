@@ -304,6 +304,7 @@ fn main() {
         "html",
         "uievents",
         "pointerevents",
+        "pointerlock",
         "webidl",
         "console",
         "hr-time",

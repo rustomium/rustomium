@@ -28,6 +28,9 @@ pub(crate) struct TopLayerState {
     /// The fullscreen element (<https://fullscreen.spec.whatwg.org/>; one
     /// at a time, in the top-level document).
     fullscreen: Option<NodeId>,
+    /// The pointer lock target (<https://w3c.github.io/pointerlock/>; one
+    /// at a time): mouse events go to it while the pointer is locked.
+    pointer_lock: Option<NodeId>,
 }
 
 impl Dom {
@@ -139,6 +142,24 @@ impl Dom {
     /// Whether `el` is the fullscreen element (`:fullscreen`).
     pub fn is_fullscreen(&self, el: NodeId) -> bool {
         self.top_layer.fullscreen == Some(el) && self.fullscreen_element().is_some()
+    }
+
+    /// Sets the pointer lock target; `None` unlocks.
+    pub fn set_pointer_lock_element(&mut self, el: Option<NodeId>) {
+        self.top_layer.pointer_lock = el;
+    }
+
+    /// The pointer lock target, if it is still connected.
+    pub fn pointer_lock_element(&self) -> Option<NodeId> {
+        self.top_layer
+            .pointer_lock
+            .filter(|&e| self.contains(e) && self.is_connected(e))
+    }
+
+    /// The pointer lock target as set, connected or not (to notice that
+    /// it was removed).
+    pub fn pointer_lock_target(&self) -> Option<NodeId> {
+        self.top_layer.pointer_lock
     }
 
     /// Whether dialog `el` is modal.

@@ -1035,6 +1035,8 @@ impl Tab {
                     R::ChooseFiles { .. } => Some(PageReply::Files(Vec::new())),
                     R::Permission { .. } => Some(PageReply::Permission("denied".into())),
                     R::Fullscreen { .. } => Some(PageReply::Fullscreen(false)),
+                    // Frames in other processes do not lock the pointer.
+                    R::PointerLock { .. } => Some(PageReply::PointerLock(false)),
                     R::KeyboardLayout => Some(PageReply::KeyboardLayout(Vec::new())),
                     R::Battery => Some(PageReply::Battery(
                         rustomium_renderer::system_info::battery(),

@@ -788,6 +788,11 @@ pub trait ViewHost: std::fmt::Debug {
     fn has_sticky_activation(&self) -> bool {
         false
     }
+    /// How many activation-triggering input events the page has had (the
+    /// close watcher manager notices new ones, HTML §6.4.3).
+    fn user_activations(&self) -> u64 {
+        0
+    }
     /// The DOM position (node, UTF-16 offset) nearest to a document point
     /// (`document.caretPositionFromPoint`), forcing layout.
     fn caret_position(

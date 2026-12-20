@@ -621,6 +621,121 @@
     });
   }
 
+  // ------------------------------------------------------------ Pointer Lock
+  // https://w3c.github.io/pointerlock/ — one lock target per page; while
+  // locked the browser hides and holds the cursor, mouse events go to the
+  // target with `movementX`/`movementY` deltas, and Esc unlocks.
+  if (G.Element && G.Document) {
+    const EP = Element.prototype;
+    const DP = Document.prototype;
+    let pending = null;
+    let unadjusted = false;
+    // Documents that left a lock with `exitPointerLock()` may lock again
+    // without a user gesture.
+    const released = new WeakSet();
+    const docOf = (el) => el.ownerDocument;
+    const fire = (doc, type) => doc.dispatchEvent(new Event(type));
+    const later = (f) => setTimeout(f, 0);
+    const unlocked = () => {
+      const old = N.pointerLockElement(true);
+      if (!old) return;
+      N.setPointerLock(null);
+      fire(docOf(old), 'pointerlockchange');
+    };
+    function requestPointerLock(options) {
+      const el = this;
+      let raw = false;
+      if (options !== undefined && options !== null) {
+        if (typeof options !== 'object' && typeof options !== 'function') {
+          return Promise.reject(new TypeError("Failed to execute 'requestPointerLock' on 'Element': The provided value is not of type 'PointerLockOptions'."));
+        }
+        raw = !!options.unadjustedMovement;
+      }
+      return new Promise((resolve, reject) => {
+        const doc = docOf(el);
+        const fail = (name, msg) => {
+          later(() => fire(doc, 'pointerlockerror'));
+          reject(new DOMException(msg, name));
+        };
+        if (!el.isConnected) return fail('WrongDocumentError', 'Target Element is not connected.');
+        const current = N.pointerLockElement(false);
+        if (current) {
+          // Locked: the target and the options may change without a
+          // gesture.
+          if (current === el && raw === unadjusted) { resolve(); return; }
+          const swap = () => {
+            unadjusted = raw;
+            N.setPointerLock(el);
+            fire(doc, 'pointerlockchange');
+            resolve();
+          };
+          if (raw === unadjusted) { swap(); return; }
+          const sent = N.request('pointerLock', raw ? 2 : 1, (ok) => {
+            if (!ok) return fail('NotSupportedError', 'The pointer could not be relocked.');
+            swap();
+          });
+          if (!sent) fail('NotSupportedError', 'Pointer lock is not supported here.');
+          return;
+        }
+        if (pending) return fail('InUseAttributeError', 'Pointer lock is pending.');
+        if (!released.has(doc) && !N.activation(false)) {
+          return fail('NotAllowedError', 'The root document of this element is not valid for pointer lock.');
+        }
+        if (doc.visibilityState === 'hidden') return fail('WrongDocumentError', 'The document is hidden.');
+        pending = el;
+        const sent = N.request('pointerLock', raw ? 2 : 1, (ok) => {
+          pending = null;
+          if (!ok) return fail('NotAllowedError', 'Pointer lock was denied.');
+          if (!el.isConnected) {
+            N.request('pointerLock', 0, () => {});
+            return fail('WrongDocumentError', 'Target Element is not connected.');
+          }
+          unadjusted = raw;
+          N.setPointerLock(el);
+          fire(doc, 'pointerlockchange');
+          resolve();
+        });
+        if (!sent) { pending = null; fail('NotSupportedError', 'Pointer lock is not supported here.'); }
+      });
+    }
+    method(EP, 'requestPointerLock', requestPointerLock);
+    method(DP, 'exitPointerLock', function exitPointerLock() {
+      const el = N.pointerLockElement(true);
+      if (!el || docOf(el) !== this) return;
+      released.add(this);
+      const sent = N.request('pointerLock', 0, unlocked);
+      if (!sent) later(unlocked);
+    });
+    // The lock target, retargeted against `root` (a document or a shadow
+    // root): the shadow host in `root`'s tree that contains it.
+    const retarget = (root) => {
+      let n = N.pointerLockElement(false);
+      while (n) {
+        const r = n.getRootNode();
+        if (r === root) return n;
+        n = r instanceof ShadowRoot ? r.host : null;
+      }
+      return null;
+    };
+    getter(DP, 'pointerLockElement', function () { return retarget(this); });
+    if (G.ShadowRoot) getter(ShadowRoot.prototype, 'pointerLockElement', function () { return retarget(this); });
+    for (const t of ['pointerlockchange', 'pointerlockerror']) {
+      if (!Object.prototype.hasOwnProperty.call(DP, 'on' + t)) handler(DP, t);
+    }
+    // The browser unlocked (Esc, focus lost, a tab switch).
+    N.setHook('pointerLockExited', () => { unlocked(); return true; });
+    // The target left the document.
+    N.setHook('pointerLockRemoved', () => {
+      later(() => {
+        const el = N.pointerLockElement(true);
+        if (!el || el.isConnected) return;
+        N.request('pointerLock', 0, () => {});
+        unlocked();
+      });
+      return true;
+    });
+  }
+
   // ------------------------------------------------------------ print()
   // https://html.spec.whatwg.org/multipage/timers-and-user-prompts.html#printing
   {

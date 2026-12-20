@@ -38,6 +38,7 @@ mod devtools;
 mod features;
 mod manager;
 mod page;
+mod pointer_lock;
 mod print;
 
 pub(crate) use print::page_html as print_preview_html;
@@ -1840,6 +1841,8 @@ impl ApplicationHandler<WakeUp> for App {
             WindowEvent::CursorMoved { .. } | WindowEvent::MouseInput { .. }
                 if touch::promoted_mouse() => {}
             WindowEvent::Touch(t) => self.touch(event_loop, t),
+            // A locked pointer moves by raw deltas (`device_event`).
+            WindowEvent::CursorMoved { .. } if pointer_lock::locked_tab(id).is_some() => {}
             WindowEvent::CursorMoved { position, .. } => {
                 if let Some(state) = self.windows.get_mut(self.current) {
                     state.cursor = position;
@@ -1917,10 +1920,27 @@ impl ApplicationHandler<WakeUp> for App {
             WindowEvent::Focused(focused) => {
                 if let Some(state) = self.windows.get_mut(self.current) {
                     state.focused = focused;
+                    if !focused {
+                        pointer_lock::unlock(state, true);
+                    }
                 }
                 self.input(event_loop, InputEvent::WindowFocus(focused));
             }
             _ => {}
+        }
+    }
+
+    /// Raw mouse motion: the deltas of a locked pointer (Pointer Lock).
+    fn device_event(
+        &mut self,
+        _event_loop: &ActiveEventLoop,
+        _device: winit::event::DeviceId,
+        event: winit::event::DeviceEvent,
+    ) {
+        if let winit::event::DeviceEvent::MouseMotion { delta } = event
+            && let Some(state) = self.windows.get_mut(self.current)
+        {
+            pointer_lock::motion(state, delta.0, delta.1);
         }
     }
 
@@ -1976,6 +1996,15 @@ impl ApplicationHandler<WakeUp> for App {
         }
         self.update_visibility();
         self.refresh_bookmarks();
+        // The pointer lock notice hides after a few seconds.
+        if pointer_lock::notice_pending() {
+            for state in &mut self.windows {
+                let active = state.shell.tabs().get(state.shell.active_tab()).map(|t| t.id);
+                pointer_lock::sync(state, active);
+            }
+            let at = Instant::now() + Duration::from_millis(250);
+            wake = Some(wake.map_or(at, |w| w.min(at)));
+        }
         // The task manager samples while it is open (window/tasks.rs).
         if let Some(at) = self.tick_task_manager(event_loop) {
             wake = Some(wake.map_or(at, |w| w.min(at)));

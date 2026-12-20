@@ -783,6 +783,7 @@ impl WebView {
                     PageRequest::ChooseFiles { .. } => Some(PageReply::Files(Vec::new())),
                     PageRequest::Permission { .. } => Some(PageReply::Permission("denied".into())),
                     PageRequest::Fullscreen { .. } => Some(PageReply::Fullscreen(false)),
+                    PageRequest::PointerLock { .. } => Some(PageReply::PointerLock(false)),
                     PageRequest::Print => Some(PageReply::Done),
                     PageRequest::Notification { .. } => None,
                     // The OS state the page may read, as in the browser.

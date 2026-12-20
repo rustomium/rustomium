@@ -136,6 +136,7 @@ impl Headless {
                                 PageReply::Permission("denied".into())
                             }
                             PageRequest::Fullscreen { .. } => PageReply::Fullscreen(false),
+                            PageRequest::PointerLock { .. } => PageReply::PointerLock(false),
                             PageRequest::Print | PageRequest::Notification { .. } => {
                                 PageReply::Done
                             }

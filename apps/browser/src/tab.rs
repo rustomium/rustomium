@@ -822,6 +822,11 @@ impl Tab {
         self.send(ToRenderer::PointerMove(pos));
     }
 
+    /// The locked pointer moved by (dx, dy) CSS pixels (Pointer Lock).
+    pub(crate) fn pointer_lock_move(&mut self, dx: f32, dy: f32) {
+        self.send(ToRenderer::PointerLockMove { dx, dy });
+    }
+
     /// Whether the user clicked or pressed a key in the page just now
     /// (transient user activation, as the browser sees it).
     pub(crate) fn user_activation(&self) -> bool {

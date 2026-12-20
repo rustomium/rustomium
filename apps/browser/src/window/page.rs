@@ -228,6 +228,7 @@ pub(super) fn sync_chrome(state: &mut WindowState) {
     state.shell.show_page_prompt(prompt);
     state.shell.set_popups_blocked(blocked);
     flush_fullscreen_replies(state);
+    super::pointer_lock::sync(state, active);
     if let Some(Some(tab)) = fullscreen
         && Some(tab) != active
     {
@@ -247,6 +248,9 @@ pub(super) fn navigated(state: &mut WindowState, tab: u64) {
             .retain(|p| p.view.tab != tab || matches!(p.action, Action::SignIn(..)));
         s.fullscreen.get(&state.id).copied() == Some(Some(tab))
     });
+    if super::pointer_lock::locked_tab(state.id) == Some(tab) {
+        super::pointer_lock::unlock(state, false);
+    }
     if leave {
         leave_fullscreen(state);
     }
@@ -695,6 +699,15 @@ pub(super) fn request(
                     reply(state, PageReply::Fullscreen(false));
                 }
             }
+        }
+        // The renderer checked the user gesture (a page that left a lock
+        // with `exitPointerLock()` may lock again without one).
+        PageRequest::PointerLock { lock, .. } => {
+            let ok = lock && active && state.focused && super::pointer_lock::lock(state, tab_id);
+            if !lock && super::pointer_lock::locked_tab(state.id) == Some(tab_id) {
+                super::pointer_lock::unlock(state, false);
+            }
+            reply(state, PageReply::PointerLock(ok));
         }
         // The OS state behind `navigator.keyboard.getLayoutMap()` (read on
         // this, the UI thread: Windows keeps the active layout per thread)
@@ -1312,6 +1325,15 @@ pub(super) fn fullscreen_key(state: &mut WindowState, key: &rustomium_ui::Key) -
                 leave_fullscreen(state);
             } else {
                 enter_fullscreen(state, None);
+            }
+            true
+        }
+        // Esc unlocks a locked pointer first (and leaves fullscreen too,
+        // as in Chrome).
+        Key::Named(NamedKey::Escape) if super::pointer_lock::locked_tab(state.id).is_some() => {
+            super::pointer_lock::unlock(state, true);
+            if with(|s| s.fullscreen.contains_key(&state.id)) {
+                leave_fullscreen(state);
             }
             true
         }

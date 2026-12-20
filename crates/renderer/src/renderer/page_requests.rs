@@ -46,6 +46,9 @@ fn to_protocol(request: BrowserRequest) -> Option<PageRequest> {
         },
         BrowserRequest::Permission { name, origin } => PageRequest::Permission { name, origin },
         BrowserRequest::Fullscreen { enter } => PageRequest::Fullscreen { enter },
+        BrowserRequest::PointerLock { lock, unadjusted } => {
+            PageRequest::PointerLock { lock, unadjusted }
+        }
         BrowserRequest::Print => PageRequest::Print,
         BrowserRequest::KeyboardLayout => PageRequest::KeyboardLayout,
         BrowserRequest::Battery => PageRequest::Battery,
@@ -151,6 +154,7 @@ impl Renderer {
                     PageReply::Files(files) => BrowserReply::Files(selected(files)),
                     PageReply::Permission(s) => BrowserReply::Permission(s),
                     PageReply::Fullscreen(b) => BrowserReply::Fullscreen(b),
+                    PageReply::PointerLock(b) => BrowserReply::PointerLock(b),
                     PageReply::Done => BrowserReply::Done,
                     PageReply::KeyboardLayout(keys) => BrowserReply::KeyboardLayout(keys),
                     PageReply::Battery(b) => BrowserReply::Battery(BatteryStatus {
