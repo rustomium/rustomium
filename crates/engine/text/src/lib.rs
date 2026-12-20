@@ -34,7 +34,8 @@ pub use context::{
     common_font_requests,
 };
 pub use font::{
-    Blob, Font, FontFamily, FontFeature, FontMetrics, FontVariation, FontWeight, SmallCaps,
+    Blob, Font, FontFamily, FontFeature, FontMetrics, FontVariation, FontWeight, OutlineCommand,
+    SmallCaps,
     TextStyle,
 };
 pub use lines::Line;

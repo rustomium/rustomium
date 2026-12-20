@@ -1925,6 +1925,20 @@ impl Computer<'_, '_> {
                     _ => cv.border.left.width = px,
                 }
             }
+            (L::WebkitTextStrokeWidth, V::LineWidth(w)) => {
+                cv.text_stroke_width = match w {
+                    LineWidth::Thin => ctx.zoom,
+                    LineWidth::Medium => 3.0 * ctx.zoom,
+                    LineWidth::Thick => 5.0 * ctx.zoom,
+                    LineWidth::Length(l) => l.compute(&ctx).px,
+                };
+            }
+            (L::WebkitTextStrokeColor, V::Color(c)) => {
+                cv.text_stroke_color = match c {
+                    SpecifiedColor::CurrentColor => None,
+                    c => Some(self.color(c, cv.color)),
+                };
+            }
             (L::BorderTopStyle, V::BorderStyle(s)) => cv.border.top.style = *s,
             (L::BorderRightStyle, V::BorderStyle(s)) => cv.border.right.style = *s,
             (L::BorderBottomStyle, V::BorderStyle(s)) => cv.border.bottom.style = *s,
@@ -2277,6 +2291,8 @@ pub(crate) fn copy_field(id: LonghandId, src: &ComputedValues, dst: &mut Compute
         L::Appearance => dst.appearance = src.appearance,
         L::AccentColor => dst.accent_color = src.accent_color,
         L::CaretColor => dst.caret_color = src.caret_color,
+        L::WebkitTextStrokeWidth => dst.text_stroke_width = src.text_stroke_width,
+        L::WebkitTextStrokeColor => dst.text_stroke_color = src.text_stroke_color,
         L::ColorScheme => dst.color_scheme = src.color_scheme,
         L::ScrollbarWidth => dst.scrollbar_width = src.scrollbar_width,
         L::Hyphens => dst.hyphens = src.hyphens,

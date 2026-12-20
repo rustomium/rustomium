@@ -271,6 +271,8 @@ longhands! {
     ImageRendering = "image-rendering", inherited: true;
     ListStyleImage = "list-style-image", inherited: true;
     TextShadow = "text-shadow", inherited: true;
+    WebkitTextStrokeWidth = "-webkit-text-stroke-width", inherited: true;
+    WebkitTextStrokeColor = "-webkit-text-stroke-color", inherited: true;
     BoxDecorationBreak = "box-decoration-break", inherited: false;
     JustifyItems = "justify-items", inherited: false;
     JustifySelf = "justify-self", inherited: false;
@@ -1193,6 +1195,7 @@ shorthands! {
     Outline = "outline";
     Columns = "columns";
     ColumnRule = "column-rule";
+    WebkitTextStroke = "-webkit-text-stroke";
     PageBreakBefore = "page-break-before";
     PageBreakAfter = "page-break-after";
     PageBreakInside = "page-break-inside";
@@ -1340,6 +1343,7 @@ impl ShorthandId {
             S::Outline => crate::outline::OUTLINE_LONGHANDS.to_vec(),
             S::Columns => crate::multicol::COLUMNS_LONGHANDS.to_vec(),
             S::ColumnRule => crate::multicol::COLUMN_RULE_LONGHANDS.to_vec(),
+            S::WebkitTextStroke => vec![L::WebkitTextStrokeWidth, L::WebkitTextStrokeColor],
             S::PageBreakBefore => vec![L::BreakBefore],
             S::PageBreakAfter => vec![L::BreakAfter],
             S::PageBreakInside => vec![L::BreakInside],
@@ -2415,7 +2419,9 @@ fn parse_longhand(id: LonghandId, input: &mut Input<'_>) -> Option<SpecifiedValu
         | L::BorderInlineEndColor
         | L::BackgroundColor
         | L::TextDecorationColor
+        | L::WebkitTextStrokeColor
         | L::Color => V::Color(parse_color(input)?),
+        L::WebkitTextStrokeWidth => V::LineWidth(parse_line_width(input)?),
         L::BorderTopLeftRadius
         | L::BorderTopRightRadius
         | L::BorderBottomRightRadius
@@ -3693,6 +3699,36 @@ pub fn parse_shorthand(id: ShorthandId, value: &[ComponentValue]) -> Option<Pars
         S::Outline => return crate::outline::parse_shorthand(value),
         S::Columns => return crate::multicol::parse_shorthand(true, value),
         S::ColumnRule => return crate::multicol::parse_shorthand(false, value),
+        // `<line-width> || <color>`.
+        S::WebkitTextStroke => {
+            let mut width = None;
+            let mut color = None;
+            loop {
+                if width.is_none()
+                    && let Some(w) = i.try_parse(parse_line_width)
+                {
+                    width = Some(w);
+                    continue;
+                }
+                if color.is_none()
+                    && let Some(c) = i.try_parse(parse_color)
+                {
+                    color = Some(c);
+                    continue;
+                }
+                break;
+            }
+            if (width.is_none() && color.is_none()) || !i.is_exhausted() {
+                return None;
+            }
+            vec![
+                (
+                    L::WebkitTextStrokeWidth,
+                    V::LineWidth(width.unwrap_or(LineWidth::Length(SpecifiedLP::px(0.0)))),
+                ),
+                (L::WebkitTextStrokeColor, V::Color(color.unwrap_or(SpecifiedColor::CurrentColor))),
+            ]
+        }
         S::PageBreakBefore | S::PageBreakAfter | S::PageBreakInside => {
             let longhand = crate::multicol::legacy_page_break_longhand(id.name())?;
             return crate::multicol::parse_legacy_page_break(longhand, value);

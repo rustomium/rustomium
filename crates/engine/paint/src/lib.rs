@@ -2154,6 +2154,7 @@ impl<'o> Painter<'_, 'o> {
             _ => Vec::new(),
         };
         self.glyphs(t, abs, baseline, color(t.style.color));
+        self.text_stroke(t, abs, baseline);
         for (r, c) in highlights {
             if let Some(c) = c {
                 self.list.push_clip(Shape::Rect(r));
@@ -2165,6 +2166,65 @@ impl<'o> Painter<'_, 'o> {
             if d.line.line_through {
                 let y = baseline - t.metrics.x_height / 2.0;
                 self.decoration_line(abs.x, abs.width, y, t, d.style, d.color);
+            }
+        }
+    }
+
+    /// `-webkit-text-stroke`: the glyph outlines stroked (centred) over
+    /// the fill.
+    fn text_stroke(&mut self, t: &TextFragment, abs: Rect, baseline: f32) {
+        let width = t.style.text_stroke_width;
+        if !(width > 0.0 && width.is_finite()) {
+            return;
+        }
+        let c = color(t.style.text_stroke_color.unwrap_or(t.style.color));
+        for run in &t.runs {
+            if run.glyphs.is_empty() {
+                continue;
+            }
+            let mut path = Path::new();
+            run.font.glyph_outlines(
+                run.size,
+                run.glyphs.iter().map(|g| (g.id, abs.x + g.x, baseline + g.y)),
+                &mut |cmd| {
+                    use rustomium_text::OutlineCommand as O;
+                    match cmd {
+                        O::MoveTo(x, y) => {
+                            path.move_to(x, y);
+                        }
+                        O::LineTo(x, y) => {
+                            path.line_to(x, y);
+                        }
+                        O::QuadTo(cx, cy, x, y) => {
+                            path.quad_to(cx, cy, x, y);
+                        }
+                        O::CurveTo(c1x, c1y, c2x, c2y, x, y) => {
+                            path.curve_to(c1x, c1y, c2x, c2y, x, y);
+                        }
+                        O::Close => {
+                            path.close();
+                        }
+                    }
+                },
+            );
+            if path.is_empty() {
+                continue;
+            }
+            let skew = run
+                .font
+                .synthetic_skew()
+                .filter(|s| s.is_finite() && *s != 0.0);
+            if let Some(deg) = skew {
+                let o = Affine::translate(abs.x, baseline)
+                    * Affine::skew(-deg.to_radians(), 0.0)
+                    * Affine::translate(-abs.x, -baseline);
+                self.list.push_transform(o);
+            }
+            let mut style = StrokeStyle::new(width);
+            style.join = rustomium_gfx::LineJoin::Round;
+            self.list.stroke(Shape::Path(path), c, style);
+            if skew.is_some() {
+                self.list.pop();
             }
         }
     }

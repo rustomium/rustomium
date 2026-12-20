@@ -167,7 +167,12 @@ impl FragmentTree {
                         if area(&visible) > 0.0 {
                             out.items.push(PaintedItem {
                                 node,
-                                kind: if t.style.color.a > 0.0 || !t.style.text_shadow.is_empty() {
+                                kind: if t.style.color.a > 0.0
+                                    || !t.style.text_shadow.is_empty()
+                                    || (t.style.text_stroke_width > 0.0
+                                        && t.style.text_stroke_color.unwrap_or(t.style.color).a
+                                            > 0.0)
+                                {
                                     PaintedKind::Text
                                 } else {
                                     PaintedKind::TransparentText
