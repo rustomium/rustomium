@@ -369,7 +369,8 @@ pub(crate) fn style_change_effect(a: &ComputedValues, b: &ComputedValues) -> Sty
 /// stay transformed (a transformed box contains positioned descendants),
 /// and the inherited `color` (unless the element decorates text: text
 /// decorations hold resolved colours), `visibility` (not `collapse`, which
-/// tables and flex containers lay out), `text-shadow` and `caret-color`.
+/// tables and flex containers lay out), `text-shadow`, `-webkit-text-stroke`
+/// and `caret-color`.
 /// Descendants inheriting such a value differ the same way and are judged
 /// on their own.
 pub(crate) fn paint_only_difference(a: &ComputedValues, b: &ComputedValues) -> bool {
@@ -396,6 +397,8 @@ pub(crate) fn paint_only_difference(a: &ComputedValues, b: &ComputedValues) -> b
         x.visibility = a.visibility;
     }
     x.text_shadow = a.text_shadow.clone();
+    x.text_stroke_width = a.text_stroke_width;
+    x.text_stroke_color = a.text_stroke_color;
     x.caret_color = a.caret_color;
     // Which inherited properties the element sets itself (`<use>` and
     // SVG painting read it; set with `color` or `visibility`).

@@ -502,6 +502,14 @@ pub enum ToRenderer {
     },
     /// The pointer moved to this document position (`None`: left the content).
     PointerMove(Option<(f32, f32)>),
+    /// The pointer moved by (dx, dy) CSS pixels while it is locked (Pointer
+    /// Lock; the cursor stays where it was).
+    PointerLockMove {
+        /// Horizontal delta.
+        dx: f32,
+        /// Vertical delta.
+        dy: f32,
+    },
     /// A click at a document position.
     Click {
         /// X.
@@ -938,6 +946,15 @@ pub enum PageRequest {
         /// Enter.
         enter: bool,
     },
+    /// Lock (`lock`) or unlock the pointer (Pointer Lock 2.0): the browser
+    /// hides and holds the cursor and sends
+    /// [`ToRenderer::PointerLockMove`] deltas; Esc unlocks.
+    PointerLock {
+        /// Lock.
+        lock: bool,
+        /// `unadjustedMovement`: raw, unaccelerated deltas.
+        unadjusted: bool,
+    },
     /// `window.print()`.
     Print,
     /// The OS keyboard layout (`navigator.keyboard.getLayoutMap()`; the
@@ -1057,6 +1074,9 @@ pub enum PageReply {
     Permission(String),
     /// Fullscreen is (`true`) or is not in effect.
     Fullscreen(bool),
+    /// The pointer is (`true`) or is not locked (with id 0: the browser
+    /// unlocked it).
+    PointerLock(bool),
     /// Done (printing).
     Done,
     /// The keyboard layout: `KeyboardEvent.code` → the key's character
@@ -2030,6 +2050,7 @@ impl Validate for FromRenderer {
                         name.len() <= 64 && origin.len() <= 2048
                     }
                     PageRequest::Fullscreen { .. }
+                    | PageRequest::PointerLock { .. }
                     | PageRequest::Print
                     | PageRequest::KeyboardLayout
                     | PageRequest::Battery => true,
@@ -2106,6 +2127,7 @@ impl ToRenderer {
         let input = matches!(
             self,
             ToRenderer::PointerMove(_)
+                | ToRenderer::PointerLockMove { .. }
                 | ToRenderer::Click { .. }
                 | ToRenderer::MouseButton { .. }
                 | ToRenderer::Touch { .. }
@@ -2130,6 +2152,7 @@ impl ToRenderer {
             ToRenderer::Scroll { .. } => "Scroll",
             ToRenderer::ScrollElements { .. } => "ScrollElements",
             ToRenderer::PointerMove { .. } => "PointerMove",
+            ToRenderer::PointerLockMove { .. } => "PointerLockMove",
             ToRenderer::Click { .. } => "Click",
             ToRenderer::MouseButton { .. } => "MouseButton",
             ToRenderer::Touch { .. } => "Touch",

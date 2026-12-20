@@ -301,6 +301,14 @@ pub fn button_type(dom: &Dom, el: NodeId) -> ButtonType {
     {
         Some("reset") => ButtonType::Reset,
         Some("button") => ButtonType::Button,
+        Some("submit") => ButtonType::Submit,
+        // The Auto state (missing or invalid value): a button that
+        // commands another element is not a submit button.
+        _ if dom.get_attribute(el, "commandfor").is_some()
+            || dom.get_attribute(el, "command").is_some() =>
+        {
+            ButtonType::Button
+        }
         _ => ButtonType::Submit,
     }
 }

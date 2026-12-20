@@ -4074,6 +4074,13 @@ fn serialize_computed(
         p("text-decoration-style", style);
         p("text-decoration-color", col);
     }
+    {
+        let width = px(cv.text_stroke_width);
+        let col = color(cv.text_stroke_color.unwrap_or(cv.color));
+        p("-webkit-text-stroke", format!("{width} {col}"));
+        p("-webkit-text-stroke-width", width);
+        p("-webkit-text-stroke-color", col);
+    }
     p("direction", keyword(&cv.direction));
     p(
         "letter-spacing",

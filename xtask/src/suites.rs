@@ -153,6 +153,15 @@ pub(crate) const WPT: Suite = Suite {
         "/webauthn/",
         "/fs/",
         "/file-system-access/",
+        // Missing-API batch 3: Pointer Lock, close watchers and invoker
+        // commands, the HTML Sanitizer and Trusted Types,
+        // `-webkit-text-stroke` (`compat/`).
+        "/pointerlock/",
+        "/close-watcher/",
+        "/html/semantics/the-button-element/",
+        "/sanitizer-api/",
+        "/trusted-types/",
+        "/compat/",
     ],
 };
 

@@ -14,6 +14,7 @@ DOM bindings are generated from (`crates/engine/bindings/build.rs`, using
 | `webidl.webidl` | [Web IDL Standard](https://webidl.spec.whatwg.org/) | WHATWG, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) |
 | `uievents.webidl` | [UI Events](https://w3c.github.io/uievents/) | W3C, [W3C Software and Document License](https://www.w3.org/copyright/software-license-2023/) |
 | `pointerevents.webidl` | [Pointer Events](https://w3c.github.io/pointerevents/) (also `MouseEvent`, `WheelEvent`) | W3C, [W3C Software and Document License](https://www.w3.org/copyright/software-license-2023/) |
+| `pointerlock.webidl` | [Pointer Lock 2.0](https://w3c.github.io/pointerlock/) | W3C, [W3C Software and Document License](https://www.w3.org/copyright/software-license-2023/) |
 | `selection-api.webidl` | [Selection API](https://w3c.github.io/selection-api/) | W3C, [W3C Software and Document License](https://www.w3.org/copyright/software-license-2023/) |
 | `hr-time.webidl` | [High Resolution Time](https://w3c.github.io/hr-time/) | W3C, [W3C Software and Document License](https://www.w3.org/copyright/software-license-2023/) |
 

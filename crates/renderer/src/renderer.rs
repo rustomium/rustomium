@@ -137,6 +137,7 @@ fn is_user_input_message(msg: &ToRenderer) -> bool {
     matches!(
         msg,
         ToRenderer::PointerMove(_)
+            | ToRenderer::PointerLockMove { .. }
             | ToRenderer::MouseButton { .. }
             | ToRenderer::Click { .. }
             | ToRenderer::Touch { .. }
@@ -376,6 +377,9 @@ struct InputState {
     /// no pointer events (the touch contact had its own) and no pointer
     /// capture.
     compat_mouse: bool,
+    /// The last move's delta (`movementX`/`movementY` of `mousemove` and
+    /// `pointermove`; zero for other events).
+    movement: (f64, f64),
 }
 
 /// Deadlines nearer than this ask for fine OS timers...
@@ -1038,6 +1042,10 @@ impl Renderer {
             ToRenderer::PointerMove(pos) => {
                 self.input.pending_move = Some(pos);
             }
+            ToRenderer::PointerLockMove { dx, dy } => {
+                self.flush_pointer_move();
+                self.pointer_lock_move(f64::from(dx), f64::from(dy));
+            }
             ToRenderer::MouseButton {
                 down,
                 x,
@@ -1266,6 +1274,8 @@ impl Renderer {
             ("altKey", InitValue::Bool(m.alt)),
             ("metaKey", InitValue::Bool(m.meta)),
             ("relatedTarget", InitValue::Node(related)),
+            ("movementX", n(self.input.movement.0)),
+            ("movementY", n(self.input.movement.1)),
             ("pointerId", n(1.0)),
             ("pointerType", InitValue::Str("mouse".into())),
             ("isPrimary", InitValue::Bool(true)),
@@ -1338,8 +1348,34 @@ impl Renderer {
         self.doc.as_ref().is_some_and(Document::has_page)
     }
 
+    /// The element under (x, y), or, while the pointer is locked, the lock
+    /// target (all mouse events go to it, Pointer Lock 2.0 §4).
     fn element_at(&self, x: f32, y: f32) -> Option<NodeId> {
-        self.doc.as_ref()?.element_at(x, y)
+        let doc = self.doc.as_ref()?;
+        if let Some(t) = self.pointer_lock_target() {
+            return Some(t);
+        }
+        doc.element_at(x, y)
+    }
+
+    /// The pointer lock target, if the pointer is locked.
+    fn pointer_lock_target(&self) -> Option<NodeId> {
+        let (dom, _) = self.doc.as_ref()?.dom()?;
+        dom.pointer_lock_element()
+    }
+
+    /// A move of the locked pointer by (dx, dy): `pointermove` and
+    /// `mousemove` at the lock target, with the cursor where it was.
+    fn pointer_lock_move(&mut self, dx: f64, dy: f64) {
+        let Some(t) = self.pointer_lock_target() else {
+            return;
+        };
+        let (x, y) = self.input.pointer.unwrap_or((0.0, 0.0));
+        self.input.movement = (dx, dy);
+        let init = self.mouse_init(t, x, y, 0, 0, None);
+        self.input.movement = (0.0, 0.0);
+        self.dispatch(t, "pointermove", &init);
+        self.dispatch(t, "mousemove", &init);
     }
 
     /// Inclusive ancestor elements of `n`, from `n` up.
@@ -1361,6 +1397,19 @@ impl Renderer {
         let Some(pos) = self.input.pending_move.take() else {
             return;
         };
+        // Locked: the move is a delta at the lock target (no hover or
+        // boundary changes).
+        if self.pointer_lock_target().is_some() {
+            if let (Some((x, y)), Some((ox, oy))) = (pos, self.input.pointer) {
+                self.pointer_lock_move(f64::from(x - ox), f64::from(y - oy));
+                self.input.pointer = pos;
+            }
+            return;
+        }
+        let movement = match (pos, self.input.pointer) {
+            (Some((x, y)), Some((ox, oy))) => (f64::from(x - ox), f64::from(y - oy)),
+            _ => (0.0, 0.0),
+        };
         self.input.pointer = pos;
         self.update_hover();
         self.forms_pointer_move();
@@ -1377,7 +1426,7 @@ impl Renderer {
         // A captured pointer is over its capture target (boundary events
         // included), wherever it is.
         let target = self.pointer_capture_target(hit, x, y, false).or(hit);
-        self.pointer_moved_to(target, x, y);
+        self.pointer_moved_to(target, x, y, movement);
     }
 
     /// Process pending pointer capture before a pointer event of the
@@ -1408,10 +1457,18 @@ impl Renderer {
     /// Moves the pointer over `target` (the hit-test result or the capture
     /// target): boundary events from the previous target, then
     /// `pointermove` and `mousemove`.
-    fn pointer_moved_to(&mut self, target: Option<NodeId>, x: f32, y: f32) {
+    fn pointer_moved_to(
+        &mut self,
+        target: Option<NodeId>,
+        x: f32,
+        y: f32,
+        movement: (f64, f64),
+    ) {
         self.pointer_boundary(target, x, y);
         if let Some(t) = target {
+            self.input.movement = movement;
             let init = self.mouse_init(t, x, y, 0, 0, None);
+            self.input.movement = (0.0, 0.0);
             self.dispatch(t, "pointermove", &init);
             self.dispatch(t, "mousemove", &init);
         }
@@ -1523,6 +1580,7 @@ impl Renderer {
             let mut out = doc.outbox.borrow_mut();
             out.activation = Some(Instant::now());
             out.sticky_activation = true;
+            out.activations += 1;
         }
     }
 

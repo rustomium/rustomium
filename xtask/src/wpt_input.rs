@@ -34,6 +34,8 @@ const ACTIVATION_DURATION: std::time::Duration = std::time::Duration::from_secs(
 pub(crate) struct InputState {
     /// The pointer position (viewport coordinates).
     pointer: Option<(f64, f64)>,
+    /// The delta of the move being dispatched (`movementX`/`movementY`).
+    movement: (f64, f64),
     /// The element under the pointer.
     hover: Option<NodeId>,
     /// The element being pressed (`:active`).
@@ -69,6 +71,8 @@ pub(crate) struct InputState {
     activation: Option<std::time::Instant>,
     /// The page has had user activation (sticky activation).
     sticky: bool,
+    /// Activation-triggering input events so far.
+    pub(crate) activations: u64,
 }
 
 impl InputState {
@@ -78,6 +82,7 @@ impl InputState {
 
     /// Records an activation-triggering input event.
     pub(crate) fn activate(&mut self) {
+        self.activations += 1;
         self.activation = Some(std::time::Instant::now());
         self.sticky = true;
     }
@@ -232,6 +237,11 @@ fn button_bit(button: i16) -> u16 {
 /// for text, and the nearest non-inert ancestor of inert content (as the
 /// renderer's `Document::element_at`).
 fn element_at(page: &Page, view: &WptView, x: f64, y: f64) -> Option<NodeId> {
+    // While the pointer is locked every mouse event goes to the lock
+    // target (Pointer Lock 2.0 §4).
+    if let Some(t) = page.with_dom(|dom, _| dom.pointer_lock_element()) {
+        return Some(t);
+    }
     let (sx, sy) = view.scroll_offset();
     page.with_dom(|dom, document| {
         let n = view.hit_test(dom, document, x + sx, y + sy)?;
@@ -298,6 +308,8 @@ fn mouse_init(
         ("altKey", b(state.modifier("Alt"))),
         ("metaKey", b(state.modifier("Meta"))),
         ("relatedTarget", InitValue::Node(related)),
+        ("movementX", n(state.movement.0)),
+        ("movementY", n(state.movement.1)),
         ("pointerId", n(1.0)),
         (
             "pointerType",
@@ -399,7 +411,21 @@ fn boundary(page: &mut Page, view: &WptView, target: Option<NodeId>) {
 // ---------------------------------------------------------------- pointer
 
 fn pointer_move(page: &mut Page, view: &WptView, x: f64, y: f64) {
-    view.input.borrow_mut().pointer = Some((x, y));
+    let movement = {
+        let mut s = view.input.borrow_mut();
+        let m = s.pointer.map_or((0.0, 0.0), |(ox, oy)| (x - ox, y - oy));
+        s.pointer = Some((x, y));
+        m
+    };
+    // Locked: the move goes to the lock target, without boundary events.
+    if let Some(t) = page.with_dom(|dom, _| dom.pointer_lock_element()) {
+        view.input.borrow_mut().movement = movement;
+        let init = mouse_init(page, view, t, (x, y), 0, 0, None);
+        view.input.borrow_mut().movement = (0.0, 0.0);
+        dispatch(page, view, t, "pointermove", &init);
+        dispatch(page, view, t, "mousemove", &init);
+        return;
+    }
     let hit = element_at(page, view, x, y);
     let target = capture_target(page, view, hit, false).or(hit);
     let chain = element_chain(page, target);
@@ -413,7 +439,9 @@ fn pointer_move(page: &mut Page, view: &WptView, x: f64, y: f64) {
             .find(|&n| dom.contains(n) && dom.is_connected(n))
     });
     if let Some(t) = target {
+        view.input.borrow_mut().movement = movement;
         let init = mouse_init(page, view, t, (x, y), 0, 0, None);
+        view.input.borrow_mut().movement = (0.0, 0.0);
         let prevent = view.input.borrow().prevent_mouse;
         dispatch(page, view, t, "pointermove", &init);
         if !prevent {

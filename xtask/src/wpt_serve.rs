@@ -462,6 +462,12 @@ pub(crate) struct WptView {
     /// Media jobs (recordings), run in process on `media`.
     jobs: Arc<WptJobs>,
     sessions: RefCell<Vec<(u64, u64)>>,
+    /// The page's own connection to the network service, locked to its
+    /// site like a renderer's: its peer connections, senders and players
+    /// (remote tracks are only given to the same site).
+    site_net: std::cell::OnceCell<Option<rustomium_net::NetClient>>,
+    /// Media elements playing remote WebRTC tracks.
+    players: crate::wpt_media::Players,
     /// `test_driver` input devices (see `crate::wpt_input`).
     pub(crate) input: RefCell<crate::wpt_input::InputState>,
     /// Permission states set by `test_driver.set_permission()`: name →
@@ -540,6 +546,8 @@ impl WptView {
             media: media.clone(),
             jobs: Arc::new(WptJobs::new(media)),
             sessions: RefCell::default(),
+            site_net: std::cell::OnceCell::new(),
+            players: crate::wpt_media::Players::default(),
             input: RefCell::default(),
             permissions: RefCell::default(),
             webauthn: RefCell::default(),
@@ -639,6 +647,25 @@ impl WptView {
             != Some(&rustomium_bindings::browser::PermissionState::Denied)
     }
 
+    /// The page's site lock (as the browser locks its renderer).
+    fn site_lock(&self) -> rustomium_net::SiteLock {
+        rustomium_url::Url::parse(&self.url)
+            .map_or(rustomium_net::SiteLock::Opaque, |u| {
+                rustomium_net::SiteLock::for_url(&u)
+            })
+    }
+
+    /// The page's site-locked connection to the in-process network
+    /// service.
+    fn site_net(&self) -> Option<&rustomium_net::NetClient> {
+        self.site_net
+            .get_or_init(|| {
+                let net = wpt_net()?;
+                net.connect(self.site_lock()).ok().map(|(_, c)| c)
+            })
+            .as_ref()
+    }
+
     /// Answers capture requests (fake devices, auto-granted): returns
     /// whether any was answered.
     fn pump_capture(&self, page: &mut Page) -> bool {
@@ -712,6 +739,10 @@ impl WptView {
                 // later, as by a browser, so the share stays pending for
                 // the rest of the task).
                 BrowserRequest::Share { .. } => BrowserReply::Shared(false),
+                // There is no cursor to hold: locks are granted.
+                BrowserRequest::PointerLock { lock, .. } => BrowserReply::PointerLock(lock),
+                // No window to resize: fullscreen is granted at once.
+                BrowserRequest::Fullscreen { enter } => BrowserReply::Fullscreen(enter),
                 BrowserRequest::WebAuthn {
                     op,
                     origin,
@@ -796,6 +827,8 @@ impl WptView {
     /// Returns whether anything was delivered.
     pub(crate) fn pump(&self, page: &mut Page) -> bool {
         let captured = self.pump_capture(page) | self.pump_clipboard(page);
+        let news = self.players.existing(|p| p.take()).unwrap_or_default();
+        let captured = crate::wpt_media::deliver(page, news) | captured;
         let requests = std::mem::take(&mut *self.net.borrow_mut());
         let mut any = captured || !requests.is_empty();
         let agent = page.agent().clone();
@@ -910,9 +943,18 @@ impl WptView {
         self.layout.animation_deadline()
     }
 
-    /// Whether requests are waiting for a service worker's answer.
+    /// Whether requests are waiting for a service worker's answer (the
+    /// clock stops for it).
+    pub(crate) fn waiting_for_worker(&self) -> bool {
+        self.pending.get() > 0
+    }
+
+    /// Whether requests are waiting for a service worker's answer, or
+    /// WebRTC work or remote media players are in flight.
     pub(crate) fn waiting(&self) -> bool {
-        self.pending.get() > 0 || rtc_busy()
+        self.pending.get() > 0
+            || rtc_busy()
+            || self.players.existing(|p| p.busy()).unwrap_or(false)
     }
 
     /// Loads the images of `<img>` elements whose source changed (HTML
@@ -1345,6 +1387,9 @@ impl ViewHost for WptView {
     fn has_sticky_activation(&self) -> bool {
         self.input.borrow().sticky_activation()
     }
+    fn user_activations(&self) -> u64 {
+        self.input.borrow().activations
+    }
     /// WebRTC on a network service of this process (loopback tests connect
     /// two peer connections of the page over real UDP).
     fn rtc_open(
@@ -1352,20 +1397,53 @@ impl ViewHost for WptView {
         certificate: bool,
         sink: rustomium_bindings::webrtc::RtcSink,
     ) -> Result<Box<dyn rustomium_bindings::webrtc::RtcPort>, String> {
-        let net = wpt_net().ok_or("no network service")?;
+        let net = self.site_net().ok_or("no network service")?;
         #[derive(Debug)]
-        struct Port(rustomium_net::RtcHandle);
+        struct Port(rustomium_net::RtcHandle, Arc<std::sync::atomic::AtomicBool>);
         impl rustomium_bindings::webrtc::RtcPort for Port {
             fn send(&self, command: rustomium_webrtc::transport::RtcCommand) {
                 rtc_touch();
+                if matches!(command, rustomium_webrtc::transport::RtcCommand::Close) {
+                    rtc_peer_gone(&self.1);
+                }
                 self.0.send(command);
             }
             fn id(&self) -> Option<rustomium_webrtc::transport::RtcId> {
                 Some(self.0.id())
             }
         }
+        impl Drop for Port {
+            fn drop(&mut self) {
+                rtc_peer_gone(&self.1);
+            }
+        }
         rtc_touch();
+        let live = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let port_live = live.clone();
         let sink: rustomium_bindings::webrtc::RtcSink = std::sync::Arc::new(move |e| {
+            match &e {
+                rustomium_webrtc::transport::RtcEvent::Ice(s) => {
+                    use rustomium_webrtc::transport::IceState as S;
+                    let now = matches!(s, S::Connected | S::Completed);
+                    if now != live.swap(now, std::sync::atomic::Ordering::Relaxed) {
+                        if now {
+                            RTC_LIVE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        } else {
+                            RTC_LIVE.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+                        }
+                    }
+                    if matches!(s, S::Disconnected | S::Failed) {
+                        // The wait for a remote's silence is over.
+                        RTC_SILENCE_UNTIL.store(0, std::sync::atomic::Ordering::Relaxed);
+                    }
+                }
+                rustomium_webrtc::transport::RtcEvent::Closed { .. }
+                    if live.swap(false, std::sync::atomic::Ordering::Relaxed) =>
+                {
+                    RTC_LIVE.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+                }
+                _ => {}
+            }
             // Media keeps flowing for as long as a call lasts: its reports
             // do not hold the virtual clock (only signalling does).
             if !matches!(
@@ -1378,7 +1456,7 @@ impl ViewHost for WptView {
             }
             sink(e);
         });
-        Ok(Box::new(Port(net.open_rtc(sink, certificate))))
+        Ok(Box::new(Port(net.open_rtc(sink, certificate), port_live)))
     }
 
     fn webgl_transport(&self) -> Option<Rc<dyn rustomium_webgl::context::Transport>> {
@@ -1438,7 +1516,8 @@ impl ViewHost for WptView {
         true
     }
 
-    /// Capture requests: fake devices, granted (as WPT runs Chrome with
+    /// Capture, pointer lock and fullscreen requests: granted, with fake
+    /// devices (as WPT runs Chrome with
     /// `--use-fake-device-for-media-stream --use-fake-ui-for-media-stream`).
     fn browser_request(
         &self,
@@ -1450,6 +1529,8 @@ impl ViewHost for WptView {
             BrowserRequest::Media { .. }
             | BrowserRequest::Devices { .. }
             | BrowserRequest::Share { .. }
+            | BrowserRequest::PointerLock { .. }
+            | BrowserRequest::Fullscreen { .. }
             | BrowserRequest::WebAuthn { .. } => {
                 self.capture.borrow_mut().push((id, request));
                 true
@@ -1468,9 +1549,49 @@ impl ViewHost for WptView {
         }
     }
 
+    /// Media elements playing remote WebRTC tracks get players (see
+    /// `crate::wpt_media`); other loads are not taken.
+    fn media_command(
+        &self,
+        element: u64,
+        command: rustomium_media::element::Command,
+        params: rustomium_media::client::LoadParams,
+    ) -> bool {
+        if !crate::wpt_media::takes(&command, &params) {
+            self.players.existing(|p| p.destroy(element));
+            return false;
+        }
+        let create = || {
+            let net = wpt_net()?;
+            Some(crate::wpt_media::WptPlayers::new(net, self.site_lock()))
+        };
+        let is_load = matches!(command, rustomium_media::element::Command::Load { .. });
+        let done = if is_load {
+            self.players.with(create, |p| p.command(element, command, &params))
+        } else {
+            self.players.existing(|p| p.command(element, command, &params))
+        };
+        done.is_some()
+    }
+
+    fn media_destroy(&self, element: u64) {
+        self.players.existing(|p| p.destroy(element));
+    }
+
+    fn media_grab_frame(
+        &self,
+        element: u64,
+        request: u64,
+        timeout: std::time::Duration,
+    ) -> Option<(u64, Option<rustomium_media::protocol::GrabbedFrame>)> {
+        self.players
+            .existing(|p| p.grab_frame(element, request, timeout))
+            .flatten()
+    }
+
     /// Senders encode in process (WPT has no media process).
     fn media_send(&self, command: rustomium_media::protocol::RendererToMedia) -> bool {
-        match wpt_net() {
+        match self.site_net() {
             Some(net) => {
                 self.media.command(command, net);
                 true
@@ -1806,10 +1927,34 @@ fn rtc_touch() {
     RTC_ACTIVITY.store(rtc_clock(), std::sync::atomic::Ordering::Relaxed);
 }
 
+/// Connected peer connections (ICE "connected" or "completed").
+static RTC_LIVE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// Until when (`rtc_clock`) the clock follows real time because a
+/// connected peer went away while others stay connected: they notice the
+/// silence (consent freshness, 5 s of real time in the network service)
+/// and report "disconnected".
+static RTC_SILENCE_UNTIL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// A peer connection closed: if it was connected and others still are,
+/// wait (in real time) for them to notice.
+fn rtc_peer_gone(live: &std::sync::atomic::AtomicBool) {
+    use std::sync::atomic::Ordering;
+    if live.swap(false, Ordering::Relaxed) {
+        RTC_LIVE.fetch_sub(1, Ordering::Relaxed);
+        if RTC_LIVE.load(Ordering::Relaxed) > 0 {
+            RTC_SILENCE_UNTIL.store(rtc_clock() + 6000, Ordering::Relaxed);
+        }
+    }
+}
+
 /// WebRTC work is in flight (a command or event within the last 300 ms of
-/// real time): the virtual clock waits, as for service workers, so the
-/// network service's ICE, DTLS and SCTP (real time) can answer.
+/// real time, or a connected peer's remote just went away): the virtual
+/// clock waits, as for service workers, so the network service's ICE,
+/// DTLS, SCTP and consent checks (real time) can answer.
 fn rtc_busy() -> bool {
     let last = RTC_ACTIVITY.load(std::sync::atomic::Ordering::Relaxed);
-    last != 0 && rtc_clock().saturating_sub(last) < 300
+    let now = rtc_clock();
+    (last != 0 && now.saturating_sub(last) < 300)
+        || (now < RTC_SILENCE_UNTIL.load(std::sync::atomic::Ordering::Relaxed)
+            && RTC_LIVE.load(std::sync::atomic::Ordering::Relaxed) > 0)
 }

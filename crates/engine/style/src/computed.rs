@@ -2064,6 +2064,11 @@ pub struct ComputedValues {
     pub list_style_image: Option<CssImage>,
     /// `text-shadow`, first on top (`spread` 0, never `inset`) *(inherited)*.
     pub text_shadow: Arc<[Shadow]>,
+    /// `-webkit-text-stroke-width` in px *(inherited)*.
+    pub text_stroke_width: f32,
+    /// `-webkit-text-stroke-color` (`None` = `currentcolor`, which
+    /// inherits as the keyword) *(inherited)*.
+    pub text_stroke_color: Option<Rgba>,
 
     // ----- inherited -----
     /// `color` *(inherited)*.
@@ -2313,6 +2318,8 @@ impl ComputedValues {
             image_rendering: ImageRendering::Auto,
             list_style_image: None,
             text_shadow: Arc::from([]),
+            text_stroke_width: 0.0,
+            text_stroke_color: None,
             color: Rgba::BLACK,
             color_exact: None,
             font: Arc::new(Font {
@@ -2456,6 +2463,8 @@ impl ComputedValues {
             image_rendering: parent.image_rendering,
             list_style_image: parent.list_style_image.clone(),
             text_shadow: Arc::clone(&parent.text_shadow),
+            text_stroke_width: parent.text_stroke_width,
+            text_stroke_color: parent.text_stroke_color,
             // `currentcolor` initial values follow the inherited colour.
             text_decoration_color: parent.color,
             border: Sides::all(BorderSide {

@@ -1042,6 +1042,7 @@ pub fn specified_color_value(property: &str, value: &str) -> Option<String> {
         "text-decoration-color",
         "text-emphasis-color",
         "caret-color",
+        "-webkit-text-stroke-color",
         "column-rule-color",
         "flood-color",
         "lighting-color",

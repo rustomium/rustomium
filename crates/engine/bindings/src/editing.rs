@@ -1927,6 +1927,7 @@ const NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
     ("request", 3, crate::browser::n_request),
     ("navState", 0, crate::navigation::n_state),
     ("userActivation", 0, n_user_activation),
+    ("activations", 0, crate::browser::n_activations),
     ("notifySelection", 0, n_notify_selection),
     ("trusted", 1, crate::view::n_trusted),
     ("dispatch", 2, crate::view::n_dispatch),

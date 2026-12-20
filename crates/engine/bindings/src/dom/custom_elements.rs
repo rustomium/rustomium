@@ -853,6 +853,15 @@ pub fn after_insert(vm: &mut Vm, nodes: &[NodeId]) {
 /// Removal steps: `disconnectedCallback` for custom elements in the
 /// removed subtree (which was connected).
 pub fn after_remove(vm: &mut Vm, node: NodeId) {
+    // The pointer lock target left the document: the lock ends (Pointer
+    // Lock 2.0 §5.1; the hook queues the unlock).
+    let lock_lost = with_dom(vm, |d| {
+        d.pointer_lock_target()
+            .is_some_and(|t| !d.contains(t) || !d.is_connected(t))
+    });
+    if lock_lost {
+        let _ = crate::view::call_hook(vm, "pointerLockRemoved", &[]);
+    }
     if !has_definitions(vm) {
         return;
     }

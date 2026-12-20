@@ -732,7 +732,13 @@ impl Sender {
         }
         let src = (v.info.width, v.info.height);
         let target = self.target();
-        let (size, limited) = encode_size(src, self.config.encoding.scale_down, target);
+        // `maintain-resolution`: the bitrate never shrinks the picture.
+        let sizing = if self.config.encoding.maintain_resolution {
+            u32::MAX
+        } else {
+            target
+        };
+        let (size, limited) = encode_size(src, self.config.encoding.scale_down, sizing);
         self.stats.quality_limitation = if limited { "bandwidth" } else { "none" }.into();
         if self.encoder.as_ref().and_then(enc::Encoder::size) != Some(size) {
             self.encoder = enc::Encoder::video(&self.config.codecs, size, target);

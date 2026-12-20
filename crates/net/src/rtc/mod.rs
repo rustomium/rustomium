@@ -15,6 +15,7 @@
 //! addresses; peers, channels, certificates, queued and unconsumed bytes
 //! are bounded per renderer connection.
 
+mod consent;
 mod crypto;
 mod mdns;
 mod media;
@@ -56,6 +57,8 @@ pub(crate) const MAX_REMOTE_CANDIDATES: usize = 256;
 /// Received bytes the page may leave unconsumed before the peer stops
 /// reading its sockets (SCTP then slows the remote down).
 pub(crate) const RECEIVE_WINDOW: u64 = 16 * 1024 * 1024;
+/// The send and receive buffer size asked for the UDP sockets.
+const SOCKET_BUFFER: usize = 4 * 1024 * 1024;
 /// Bytes queued for sending per peer connection before sends fail.
 pub(crate) const MAX_QUEUED: u64 = 64 * 1024 * 1024;
 /// The largest message we accept (our `a=max-message-size`).
@@ -516,6 +519,10 @@ struct Peer {
     by_str0m: HashMap<ChannelId, u32>,
     open: HashMap<u32, bool>,
     queues: HashMap<u32, VecDeque<(bool, Vec<u8>)>>,
+    /// Channels closed by the page whose queued messages are still being
+    /// sent: they close once everything went out (`close()` delivers
+    /// what was sent before it).
+    closing_channels: std::collections::HashSet<u32>,
     queued: u64,
     next_remote: u32,
     stun: Vec<StunTxn>,
@@ -534,6 +541,8 @@ struct Peer {
     /// A remote candidate was added or a peer's packet arrived (a
     /// peer-reflexive candidate): only then is the connection "checking".
     remote_seen: bool,
+    /// Consent freshness of the connected pair (RFC 7675).
+    consent: consent::Consent,
     connected: bool,
     stats: PeerStats,
     local_reported: HashMap<SocketAddr, LocalCandidate>,
@@ -668,6 +677,7 @@ async fn run(
         by_str0m: HashMap::new(),
         open: HashMap::new(),
         queues: HashMap::new(),
+        closing_channels: std::collections::HashSet::new(),
         queued: 0,
         next_remote: REMOTE_CHANNEL_BASE,
         stun: Vec::new(),
@@ -681,6 +691,7 @@ async fn run(
         ice: IceState::New,
         agent_ice: IceState::New,
         remote_seen: false,
+        consent: consent::Consent::new(Instant::now()),
         connected: false,
         stats: PeerStats {
             dtls_state: "new".into(),
@@ -705,6 +716,20 @@ impl Peer {
     /// Runs until the renderer closes the connection (`None`) or it fails.
     async fn serve(&mut self, commands: &mut mpsc::UnboundedReceiver<PeerInput>) -> Option<String> {
         loop {
+            // Channels with messages waiting: str0m applies a buffered-low
+            // threshold only on its next poll, so acks handled before then
+            // can drain the buffer past it with no event. Retry on every
+            // turn instead of relying on the event alone.
+            let waiting: Vec<u32> = self
+                .queues
+                .iter()
+                .filter(|(_, q)| !q.is_empty())
+                .map(|(c, _)| *c)
+                .chain(self.closing_channels.iter().copied())
+                .collect();
+            for c in waiting {
+                self.flush(c);
+            }
             self.media.request_keyframes(&mut self.rtc);
             for e in self.media.due_sources() {
                 self.emit(e);
@@ -721,6 +746,19 @@ impl Peer {
                 self.set_ice(IceState::Failed);
                 return Some("the connection failed".into());
             }
+            // Consent freshness: re-evaluate the shown state, and wake
+            // when it would next change.
+            let deadline = if matches!(self.agent_ice, IceState::Connected | IceState::Completed) {
+                let now = Instant::now();
+                if self.consent.verdict(now) == consent::Verdict::Expired {
+                    self.set_ice(IceState::Failed);
+                    return Some("consent expired".into());
+                }
+                self.set_ice(self.agent_ice);
+                deadline.min(self.consent.next_change(now))
+            } else {
+                deadline
+            };
             let deadline = self
                 .stun
                 .iter()
@@ -814,9 +852,23 @@ impl Peer {
     /// candidate to check (added by the page, or peer-reflexive: the peer's
     /// checks arrived), so until then the page still sees "new".
     fn set_ice(&mut self, state: IceState) {
+        let now = Instant::now();
+        let live = |s| matches!(s, IceState::Connected | IceState::Completed);
+        if live(state) && !live(self.agent_ice) {
+            // Consent starts with the connection.
+            self.consent.received(now);
+        }
         self.agent_ice = state;
         let shown = if state == IceState::Checking && !self.remote_seen {
             IceState::New
+        } else if live(state) {
+            // A connected pair that went silent shows "disconnected"
+            // (and comes back when packets do).
+            match self.consent.verdict(now) {
+                consent::Verdict::Fresh => state,
+                consent::Verdict::Disconnected => IceState::Disconnected,
+                consent::Verdict::Expired => IceState::Failed,
+            }
         } else {
             state
         };
@@ -911,6 +963,7 @@ impl Peer {
                 if let Some(c) = self.by_str0m.remove(&cid) {
                     self.channels.remove(&c);
                     self.open.remove(&c);
+                    self.closing_channels.remove(&c);
                     if let Some(q) = self.queues.remove(&c) {
                         self.queued -= q.iter().map(|(_, d)| d.len() as u64).sum::<u64>();
                     }
@@ -940,8 +993,37 @@ impl Peer {
         }
     }
 
-    /// Sends queued messages of `channel` while SCTP takes them.
+    /// Sends queued messages of `channel` while SCTP takes them, then
+    /// closes it if the page closed it and nothing is left to send.
     fn flush(&mut self, channel: u32) {
+        self.flush_queue(channel);
+        self.finish_close(channel);
+    }
+
+    /// Closes a closing channel once its queue and SCTP buffer are empty.
+    fn finish_close(&mut self, channel: u32) {
+        if !self.closing_channels.contains(&channel) {
+            return;
+        }
+        let Some(&cid) = self.channels.get(&channel) else {
+            self.closing_channels.remove(&channel);
+            return;
+        };
+        if self.queues.get(&channel).is_some_and(|q| !q.is_empty()) {
+            return;
+        }
+        if let Some(mut ch) = self.rtc.channel(cid)
+            && ch.buffered_amount() > 0
+        {
+            // Hear when SCTP has sent the rest.
+            ch.set_buffered_amount_low_threshold(0);
+            return;
+        }
+        self.closing_channels.remove(&channel);
+        self.rtc.direct_api().close_data_channel(cid);
+    }
+
+    fn flush_queue(&mut self, channel: u32) {
         let Some(&cid) = self.channels.get(&channel) else {
             return;
         };
@@ -1031,7 +1113,8 @@ impl Peer {
             RtcCommand::CloseChannel { channel } => {
                 if let Some(cid) = self.channels.get(&channel).copied() {
                     if self.open.get(&channel).copied().unwrap_or(false) {
-                        self.rtc.direct_api().close_data_channel(cid);
+                        self.closing_channels.insert(channel);
+                        self.flush(channel);
                     } else {
                         // Never opened: nothing to tell the remote.
                         self.channels.remove(&channel);
@@ -1107,6 +1190,14 @@ impl Peer {
                     continue;
                 };
                 let _ = std.set_nonblocking(true);
+                // Room for a burst of SCTP or video packets: with the
+                // system default (64 KiB on Windows) a data channel
+                // sending as fast as it can overflows the receiver's
+                // buffer, and every lost packet costs a retransmission
+                // timeout (a second or more).
+                let s2 = socket2::SockRef::from(&std);
+                let _ = s2.set_recv_buffer_size(SOCKET_BUFFER);
+                let _ = s2.set_send_buffer_size(SOCKET_BUFFER);
                 let Ok(sock) = UdpSocket::from_std(std) else {
                     continue;
                 };
@@ -1294,7 +1385,9 @@ impl Peer {
             return;
         }
         if let Ok(r) = Receive::new(Protocol::Udp, from, local, bytes) {
-            let _ = self.rtc.handle_input(Input::Receive(Instant::now(), r));
+            let now = Instant::now();
+            let _ = self.rtc.handle_input(Input::Receive(now, r));
+            self.consent.received(now);
             self.saw_remote();
         }
     }

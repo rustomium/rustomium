@@ -266,6 +266,21 @@ const MAX_PLANS: usize = 16;
 #[derive(Clone)]
 pub struct Font(pub(crate) Arc<FontInner>);
 
+/// A path command of a glyph outline (see [`Font::glyph_outlines`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum OutlineCommand {
+    /// Starts a contour.
+    MoveTo(f32, f32),
+    /// A straight segment.
+    LineTo(f32, f32),
+    /// A quadratic segment (control, end).
+    QuadTo(f32, f32, f32, f32),
+    /// A cubic segment (two controls, end).
+    CurveTo(f32, f32, f32, f32, f32, f32),
+    /// Closes the contour.
+    Close,
+}
+
 impl Font {
     pub(crate) fn load(
         id: u64,
@@ -488,6 +503,66 @@ impl Font {
     /// variation coordinates (as a glyph run draws them). `Some(None)` when
     /// no glyph has an outline; `None` when the extent is unknown: a glyph
     /// that is drawn from colour layers or a bitmap, or unreadable data.
+    /// The outlines of `glyphs` (id, x, y in px, y down) at `size` px,
+    /// in the run's coordinates, as path commands for `sink`. Glyphs
+    /// without an outline (colour or bitmap glyphs) are skipped.
+    pub fn glyph_outlines(
+        &self,
+        size: f32,
+        glyphs: impl IntoIterator<Item = (u32, f32, f32)>,
+        sink: &mut dyn FnMut(OutlineCommand),
+    ) {
+        use skrifa::outline::{DrawSettings, OutlinePen};
+        struct Pen<'a> {
+            x: f32,
+            y: f32,
+            sink: &'a mut dyn FnMut(OutlineCommand),
+        }
+        impl OutlinePen for Pen<'_> {
+            fn move_to(&mut self, x: f32, y: f32) {
+                (self.sink)(OutlineCommand::MoveTo(self.x + x, self.y - y));
+            }
+            fn line_to(&mut self, x: f32, y: f32) {
+                (self.sink)(OutlineCommand::LineTo(self.x + x, self.y - y));
+            }
+            fn quad_to(&mut self, cx0: f32, cy0: f32, x: f32, y: f32) {
+                (self.sink)(OutlineCommand::QuadTo(self.x + cx0, self.y - cy0, self.x + x, self.y - y));
+            }
+            fn curve_to(&mut self, cx0: f32, cy0: f32, cx1: f32, cy1: f32, x: f32, y: f32) {
+                (self.sink)(OutlineCommand::CurveTo(
+                    self.x + cx0,
+                    self.y - cy0,
+                    self.x + cx1,
+                    self.y - cy1,
+                    self.x + x,
+                    self.y - y,
+                ));
+            }
+            fn close(&mut self) {
+                (self.sink)(OutlineCommand::Close);
+            }
+        }
+        let Ok(font) = skrifa::FontRef::from_index(self.0.blob.as_ref(), self.0.index) else {
+            return;
+        };
+        let coords: Vec<NormalizedCoord> = self
+            .0
+            .coords
+            .iter()
+            .map(|&c| NormalizedCoord::from_bits(c))
+            .collect();
+        let location = LocationRef::new(&coords);
+        let outlines = font.outline_glyphs();
+        for (id, x, y) in glyphs {
+            let Some(outline) = outlines.get(skrifa::GlyphId::new(id)) else {
+                continue;
+            };
+            let mut pen = Pen { x, y, sink: &mut *sink };
+            // An unreadable glyph only loses its own outline.
+            let _ = outline.draw(DrawSettings::unhinted(Size::new(size), location), &mut pen);
+        }
+    }
+
     pub fn ink_bounds(
         &self,
         size: f32,

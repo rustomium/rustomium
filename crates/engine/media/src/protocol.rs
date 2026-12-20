@@ -411,6 +411,9 @@ pub struct SendEncoding {
     pub max_framerate: Option<f64>,
     /// `scaleResolutionDownBy` (≥ 1).
     pub scale_down: f64,
+    /// `degradationPreference` is `maintain-resolution`: a low bitrate
+    /// lowers quality or frame rate, never the size.
+    pub maintain_resolution: bool,
 }
 
 impl Default for SendEncoding {
@@ -420,6 +423,7 @@ impl Default for SendEncoding {
             max_bitrate: None,
             max_framerate: None,
             scale_down: 1.0,
+            maintain_resolution: false,
         }
     }
 }

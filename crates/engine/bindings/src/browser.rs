@@ -59,6 +59,14 @@ pub enum BrowserRequest {
         /// Enter.
         enter: bool,
     },
+    /// Lock (`lock`) or unlock the pointer (Pointer Lock 2.0; answered
+    /// with [`BrowserReply::PointerLock`]).
+    PointerLock {
+        /// Lock.
+        lock: bool,
+        /// `unadjustedMovement`: raw, unaccelerated deltas.
+        unadjusted: bool,
+    },
     /// `window.print()` (answered with [`BrowserReply::Done`]).
     Print,
     /// The OS keyboard layout (answered with
@@ -183,6 +191,9 @@ pub enum BrowserReply {
     /// Fullscreen is (`true`) or is not in effect now. With id 0: the
     /// browser left fullscreen (Esc, F11, a tab switch).
     Fullscreen(bool),
+    /// The pointer is (`true`) or is not locked now. With id 0: the
+    /// browser unlocked it (Esc, focus lost, a tab switch).
+    PointerLock(bool),
     /// Done.
     Done,
     /// The keyboard layout: `KeyboardEvent.code` → the key's character
@@ -433,6 +444,9 @@ pub fn deliver_browser_reply(vm: &mut Vm, id: u64, reply: BrowserReply) {
     if id == 0 {
         let r = match reply {
             BrowserReply::Fullscreen(false) => crate::view::call_hook(vm, "fullscreenExited", &[]),
+            BrowserReply::PointerLock(false) => {
+                crate::view::call_hook(vm, "pointerLockExited", &[])
+            }
             BrowserReply::CaptureEnded(source) => {
                 crate::webrtc::capture_ended(vm, source);
                 Ok(None)
@@ -480,7 +494,9 @@ pub fn deliver_browser_reply(vm: &mut Vm, id: u64, reply: BrowserReply) {
     let Some(cb) = cb else { return };
     let arg = match reply {
         BrowserReply::Permission(s) => Value::str(&s),
-        BrowserReply::Fullscreen(b) | BrowserReply::Shared(b) => Value::Bool(b),
+        BrowserReply::Fullscreen(b) | BrowserReply::Shared(b) | BrowserReply::PointerLock(b) => {
+            Value::Bool(b)
+        }
         BrowserReply::KeyboardLayout(keys) if !keys.is_empty() => {
             let entries = keys
                 .into_iter()
@@ -667,6 +683,13 @@ pub(crate) fn n_activation(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     }))
 }
 
+/// `N.activations()`: how many activation-triggering input events the
+/// page has had.
+pub(crate) fn n_activations(vm: &mut Vm, _c: &CallCtx<'_>) -> JsResult<Value> {
+    let n = crate::view::host_of(vm).map_or(0, |h| h.user_activations());
+    Ok(Value::Number(n as f64))
+}
+
 /// `N.request(kind, arg, callback)`: a request answered through
 /// `callback(value)`: `permission` (arg: the name), `fullscreen` (arg:
 /// enter), `print`. Returns whether it went to the browser.
@@ -695,6 +718,14 @@ pub(crate) fn n_request(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
                 return Ok(Value::Bool(false));
             }
             BrowserRequest::Fullscreen { enter }
+        }
+        // arg: 0 unlock, 1 lock, 2 lock with `unadjustedMovement`.
+        "pointerLock" => {
+            let n = vm.to_number(&c.arg(1))?;
+            BrowserRequest::PointerLock {
+                lock: n >= 1.0,
+                unadjusted: n >= 2.0,
+            }
         }
         "print" => BrowserRequest::Print,
         // The caller checked the `keyboard-map` policy.
@@ -796,6 +827,34 @@ fn n_set_fullscreen(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
         }
     });
     Ok(Value::Undefined)
+}
+
+/// `N.setPointerLock(element | null)`: the pointer lock target (mouse
+/// events go to it while the pointer is locked).
+fn n_set_pointer_lock(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let el = node_arg(vm, &c.arg(0));
+    crate::dom::node::with_dom_mut(vm, |d| {
+        d.set_pointer_lock_element(el.filter(|&e| d.contains(e)));
+    });
+    Ok(Value::Undefined)
+}
+
+/// `N.pointerLockElement(any)`: the pointer lock target (connected), or
+/// with `any` the target as set (`null` if none).
+fn n_pointer_lock_element(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let el = {
+        let env = env(vm);
+        let d = env.dom.borrow();
+        if c.arg(0).to_boolean() {
+            d.pointer_lock_target().filter(|&e| d.contains(e))
+        } else {
+            d.pointer_lock_element()
+        }
+    };
+    Ok(match el {
+        Some(e) => crate::wrap(vm, e),
+        None => Value::Null,
+    })
 }
 
 /// `N.fullscreenElement()`.
@@ -1045,10 +1104,13 @@ const NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
     ("setFiles", 2, n_set_files),
     ("permission", 1, n_permission),
     ("activation", 1, n_activation),
+    ("activations", 0, n_activations),
     ("request", 3, n_request),
     ("notify", 2, n_notify),
     ("setFullscreen", 1, n_set_fullscreen),
     ("fullscreenElement", 0, n_fullscreen_element),
+    ("setPointerLock", 1, n_set_pointer_lock),
+    ("pointerLockElement", 1, n_pointer_lock_element),
     ("setHook", 2, crate::view::n_set_hook),
 ];
 

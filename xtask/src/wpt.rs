@@ -10,6 +10,11 @@
 //! virtual time, and every test has a step budget (its timeout).
 //!
 //! Every subtest is one result id, `dom/nodes/Node-appendChild.html#<name>`.
+//! A test file with variants (`<meta name=variant content="?…">`, or
+//! `// META: variant=?…` in `.js` tests) runs once per variant, at its URL
+//! with the variant's query, as wptrunner does; its ids carry the variant
+//! (`editing/run/bold.html?1-1000#<name>`). Files without variants keep
+//! their plain ids.
 //! A test that produces no results (harness error, budget exhausted, crash)
 //! is recorded as a single failing id without `#`. XML tests (`.xhtml`,
 //! `.xml`, `.svg`) are parsed with the XML parser and their scripts run in
@@ -265,6 +270,16 @@ const TREES: &[&str] = &[
     // `test_driver.action_sequence()` with `pointerType: "touch"`).
     "touch-events",
     "pointerevents",
+    // Pointer Lock (requestPointerLock with movementX/Y; the browser
+    // confines the cursor).
+    "pointerlock",
+    // Close watchers (Esc through `test_driver`), invoker commands
+    // (`commandfor`/`command`, CommandEvent).
+    "close-watcher",
+    "html/semantics/the-button-element",
+    // The HTML Sanitizer API (`setHTML`, `parseHTML`) and Trusted Types.
+    "sanitizer-api",
+    "trusted-types",
     // Prioritized task scheduling (`scheduler.postTask`, `yield`).
     "scheduler",
     // The performance timeline and the entry types the engine measures.
@@ -446,6 +461,13 @@ impl WptHost {
         }
         let rest = &after_scheme[slash..];
         let rest = rest.split(['?', '#']).next()?;
+        // wptserve's alias: the WebIDL parser idlharness.js needs
+        // (`WebIDL2`) lives in `resources/webidl2/lib/` upstream.
+        let rest = if rest == "/resources/WebIDLParser.js" {
+            "/resources/webidl2/lib/webidl2.js"
+        } else {
+            rest
+        };
         let mut path = self.root.clone();
         for seg in rest.split('/').filter(|s| !s.is_empty()) {
             if seg == ".." {
@@ -604,10 +626,146 @@ pub(crate) fn substitute(source: &str, url: &str) -> String {
 
 #[derive(Debug)]
 struct Job {
-    /// Test id (path relative to the WPT root, e.g. `dom/nodes/x.html`).
+    /// Test id: the path relative to the WPT root (e.g. `dom/nodes/x.html`)
+    /// and, for a test with variants, the variant's query
+    /// (`editing/run/bold.html?1-1000`), as wptrunner names tests.
     id: String,
     /// The test's HTML.
     html: String,
+}
+
+impl Job {
+    /// The test file's path (the id without its variant).
+    fn path(&self) -> &str {
+        self.id.split('?').next().unwrap_or(&self.id)
+    }
+}
+
+/// The test ids of `id` (a test file's path) for its variants: one per
+/// variant (`<path><variant>`), or `id` alone without variants. An empty
+/// variant is the bare URL, as in the WPT manifest.
+fn variant_ids(id: &str, variants: &[String]) -> Vec<String> {
+    if variants.is_empty() {
+        return vec![id.to_owned()];
+    }
+    variants.iter().map(|v| format!("{id}{v}")).collect()
+}
+
+/// Keeps the variants that are queries (`?…`) or empty (the bare URL),
+/// each once. Fragment variants (`#…`, none in the checkout) would make
+/// result ids ambiguous with subtest names and are ignored.
+fn valid_variants(found: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for v in found {
+        let v = v.trim().to_owned();
+        if (v.is_empty() || (v.starts_with('?') && !v.contains('#'))) && !out.contains(&v) {
+            out.push(v);
+        }
+    }
+    out
+}
+
+/// The variants of an HTML test: the `content` of its
+/// `<meta name="variant" content="?…">` elements, in document order.
+fn html_variants(html: &str) -> Vec<String> {
+    let lower = html.to_ascii_lowercase();
+    let mut found = Vec::new();
+    let mut at = 0;
+    while let Some(i) = lower[at..].find("<meta") {
+        let start = at + i + "<meta".len();
+        let Some(len) = lower[start..].find('>') else {
+            break;
+        };
+        let end = start + len;
+        at = end;
+        let attrs = tag_attributes(&html[start..end]);
+        let get = |n: &str| {
+            attrs
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(n))
+                .map(|(_, v)| v.as_str())
+        };
+        if get("name").is_some_and(|n| n.eq_ignore_ascii_case("variant"))
+            && let Some(c) = get("content")
+        {
+            found.push(c.to_owned());
+        }
+    }
+    valid_variants(found)
+}
+
+/// The attributes of a start tag's text after its name (enough for
+/// `<meta>`: quoted and unquoted values, entities not decoded except
+/// `&amp;`).
+fn tag_attributes(s: &str) -> Vec<(String, String)> {
+    let b = s.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    let skip_ws = |i: &mut usize| {
+        while *i < b.len() && (b[*i].is_ascii_whitespace() || b[*i] == b'/') {
+            *i += 1;
+        }
+    };
+    loop {
+        skip_ws(&mut i);
+        if i >= b.len() {
+            return out;
+        }
+        let ns = i;
+        while i < b.len() && !b[i].is_ascii_whitespace() && b[i] != b'=' && b[i] != b'/' {
+            i += 1;
+        }
+        let name = s[ns..i].to_owned();
+        while i < b.len() && b[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        let mut value = String::new();
+        if i < b.len() && b[i] == b'=' {
+            i += 1;
+            while i < b.len() && b[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            if i < b.len() && (b[i] == b'"' || b[i] == b'\'') {
+                let q = b[i];
+                let vs = i + 1;
+                i = vs;
+                while i < b.len() && b[i] != q {
+                    i += 1;
+                }
+                value = s[vs..i.min(b.len())].to_owned();
+                i += 1;
+            } else {
+                let vs = i;
+                while i < b.len() && !b[i].is_ascii_whitespace() {
+                    i += 1;
+                }
+                value = s[vs..i].to_owned();
+            }
+        }
+        if name.is_empty() {
+            i += 1;
+            continue;
+        }
+        out.push((name, value.replace("&amp;", "&")));
+    }
+}
+
+/// The variants of an `.any.js`/`.window.js`/`.worker.js` test
+/// (`// META: variant=?…` lines).
+fn js_variants(source: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    for line in source.lines() {
+        let Some(meta) = line.trim().strip_prefix("// META:") else {
+            if line.trim().is_empty() || line.trim_start().starts_with("//") {
+                continue;
+            }
+            break;
+        };
+        if let Some(v) = meta.trim().strip_prefix("variant=") {
+            found.push(v.to_owned());
+        }
+    }
+    valid_variants(found)
 }
 
 /// The generated HTML for `.any.js` / `.window.js` tests, or `None` if the
@@ -714,26 +872,53 @@ fn worker_jobs(dir: &str, name: &str, source: &str) -> Vec<(String, String)> {
     let title = source
         .lines()
         .find_map(|l| l.trim().strip_prefix("// META: title=").map(str::trim));
+    // Each variant is its own test page; its worker script gets the
+    // variant's query too (as wptserve generates it).
+    let variants = js_variants(source);
+    let variants = if variants.is_empty() {
+        vec![String::new()]
+    } else {
+        variants
+    };
+    let mut out = Vec::new();
     if let Some(base) = name.strip_suffix(".worker.js") {
         if base.ends_with(".any") {
             return Vec::new();
         }
-        let worker = format!("new Worker(\"{name}\")");
-        return vec![(format!("{dir}/{base}.worker.html"), page(&worker, title))];
+        for v in &variants {
+            let worker = format!("new Worker(\"{name}{v}\")");
+            out.push((format!("{dir}/{base}.worker.html{v}"), page(&worker, title)));
+        }
+        return out;
     }
     let Some(base) = name.strip_suffix(".any.js") else {
         return Vec::new();
     };
+    for v in &variants {
+        out.extend(any_worker_jobs(dir, base, source, v, title, &page));
+    }
+    out
+}
+
+/// The worker pages of variant `v` of `<base>.any.js`.
+fn any_worker_jobs(
+    dir: &str,
+    base: &str,
+    source: &str,
+    v: &str,
+    title: Option<&str>,
+    page: &dyn Fn(&str, Option<&str>) -> String,
+) -> Vec<(String, String)> {
     let mut out = Vec::new();
-    let script = format!("{base}.any.worker.js");
+    let script = format!("{base}.any.worker.js{v}");
     for g in any_globals(source) {
         match g.as_str() {
             "dedicatedworker" => out.push((
-                format!("{dir}/{base}.any.worker.html"),
+                format!("{dir}/{base}.any.worker.html{v}"),
                 page(&format!("new Worker(\"{script}\")"), title),
             )),
             "sharedworker" => out.push((
-                format!("{dir}/{base}.any.sharedworker.html"),
+                format!("{dir}/{base}.any.sharedworker.html{v}"),
                 page(&format!("new SharedWorker(\"{script}\")"), title),
             )),
             // As wptserve generates it: register the script as a service
@@ -749,7 +934,7 @@ fn worker_jobs(dir: &str, name: &str, source: &str) -> Vec<(String, String)> {
 }})();"#
                 );
                 let html = page("null", title).replace("fetch_tests_from_worker(null);", &register);
-                out.push((format!("{dir}/{base}.any.serviceworker.html"), html));
+                out.push((format!("{dir}/{base}.any.serviceworker.html{v}"), html));
             }
             _ => {}
         }
@@ -936,7 +1121,8 @@ fn collect_dir(root: &Path, dir: &str, opts: &Options) -> Result<(Vec<Job>, usiz
                     continue;
                 }
             }
-            let (id, html) = if name.ends_with(".any.js") || name.ends_with(".window.js") {
+            let (id, html, variants) = if name.ends_with(".any.js") || name.ends_with(".window.js")
+            {
                 let id = if let Some(base) = name.strip_suffix(".any.js") {
                     format!("{dir}/{base}.any.html")
                 } else {
@@ -949,7 +1135,7 @@ fn collect_dir(root: &Path, dir: &str, opts: &Options) -> Result<(Vec<Job>, usiz
                     String::from_utf8_lossy(&std::fs::read(&path).map_err(|e| e.to_string())?)
                         .into_owned();
                 match wrapper_for_js(&rel, &src) {
-                    Some(h) => (id, h),
+                    Some(h) => (id, h, js_variants(&src)),
                     None => continue,
                 }
             } else if name.ends_with(".html") || name.ends_with(".htm") {
@@ -960,7 +1146,8 @@ fn collect_dir(root: &Path, dir: &str, opts: &Options) -> Result<(Vec<Job>, usiz
                 if !html.contains("testharness.js") {
                     continue;
                 }
-                (rel, html)
+                let variants = html_variants(&html);
+                (rel, html, variants)
             } else if name.ends_with(".xhtml")
                 || name.ends_with(".xht")
                 || name.ends_with(".xml")
@@ -976,11 +1163,20 @@ fn collect_dir(root: &Path, dir: &str, opts: &Options) -> Result<(Vec<Job>, usiz
                     skipped += 1;
                     continue;
                 }
-                (rel, src)
+                let variants = html_variants(&src);
+                (rel, src, variants)
             } else {
                 continue;
             };
-            jobs.push(Job { id, html });
+            // Each variant is a test of its own (`<path>?<variant>`).
+            for id in variant_ids(&id, &variants) {
+                if opts.matches(&id) {
+                    jobs.push(Job {
+                        id,
+                        html: html.clone(),
+                    });
+                }
+            }
         }
     }
     Ok((jobs, skipped))
@@ -1001,7 +1197,8 @@ fn status_name(s: i64) -> &'static str {
 }
 
 fn run_test(root: &Path, job: &Job) -> Vec<(String, Outcome)> {
-    let origin = if job.id.contains(".https.") || job.id.ends_with(".serviceworker.html") {
+    let path = job.path();
+    let origin = if path.contains(".https.") || path.ends_with(".serviceworker.html") {
         HTTPS_ORIGIN
     } else {
         ORIGIN
@@ -1059,16 +1256,16 @@ fn run_test(root: &Path, job: &Job) -> Vec<(String, Outcome)> {
         b
     });
     rustomium_bindings::storage::set_backend(page.env(), storage);
-    let ct = if job.id.ends_with(".svg") {
+    let ct = if path.ends_with(".svg") {
         Some("image/svg+xml")
-    } else if job.id.ends_with(".xml") {
+    } else if path.ends_with(".xml") {
         Some("application/xml")
-    } else if job.id.ends_with(".xhtml") || job.id.ends_with(".xht") {
+    } else if path.ends_with(".xhtml") || path.ends_with(".xht") {
         Some("application/xhtml+xml")
     } else {
         None
     };
-    let html = if job.id.contains(".sub.") {
+    let html = if path.contains(".sub.") {
         substitute(&job.html, &format!("{origin}/{}", job.id))
     } else {
         job.html.clone()
@@ -1467,6 +1664,13 @@ pub(crate) fn drive(
     // clock): timers due all the time (`setInterval(f)`) do not hold
     // them back.
     let mut last_frame: Option<f64> = None;
+    // When the last animation frame ran, in real time: while tasks keep
+    // coming (or the clock waits for the network), frames still come
+    // every 16 ms of real time, as a browser's rendering opportunities do
+    // (a page polling `getStats()` in a loop still captures its canvas).
+    let mut last_frame_real = std::time::Instant::now();
+    // When the loop started waiting (real time, and the clock then).
+    let mut waiting_since: Option<(std::time::Instant, f64)> = None;
     let mut console = Vec::new();
     loop {
         let now = page.time();
@@ -1484,14 +1688,47 @@ pub(crate) fn drive(
             page.set_load_delayed(false);
             continue;
         }
+        let busy = delivered || view.waiting();
+        if busy
+            && page.has_animation_frame_callbacks()
+            && last_frame_real.elapsed() >= std::time::Duration::from_secs_f64(FRAME_MS / 1000.0)
+            && {
+                console.extend(page.take_console());
+                !console.iter().any(|m| m.text.starts_with("__WPT_RESULTS__"))
+            }
+        {
+            let f = next_frame(last_frame, now);
+            if f <= max_ms {
+                last_frame = Some(f);
+                last_frame_real = std::time::Instant::now();
+                page.run_animation_frame(f);
+                view.tick_animations(page);
+                page.update_resize_observations();
+                page.update_intersection_observations();
+                page.update_timeline();
+                continue;
+            }
+        }
         if delivered {
             continue;
         }
-        // A service worker is answering a request (on its thread).
+        // A service worker is answering a request (on its thread), or
+        // WebRTC traffic is flowing: the clock keeps to real time, so timers
+        // still fire while media streams without a pause.
         if view.waiting() {
+            let (since, from) = *waiting_since.get_or_insert((std::time::Instant::now(), now));
             std::thread::sleep(std::time::Duration::from_millis(1));
+            let caught_up = (from + since.elapsed().as_secs_f64() * 1000.0).min(max_ms);
+            if let Some(t) = page
+                .next_timer_due()
+                .filter(|t| *t <= caught_up && !view.waiting_for_worker())
+            {
+                page.set_time(t.max(now));
+                waiting_since = None;
+            }
             continue;
         }
+        waiting_since = None;
         // The performance timeline measures what the page paints now (a
         // document waiting for its first contentful paint changed, input
         // events wait for the frame that ends them).
@@ -1554,6 +1791,7 @@ pub(crate) fn drive(
             (Some(t), f) if t <= max_ms && f.is_none_or(|f| t < f) => page.set_time(t.max(now)),
             (_, Some(f)) if f <= max_ms => {
                 last_frame = Some(f);
+                last_frame_real = std::time::Instant::now();
                 page.run_animation_frame(f);
                 view.tick_animations(page);
                 // "Update the rendering": resize observations after style
@@ -1577,5 +1815,52 @@ fn next_frame(last: Option<f64>, now: f64) -> f64 {
         Some(l) if l + FRAME_MS > now => l + FRAME_MS,
         Some(l) => now + FRAME_MS - (now - l) % FRAME_MS,
         None => now + FRAME_MS,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn html_variants_are_found() {
+        let html = r##"<!doctype html>
+<meta charset=utf-8>
+<meta name="variant" content="?1-1000">
+<META content='?1001-last' NAME=variant>
+<meta name=variant content=?class=vrl,text>
+<meta name="variant" content="?1-1000">
+<meta name="viewport" content="width=device-width">
+<meta name="variant" content="#frag">
+<meta name="variant" content="?a=1&amp;b=2">"##;
+        assert_eq!(
+            html_variants(html),
+            ["?1-1000", "?1001-last", "?class=vrl,text", "?a=1&b=2"]
+        );
+        assert!(html_variants("<meta name=timeout content=long>").is_empty());
+    }
+
+    #[test]
+    fn variant_ids_keep_plain_ids() {
+        assert_eq!(variant_ids("a/b.html", &[]), ["a/b.html"]);
+        let v = vec!["?x".to_owned(), String::new()];
+        assert_eq!(variant_ids("a/b.html", &v), ["a/b.html?x", "a/b.html"]);
+        let job = Job {
+            id: "a/b.https.html?x=1".into(),
+            html: String::new(),
+        };
+        assert_eq!(job.path(), "a/b.https.html");
+    }
+
+    #[test]
+    fn js_variants_and_worker_pages() {
+        let src = "// META: global=window,dedicatedworker\n// META: variant=?1-10\n// META: variant=?11-last\ntest(() => {});\n";
+        assert_eq!(js_variants(src), ["?1-10", "?11-last"]);
+        let jobs = worker_jobs("d", "t.any.js", src);
+        let ids: Vec<&str> = jobs.iter().map(|(id, _)| id.as_str()).collect();
+        assert_eq!(ids, ["d/t.any.worker.html?1-10", "d/t.any.worker.html?11-last"]);
+        assert!(jobs[0].1.contains("new Worker(\"t.any.worker.js?1-10\")"));
+        let plain = worker_jobs("d", "t.any.js", "test(() => {});\n");
+        assert_eq!(plain[0].0, "d/t.any.worker.html");
     }
 }

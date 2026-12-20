@@ -69,6 +69,8 @@ pub(crate) struct Outbox {
     /// The document has had a user gesture (sticky activation: the
     /// autoplay policy lets it play media with sound).
     pub(crate) sticky_activation: bool,
+    /// Activation-triggering input events so far.
+    pub(crate) activations: u64,
 }
 
 impl Outbox {
@@ -666,6 +668,10 @@ impl ViewHost for RendererView {
 
     fn has_sticky_activation(&self) -> bool {
         self.outbox.borrow().sticky_activation
+    }
+
+    fn user_activations(&self) -> u64 {
+        self.outbox.borrow().activations
     }
 
     fn has_user_activation(&self) -> bool {
