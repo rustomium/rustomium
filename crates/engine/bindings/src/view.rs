@@ -670,8 +670,10 @@ pub trait ViewHost: std::fmt::Debug {
     /// timeline (paint timing, largest contentful paint, layout shifts;
     /// see [`crate::timeline`]), with the elements' boxes when `boxes`.
     /// When `key` is the key of the current frame, only that is said
-    /// ([`PaintedFrame::unchanged`]). Uses the current layout (forces
-    /// one only if it is stale). `None`: nothing is rendered.
+    /// ([`PaintedFrame::unchanged`]). A host that paints answers with the
+    /// layout of its last paint (DOM changes since are the next frame's);
+    /// one that does not lays out first if the layout is stale. `None`:
+    /// nothing is rendered.
     fn painted(
         &self,
         _dom: &Dom,

@@ -704,6 +704,30 @@ impl Engine {
         self.layout.as_ref()
     }
 
+    /// Hashes the inputs the last layout (or the paint-only patch of it
+    /// that kept it) was made for: the DOM and style versions.
+    pub(crate) fn hash_layout_inputs(&self, h: &mut impl std::hash::Hasher) {
+        use std::hash::Hash;
+        if let Some(k) = &self.key {
+            k.document.hash(h);
+            k.doc_version.hash(h);
+            k.style_generation.hash(h);
+            k.rules_generation.hash(h);
+            k.layout_generation.hash(h);
+            k.anim_generation.hash(h);
+        }
+    }
+
+    /// Whether no node of `document` changed since the last layout (its
+    /// boxes are then all of connected nodes).
+    pub(crate) fn layout_dom_current(&self, dom: &Dom, document: NodeId) -> bool {
+        self.key.is_some_and(|k| {
+            k.document == document
+                && dom.contains(document)
+                && k.doc_version == dom.document_version(dom.node_document(document))
+        })
+    }
+
     /// Resolves the document's styles for the current inputs: only what
     /// the DOM changes since the last resolve can affect when possible
     /// (see [`Stylist::resolve_incremental`]), else everything.
@@ -4418,6 +4442,40 @@ mod tests {
         assert_same_as_fresh(&mut engine, &dom, document);
         assert_eq!(engine.layout_count, 1, "kept");
         assert!(engine.layout_is_current(&dom, document));
+    }
+
+    #[test]
+    fn painted_frames_are_the_last_layout() {
+        let (mut engine, mut dom, document) =
+            engine_for("<p id=a>one</p><p id=b>two</p><p id=c>three</p>");
+        engine.ensure_layout(&dom, document);
+        let first = engine
+            .painted(&dom, document, 0, true, false)
+            .expect("a frame");
+        let a = by_id(&dom, document, "a");
+        let b = by_id(&dom, document, "b");
+        assert!(first.boxes.iter().any(|x| x.node == a));
+        // Changes after the paint are the next frame's: no layout here,
+        // and nothing of what was removed since.
+        dom.remove(a);
+        let count = engine.layout_count;
+        let same = engine
+            .painted(&dom, document, first.key, true, false)
+            .expect("a frame");
+        assert!(same.unchanged, "the same layout");
+        let frame = engine
+            .painted(&dom, document, 0, true, false)
+            .expect("a frame");
+        assert_eq!(engine.layout_count, count, "no layout");
+        assert!(frame.boxes.iter().all(|x| x.node != a));
+        assert!(frame.content.iter().all(|x| x.node != a));
+        assert!(frame.boxes.iter().any(|x| x.node == b));
+        // Hosts that do not paint lay the changes out.
+        let fresh = engine
+            .painted(&dom, document, frame.key, true, true)
+            .expect("a frame");
+        assert_eq!(engine.layout_count, count + 1);
+        assert!(fresh.boxes.iter().any(|x| x.node == b));
     }
 
     #[test]

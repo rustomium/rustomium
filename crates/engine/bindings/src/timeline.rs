@@ -459,19 +459,24 @@ fn frame_entries(
     }
     // Largest contentful paint.
     let mut lcp: Option<(f64, NodeId, Option<String>, bool)> = None;
-    let mut seen: Vec<(NodeId, Option<String>)> = Vec::new();
+    let mut seen: HashSet<(NodeId, Option<String>)> = HashSet::new();
     if !lcp_done {
         let dom = env.dom.borrow();
         let st = env.state.borrow();
         let w = st.timeline.windows.iter().find(|w| w.realm == Some(realm));
         let already = |k: &(NodeId, Option<String>)| w.is_some_and(|w| w.lcp_seen.contains(k));
         // Text: the union of an element's visible text.
+        // (In paint order; `text_at` indexes it by element.)
         let mut text: Vec<(NodeId, RectF)> = Vec::new();
+        let mut text_at: HashMap<NodeId, usize> = HashMap::new();
         for c in &frame.content {
             match c.kind {
-                PaintedContentKind::Text => match text.iter_mut().find(|(n, _)| *n == c.node) {
-                    Some((_, r)) => *r = union(r, &c.visible),
-                    None => text.push((c.node, c.visible)),
+                PaintedContentKind::Text => match text_at.get(&c.node) {
+                    Some(&i) => text[i].1 = union(&text[i].1, &c.visible),
+                    None => {
+                        text_at.insert(c.node, text.len());
+                        text.push((c.node, c.visible));
+                    }
                 },
                 PaintedContentKind::Image => {
                     // Background images of the root and the body paint
@@ -493,7 +498,7 @@ fn frame_entries(
                     // a background (as in current engines), not content.
                     let vp = &frame.viewport;
                     if visible > 0.0 && visible >= vp.width * vp.height - 0.5 {
-                        seen.push(key.clone());
+                        seen.insert(key.clone());
                         continue;
                     }
                     let mut size = visible;
@@ -506,7 +511,7 @@ fn frame_entries(
                     // Not painted while out of the viewport: considered
                     // again once it shows.
                     if visible > 0.0 {
-                        seen.push(key.clone());
+                        seen.insert(key.clone());
                     }
                     if size > 0.0 && lcp.as_ref().is_none_or(|l| size > l.0) {
                         lcp = Some((size, c.node, c.url.clone(), true));
@@ -522,7 +527,7 @@ fn frame_entries(
             }
             let size = area(&r);
             if size > 0.0 {
-                seen.push(key);
+                seen.insert(key);
             }
             if size > 0.0 && lcp.as_ref().is_none_or(|l| size > l.0) {
                 lcp = Some((size, node, None, false));

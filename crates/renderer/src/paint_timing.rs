@@ -28,19 +28,42 @@ fn rect_f(r: Rect) -> RectF {
 
 impl Engine {
     /// See [`rustomium_bindings::view::ViewHost::painted`]: `document` is
-    /// this engine's document or that of a frame below it.
+    /// this engine's document or that of a frame below it. With `fresh`,
+    /// a stale layout is redone first (hosts that do not paint); without,
+    /// the frame is the last layout, the one the last paint showed (a
+    /// renderer: DOM changes since then are the next frame's, and laying
+    /// them out here would only add a layout between paint and the tasks
+    /// that follow it).
     pub(crate) fn painted(
         &mut self,
         dom: &Dom,
         document: NodeId,
         key: u64,
         boxes: bool,
+        fresh: bool,
     ) -> Option<PaintedFrame> {
+        if !fresh {
+            let frame = self.frame_docs.iter().any(|&(_, d)| d == document);
+            let laid_out = if frame {
+                // (A frame that has no engine yet has painted nothing.)
+                self.engine_for(document)?.0.last_layout().is_some()
+            } else {
+                self.last_layout().is_some()
+            };
+            if laid_out {
+                let engine = if frame {
+                    self.engine_for(document)?.0
+                } else {
+                    self
+                };
+                return engine.painted_here(dom, document, key, boxes, false);
+            }
+        }
         // A frame document is laid out by its frame's engine (never by
         // this one: that would replace the page's layout and styles, and
         // with them the before-change styles of its transitions).
         self.engine_for_document(dom, document)
-            .painted_here(dom, document, key, boxes)
+            .painted_here(dom, document, key, boxes, true)
     }
 
     /// [`Engine::painted`] for this engine's own document.
@@ -50,11 +73,17 @@ impl Engine {
         document: NodeId,
         key: u64,
         boxes: bool,
+        fresh: bool,
     ) -> Option<PaintedFrame> {
-        self.ensure_layout(dom, document);
         let mut h = std::collections::hash_map::DefaultHasher::new();
+        if fresh {
+            self.ensure_layout(dom, document);
+            dom.version().hash(&mut h);
+        } else {
+            // (Paint-only changes patch the layout in place.)
+            self.hash_layout_inputs(&mut h);
+        }
         self.layout_count.hash(&mut h);
-        dom.version().hash(&mut h);
         self.scroll.0.to_bits().hash(&mut h);
         self.scroll.1.to_bits().hash(&mut h);
         self.viewport.width.to_bits().hash(&mut h);
@@ -80,8 +109,17 @@ impl Engine {
             self.viewport.height,
         );
         let scan = self.last_layout()?.paint_scan(viewport, boxes);
+        // A layout older than the DOM (the frame painted before the last
+        // changes) has boxes of nodes removed since: they are not in the
+        // frame's document any more.
+        let stale = !fresh && !self.layout_dom_current(dom, document);
+        let connected =
+            |n: NodeId| !stale || (dom.contains(n) && dom.shadow_including_root(n) == document);
         let mut content = Vec::with_capacity(scan.items.len());
         for item in scan.items {
+            if !connected(item.node) {
+                continue;
+            }
             let mut natural = None;
             let mut url = None;
             let kind = match &item.kind {
@@ -154,6 +192,7 @@ impl Engine {
             boxes: scan
                 .boxes
                 .into_iter()
+                .filter(|b| connected(b.node))
                 .map(|b| PaintedBox {
                     node: b.node,
                     layout: rect_f(b.layout),
