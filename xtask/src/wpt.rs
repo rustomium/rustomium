@@ -1646,6 +1646,11 @@ pub(crate) fn drive(
     // clock): timers due all the time (`setInterval(f)`) do not hold
     // them back.
     let mut last_frame: Option<f64> = None;
+    // When the last animation frame ran, in real time: while tasks keep
+    // coming (or the clock waits for the network), frames still come
+    // every 16 ms of real time, as a browser's rendering opportunities do
+    // (a page polling `getStats()` in a loop still captures its canvas).
+    let mut last_frame_real = std::time::Instant::now();
     let mut console = Vec::new();
     loop {
         let now = page.time();
@@ -1662,6 +1667,27 @@ pub(crate) fn drive(
             released = true;
             page.set_load_delayed(false);
             continue;
+        }
+        let busy = delivered || view.waiting();
+        if busy
+            && page.has_animation_frame_callbacks()
+            && last_frame_real.elapsed() >= std::time::Duration::from_secs_f64(FRAME_MS / 1000.0)
+            && {
+                console.extend(page.take_console());
+                !console.iter().any(|m| m.text.starts_with("__WPT_RESULTS__"))
+            }
+        {
+            let f = next_frame(last_frame, now);
+            if f <= max_ms {
+                last_frame = Some(f);
+                last_frame_real = std::time::Instant::now();
+                page.run_animation_frame(f);
+                view.tick_animations(page);
+                page.update_resize_observations();
+                page.update_intersection_observations();
+                page.update_timeline();
+                continue;
+            }
         }
         if delivered {
             continue;
@@ -1733,6 +1759,7 @@ pub(crate) fn drive(
             (Some(t), f) if t <= max_ms && f.is_none_or(|f| t < f) => page.set_time(t.max(now)),
             (_, Some(f)) if f <= max_ms => {
                 last_frame = Some(f);
+                last_frame_real = std::time::Instant::now();
                 page.run_animation_frame(f);
                 view.tick_animations(page);
                 // "Update the rendering": resize observations after style

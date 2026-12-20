@@ -883,6 +883,7 @@
       active: enc.active !== false, maxBitrate: enc.maxBitrate === undefined ? null : enc.maxBitrate,
       maxFramerate: enc.maxFramerate === undefined ? null : enc.maxFramerate,
       scaleResolutionDownBy: enc.scaleResolutionDownBy === undefined ? 1 : enc.scaleResolutionDownBy,
+      degradationPreference: ss.degradation || 'balanced',
     }), track ? track.id : '');
   }
   function watchTrack(sender, track) {
@@ -1327,6 +1328,9 @@
   function setIce(pc, state) {
     const s = PCS.get(pc);
     if (s.closed || s.ice === state) return;
+    // An agent that found its pair and finished checking at once still
+    // passes through 'connected' (as in Chrome; tests wait for it).
+    if (state === 'completed' && (s.ice === 'new' || s.ice === 'checking')) setIce(pc, 'connected');
     s.ice = state;
     fire(pc, new Event('iceconnectionstatechange'));
     fire(s.dtlsTransport.iceTransport, new Event('statechange'));

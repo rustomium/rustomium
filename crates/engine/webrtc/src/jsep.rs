@@ -1065,6 +1065,24 @@ impl Session {
                     }
                     slots.push(Slot::Transceiver(index));
                 }
+                // A remote offer that sends on a section adds its remote
+                // track right away (webrtc-pc §4.4.1.6, "process the
+                // addition of a remote track"): `track` fires before the
+                // answer, which callers often wait for.
+                applied.tracks = slots
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, slot)| match *slot {
+                        Slot::Transceiver(t)
+                            if !sdp.media[i].rejected()
+                                && sdp.media[i].direction().sends()
+                                && !self.transceivers[t].stopped =>
+                        {
+                            Some(t)
+                        }
+                        _ => None,
+                    })
+                    .collect();
                 self.pending_slots = Some(slots);
                 self.pending_remote = Some(Description { kind, sdp });
                 self.signaling = SignalingState::HaveRemoteOffer;

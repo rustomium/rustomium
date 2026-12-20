@@ -25,6 +25,7 @@ mod wasm_spec;
 mod webgl_cts;
 mod wpt;
 mod wpt_input;
+mod wpt_media;
 mod wpt_py;
 mod wpt_serve;
 

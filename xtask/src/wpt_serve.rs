@@ -462,6 +462,12 @@ pub(crate) struct WptView {
     /// Media jobs (recordings), run in process on `media`.
     jobs: Arc<WptJobs>,
     sessions: RefCell<Vec<(u64, u64)>>,
+    /// The page's own connection to the network service, locked to its
+    /// site like a renderer's: its peer connections, senders and players
+    /// (remote tracks are only given to the same site).
+    site_net: std::cell::OnceCell<Option<rustomium_net::NetClient>>,
+    /// Media elements playing remote WebRTC tracks.
+    players: crate::wpt_media::Players,
     /// `test_driver` input devices (see `crate::wpt_input`).
     pub(crate) input: RefCell<crate::wpt_input::InputState>,
     /// Permission states set by `test_driver.set_permission()`: name →
@@ -540,6 +546,8 @@ impl WptView {
             media: media.clone(),
             jobs: Arc::new(WptJobs::new(media)),
             sessions: RefCell::default(),
+            site_net: std::cell::OnceCell::new(),
+            players: crate::wpt_media::Players::default(),
             input: RefCell::default(),
             permissions: RefCell::default(),
             webauthn: RefCell::default(),
@@ -637,6 +645,25 @@ impl WptView {
     fn capture_allowed(&self, name: &str) -> bool {
         self.permissions.borrow().get(name)
             != Some(&rustomium_bindings::browser::PermissionState::Denied)
+    }
+
+    /// The page's site lock (as the browser locks its renderer).
+    fn site_lock(&self) -> rustomium_net::SiteLock {
+        rustomium_url::Url::parse(&self.url)
+            .map_or(rustomium_net::SiteLock::Opaque, |u| {
+                rustomium_net::SiteLock::for_url(&u)
+            })
+    }
+
+    /// The page's site-locked connection to the in-process network
+    /// service.
+    fn site_net(&self) -> Option<&rustomium_net::NetClient> {
+        self.site_net
+            .get_or_init(|| {
+                let net = wpt_net()?;
+                net.connect(self.site_lock()).ok().map(|(_, c)| c)
+            })
+            .as_ref()
     }
 
     /// Answers capture requests (fake devices, auto-granted): returns
@@ -796,6 +823,8 @@ impl WptView {
     /// Returns whether anything was delivered.
     pub(crate) fn pump(&self, page: &mut Page) -> bool {
         let captured = self.pump_capture(page) | self.pump_clipboard(page);
+        let news = self.players.existing(|p| p.take()).unwrap_or_default();
+        let captured = crate::wpt_media::deliver(page, news) | captured;
         let requests = std::mem::take(&mut *self.net.borrow_mut());
         let mut any = captured || !requests.is_empty();
         let agent = page.agent().clone();
@@ -912,7 +941,9 @@ impl WptView {
 
     /// Whether requests are waiting for a service worker's answer.
     pub(crate) fn waiting(&self) -> bool {
-        self.pending.get() > 0 || rtc_busy()
+        self.pending.get() > 0
+            || rtc_busy()
+            || self.players.existing(|p| p.busy()).unwrap_or(false)
     }
 
     /// Loads the images of `<img>` elements whose source changed (HTML
@@ -1352,7 +1383,7 @@ impl ViewHost for WptView {
         certificate: bool,
         sink: rustomium_bindings::webrtc::RtcSink,
     ) -> Result<Box<dyn rustomium_bindings::webrtc::RtcPort>, String> {
-        let net = wpt_net().ok_or("no network service")?;
+        let net = self.site_net().ok_or("no network service")?;
         #[derive(Debug)]
         struct Port(rustomium_net::RtcHandle);
         impl rustomium_bindings::webrtc::RtcPort for Port {
@@ -1468,9 +1499,49 @@ impl ViewHost for WptView {
         }
     }
 
+    /// Media elements playing remote WebRTC tracks get players (see
+    /// `crate::wpt_media`); other loads are not taken.
+    fn media_command(
+        &self,
+        element: u64,
+        command: rustomium_media::element::Command,
+        params: rustomium_media::client::LoadParams,
+    ) -> bool {
+        if !crate::wpt_media::takes(&command, &params) {
+            self.players.existing(|p| p.destroy(element));
+            return false;
+        }
+        let create = || {
+            let net = wpt_net()?;
+            Some(crate::wpt_media::WptPlayers::new(net, self.site_lock()))
+        };
+        let is_load = matches!(command, rustomium_media::element::Command::Load { .. });
+        let done = if is_load {
+            self.players.with(create, |p| p.command(element, command, &params))
+        } else {
+            self.players.existing(|p| p.command(element, command, &params))
+        };
+        done.is_some()
+    }
+
+    fn media_destroy(&self, element: u64) {
+        self.players.existing(|p| p.destroy(element));
+    }
+
+    fn media_grab_frame(
+        &self,
+        element: u64,
+        request: u64,
+        timeout: std::time::Duration,
+    ) -> Option<(u64, Option<rustomium_media::protocol::GrabbedFrame>)> {
+        self.players
+            .existing(|p| p.grab_frame(element, request, timeout))
+            .flatten()
+    }
+
     /// Senders encode in process (WPT has no media process).
     fn media_send(&self, command: rustomium_media::protocol::RendererToMedia) -> bool {
-        match wpt_net() {
+        match self.site_net() {
             Some(net) => {
                 self.media.command(command, net);
                 true

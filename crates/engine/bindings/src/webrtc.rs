@@ -828,6 +828,8 @@ fn n_send_media(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
             .filter(|s| s.is_finite())
             .unwrap_or(1.0)
             .clamp(1.0, 1024.0),
+        maintain_resolution: enc.get("degradationPreference").and_then(Json::as_str)
+            == Some("maintain-resolution"),
     };
     let Some(host) = crate::view::host_of(vm) else {
         return Ok(Value::Bool(false));
