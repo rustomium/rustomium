@@ -247,6 +247,9 @@ const TREES: &[&str] = &[
     // Media Capture and Streams (fake devices, granted as with Chrome's
     // `--use-fake-ui-for-media-stream`).
     "mediacapture-streams",
+    // Screen Capture (`getDisplayMedia`) and Capture Handle.
+    "screen-capture",
+    "mediacapture-handle",
     // Origins: `document.domain`, cross-origin objects, origin inheritance
     // and origin-keyed agent clusters.
     "html/browsers/origin",
@@ -1694,7 +1697,9 @@ pub(crate) fn drive(
             && last_frame_real.elapsed() >= std::time::Duration::from_secs_f64(FRAME_MS / 1000.0)
             && {
                 console.extend(page.take_console());
-                !console.iter().any(|m| m.text.starts_with("__WPT_RESULTS__"))
+                !console
+                    .iter()
+                    .any(|m| m.text.starts_with("__WPT_RESULTS__"))
             }
         {
             let f = next_frame(last_frame, now);
@@ -1858,7 +1863,10 @@ mod tests {
         assert_eq!(js_variants(src), ["?1-10", "?11-last"]);
         let jobs = worker_jobs("d", "t.any.js", src);
         let ids: Vec<&str> = jobs.iter().map(|(id, _)| id.as_str()).collect();
-        assert_eq!(ids, ["d/t.any.worker.html?1-10", "d/t.any.worker.html?11-last"]);
+        assert_eq!(
+            ids,
+            ["d/t.any.worker.html?1-10", "d/t.any.worker.html?11-last"]
+        );
         assert!(jobs[0].1.contains("new Worker(\"t.any.worker.js?1-10\")"));
         let plain = worker_jobs("d", "t.any.js", "test(() => {});\n");
         assert_eq!(plain[0].0, "d/t.any.worker.html");
