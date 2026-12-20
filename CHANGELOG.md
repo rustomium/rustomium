@@ -5,6 +5,43 @@ libraries have their own changelogs and versions.
 
 ## [Unreleased]
 
+## [0.1.0-alpha.18] - 2026-12-20
+
+### Added
+
+- **AudioWorklet:** `audioWorklet.addModule()`, `AudioWorkletNode` and
+  `AudioWorkletProcessor`, with processors running on their own audio
+  thread. Also `MediaStreamAudioDestinationNode`,
+  `MediaStreamTrackAudioSourceNode`, and the choice of audio output device
+  (`setSinkId`, `selectAudioOutput`, `AudioContext.sinkId`).
+- **Screen sharing (Windows):** `getDisplayMedia()` with a picker for a
+  screen or a window, a sharing bar to stop it, `CaptureController`, and
+  `MediaStreamTrackProcessor` to read the frames of a track. Tab and system
+  audio capture are not available yet.
+- **Recording and media processing:** `MediaRecorder` (WebM),
+  `captureStream()` on canvas, video and audio elements, and WebCodecs
+  (`VideoEncoder`/`VideoDecoder`, `AudioEncoder`/`AudioDecoder`,
+  `VideoFrame`, `AudioData`).
+- **Gamepads:** the Gamepad API, with XInput and Windows.Gaming.Input on
+  Windows and evdev on Linux.
+- **Files and sign-in:** the origin private file system
+  (`navigator.storage.getDirectory()`), the file and folder pickers
+  (`showOpenFilePicker`, `showSaveFilePicker`, `showDirectoryPicker`),
+  Credential Management and Web Authentication (on Windows through
+  Windows Hello, security keys and phones; not yet on Linux and macOS).
+- **Clipboard and input:** `navigator.clipboard.read()`/`write()` with
+  HTML, PNG and web custom formats, Touch Events and `touch-action`, and
+  Pointer Lock.
+- **More Web APIs:** the performance timeline (`PerformanceObserver`, paint
+  timing, largest contentful paint, layout shifts, event timing, long
+  tasks), `scheduler.postTask()`/`scheduler.yield()`, Web Locks, Media
+  Session (with the OS media overlay), Screen Wake Lock, Web Share,
+  `navigator.vibrate`, close watchers and invoker commands
+  (`commandfor`/`command`), the HTML Sanitizer API (`setHTML`,
+  `parseHTML`) and Trusted Types, the CSS Custom Highlight API,
+  `CustomStateSet` and `:state()`, `@scope`, `field-sizing`,
+  `scrollbar-gutter` and `-webkit-text-stroke`.
+
 ### Security
 
 - **Saved passwords and cookies protected by the system keyring on Linux
@@ -44,6 +81,22 @@ libraries have their own changelogs and versions.
   change keep their layout results and are looked at less often.
   Speedometer about 2% faster; its rich-text editor test 6%, the news site
   tests 4 to 5%.
+
+- **Faster start and page updates:** the GPU is set up on a thread while
+  the first frames are drawn on the CPU, compilations no longer wait for
+  the shared code stubs, `getElementById` and `#id` queries use an index,
+  minor garbage collections no longer walk the whole DOM, and `:has()`,
+  web font loads and stylesheets do less work after a change. The
+  performance timeline only does work for what changed in a frame.
+
+### Fixed
+
+- WebRTC: data channels deliver everything sent before `close()` and send
+  at full speed; connections notice a peer that went silent (ICE consent
+  freshness) and report "disconnected" after 5 seconds; the ICE state stays
+  "new" until a remote candidate is known.
+- Recovering from a lost GPU device no longer crashes the browser, and
+  `data:` URLs with spaces open as typed.
 
 ## [0.1.0-alpha.17] - 2026-12-17
 
