@@ -14,7 +14,12 @@
   const hidden = new WeakMap();
   const def = (o, name, desc) =>
     Object.defineProperty(o, name, Object.assign({ configurable: true, enumerable: true }, desc));
-  const getter = (o, name, get, set) => def(o, name, { get, set });
+  // Accessors named as WebIDL names them (`get x` / `set x`).
+  const named = (f, n) => {
+    if (typeof f === 'function') Object.defineProperty(f, 'name', { value: n, configurable: true });
+    return f;
+  };
+  const getter = (o, name, get, set) => def(o, name, { get: named(get, `get ${name}`), set: named(set, `set ${name}`) });
   const method = (o, name, value) => def(o, name, { value, writable: true });
   const global = (name, value) =>
     Object.defineProperty(G, name, { value, writable: true, configurable: true, enumerable: false });
@@ -882,7 +887,10 @@
     }
     get oldState() { return toggleState.get(this)[0]; }
     get newState() { return toggleState.get(this)[1]; }
-    get source() { return toggleState.get(this)[2]; }
+    get source() {
+      const src = toggleState.get(this)[2];
+      return src ? retargetAgainst(src, this.currentTarget) : null;
+    }
   }
   if (!G.ToggleEvent) global('ToggleEvent', ToggleEvent);
   const TE = G.ToggleEvent;
@@ -998,6 +1006,13 @@
       hideAllUntil(anc >= 0 ? stack[anc] : null, d, false, true);
       if (popoverType(el) !== type || !checkPopover(el, false, false, d)) return;
       stackOf(d).push(el);
+      // Esc hides it (its close watcher).
+      popoverWatchers.set(el, cwEstablish({
+        cancel: () => true,
+        close: () => { if (checkPopover(el, true, false, null)) hidePopover(el, true, true, false); },
+        enabled: () => true,
+        stale: () => !showing(el),
+      }));
     }
     const f = d.activeElement;
     prevFocus.set(el, f && f !== d.body ? f : null);
@@ -1024,6 +1039,8 @@
     }
     N.topLayer(el, 'remove');
     N.popoverState(el, false);
+    const pw = popoverWatchers.get(el);
+    if (pw) { popoverWatchers.delete(el); cwDestroy(pw); }
     const stack = stacks.get(d);
     if (stack) {
       const i = stack.indexOf(el);
@@ -1119,26 +1136,278 @@
     // Clicking a popover's invoker toggles it through activation instead.
     if (target && i < 0) {
       for (let n = target; n; n = n.parentNode) {
-        if (n.nodeType === 1 && (n.localName === 'button' || n.localName === 'input') && targetOf(n) === stack[stack.length - 1]) return;
+        if (n.nodeType !== 1) continue;
+        if ((n.localName === 'button' || n.localName === 'input') && targetOf(n) === stack[stack.length - 1]) return;
+        // A popover command button is an invoker too.
+        if (n.localName === 'button' && n.namespaceURI === 'http://www.w3.org/1999/xhtml'
+            && POPOVER_COMMANDS.includes((n.getAttribute('command') || '').toLowerCase())
+            && commandTargetOf(n) === stack[stack.length - 1]) return;
       }
     }
     hideAllUntil(i >= 0 ? stack[i] : null, d, false, true);
   });
+  // Esc is a close request: the newest group of close watchers (popovers,
+  // dialogs, CloseWatchers) gets it.
   N.setHook('escape', function () {
+    if (!doc()) return false;
+    return cwProcess();
+  });
+
+  // ------------------------------------------------------------ close watchers
+  // https://html.spec.whatwg.org/multipage/interaction.html#close-requests-and-close-watchers
+  // A watcher: { active, running, cancel(canPreventClose) → continue?,
+  // close(), enabled(), stale() }. Groups form per user activation, so a
+  // page cannot trap Esc with watchers it made on its own.
+  const cw = { groups: [], allowed: 1, nextAllowsNewGroup: true, seenAt: 0, historySeen: 0 };
+  // "Notify the close watcher manager about user activation", for the
+  // activations since the last look.
+  const cwNotice = () => {
+    if (cw.nextAllowsNewGroup && N.activations() > cw.seenAt) {
+      cw.allowed++;
+      cw.nextAllowsNewGroup = false;
+    }
+  };
+  const docActive = () => {
     const d = doc();
-    if (!d) return false;
-    const stack = stackOf(d);
-    if (stack.length) {
-      hidePopover(stack[stack.length - 1], true, true, false);
-      return true;
+    return !!d && d.defaultView === G;
+  };
+  function cwEstablish(w) {
+    cwNotice();
+    w.active = true;
+    w.running = false;
+    if (cw.groups.length < cw.allowed) cw.groups.push([w]);
+    else cw.groups[cw.groups.length - 1].push(w);
+    cw.nextAllowsNewGroup = true;
+    cw.seenAt = N.activations();
+    return w;
+  }
+  function cwDestroy(w) {
+    w.active = false;
+    for (let i = 0; i < cw.groups.length; i++) {
+      const j = cw.groups[i].indexOf(w);
+      if (j < 0) continue;
+      cw.groups[i].splice(j, 1);
+      if (cw.groups[i].length === 0) cw.groups.splice(i, 1);
+      return;
     }
-    // The topmost modal dialog gets `cancel`, then closes.
-    const dlg = topModal(d);
-    if (dlg) {
-      requestClose(dlg, null);
-      return true;
+  }
+  function cwClose(w) {
+    if (!w.active || !docActive()) return;
+    cwDestroy(w);
+    w.close();
+  }
+  // "Request to close": `cancel` (cancelable only with history-action
+  // activation when Esc asked), then close.
+  function cwRequestClose(w, requireHistoryActivation) {
+    if (!w.active || !w.enabled() || w.running || !docActive()) return true;
+    cwNotice();
+    const n = N.activations();
+    const canPreventClose = !requireHistoryActivation ||
+      (cw.groups.length < cw.allowed && n > cw.historySeen && n > 0);
+    w.running = true;
+    let go;
+    try {
+      go = w.cancel(canPreventClose);
+    } finally {
+      w.running = false;
     }
+    if (!go && canPreventClose) {
+      cw.historySeen = n;
+      return false;
+    }
+    if (!w.active) return true;
+    cwClose(w);
+    return true;
+  }
+  // "Process close watchers" (a close request, Esc).
+  function cwProcess() {
+    cwNotice();
+    for (const g of cw.groups.slice()) for (const w of g.slice()) if (w.stale && w.stale()) cwDestroy(w);
+    let processed = false;
+    if (cw.groups.length) {
+      const group = cw.groups[cw.groups.length - 1].slice();
+      for (let i = group.length - 1; i >= 0; i--) {
+        const w = group[i];
+        if (w.active && w.enabled()) processed = true;
+        if (!cwRequestClose(w, true)) break;
+      }
+    }
+    if (cw.allowed > 1) cw.allowed--;
+    return processed;
+  }
+  const popoverWatchers = new WeakMap();
+
+  if (G.EventTarget && G.Window && G.Document) {
+    const watchers = new WeakMap();
+    const state = (o) => {
+      const w = watchers.get(o);
+      if (!w) throw new TypeError('Illegal invocation');
+      return w;
+    };
+    class CloseWatcher extends EventTarget {
+      constructor(options) {
+        super();
+        if (!docActive()) throw domError("Failed to construct 'CloseWatcher': The document is not fully active.", 'InvalidStateError');
+        const self = this;
+        const w = {
+          cancel: (canPreventClose) => N.dispatch(self, trusted(new Event('cancel', { cancelable: canPreventClose }))),
+          close: () => { N.dispatch(self, trusted(new Event('close'))); },
+          enabled: () => true,
+          stale: () => false,
+        };
+        watchers.set(this, w);
+        cwEstablish(w);
+        const signal = options === undefined || options === null ? undefined : options.signal;
+        if (signal !== undefined) {
+          if (!(signal instanceof AbortSignal)) throw new TypeError("Failed to construct 'CloseWatcher': Failed to read the 'signal' property from 'CloseWatcherOptions': Failed to convert value to 'AbortSignal'.");
+          if (signal.aborted) cwDestroy(w);
+          else signal.addEventListener('abort', () => cwDestroy(w));
+        }
+      }
+      requestClose() { cwRequestClose(state(this), false); }
+      close() { cwClose(state(this)); }
+      destroy() { cwDestroy(state(this)); }
+    }
+    for (const t of ['cancel', 'close']) {
+      const slot = new WeakMap();
+      getter(CloseWatcher.prototype, 'on' + t, function () { return slot.get(this) || null; }, function (v) {
+        const old = slot.get(this);
+        if (old) this.removeEventListener(t, old);
+        if (typeof v === 'function' || (v !== null && typeof v === 'object')) {
+          slot.set(this, v);
+          this.addEventListener(t, v);
+        } else {
+          slot.delete(this);
+        }
+      });
+    }
+    Object.defineProperty(CloseWatcher.prototype, Symbol.toStringTag, { value: 'CloseWatcher', configurable: true });
+    global('CloseWatcher', CloseWatcher);
+  }
+
+  // ------------------------------------------------------------ invoker commands
+  // https://html.spec.whatwg.org/multipage/form-elements.html#attr-button-command
+  const commandEvents = new WeakMap();
+  const shadowAncestor = (root, b) => {
+    for (let n = b; n; n = n.parentNode || n.host || null) if (n === root) return true;
     return false;
+  };
+  // "Retarget A against B".
+  const retargetAgainst = (a, b) => {
+    while (a) {
+      const r = a.getRootNode();
+      if (!(r instanceof ShadowRoot) || (b && shadowAncestor(r, b))) return a;
+      a = r.host;
+    }
+    return a;
+  };
+  class CommandEvent extends Event {
+    constructor(type, init) {
+      super(type, init);
+      init = init === undefined || init === null ? {} : init;
+      const src = init.source;
+      if (src !== undefined && src !== null && !(src instanceof Element)) {
+        throw new TypeError("Failed to construct 'CommandEvent': Failed to read the 'source' property from 'CommandEventInit': Failed to convert value to 'Element'.");
+      }
+      commandEvents.set(this, [src || null, init.command === undefined ? '' : String(init.command)]);
+    }
+    get source() {
+      const st = commandEvents.get(this);
+      if (!st) throw new TypeError('Illegal invocation');
+      return st[0] ? retargetAgainst(st[0], this.currentTarget) : null;
+    }
+    get command() {
+      const st = commandEvents.get(this);
+      if (!st) throw new TypeError('Illegal invocation');
+      return st[1];
+    }
+  }
+  Object.defineProperty(CommandEvent.prototype, Symbol.toStringTag, { value: 'CommandEvent', configurable: true });
+  if (!G.CommandEvent) global('CommandEvent', CommandEvent);
+  const KNOWN_COMMANDS = ['toggle-popover', 'show-popover', 'hide-popover', 'close', 'request-close', 'show-modal'];
+  const DIALOG_COMMANDS = ['show-modal', 'close', 'request-close'];
+  const POPOVER_COMMANDS = ['toggle-popover', 'show-popover', 'hide-popover'];
+  const commandTargets = new WeakMap();
+  function commandTargetOf(el) {
+    const ex = commandTargets.get(el);
+    if (ex && el.hasAttribute('commandfor')) {
+      return ex.isConnected && shadowAncestor(ex.getRootNode(), el) ? ex : null;
+    }
+    const id = el.getAttribute('commandfor');
+    if (id === null || id === '') return null;
+    const root = el.getRootNode();
+    return root.getElementById ? root.getElementById(id) : null;
+  }
+  const BP = G.HTMLButtonElement && HTMLButtonElement.prototype;
+  if (BP) {
+    getter(BP, 'command', function () {
+      const v = this.getAttribute('command');
+      if (v === null) return '';
+      if (v.startsWith('--')) return v;
+      const l = v.toLowerCase();
+      return KNOWN_COMMANDS.includes(l) ? l : '';
+    }, function (v) { this.setAttribute('command', String(v)); });
+    getter(BP, 'commandForElement', function () {
+      return commandTargetOf(this);
+    }, function (v) {
+      if (v === null || v === undefined) {
+        commandTargets.delete(this);
+        this.removeAttribute('commandfor');
+        return;
+      }
+      if (!(v instanceof Element)) throw new TypeError("Failed to set the 'commandForElement' property on 'HTMLButtonElement': The provided value is not of type 'Element'.");
+      commandTargets.set(this, v);
+      this.setAttribute('commandfor', '');
+    });
+  }
+  // The button activation behaviour for `commandfor` (called before the
+  // popover target one; `true`: the command took the activation).
+  N.setHook('commandActivate', function (el) {
+    if (el.localName !== 'button' || el.disabled) return false;
+    if (el.form) {
+      if (el.type === 'submit' || el.type === 'reset') return false;
+      // The Auto state with a form owner: neither submits nor commands.
+      const t = (el.getAttribute('type') || '').toLowerCase();
+      if (t !== 'button') return true;
+    }
+    const target = commandTargetOf(el);
+    if (!target) return false;
+    const raw = el.getAttribute('command');
+    if (raw === null) return true;
+    const lower = raw.toLowerCase();
+    const custom = raw.startsWith('--');
+    if (!custom && !KNOWN_COMMANDS.includes(lower)) return true;
+    const isPopover = popoverType(target) !== null;
+    const isDialog = target.localName === 'dialog' && target.namespaceURI === 'http://www.w3.org/1999/xhtml';
+    // "Is valid command": popover commands go to any HTML element (they
+    // only act on popovers), the others to elements that define them.
+    const html = target.namespaceURI === 'http://www.w3.org/1999/xhtml';
+    if (!custom && (!html || (!POPOVER_COMMANDS.includes(lower) && !(isDialog && DIALOG_COMMANDS.includes(lower))))) return true;
+    const command = custom ? raw : lower;
+    const go = N.dispatch(target, trusted(new CommandEvent('command', { cancelable: true, composed: true, command, source: el })));
+    if (!go || !target.isConnected || custom) return true;
+    const open = isPopover && showing(target);
+    if (isPopover && command === 'hide-popover') {
+      if (open && checkPopover(target, true, false, null)) hidePopover(target, true, true, false);
+    } else if (isPopover && command === 'toggle-popover') {
+      if (open) {
+        if (checkPopover(target, true, false, null)) hidePopover(target, true, true, false);
+      } else if (checkPopover(target, false, false, el.ownerDocument)) showPopover(target, false, el);
+    } else if (isPopover && command === 'show-popover') {
+      if (!open && checkPopover(target, false, false, el.ownerDocument)) showPopover(target, false, el);
+    } else if (isDialog) {
+      const value = el.hasAttribute('value') ? el.getAttribute('value') : null;
+      if (command === 'show-modal') {
+        if (!target.hasAttribute('open') && target.isConnected && !showing(target)) {
+          try { target.showModal(); } catch (e) { /* not shown */ }
+        }
+      } else if (command === 'close') {
+        if (target.hasAttribute('open')) closeDialog(target, value);
+      } else if (command === 'request-close') {
+        if (target.hasAttribute('open')) requestClose(target, value);
+      }
+    }
+    return true;
   });
 
   // ------------------------------------------------------------ dialog
@@ -1169,10 +1438,36 @@
       if (f && f !== dlg.ownerDocument.body && !dlg.contains(f) && f.blur) f.blur();
     }
   }
+  // The dialog's close watcher (HTML "set the dialog close watcher"): Esc
+  // fires `cancel` and closes it unless `closedby=none`.
+  const dialogWatchers = new WeakMap();
+  const requestResults = new WeakMap();
+  const requesting = new WeakSet();
+  function setDialogWatcher(dlg) {
+    const old = dialogWatchers.get(dlg);
+    if (old) cwDestroy(old);
+    dialogWatchers.set(dlg, cwEstablish({
+      cancel: (canPreventClose) => N.dispatch(dlg, trusted(new Event('cancel', { cancelable: canPreventClose }))),
+      close: () => {
+        const r = requestResults.has(dlg) ? requestResults.get(dlg) : null;
+        requestResults.delete(dlg);
+        closeDialog(dlg, r);
+      },
+      // requestClose() closes even a `closedby=none` dialog ("enable
+      // close watcher for requestClose()").
+      enabled: () => requesting.has(dlg) || dlg.closedBy !== 'none',
+      stale: () => !dlg.isConnected || !dlg.hasAttribute('open'),
+    }));
+  }
+  function dropDialogWatcher(dlg) {
+    const w = dialogWatchers.get(dlg);
+    if (w) { dialogWatchers.delete(dlg); cwDestroy(w); }
+  }
   function closeDialog(dlg, result) {
     if (!dlg.hasAttribute('open')) return;
     fireBeforeToggle(dlg, 'open', 'closed', false, null);
     if (!dlg.hasAttribute('open')) return;
+    dropDialogWatcher(dlg);
     dlg.removeAttribute('open');
     N.modalState(dlg, false);
     const i = modalStack.indexOf(dlg);
@@ -1187,8 +1482,19 @@
   }
   function requestClose(dlg, result) {
     if (!dlg.hasAttribute('open')) return;
-    const go = N.dispatch(dlg, trusted(new Event('cancel', { cancelable: true })));
-    if (go) closeDialog(dlg, result);
+    const w = dialogWatchers.get(dlg);
+    if (!w || !w.active) {
+      const go = N.dispatch(dlg, trusted(new Event('cancel', { cancelable: true })));
+      if (go) closeDialog(dlg, result);
+      return;
+    }
+    requestResults.set(dlg, result);
+    requesting.add(dlg);
+    try {
+      cwRequestClose(w, false);
+    } finally {
+      requesting.delete(dlg);
+    }
   }
   if (DLG) {
     getter(DLG, 'returnValue', function () {
@@ -1211,6 +1517,7 @@
       this.setAttribute('open', '');
       const f = this.ownerDocument.activeElement;
       dialogFocus.set(this, f && f !== this.ownerDocument.body ? f : null);
+      setDialogWatcher(this);
       queueToggle(this, 'closed', 'open', null);
       focusDialog(this);
     });
@@ -1232,6 +1539,7 @@
       N.topLayer(this, 'add');
       dialogFocus.set(this, f && f !== this.ownerDocument.body ? f : null);
       hideAllUntil(null, this.ownerDocument, false, true);
+      setDialogWatcher(this);
       queueToggle(this, 'closed', 'open', null);
       focusDialog(this);
     });

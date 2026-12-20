@@ -2046,7 +2046,18 @@ pub mod activation {
         let disabled = with_dom(vm, |d| owner::is_disabled(d, el));
         // The popover target attribute activation behaviour (the hook
         // skips submit buttons with a form owner).
+        // `commandfor` (buttons) first; a command takes the activation.
+        let commanded = !disabled
+            && with_dom(vm, |d| {
+                d.is_html_element(el, "button") && d.get_attribute(el, "commandfor").is_some()
+            })
+            && {
+                let w = crate::wrap(vm, el);
+                crate::view::call_hook(vm, "commandActivate", &[w])?
+                    .is_some_and(|v| v.to_boolean())
+            };
         if !disabled
+            && !commanded
             && with_dom(vm, |d| {
                 (d.is_html_element(el, "button") || d.is_html_element(el, "input"))
                     && d.get_attribute(el, "popovertarget").is_some()
