@@ -1437,10 +1437,10 @@ impl ViewHost for WptView {
                         RTC_SILENCE_UNTIL.store(0, std::sync::atomic::Ordering::Relaxed);
                     }
                 }
-                rustomium_webrtc::transport::RtcEvent::Closed { .. } => {
-                    if live.swap(false, std::sync::atomic::Ordering::Relaxed) {
-                        RTC_LIVE.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
-                    }
+                rustomium_webrtc::transport::RtcEvent::Closed { .. }
+                    if live.swap(false, std::sync::atomic::Ordering::Relaxed) =>
+                {
+                    RTC_LIVE.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
                 }
                 _ => {}
             }

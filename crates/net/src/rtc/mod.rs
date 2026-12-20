@@ -1012,12 +1012,12 @@ impl Peer {
         if self.queues.get(&channel).is_some_and(|q| !q.is_empty()) {
             return;
         }
-        if let Some(mut ch) = self.rtc.channel(cid) {
-            if ch.buffered_amount() > 0 {
-                // Hear when SCTP has sent the rest.
-                ch.set_buffered_amount_low_threshold(0);
-                return;
-            }
+        if let Some(mut ch) = self.rtc.channel(cid)
+            && ch.buffered_amount() > 0
+        {
+            // Hear when SCTP has sent the rest.
+            ch.set_buffered_amount_low_threshold(0);
+            return;
         }
         self.closing_channels.remove(&channel);
         self.rtc.direct_api().close_data_channel(cid);
