@@ -87658,6 +87658,7 @@ fullscreen/model/remove-last-sibling.html#Remove the last of two sibling element
 fullscreen/model/remove-last.html#Remove the last element on the fullscreen element stack
 fullscreen/model/remove-parent.html#Remove the parent of the fullscreen element
 fullscreen/model/remove-single.html#Remove the single element on the fullscreen element stack
+gamepad/gamepad-default-permissions-policy.https.sub.html
 gamepad/gamepad-default-permissions-policy.https.sub.html#Permissions-Policy allow="gamepad" allows cross-origin by default.
 gamepad/gamepad-default-permissions-policy.https.sub.html#Permissions-Policy allow="gamepad" allows cross-origin with feature allowed.
 gamepad/gamepad-default-permissions-policy.https.sub.html#Permissions-Policy allow="gamepad" allows same-origin by default.
@@ -100000,17 +100001,22 @@ screen-wake-lock/idlharness.https.window.html#WakeLockSentinel interface object 
 screen-wake-lock/idlharness.https.window.html#WakeLockSentinel interface: attribute onrelease
 screen-wake-lock/idlharness.https.window.html#WakeLockSentinel interface: attribute released
 screen-wake-lock/idlharness.https.window.html#WakeLockSentinel interface: attribute type
+screen-wake-lock/wakelock-disabled-by-permissions-policy.https.html
 screen-wake-lock/wakelock-disabled-by-permissions-policy.https.html#Permissions-Policy header "screen-wake-lock=()" disallows cross-origin iframes.
 screen-wake-lock/wakelock-disabled-by-permissions-policy.https.html#Permissions-Policy header "screen-wake-lock=()" disallows same-origin iframes.
 screen-wake-lock/wakelock-document-hidden.https.html
 screen-wake-lock/wakelock-document-hidden.https.html#Screen wake locks are released when the document the page is hidden
 screen-wake-lock/wakelock-document-hidden.https.html#navigator.wakeLock.request('screen') fails when the document is hidden
+screen-wake-lock/wakelock-enabled-by-permissions-policy-attribute-redirect-on-load.https.html
 screen-wake-lock/wakelock-enabled-by-permissions-policy-attribute-redirect-on-load.https.html#Permissions-Policy allow="screen-wake-lock" allows same-origin relocation
 screen-wake-lock/wakelock-enabled-by-permissions-policy-attribute-redirect-on-load.https.html#Permissions-Policy allow="screen-wake-lock" disallows cross-origin relocation
+screen-wake-lock/wakelock-enabled-by-permissions-policy-attribute.https.html
 screen-wake-lock/wakelock-enabled-by-permissions-policy-attribute.https.html#Permissions policy "screen-wake-lock" can be enabled in cross-origin iframe using allow="screen-wake-lock" attribute
 screen-wake-lock/wakelock-enabled-by-permissions-policy-attribute.https.html#Permissions policy "screen-wake-lock" can be enabled in same-origin iframe using allow="screen-wake-lock" attribute
+screen-wake-lock/wakelock-enabled-by-permissions-policy.https.html
 screen-wake-lock/wakelock-enabled-by-permissions-policy.https.html#Permissions-Policy header "screen-wake-lock=*" allows cross-origin iframes.
 screen-wake-lock/wakelock-enabled-by-permissions-policy.https.html#Permissions-Policy header "screen-wake-lock=*" allows same-origin iframes.
+screen-wake-lock/wakelock-enabled-on-self-origin-by-permissions-policy.https.html
 screen-wake-lock/wakelock-enabled-on-self-origin-by-permissions-policy.https.html#Permissions-Policy header "screen-wake-lock=self" allows same-origin iframes.
 screen-wake-lock/wakelock-enabled-on-self-origin-by-permissions-policy.https.html#Permissions-Policy header "screen-wake-lock=self" disallows cross-origin iframes.
 screen-wake-lock/wakelock-supported-by-permissions-policy.html#document.permissionsPolicy.features should advertise screen-wake-lock.
