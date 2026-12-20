@@ -46,7 +46,7 @@ const err = (f) => { try { f(); return 'ok'; } catch (e) { return e.name; } };\n
 fn unimplemented_operations_are_absent() {
     let out = run(&format!(
         "{LOG}
-        log('setHTML' in Element.prototype, 'beforeHTML' in Element.prototype, 'parseHTML' in Document);
+        log('beforeHTML' in Element.prototype, 'appendHTMLUnsafe' in Element.prototype);
         log('start' in HTMLMarqueeElement.prototype, 'oscpu' in navigator);
         // Members defined by the preludes are still there.
         log(typeof HTMLTableElement.prototype.insertRow, typeof HTMLMediaElement.prototype.play,
@@ -56,7 +56,7 @@ fn unimplemented_operations_are_absent() {
     assert_eq!(
         out,
         [
-            "false false false",
+            "false false",
             "false false",
             "function function function function function",
         ]

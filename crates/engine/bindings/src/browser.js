@@ -736,6 +736,750 @@
     });
   }
 
+  // ------------------------------------------------------------ Trusted Types
+  // https://w3c.github.io/trusted-types/dist/spec/ — the policy factory and
+  // the trusted value types. Sinks take them as strings; there is no
+  // `require-trusted-types-for` enforcement yet.
+  if (G.Document && G.Window && !Object.prototype.hasOwnProperty.call(G, "trustedTypes")) {
+    const TOKEN = {};
+    const values = new WeakMap();
+    const valueOf = (o, type) => {
+      const v = values.get(o);
+      if (!v || v[0] !== type) throw new TypeError('Illegal invocation');
+      return v[1];
+    };
+    const makeType = (type) => {
+      const C = class {
+        constructor(token, value) {
+          if (token !== TOKEN) throw new TypeError('Illegal constructor');
+          values.set(this, [type, value]);
+        }
+        toString() { return valueOf(this, type); }
+        toJSON() { return valueOf(this, type); }
+      };
+      Object.defineProperty(C, 'name', { value: type });
+      Object.defineProperty(C.prototype, Symbol.toStringTag, { value: type, configurable: true });
+      Object.defineProperty(G, type, { value: C, writable: true, configurable: true, enumerable: false });
+      return C;
+    };
+    const TrustedHTML = makeType('TrustedHTML');
+    const TrustedScript = makeType('TrustedScript');
+    const TrustedScriptURL = makeType('TrustedScriptURL');
+    if (typeof TrustedHTML.fromLiteral !== 'function') {
+      for (const [C] of [[TrustedHTML], [TrustedScript], [TrustedScriptURL]]) {
+        Object.defineProperty(C, 'fromLiteral', {
+          value: function fromLiteral(templateStringsArray) {
+            if (!Array.isArray(templateStringsArray) || !Array.isArray(templateStringsArray.raw) ||
+                templateStringsArray.length !== 1 || !Object.isFrozen(templateStringsArray)) {
+              throw new TypeError(`Failed to execute 'fromLiteral' on '${C.name}': Invalid template literal.`);
+            }
+            return new C(TOKEN, templateStringsArray[0]);
+          },
+          writable: true, configurable: true,
+        });
+      }
+    }
+    const policies = new WeakMap();
+    class TrustedTypePolicy {
+      constructor(token, name, options) {
+        if (token !== TOKEN) throw new TypeError('Illegal constructor');
+        policies.set(this, { name, options });
+      }
+      get name() {
+        const p = policies.get(this);
+        if (!p) throw new TypeError('Illegal invocation');
+        return p.name;
+      }
+    }
+    const create = (kind, C) => function (input, ...args) {
+      const p = policies.get(this);
+      if (!p) throw new TypeError('Illegal invocation');
+      const f = p.options[kind];
+      if (typeof f !== 'function') {
+        throw new TypeError(`Failed to execute '${kind}' on 'TrustedTypePolicy': Policy ${p.name}'s TrustedTypePolicyOptions did not specify a '${kind}' member.`);
+      }
+      const r = f.call(undefined, String(input), ...args);
+      return new C(TOKEN, r === undefined || r === null ? '' : String(r));
+    };
+    for (const [k, C] of [['createHTML', TrustedHTML], ['createScript', TrustedScript], ['createScriptURL', TrustedScriptURL]]) {
+      Object.defineProperty(TrustedTypePolicy.prototype, k, { value: create(k, C), writable: true, configurable: true, enumerable: true });
+    }
+    Object.defineProperty(TrustedTypePolicy.prototype, Symbol.toStringTag, { value: 'TrustedTypePolicy', configurable: true });
+    const HTML_NS = 'http://www.w3.org/1999/xhtml';
+    const SVG_NS = 'http://www.w3.org/2000/svg';
+    const XLINK_NS = 'http://www.w3.org/1999/xlink';
+    let handlerNames = null;
+    const isHandler = (name) => {
+      if (!handlerNames) {
+        handlerNames = new Set();
+        for (const p of [G, G.Window && Window.prototype, Document.prototype, Element.prototype, G.HTMLElement && HTMLElement.prototype,
+          G.SVGElement && SVGElement.prototype, G.HTMLBodyElement && HTMLBodyElement.prototype, G.HTMLMediaElement && HTMLMediaElement.prototype]) {
+          if (!p) continue;
+          for (const k of Object.getOwnPropertyNames(p)) if (/^on[a-z]+$/.test(k)) handlerNames.add(k);
+        }
+      }
+      return handlerNames.has(name);
+    };
+    // "Should Trusted Type policy creation be blocked by Content Security
+    // Policy?", for the `trusted-types` directives of `<meta>` policies
+    // (response headers are not applied yet).
+    const blockedByCsp = (name) => {
+      const d = G.document;
+      if (!d || typeof d.querySelectorAll !== 'function') return false;
+      for (const m of d.querySelectorAll('meta[http-equiv]')) {
+        if (m.getAttribute('http-equiv').trim().toLowerCase() !== 'content-security-policy') continue;
+        for (const directive of (m.getAttribute('content') || '').split(';')) {
+          const tokens = directive.trim().split(/[\t\n\f\r ]+/).filter((t) => t);
+          if (!tokens.length || tokens[0].toLowerCase() !== 'trusted-types') continue;
+          const values = tokens.slice(1);
+          const lower = values.map((v) => v.toLowerCase());
+          if (created.has(name) && !lower.includes("'allow-duplicates'")) return true;
+          if (!values.includes(name) && !values.includes('*')) return true;
+        }
+      }
+      return false;
+    };
+    let factory = null;
+    let defaultPolicy = null;
+    const created = new Set();
+    class TrustedTypePolicyFactory {
+      constructor(token) {
+        if (token !== TOKEN) throw new TypeError('Illegal constructor');
+      }
+      createPolicy(policyName, policyOptions) {
+        if (arguments.length < 1) throw new TypeError("Failed to execute 'createPolicy' on 'TrustedTypePolicyFactory': 1 argument required, but only 0 present.");
+        const name = String(policyName);
+        if (name === 'default' && defaultPolicy) {
+          throw new TypeError("Failed to execute 'createPolicy' on 'TrustedTypePolicyFactory': Policy with name \"default\" already exists.");
+        }
+        const o = policyOptions === undefined || policyOptions === null ? {} : policyOptions;
+        if (typeof o !== 'object' && typeof o !== 'function') throw new TypeError("Failed to execute 'createPolicy' on 'TrustedTypePolicyFactory': The provided value is not of type 'TrustedTypePolicyOptions'.");
+        const options = {};
+        for (const k of ['createHTML', 'createScript', 'createScriptURL']) {
+          const v = o[k];
+          if (v !== undefined && v !== null && typeof v !== 'function') {
+            throw new TypeError(`Failed to execute 'createPolicy' on 'TrustedTypePolicyFactory': The '${k}' property is not a function.`);
+          }
+          if (v !== undefined && v !== null) options[k] = v;
+        }
+        if (blockedByCsp(name)) {
+          throw new TypeError(`Failed to execute 'createPolicy' on 'TrustedTypePolicyFactory': Policy "${name}" disallowed.`);
+        }
+        const policy = new TrustedTypePolicy(TOKEN, name, options);
+        created.add(name);
+        if (name === 'default') defaultPolicy = policy;
+        return policy;
+      }
+      isHTML(value) { return values.has(Object(value)) && values.get(value)[0] === 'TrustedHTML'; }
+      isScript(value) { return values.has(Object(value)) && values.get(value)[0] === 'TrustedScript'; }
+      isScriptURL(value) { return values.has(Object(value)) && values.get(value)[0] === 'TrustedScriptURL'; }
+      get emptyHTML() { return new TrustedHTML(TOKEN, ''); }
+      get emptyScript() { return new TrustedScript(TOKEN, ''); }
+      getAttributeType(tagName, attribute, elementNs = '', attrNs = '') {
+        const tag = String(tagName).toLowerCase();
+        const attr = String(attribute).toLowerCase();
+        const ens = elementNs === null || elementNs === undefined || elementNs === '' ? HTML_NS : String(elementNs);
+        const ans = attrNs === null || attrNs === undefined || attrNs === '' ? null : String(attrNs);
+        if (ans === null && isHandler(attr)) return 'TrustedScript';
+        if (ens === HTML_NS && ans === null) {
+          if (tag === 'iframe' && attr === 'srcdoc') return 'TrustedHTML';
+          if (tag === 'script' && attr === 'src') return 'TrustedScriptURL';
+        }
+        if (ens === SVG_NS && tag === 'script' && attr === 'href' && (ans === null || ans === XLINK_NS)) return 'TrustedScriptURL';
+        return null;
+      }
+      getPropertyType(tagName, property, elementNs = '') {
+        const tag = String(tagName).toLowerCase();
+        const prop = String(property);
+        const ens = elementNs === null || elementNs === undefined || elementNs === '' ? HTML_NS : String(elementNs);
+        if (ens === HTML_NS) {
+          if (tag === 'iframe' && prop === 'srcdoc') return 'TrustedHTML';
+          if (tag === 'script') {
+            if (prop === 'innerText' || prop === 'textContent' || prop === 'text') return 'TrustedScript';
+            if (prop === 'src') return 'TrustedScriptURL';
+          }
+        }
+        if (prop === 'innerHTML' || prop === 'outerHTML') return 'TrustedHTML';
+        return null;
+      }
+      get defaultPolicy() { return defaultPolicy; }
+    }
+    Object.defineProperty(TrustedTypePolicyFactory.prototype, Symbol.toStringTag, { value: 'TrustedTypePolicyFactory', configurable: true });
+    for (const [n, C] of [['TrustedTypePolicy', TrustedTypePolicy], ['TrustedTypePolicyFactory', TrustedTypePolicyFactory]]) {
+      Object.defineProperty(G, n, { value: C, writable: true, configurable: true, enumerable: false });
+    }
+    factory = new TrustedTypePolicyFactory(TOKEN);
+    const owner = G.Window && Object.prototype.hasOwnProperty.call(Window.prototype, 'document') ? Window.prototype : G;
+    Object.defineProperty(owner, 'trustedTypes', { get() { return factory; }, configurable: true, enumerable: true });
+  }
+
+  // ------------------------------------------------------------ HTML Sanitizer
+  // https://html.spec.whatwg.org/multipage/dynamic-markup-insertion.html#html-sanitization
+  // `Sanitizer`, `setHTML()`, `Document.parseHTML()` and the `sanitizer`
+  // option of the unsafe variants. Markup is parsed (inertly, with the
+  // same context element) and the tree is then filtered.
+  if (G.Element && G.Document && G.Window) {
+    const HTML_NS = 'http://www.w3.org/1999/xhtml';
+    const SVG_NS = 'http://www.w3.org/2000/svg';
+    const MATH_NS = 'http://www.w3.org/1998/Math/MathML';
+    const XLINK_NS = 'http://www.w3.org/1999/xlink';
+    const NS = { H: HTML_NS, S: SVG_NS, M: MATH_NS };
+    // The built-in safe default configuration ("name:attr,attr").
+    const DEFAULT_LISTS = {
+      H: 'a:href,hreflang,type abbr address article aside b bdi bdo blockquote:cite body br caption cite code col:span colgroup:span data:value dd del:cite,datetime dfn div dl dt em figcaption figure footer h1 h2 h3 h4 h5 h6 head header hgroup hr html i ins:cite,datetime kbd li:value main mark menu nav ol:reversed,start,type p pre q rp rt ruby s samp search section small span strong sub sup table tbody td:colspan,headers,rowspan tfoot th:abbr,colspan,headers,rowspan,scope thead time:datetime title tr u ul var wbr',
+      M: 'a:href,hreflang,type math merror mfrac mi mmultiscripts mn mo:fence,form,largeop,lspace,maxsize,minsize,movablelimits,rspace,separator,stretchy,symmetric mover:accent mpadded:depth,height,lspace,voffset,width mphantom mprescripts mroot mrow ms mspace:depth,height,width msqrt mstyle msub msubsup msup mtable mtd:columnspan,rowspan mtext mtr munder:accentunder munderover:accent,accentunder semantics',
+      S: 'a:href,hreflang,type circle:cx,cy,pathLength,r defs desc ellipse:cx,cy,pathLength,rx,ry foreignObject:height,width,x,y g line:pathLength,x1,x2,y1,y2 marker:markerHeight,markerUnits,markerWidth,orient,preserveAspectRatio,refX,refY,viewBox metadata path:d,pathLength polygon:pathLength,points polyline:pathLength,points rect:height,pathLength,rx,ry,width,x,y svg:height,preserveAspectRatio,viewBox,width,x,y text:dx,dy,lengthAdjust,rotate,textLength,x,y textPath:lengthAdjust,method,path,side,spacing,startOffset,textLength title tspan:dx,dy,lengthAdjust,rotate,textLength,x,y',
+      attributes: 'alignment-baseline baseline-shift clip-path clip-rule color color-interpolation cursor dir direction display displaystyle dominant-baseline fill fill-opacity fill-rule font-family font-size font-size-adjust font-stretch font-style font-variant font-weight lang letter-spacing marker-end marker-mid marker-start mathbackground mathcolor mathsize opacity paint-order pointer-events scriptlevel shape-rendering stop-color stop-opacity stroke stroke-dasharray stroke-dashoffset stroke-linecap stroke-linejoin stroke-miterlimit stroke-opacity stroke-width text-anchor text-decoration text-overflow text-rendering title transform transform-origin unicode-bidi vector-effect visibility white-space word-spacing writing-mode',
+    };
+    let defaultConfig = null;
+    const builtinDefault = () => {
+      if (!defaultConfig) {
+        const elements = [];
+        for (const k of ['H', 'M', 'S']) {
+          for (const item of DEFAULT_LISTS[k].split(' ')) {
+            const [name, attrs] = item.split(':');
+            elements.push({ name, namespace: NS[k], attributes: attrs ? attrs.split(',').map((a) => ({ name: a, namespace: null })) : [] });
+          }
+        }
+        defaultConfig = {
+          elements,
+          processingInstructions: [],
+          attributes: DEFAULT_LISTS.attributes.split(' ').map((a) => ({ name: a, namespace: null })),
+          comments: false,
+          dataAttributes: false,
+          javascriptURLs: false,
+        };
+      }
+      return clone(defaultConfig);
+    };
+    const BASELINE_REMOVE = [['base', HTML_NS], ['embed', HTML_NS], ['frame', HTML_NS], ['iframe', HTML_NS],
+      ['object', HTML_NS], ['script', HTML_NS], ['script', SVG_NS], ['use', SVG_NS]].map(([name, namespace]) => ({ name, namespace }));
+    const NON_REPLACEABLE = [['html', HTML_NS], ['svg', SVG_NS], ['math', MATH_NS]].map(([name, namespace]) => ({ name, namespace }));
+    const NAVIGATING = [['a', HTML_NS, 'href', null], ['area', HTML_NS, 'href', null], ['base', HTML_NS, 'href', null],
+      ['button', HTML_NS, 'formaction', null], ['form', HTML_NS, 'action', null], ['input', HTML_NS, 'formaction', null],
+      ['a', SVG_NS, 'href', null], ['a', SVG_NS, 'href', XLINK_NS]];
+    const ANIMATING = ['animate', 'animateTransform', 'set'];
+    // The event handler content attributes this engine knows.
+    let handlers = null;
+    const eventHandlers = () => {
+      if (!handlers) {
+        const names = new Set();
+        const protos = [G, G.Window && Window.prototype, Document.prototype, Element.prototype, G.HTMLElement && HTMLElement.prototype,
+          G.SVGElement && SVGElement.prototype, G.MathMLElement && MathMLElement.prototype, G.HTMLBodyElement && HTMLBodyElement.prototype,
+          G.HTMLFrameSetElement && HTMLFrameSetElement.prototype, G.HTMLMediaElement && HTMLMediaElement.prototype];
+        for (const p of protos) {
+          if (!p) continue;
+          for (const k of Object.getOwnPropertyNames(p)) if (/^on[a-z]+$/.test(k)) names.add(k);
+        }
+        handlers = [...names].sort();
+      }
+      return handlers;
+    };
+    function clone(c) {
+      const out = {};
+      for (const k of Object.keys(c)) {
+        const v = c[k];
+        out[k] = Array.isArray(v) ? v.map((x) => {
+          const y = Object.assign({}, x);
+          if (y.attributes) y.attributes = y.attributes.map((a) => Object.assign({}, a));
+          if (y.removeAttributes) y.removeAttributes = y.removeAttributes.map((a) => Object.assign({}, a));
+          return y;
+        }) : v;
+      }
+      return out;
+    }
+    const same = (a, b) => a.name === b.name && a.namespace === b.namespace;
+    const has = (list, x) => !!list && list.some((y) => same(x, y));
+    const removeFrom = (list, x) => {
+      if (!list) return false;
+      const i = list.findIndex((y) => same(x, y));
+      if (i < 0) return false;
+      list.splice(i, 1);
+      return true;
+    };
+    const isData = (a) => a.namespace === null && a.name.startsWith('data-');
+    const dedupe = (list) => {
+      const out = [];
+      for (const x of list) if (!has(out, x)) out.push(x);
+      return out;
+    };
+    const fail = (what) => new TypeError(`Failed to execute '${what}' on 'Sanitizer': The provided value is not a valid sanitizer configuration item.`);
+    const seq = (v, what) => {
+      if (v === null || (typeof v !== 'object' && typeof v !== 'function') || typeof v[Symbol.iterator] !== 'function') throw fail(what);
+      return Array.from(v);
+    };
+    const nsOf = (d, dflt) => {
+      if (!('namespace' in d) || d.namespace === undefined) return dflt;
+      if (d.namespace === null || d.namespace === '') return null;
+      return String(d.namespace);
+    };
+    // Canonicalization (WebIDL conversion included).
+    function canonName(x, dflt, what) {
+      if (typeof x === 'string') return { name: x, namespace: dflt };
+      if (x === null || (typeof x !== 'object' && typeof x !== 'function')) return { name: String(x), namespace: dflt };
+      if (x.name === undefined) throw fail(what);
+      return { name: String(x.name), namespace: nsOf(x, dflt) };
+    }
+    const canonAttr = (x, what) => canonName(x, null, what);
+    function canonElement(x, what, withAttrs) {
+      const r = canonName(x, HTML_NS, what);
+      if (withAttrs && x !== null && typeof x === 'object') {
+        if (x.attributes !== undefined) r.attributes = seq(x.attributes, what).map((a) => canonAttr(a, what));
+        if (x.removeAttributes !== undefined) r.removeAttributes = seq(x.removeAttributes, what).map((a) => canonAttr(a, what));
+      }
+      if (withAttrs && !r.attributes && !r.removeAttributes) r.removeAttributes = [];
+      return r;
+    }
+    function canonPI(x, what) {
+      if (x !== null && typeof x === 'object') {
+        if (x.target === undefined) throw fail(what);
+        return { target: String(x.target) };
+      }
+      return { target: String(x) };
+    }
+    function canonicalize(input, permissive) {
+      if (input === undefined || input === null) input = {};
+      if (typeof input !== 'object' && typeof input !== 'function') throw new TypeError("Failed to construct 'Sanitizer': The provided value is not of type 'SanitizerConfig'.");
+      const what = 'Sanitizer';
+      const c = {};
+      const get = (k) => input[k];
+      const elements = get('elements');
+      const removeElements = get('removeElements');
+      const replace = get('replaceWithChildrenElements');
+      const pis = get('processingInstructions');
+      const removePis = get('removeProcessingInstructions');
+      const attributes = get('attributes');
+      const removeAttributes = get('removeAttributes');
+      const comments = get('comments');
+      const dataAttributes = get('dataAttributes');
+      const js = get('javascriptURLs');
+      if (elements !== undefined) c.elements = seq(elements, what).map((e) => canonElement(e, what, true));
+      if (removeElements !== undefined) c.removeElements = seq(removeElements, what).map((e) => canonElement(e, what, false));
+      if (replace !== undefined) c.replaceWithChildrenElements = seq(replace, what).map((e) => canonElement(e, what, false));
+      if (pis !== undefined) c.processingInstructions = seq(pis, what).map((p) => canonPI(p, what));
+      if (removePis !== undefined) c.removeProcessingInstructions = seq(removePis, what).map((p) => canonPI(p, what));
+      if (attributes !== undefined) c.attributes = seq(attributes, what).map((a) => canonAttr(a, what));
+      if (removeAttributes !== undefined) c.removeAttributes = seq(removeAttributes, what).map((a) => canonAttr(a, what));
+      if (comments !== undefined) c.comments = !!comments;
+      if (dataAttributes !== undefined) c.dataAttributes = !!dataAttributes;
+      if (js !== undefined) c.javascriptURLs = !!js;
+      if (!c.elements && !c.removeElements) c.removeElements = [];
+      if (!c.attributes && !c.removeAttributes) c.removeAttributes = [];
+      if (!c.processingInstructions && !c.removeProcessingInstructions) {
+        if (permissive) c.removeProcessingInstructions = [];
+        else c.processingInstructions = [];
+      }
+      if (c.comments === undefined) c.comments = permissive;
+      if (c.attributes && c.dataAttributes === undefined) c.dataAttributes = permissive;
+      if (c.javascriptURLs === undefined) c.javascriptURLs = permissive;
+      return c;
+    }
+    const dupes = (list) => !!list && list.some((x, i) => list.findIndex((y) => same(x, y)) !== i);
+    const dupeTargets = (list) => !!list && list.some((x, i) => list.findIndex((y) => y.target === x.target) !== i);
+    const meets = (a, b) => !!a && !!b && a.some((x) => has(b, x));
+    function valid(c) {
+      if (c.elements && c.removeElements) return false;
+      if (c.processingInstructions && c.removeProcessingInstructions) return false;
+      if (c.attributes && c.removeAttributes) return false;
+      if (dupes(c.elements || c.removeElements) || dupes(c.replaceWithChildrenElements)) return false;
+      if (dupeTargets(c.processingInstructions || c.removeProcessingInstructions)) return false;
+      if (dupes(c.attributes || c.removeAttributes)) return false;
+      if (c.replaceWithChildrenElements) {
+        if (c.replaceWithChildrenElements.some((e) => has(NON_REPLACEABLE, e))) return false;
+        if (meets(c.replaceWithChildrenElements, c.elements || c.removeElements)) return false;
+      }
+      if (c.attributes) {
+        for (const e of c.elements || []) {
+          if (dupes(e.attributes) || dupes(e.removeAttributes)) return false;
+          if (meets(e.attributes, c.attributes)) return false;
+          if (e.removeAttributes && !e.removeAttributes.every((a) => has(c.attributes, a))) return false;
+          if (c.dataAttributes && e.attributes && e.attributes.some(isData)) return false;
+        }
+        if (c.dataAttributes && c.attributes.some(isData)) return false;
+      } else {
+        for (const e of c.elements || []) {
+          if (e.attributes && e.removeAttributes) return false;
+          if (dupes(e.attributes) || dupes(e.removeAttributes)) return false;
+          if (meets(e.attributes, c.removeAttributes) || meets(e.removeAttributes, c.removeAttributes)) return false;
+        }
+        if (c.dataAttributes !== undefined) return false;
+      }
+      return true;
+    }
+    function configure(input, permissive) {
+      const c = canonicalize(input, permissive);
+      if (!valid(c)) throw new TypeError("Failed to construct 'Sanitizer': The configuration is not valid.");
+      return c;
+    }
+    // "Remove an element / attribute from a sanitizer config".
+    function removeElementFrom(c, el) {
+      const modified = removeFrom(c.replaceWithChildrenElements, el);
+      if (c.elements) {
+        if (removeFrom(c.elements, el)) return true;
+        return modified;
+      }
+      if (has(c.removeElements, el)) return modified;
+      c.removeElements.push(el);
+      return true;
+    }
+    function removeAttributeFrom(c, at) {
+      if (c.attributes) {
+        let modified = removeFrom(c.attributes, at);
+        for (const e of c.elements || []) {
+          if (removeFrom(e.attributes, at)) modified = true;
+          if (removeFrom(e.removeAttributes, at)) modified = true;
+        }
+        return modified;
+      }
+      if (has(c.removeAttributes, at)) return false;
+      for (const e of c.elements || []) {
+        removeFrom(e.attributes, at);
+        removeFrom(e.removeAttributes, at);
+      }
+      c.removeAttributes.push(at);
+      return true;
+    }
+    function removeUnsafe(c) {
+      let result = false;
+      for (const e of BASELINE_REMOVE) if (removeElementFrom(c, Object.assign({}, e))) result = true;
+      for (const name of eventHandlers()) if (removeAttributeFrom(c, { name, namespace: null })) result = true;
+      if (c.javascriptURLs) {
+        c.javascriptURLs = false;
+        result = true;
+      }
+      return result;
+    }
+    // "Compare sanitizer items": null namespace first, then namespace,
+    // then name, in code units.
+    const cmp = (a, b) => {
+      if (a.namespace !== b.namespace) {
+        if (a.namespace === null) return -1;
+        if (b.namespace === null) return 1;
+        return a.namespace < b.namespace ? -1 : 1;
+      }
+      return a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
+    };
+    const configs = new WeakMap();
+    const configOf = (s) => {
+      const c = configs.get(s);
+      if (!c) throw new TypeError('Illegal invocation');
+      return c;
+    };
+    class Sanitizer {
+      constructor(configuration = 'default') {
+        let input = configuration;
+        if (typeof input === 'string') {
+          if (input !== 'default') throw new TypeError(`Failed to construct 'Sanitizer': The provided value '${input}' is not a valid enum value of type SanitizerPresets.`);
+          input = builtinDefault();
+        }
+        configs.set(this, configure(input, true));
+      }
+      get() {
+        const c = clone(configOf(this));
+        if (c.elements) {
+          for (const e of c.elements) {
+            if (e.attributes) e.attributes.sort(cmp);
+            if (e.removeAttributes) e.removeAttributes.sort(cmp);
+          }
+          c.elements.sort(cmp);
+        } else {
+          c.removeElements.sort(cmp);
+        }
+        if (c.replaceWithChildrenElements) c.replaceWithChildrenElements.sort(cmp);
+        const t = (a, b) => (a.target < b.target ? -1 : a.target > b.target ? 1 : 0);
+        if (c.processingInstructions) c.processingInstructions.sort(t);
+        else c.removeProcessingInstructions.sort(t);
+        if (c.attributes) c.attributes.sort(cmp);
+        else c.removeAttributes.sort(cmp);
+        return c;
+      }
+      allowElement(element) {
+        const c = configOf(this);
+        const el = canonElement(element, 'allowElement', true);
+        if (c.elements) {
+          let modified = removeFrom(c.replaceWithChildrenElements, el);
+          if (c.attributes) {
+            if (el.attributes) {
+              el.attributes = dedupe(el.attributes).filter((a) => !has(c.attributes, a) && !(c.dataAttributes && isData(a)));
+            }
+            if (el.removeAttributes) el.removeAttributes = dedupe(el.removeAttributes).filter((a) => has(c.attributes, a));
+          } else {
+            if (el.attributes && el.removeAttributes) return modified;
+            if (el.attributes) el.attributes = dedupe(el.attributes).filter((a) => !has(c.removeAttributes, a));
+            if (el.removeAttributes) el.removeAttributes = dedupe(el.removeAttributes).filter((a) => !has(c.removeAttributes, a));
+          }
+          const i = c.elements.findIndex((e) => same(e, el));
+          if (i < 0) {
+            c.elements.push(el);
+            return true;
+          }
+          const cur = c.elements[i];
+          const eq = (x, y) => (x === undefined && y === undefined) ||
+            (!!x && !!y && x.length === y.length && x.every((a, j) => same(a, y[j])));
+          if (eq(cur.attributes, el.attributes) && eq(cur.removeAttributes, el.removeAttributes)) return modified;
+          c.elements[i] = el;
+          return true;
+        }
+        if ((el.attributes && el.attributes.length) || (el.removeAttributes && el.removeAttributes.length)) return false;
+        const modified = removeFrom(c.replaceWithChildrenElements, el);
+        if (!has(c.removeElements, el)) return modified;
+        removeFrom(c.removeElements, el);
+        return true;
+      }
+      removeElement(element) {
+        return removeElementFrom(configOf(this), canonElement(element, 'removeElement', false));
+      }
+      replaceElementWithChildren(element) {
+        const c = configOf(this);
+        const el = canonElement(element, 'replaceElementWithChildren', false);
+        if (has(NON_REPLACEABLE, el)) return false;
+        let modified = false;
+        if (removeFrom(c.elements, el)) modified = true;
+        if (removeFrom(c.removeElements, el)) modified = true;
+        if (!c.replaceWithChildrenElements) c.replaceWithChildrenElements = [];
+        if (has(c.replaceWithChildrenElements, el)) return modified;
+        c.replaceWithChildrenElements.push(el);
+        return true;
+      }
+      allowProcessingInstruction(pi) {
+        const c = configOf(this);
+        const p = canonPI(pi, 'allowProcessingInstruction');
+        if (c.processingInstructions) {
+          if (c.processingInstructions.some((x) => x.target === p.target)) return false;
+          c.processingInstructions.push(p);
+          return true;
+        }
+        const i = c.removeProcessingInstructions.findIndex((x) => x.target === p.target);
+        if (i < 0) return false;
+        c.removeProcessingInstructions.splice(i, 1);
+        return true;
+      }
+      removeProcessingInstruction(pi) {
+        const c = configOf(this);
+        const p = canonPI(pi, 'removeProcessingInstruction');
+        if (c.processingInstructions) {
+          const i = c.processingInstructions.findIndex((x) => x.target === p.target);
+          if (i < 0) return false;
+          c.processingInstructions.splice(i, 1);
+          return true;
+        }
+        if (c.removeProcessingInstructions.some((x) => x.target === p.target)) return false;
+        c.removeProcessingInstructions.push(p);
+        return true;
+      }
+      allowAttribute(attribute) {
+        const c = configOf(this);
+        const at = canonAttr(attribute, 'allowAttribute');
+        if (c.attributes) {
+          if (c.dataAttributes && isData(at)) return false;
+          if (has(c.attributes, at)) return false;
+          for (const e of c.elements || []) {
+            removeFrom(e.attributes, at);
+            removeFrom(e.removeAttributes, at);
+          }
+          c.attributes.push(at);
+          return true;
+        }
+        return removeFrom(c.removeAttributes, at);
+      }
+      removeAttribute(attribute) {
+        return removeAttributeFrom(configOf(this), canonAttr(attribute, 'removeAttribute'));
+      }
+      setComments(allow) {
+        const c = configOf(this);
+        allow = !!allow;
+        if (c.comments === allow) return false;
+        c.comments = allow;
+        return true;
+      }
+      setDataAttributes(allow) {
+        const c = configOf(this);
+        allow = !!allow;
+        if (!c.attributes || c.dataAttributes === allow) return false;
+        if (allow) {
+          for (const e of c.elements || []) if (e.attributes) e.attributes = e.attributes.filter((a) => !isData(a));
+          c.attributes = c.attributes.filter((a) => !isData(a));
+        }
+        c.dataAttributes = allow;
+        return true;
+      }
+      setJavascriptURLs(allow) {
+        const c = configOf(this);
+        allow = !!allow;
+        if (c.javascriptURLs === allow) return false;
+        c.javascriptURLs = allow;
+        return true;
+      }
+      removeUnsafe() {
+        return removeUnsafe(configOf(this));
+      }
+    }
+    Object.defineProperty(Sanitizer.prototype, Symbol.toStringTag, { value: 'Sanitizer', configurable: true });
+    Object.defineProperty(G, 'Sanitizer', { value: Sanitizer, writable: true, configurable: true, enumerable: false });
+
+    // "Get a sanitizer config from options".
+    function configFromOptions(options, safe) {
+      let input;
+      const o = options === undefined || options === null ? {} : options;
+      if (typeof o !== 'object' && typeof o !== 'function') throw new TypeError('The provided options are not an object.');
+      if (o.sanitizer !== undefined) input = o.sanitizer;
+      else if (!safe) return null;
+      else input = 'default';
+      if (typeof input === 'string') {
+        if (input !== 'default') throw new TypeError(`The provided value '${input}' is not a valid enum value of type SanitizerPresets.`);
+        input = builtinDefault();
+      } else if (configs.has(input)) {
+        input = clone(configs.get(input));
+      }
+      const c = configure(input, !safe);
+      if (safe) removeUnsafe(c);
+      return c;
+    }
+    const jsURL = (v) => {
+      try {
+        return new URL(v).protocol === 'javascript:';
+      } catch (e) {
+        return false;
+      }
+    };
+    // "Check if a sanitizer config allows an attribute".
+    function attributeAllowed(c, el, attr) {
+      const an = { name: attr.localName, namespace: attr.namespaceURI };
+      const en = { name: el.localName, namespace: el.namespaceURI };
+      const entry = c.elements ? c.elements.find((e) => same(e, en)) : undefined;
+      if (entry && has(entry.removeAttributes, an)) return false;
+      if (c.attributes) {
+        if (!has(c.attributes, an) && !has(entry && entry.attributes, an) &&
+            !(an.namespace === null && an.name.startsWith('data-') && c.dataAttributes)) return false;
+      } else {
+        if (entry && entry.attributes && !has(entry.attributes, an)) return false;
+        if (!(entry && entry.attributes) && has(c.removeAttributes, an)) return false;
+      }
+      if (c.javascriptURLs) return true;
+      const v = attr.value;
+      if (NAVIGATING.some(([e, ens, a, ans]) => e === en.name && ens === en.namespace && a === an.name && ans === an.namespace) && jsURL(v)) return false;
+      if (en.namespace === MATH_NS && an.name === 'href' && (an.namespace === null || an.namespace === XLINK_NS) && jsURL(v)) return false;
+      if (en.namespace === SVG_NS && ANIMATING.includes(en.name) && an.name === 'attributeName' && an.namespace === null &&
+          (v === 'href' || v === 'xlink:href')) return false;
+      return true;
+    }
+    function elementAction(c, el) {
+      const en = { name: el.localName, namespace: el.namespaceURI };
+      if (has(c.replaceWithChildrenElements, en)) return 'replace';
+      if (c.elements) return has(c.elements, en) ? 'keep' : 'remove';
+      return has(c.removeElements, en) ? 'remove' : 'keep';
+    }
+    // "Sanitize core": filters the children of `node` in place.
+    function sanitizeNode(node, c) {
+      for (const child of Array.from(node.childNodes)) {
+        switch (child.nodeType) {
+          case 3: case 4:
+            break;
+          case 8:
+            if (!c.comments) child.remove();
+            break;
+          case 7: {
+            const ok = c.processingInstructions
+              ? c.processingInstructions.some((p) => p.target === child.target)
+              : !c.removeProcessingInstructions.some((p) => p.target === child.target);
+            if (!ok) child.remove();
+            break;
+          }
+          case 1: {
+            const action = elementAction(c, child);
+            if (action === 'remove') {
+              child.remove();
+              break;
+            }
+            if (action === 'replace') {
+              sanitizeNode(child, c);
+              if (child.localName === 'template' && child.namespaceURI === HTML_NS) sanitizeNode(child.content, c);
+              const kids = Array.from(child.childNodes);
+              for (const k of kids) node.insertBefore(k, child);
+              child.remove();
+              break;
+            }
+            for (const a of Array.from(child.attributes)) {
+              if (!attributeAllowed(c, child, a)) child.removeAttributeNode(a);
+            }
+            if (child.localName === 'template' && child.namespaceURI === HTML_NS && child.content) sanitizeNode(child.content, c);
+            if (child.shadowRoot) sanitizeNode(child.shadowRoot, c);
+            sanitizeNode(child, c);
+            break;
+          }
+          default:
+            child.remove();
+        }
+      }
+    }
+    // Parses `html` as a fragment for a context like `context` (in an
+    // inert document) and returns the node holding the result.
+    // The safe variants parse in an inert document; the unsafe ones in
+    // the target's (its quirks mode and scripting flag apply).
+    function parseFragment(context, html, safe) {
+      const d = safe ? document.implementation.createHTMLDocument('') : context.ownerDocument;
+      const ctx = d.createElementNS(context.namespaceURI, context.localName);
+      unsafeSet.call(ctx, html);
+      return ctx.localName === 'template' && ctx.namespaceURI === HTML_NS ? ctx.content : ctx;
+    }
+    function filterAndSet(target, context, html, c, safe) {
+      // The safe variant leaves script elements alone.
+      if (safe && context.localName === 'script' && (context.namespaceURI === HTML_NS || context.namespaceURI === SVG_NS)) return;
+      const holder = parseFragment(context, html, safe);
+      if (c) sanitizeNode(holder, c);
+      const into = target.localName === 'template' && target.namespaceURI === HTML_NS ? target.content : target;
+      into.replaceChildren(...Array.from(holder.childNodes));
+    }
+    const EP = Element.prototype;
+    const unsafeSet = EP.setHTMLUnsafe;
+    const SRP = G.ShadowRoot && ShadowRoot.prototype;
+    const unsafeSetShadow = SRP && SRP.setHTMLUnsafe;
+    const def = (o, name, value) => Object.defineProperty(o, name, { value, writable: true, configurable: true, enumerable: true });
+    if (typeof unsafeSet === 'function') {
+      def(EP, 'setHTML', { setHTML(html, options = {}) {
+        if (arguments.length < 1) throw new TypeError(`Failed to execute 'setHTML': 1 argument required, but only 0 present.`);
+        const c = configFromOptions(options, true);
+        filterAndSet(this, this, String(html), c, true);
+      } }.setHTML);
+      def(EP, 'setHTMLUnsafe', { setHTMLUnsafe(html, options = {}) {
+        if (arguments.length < 1) throw new TypeError(`Failed to execute 'setHTMLUnsafe': 1 argument required, but only 0 present.`);
+        const c = configFromOptions(options, false);
+        if (!c) return unsafeSet.call(this, html);
+        filterAndSet(this, this, String(html), c);
+      } }.setHTMLUnsafe);
+      if (SRP && typeof unsafeSetShadow === 'function') {
+        def(SRP, 'setHTML', { setHTML(html, options = {}) {
+        if (arguments.length < 1) throw new TypeError(`Failed to execute 'setHTML': 1 argument required, but only 0 present.`);
+          const c = configFromOptions(options, true);
+          filterAndSet(this, this.host, String(html), c, true);
+        } }.setHTML);
+        def(SRP, 'setHTMLUnsafe', { setHTMLUnsafe(html, options = {}) {
+        if (arguments.length < 1) throw new TypeError(`Failed to execute 'setHTMLUnsafe': 1 argument required, but only 0 present.`);
+          const c = configFromOptions(options, false);
+          if (!c) return unsafeSetShadow.call(this, html);
+          filterAndSet(this, this.host, String(html), c);
+        } }.setHTMLUnsafe);
+      }
+    }
+    const parseUnsafe = Document.parseHTMLUnsafe;
+    if (typeof parseUnsafe === 'function') {
+      def(Document, 'parseHTML', { parseHTML(html, options = {}) {
+        if (arguments.length < 1) throw new TypeError(`Failed to execute 'parseHTML': 1 argument required, but only 0 present.`);
+        const c = configFromOptions(options, true);
+        const d = parseUnsafe.call(Document, String(html));
+        sanitizeNode(d, c);
+        return d;
+      } }.parseHTML);
+      def(Document, 'parseHTMLUnsafe', { parseHTMLUnsafe(html, options = {}) {
+        if (arguments.length < 1) throw new TypeError(`Failed to execute 'parseHTMLUnsafe': 1 argument required, but only 0 present.`);
+        const c = configFromOptions(options, false);
+        const d = parseUnsafe.call(Document, html);
+        if (c) sanitizeNode(d, c);
+        return d;
+      } }.parseHTMLUnsafe);
+    }
+  }
+
   // ------------------------------------------------------------ print()
   // https://html.spec.whatwg.org/multipage/timers-and-user-prompts.html#printing
   {
