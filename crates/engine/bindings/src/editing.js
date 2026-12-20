@@ -1138,8 +1138,11 @@
       for (let n = target; n; n = n.parentNode) {
         if (n.nodeType !== 1) continue;
         if ((n.localName === 'button' || n.localName === 'input') && targetOf(n) === stack[stack.length - 1]) return;
-        // A popover command button is an invoker too.
+        // A popover command button is an invoker too, when it would run
+        // the command (enabled, and not a form's submit or reset button).
         if (n.localName === 'button' && n.namespaceURI === 'http://www.w3.org/1999/xhtml'
+            && !n.disabled
+            && (n.form === null || (n.getAttribute('type') || '').toLowerCase() === 'button')
             && POPOVER_COMMANDS.includes((n.getAttribute('command') || '').toLowerCase())
             && commandTargetOf(n) === stack[stack.length - 1]) return;
       }
