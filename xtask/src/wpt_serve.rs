@@ -1399,18 +1399,51 @@ impl ViewHost for WptView {
     ) -> Result<Box<dyn rustomium_bindings::webrtc::RtcPort>, String> {
         let net = self.site_net().ok_or("no network service")?;
         #[derive(Debug)]
-        struct Port(rustomium_net::RtcHandle);
+        struct Port(rustomium_net::RtcHandle, Arc<std::sync::atomic::AtomicBool>);
         impl rustomium_bindings::webrtc::RtcPort for Port {
             fn send(&self, command: rustomium_webrtc::transport::RtcCommand) {
                 rtc_touch();
+                if matches!(command, rustomium_webrtc::transport::RtcCommand::Close) {
+                    rtc_peer_gone(&self.1);
+                }
                 self.0.send(command);
             }
             fn id(&self) -> Option<rustomium_webrtc::transport::RtcId> {
                 Some(self.0.id())
             }
         }
+        impl Drop for Port {
+            fn drop(&mut self) {
+                rtc_peer_gone(&self.1);
+            }
+        }
         rtc_touch();
+        let live = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let port_live = live.clone();
         let sink: rustomium_bindings::webrtc::RtcSink = std::sync::Arc::new(move |e| {
+            match &e {
+                rustomium_webrtc::transport::RtcEvent::Ice(s) => {
+                    use rustomium_webrtc::transport::IceState as S;
+                    let now = matches!(s, S::Connected | S::Completed);
+                    if now != live.swap(now, std::sync::atomic::Ordering::Relaxed) {
+                        if now {
+                            RTC_LIVE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        } else {
+                            RTC_LIVE.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+                        }
+                    }
+                    if matches!(s, S::Disconnected | S::Failed) {
+                        // The wait for a remote's silence is over.
+                        RTC_SILENCE_UNTIL.store(0, std::sync::atomic::Ordering::Relaxed);
+                    }
+                }
+                rustomium_webrtc::transport::RtcEvent::Closed { .. } => {
+                    if live.swap(false, std::sync::atomic::Ordering::Relaxed) {
+                        RTC_LIVE.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+                    }
+                }
+                _ => {}
+            }
             // Media keeps flowing for as long as a call lasts: its reports
             // do not hold the virtual clock (only signalling does).
             if !matches!(
@@ -1423,7 +1456,7 @@ impl ViewHost for WptView {
             }
             sink(e);
         });
-        Ok(Box::new(Port(net.open_rtc(sink, certificate))))
+        Ok(Box::new(Port(net.open_rtc(sink, certificate), port_live)))
     }
 
     fn webgl_transport(&self) -> Option<Rc<dyn rustomium_webgl::context::Transport>> {
@@ -1894,10 +1927,34 @@ fn rtc_touch() {
     RTC_ACTIVITY.store(rtc_clock(), std::sync::atomic::Ordering::Relaxed);
 }
 
+/// Connected peer connections (ICE "connected" or "completed").
+static RTC_LIVE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// Until when (`rtc_clock`) the clock follows real time because a
+/// connected peer went away while others stay connected: they notice the
+/// silence (consent freshness, 5 s of real time in the network service)
+/// and report "disconnected".
+static RTC_SILENCE_UNTIL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// A peer connection closed: if it was connected and others still are,
+/// wait (in real time) for them to notice.
+fn rtc_peer_gone(live: &std::sync::atomic::AtomicBool) {
+    use std::sync::atomic::Ordering;
+    if live.swap(false, Ordering::Relaxed) {
+        RTC_LIVE.fetch_sub(1, Ordering::Relaxed);
+        if RTC_LIVE.load(Ordering::Relaxed) > 0 {
+            RTC_SILENCE_UNTIL.store(rtc_clock() + 6000, Ordering::Relaxed);
+        }
+    }
+}
+
 /// WebRTC work is in flight (a command or event within the last 300 ms of
-/// real time): the virtual clock waits, as for service workers, so the
-/// network service's ICE, DTLS and SCTP (real time) can answer.
+/// real time, or a connected peer's remote just went away): the virtual
+/// clock waits, as for service workers, so the network service's ICE,
+/// DTLS, SCTP and consent checks (real time) can answer.
 fn rtc_busy() -> bool {
     let last = RTC_ACTIVITY.load(std::sync::atomic::Ordering::Relaxed);
-    last != 0 && rtc_clock().saturating_sub(last) < 300
+    let now = rtc_clock();
+    (last != 0 && now.saturating_sub(last) < 300)
+        || (now < RTC_SILENCE_UNTIL.load(std::sync::atomic::Ordering::Relaxed)
+            && RTC_LIVE.load(std::sync::atomic::Ordering::Relaxed) > 0)
 }

@@ -15,6 +15,7 @@
 //! addresses; peers, channels, certificates, queued and unconsumed bytes
 //! are bounded per renderer connection.
 
+mod consent;
 mod crypto;
 mod mdns;
 mod media;
@@ -540,6 +541,8 @@ struct Peer {
     /// A remote candidate was added or a peer's packet arrived (a
     /// peer-reflexive candidate): only then is the connection "checking".
     remote_seen: bool,
+    /// Consent freshness of the connected pair (RFC 7675).
+    consent: consent::Consent,
     connected: bool,
     stats: PeerStats,
     local_reported: HashMap<SocketAddr, LocalCandidate>,
@@ -688,6 +691,7 @@ async fn run(
         ice: IceState::New,
         agent_ice: IceState::New,
         remote_seen: false,
+        consent: consent::Consent::new(Instant::now()),
         connected: false,
         stats: PeerStats {
             dtls_state: "new".into(),
@@ -742,6 +746,19 @@ impl Peer {
                 self.set_ice(IceState::Failed);
                 return Some("the connection failed".into());
             }
+            // Consent freshness: re-evaluate the shown state, and wake
+            // when it would next change.
+            let deadline = if matches!(self.agent_ice, IceState::Connected | IceState::Completed) {
+                let now = Instant::now();
+                if self.consent.verdict(now) == consent::Verdict::Expired {
+                    self.set_ice(IceState::Failed);
+                    return Some("consent expired".into());
+                }
+                self.set_ice(self.agent_ice);
+                deadline.min(self.consent.next_change(now))
+            } else {
+                deadline
+            };
             let deadline = self
                 .stun
                 .iter()
@@ -835,9 +852,23 @@ impl Peer {
     /// candidate to check (added by the page, or peer-reflexive: the peer's
     /// checks arrived), so until then the page still sees "new".
     fn set_ice(&mut self, state: IceState) {
+        let now = Instant::now();
+        let live = |s| matches!(s, IceState::Connected | IceState::Completed);
+        if live(state) && !live(self.agent_ice) {
+            // Consent starts with the connection.
+            self.consent.received(now);
+        }
         self.agent_ice = state;
         let shown = if state == IceState::Checking && !self.remote_seen {
             IceState::New
+        } else if live(state) {
+            // A connected pair that went silent shows "disconnected"
+            // (and comes back when packets do).
+            match self.consent.verdict(now) {
+                consent::Verdict::Fresh => state,
+                consent::Verdict::Disconnected => IceState::Disconnected,
+                consent::Verdict::Expired => IceState::Failed,
+            }
         } else {
             state
         };
@@ -1354,7 +1385,9 @@ impl Peer {
             return;
         }
         if let Ok(r) = Receive::new(Protocol::Udp, from, local, bytes) {
-            let _ = self.rtc.handle_input(Input::Receive(Instant::now(), r));
+            let now = Instant::now();
+            let _ = self.rtc.handle_input(Input::Receive(now, r));
+            self.consent.received(now);
             self.saw_remote();
         }
     }
