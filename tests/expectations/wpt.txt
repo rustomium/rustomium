@@ -115966,6 +115966,89 @@ webcodecs/audioDecoder-codec-specific.https.any.html#Test isConfigSupported()
 webcodecs/audioDecoder-codec-specific.https.any.html#Test reset during flush
 webcodecs/audioDecoder-codec-specific.https.any.html#Test that AudioDecoder.isConfigSupported() returns a parsed configuration
 webcodecs/audioDecoder-codec-specific.https.any.html#Verify closed AudioDecoder operations
+webcodecs/audioDecoder-codec-specific.https.any.html?adts_aac
+webcodecs/audioDecoder-codec-specific.https.any.html?adts_aac#AudioDecoder decodeQueueSize test
+webcodecs/audioDecoder-codec-specific.https.any.html?adts_aac#Test decoding
+webcodecs/audioDecoder-codec-specific.https.any.html?adts_aac#Test decoding a with a negative timestamp
+webcodecs/audioDecoder-codec-specific.https.any.html?adts_aac#Test decoding a with a positive timestamp
+webcodecs/audioDecoder-codec-specific.https.any.html?adts_aac#Test decoding after flush
+webcodecs/audioDecoder-codec-specific.https.any.html?adts_aac#Test reset during flush
+webcodecs/audioDecoder-codec-specific.https.any.html?flac
+webcodecs/audioDecoder-codec-specific.https.any.html?flac#AudioDecoder decodeQueueSize test
+webcodecs/audioDecoder-codec-specific.https.any.html?flac#Test configure()
+webcodecs/audioDecoder-codec-specific.https.any.html?flac#Test decoding
+webcodecs/audioDecoder-codec-specific.https.any.html?flac#Test decoding a with a negative timestamp
+webcodecs/audioDecoder-codec-specific.https.any.html?flac#Test decoding a with a positive timestamp
+webcodecs/audioDecoder-codec-specific.https.any.html?flac#Test decoding after flush
+webcodecs/audioDecoder-codec-specific.https.any.html?flac#Test isConfigSupported()
+webcodecs/audioDecoder-codec-specific.https.any.html?flac#Test reset during flush
+webcodecs/audioDecoder-codec-specific.https.any.html?flac#Test that AudioDecoder.isConfigSupported() returns a parsed configuration
+webcodecs/audioDecoder-codec-specific.https.any.html?flac#Verify closed AudioDecoder operations
+webcodecs/audioDecoder-codec-specific.https.any.html?mp4_aac#Test decoding
+webcodecs/audioDecoder-codec-specific.https.any.html?mp4_aac#Test decoding a with a negative timestamp
+webcodecs/audioDecoder-codec-specific.https.any.html?mp4_aac#Test decoding a with a positive timestamp
+webcodecs/audioDecoder-codec-specific.https.any.html?mp4_aac#Test decoding after flush
+webcodecs/audioDecoder-codec-specific.https.any.html?opus#Test decoding a with a negative timestamp
+webcodecs/audioDecoder-codec-specific.https.any.html?pcm_alaw
+webcodecs/audioDecoder-codec-specific.https.any.html?pcm_alaw#AudioDecoder decodeQueueSize test
+webcodecs/audioDecoder-codec-specific.https.any.html?pcm_alaw#Test decoding
+webcodecs/audioDecoder-codec-specific.https.any.html?pcm_alaw#Test decoding a with a negative timestamp
+webcodecs/audioDecoder-codec-specific.https.any.html?pcm_alaw#Test decoding a with a positive timestamp
+webcodecs/audioDecoder-codec-specific.https.any.html?pcm_alaw#Test decoding after flush
+webcodecs/audioDecoder-codec-specific.https.any.html?pcm_alaw#Test reset during flush
+webcodecs/audioDecoder-codec-specific.https.any.html?pcm_f32
+webcodecs/audioDecoder-codec-specific.https.any.html?pcm_f32#AudioDecoder decodeQueueSize test
+webcodecs/audioDecoder-codec-specific.https.any.html?pcm_f32#Test decoding
+webcodecs/audioDecoder-codec-specific.https.any.html?pcm_f32#Test decoding a with a negative timestamp
+webcodecs/audioDecoder-codec-specific.https.any.html?pcm_f32#Test decoding a with a positive timestamp
+webcodecs/audioDecoder-codec-specific.https.any.html?pcm_f32#Test decoding after flush
+webcodecs/audioDecoder-codec-specific.https.any.html?pcm_f32#Test reset during flush
+webcodecs/audioDecoder-codec-specific.https.any.html?pcm_s16
+webcodecs/audioDecoder-codec-specific.https.any.html?pcm_s16#AudioDecoder decodeQueueSize test
+webcodecs/audioDecoder-codec-specific.https.any.html?pcm_s16#Test decoding
+webcodecs/audioDecoder-codec-specific.https.any.html?pcm_s16#Test decoding a with a negative timestamp
+webcodecs/audioDecoder-codec-specific.https.any.html?pcm_s16#Test decoding a with a positive timestamp
+webcodecs/audioDecoder-codec-specific.https.any.html?pcm_s16#Test decoding after flush
+webcodecs/audioDecoder-codec-specific.https.any.html?pcm_s16#Test reset during flush
+webcodecs/audioDecoder-codec-specific.https.any.html?pcm_s24
+webcodecs/audioDecoder-codec-specific.https.any.html?pcm_s24#AudioDecoder decodeQueueSize test
+webcodecs/audioDecoder-codec-specific.https.any.html?pcm_s24#Test decoding
+webcodecs/audioDecoder-codec-specific.https.any.html?pcm_s24#Test decoding a with a negative timestamp
+webcodecs/audioDecoder-codec-specific.https.any.html?pcm_s24#Test decoding a with a positive timestamp
+webcodecs/audioDecoder-codec-specific.https.any.html?pcm_s24#Test decoding after flush
+webcodecs/audioDecoder-codec-specific.https.any.html?pcm_s24#Test reset during flush
+webcodecs/audioDecoder-codec-specific.https.any.html?pcm_s32
+webcodecs/audioDecoder-codec-specific.https.any.html?pcm_s32#AudioDecoder decodeQueueSize test
+webcodecs/audioDecoder-codec-specific.https.any.html?pcm_s32#Test decoding
+webcodecs/audioDecoder-codec-specific.https.any.html?pcm_s32#Test decoding a with a negative timestamp
+webcodecs/audioDecoder-codec-specific.https.any.html?pcm_s32#Test decoding a with a positive timestamp
+webcodecs/audioDecoder-codec-specific.https.any.html?pcm_s32#Test decoding after flush
+webcodecs/audioDecoder-codec-specific.https.any.html?pcm_s32#Test reset during flush
+webcodecs/audioDecoder-codec-specific.https.any.html?pcm_u8
+webcodecs/audioDecoder-codec-specific.https.any.html?pcm_u8#AudioDecoder decodeQueueSize test
+webcodecs/audioDecoder-codec-specific.https.any.html?pcm_u8#Test decoding
+webcodecs/audioDecoder-codec-specific.https.any.html?pcm_u8#Test decoding a with a negative timestamp
+webcodecs/audioDecoder-codec-specific.https.any.html?pcm_u8#Test decoding a with a positive timestamp
+webcodecs/audioDecoder-codec-specific.https.any.html?pcm_u8#Test decoding after flush
+webcodecs/audioDecoder-codec-specific.https.any.html?pcm_u8#Test reset during flush
+webcodecs/audioDecoder-codec-specific.https.any.html?pcm_ulaw
+webcodecs/audioDecoder-codec-specific.https.any.html?pcm_ulaw#AudioDecoder decodeQueueSize test
+webcodecs/audioDecoder-codec-specific.https.any.html?pcm_ulaw#Test decoding
+webcodecs/audioDecoder-codec-specific.https.any.html?pcm_ulaw#Test decoding a with a negative timestamp
+webcodecs/audioDecoder-codec-specific.https.any.html?pcm_ulaw#Test decoding a with a positive timestamp
+webcodecs/audioDecoder-codec-specific.https.any.html?pcm_ulaw#Test decoding after flush
+webcodecs/audioDecoder-codec-specific.https.any.html?pcm_ulaw#Test reset during flush
+webcodecs/audioDecoder-codec-specific.https.any.html?vorbis
+webcodecs/audioDecoder-codec-specific.https.any.html?vorbis#AudioDecoder decodeQueueSize test
+webcodecs/audioDecoder-codec-specific.https.any.html?vorbis#Test configure()
+webcodecs/audioDecoder-codec-specific.https.any.html?vorbis#Test decoding
+webcodecs/audioDecoder-codec-specific.https.any.html?vorbis#Test decoding a with a negative timestamp
+webcodecs/audioDecoder-codec-specific.https.any.html?vorbis#Test decoding a with a positive timestamp
+webcodecs/audioDecoder-codec-specific.https.any.html?vorbis#Test decoding after flush
+webcodecs/audioDecoder-codec-specific.https.any.html?vorbis#Test isConfigSupported()
+webcodecs/audioDecoder-codec-specific.https.any.html?vorbis#Test reset during flush
+webcodecs/audioDecoder-codec-specific.https.any.html?vorbis#Test that AudioDecoder.isConfigSupported() returns a parsed configuration
+webcodecs/audioDecoder-codec-specific.https.any.html?vorbis#Verify closed AudioDecoder operations
 webcodecs/audioDecoder-codec-specific.https.any.worker.html
 webcodecs/audioDecoder-codec-specific.https.any.worker.html#AudioDecoder decodeQueueSize test
 webcodecs/audioDecoder-codec-specific.https.any.worker.html#Test configure()
@@ -115977,8 +116060,101 @@ webcodecs/audioDecoder-codec-specific.https.any.worker.html#Test isConfigSupport
 webcodecs/audioDecoder-codec-specific.https.any.worker.html#Test reset during flush
 webcodecs/audioDecoder-codec-specific.https.any.worker.html#Test that AudioDecoder.isConfigSupported() returns a parsed configuration
 webcodecs/audioDecoder-codec-specific.https.any.worker.html#Verify closed AudioDecoder operations
+webcodecs/audioDecoder-codec-specific.https.any.worker.html?adts_aac
+webcodecs/audioDecoder-codec-specific.https.any.worker.html?adts_aac#AudioDecoder decodeQueueSize test
+webcodecs/audioDecoder-codec-specific.https.any.worker.html?adts_aac#Test decoding
+webcodecs/audioDecoder-codec-specific.https.any.worker.html?adts_aac#Test decoding a with a negative timestamp
+webcodecs/audioDecoder-codec-specific.https.any.worker.html?adts_aac#Test decoding a with a positive timestamp
+webcodecs/audioDecoder-codec-specific.https.any.worker.html?adts_aac#Test decoding after flush
+webcodecs/audioDecoder-codec-specific.https.any.worker.html?adts_aac#Test reset during flush
+webcodecs/audioDecoder-codec-specific.https.any.worker.html?flac
+webcodecs/audioDecoder-codec-specific.https.any.worker.html?flac#AudioDecoder decodeQueueSize test
+webcodecs/audioDecoder-codec-specific.https.any.worker.html?flac#Test configure()
+webcodecs/audioDecoder-codec-specific.https.any.worker.html?flac#Test decoding
+webcodecs/audioDecoder-codec-specific.https.any.worker.html?flac#Test decoding a with a negative timestamp
+webcodecs/audioDecoder-codec-specific.https.any.worker.html?flac#Test decoding a with a positive timestamp
+webcodecs/audioDecoder-codec-specific.https.any.worker.html?flac#Test decoding after flush
+webcodecs/audioDecoder-codec-specific.https.any.worker.html?flac#Test isConfigSupported()
+webcodecs/audioDecoder-codec-specific.https.any.worker.html?flac#Test reset during flush
+webcodecs/audioDecoder-codec-specific.https.any.worker.html?flac#Test that AudioDecoder.isConfigSupported() returns a parsed configuration
+webcodecs/audioDecoder-codec-specific.https.any.worker.html?flac#Verify closed AudioDecoder operations
+webcodecs/audioDecoder-codec-specific.https.any.worker.html?mp4_aac#Test decoding
+webcodecs/audioDecoder-codec-specific.https.any.worker.html?mp4_aac#Test decoding a with a negative timestamp
+webcodecs/audioDecoder-codec-specific.https.any.worker.html?mp4_aac#Test decoding a with a positive timestamp
+webcodecs/audioDecoder-codec-specific.https.any.worker.html?mp4_aac#Test decoding after flush
+webcodecs/audioDecoder-codec-specific.https.any.worker.html?opus#Test decoding a with a negative timestamp
+webcodecs/audioDecoder-codec-specific.https.any.worker.html?pcm_alaw
+webcodecs/audioDecoder-codec-specific.https.any.worker.html?pcm_alaw#AudioDecoder decodeQueueSize test
+webcodecs/audioDecoder-codec-specific.https.any.worker.html?pcm_alaw#Test decoding
+webcodecs/audioDecoder-codec-specific.https.any.worker.html?pcm_alaw#Test decoding a with a negative timestamp
+webcodecs/audioDecoder-codec-specific.https.any.worker.html?pcm_alaw#Test decoding a with a positive timestamp
+webcodecs/audioDecoder-codec-specific.https.any.worker.html?pcm_alaw#Test decoding after flush
+webcodecs/audioDecoder-codec-specific.https.any.worker.html?pcm_alaw#Test reset during flush
+webcodecs/audioDecoder-codec-specific.https.any.worker.html?pcm_f32
+webcodecs/audioDecoder-codec-specific.https.any.worker.html?pcm_f32#AudioDecoder decodeQueueSize test
+webcodecs/audioDecoder-codec-specific.https.any.worker.html?pcm_f32#Test decoding
+webcodecs/audioDecoder-codec-specific.https.any.worker.html?pcm_f32#Test decoding a with a negative timestamp
+webcodecs/audioDecoder-codec-specific.https.any.worker.html?pcm_f32#Test decoding a with a positive timestamp
+webcodecs/audioDecoder-codec-specific.https.any.worker.html?pcm_f32#Test decoding after flush
+webcodecs/audioDecoder-codec-specific.https.any.worker.html?pcm_f32#Test reset during flush
+webcodecs/audioDecoder-codec-specific.https.any.worker.html?pcm_s16
+webcodecs/audioDecoder-codec-specific.https.any.worker.html?pcm_s16#AudioDecoder decodeQueueSize test
+webcodecs/audioDecoder-codec-specific.https.any.worker.html?pcm_s16#Test decoding
+webcodecs/audioDecoder-codec-specific.https.any.worker.html?pcm_s16#Test decoding a with a negative timestamp
+webcodecs/audioDecoder-codec-specific.https.any.worker.html?pcm_s16#Test decoding a with a positive timestamp
+webcodecs/audioDecoder-codec-specific.https.any.worker.html?pcm_s16#Test decoding after flush
+webcodecs/audioDecoder-codec-specific.https.any.worker.html?pcm_s16#Test reset during flush
+webcodecs/audioDecoder-codec-specific.https.any.worker.html?pcm_s24
+webcodecs/audioDecoder-codec-specific.https.any.worker.html?pcm_s24#AudioDecoder decodeQueueSize test
+webcodecs/audioDecoder-codec-specific.https.any.worker.html?pcm_s24#Test decoding
+webcodecs/audioDecoder-codec-specific.https.any.worker.html?pcm_s24#Test decoding a with a negative timestamp
+webcodecs/audioDecoder-codec-specific.https.any.worker.html?pcm_s24#Test decoding a with a positive timestamp
+webcodecs/audioDecoder-codec-specific.https.any.worker.html?pcm_s24#Test decoding after flush
+webcodecs/audioDecoder-codec-specific.https.any.worker.html?pcm_s24#Test reset during flush
+webcodecs/audioDecoder-codec-specific.https.any.worker.html?pcm_s32
+webcodecs/audioDecoder-codec-specific.https.any.worker.html?pcm_s32#AudioDecoder decodeQueueSize test
+webcodecs/audioDecoder-codec-specific.https.any.worker.html?pcm_s32#Test decoding
+webcodecs/audioDecoder-codec-specific.https.any.worker.html?pcm_s32#Test decoding a with a negative timestamp
+webcodecs/audioDecoder-codec-specific.https.any.worker.html?pcm_s32#Test decoding a with a positive timestamp
+webcodecs/audioDecoder-codec-specific.https.any.worker.html?pcm_s32#Test decoding after flush
+webcodecs/audioDecoder-codec-specific.https.any.worker.html?pcm_s32#Test reset during flush
+webcodecs/audioDecoder-codec-specific.https.any.worker.html?pcm_u8
+webcodecs/audioDecoder-codec-specific.https.any.worker.html?pcm_u8#AudioDecoder decodeQueueSize test
+webcodecs/audioDecoder-codec-specific.https.any.worker.html?pcm_u8#Test decoding
+webcodecs/audioDecoder-codec-specific.https.any.worker.html?pcm_u8#Test decoding a with a negative timestamp
+webcodecs/audioDecoder-codec-specific.https.any.worker.html?pcm_u8#Test decoding a with a positive timestamp
+webcodecs/audioDecoder-codec-specific.https.any.worker.html?pcm_u8#Test decoding after flush
+webcodecs/audioDecoder-codec-specific.https.any.worker.html?pcm_u8#Test reset during flush
+webcodecs/audioDecoder-codec-specific.https.any.worker.html?pcm_ulaw
+webcodecs/audioDecoder-codec-specific.https.any.worker.html?pcm_ulaw#AudioDecoder decodeQueueSize test
+webcodecs/audioDecoder-codec-specific.https.any.worker.html?pcm_ulaw#Test decoding
+webcodecs/audioDecoder-codec-specific.https.any.worker.html?pcm_ulaw#Test decoding a with a negative timestamp
+webcodecs/audioDecoder-codec-specific.https.any.worker.html?pcm_ulaw#Test decoding a with a positive timestamp
+webcodecs/audioDecoder-codec-specific.https.any.worker.html?pcm_ulaw#Test decoding after flush
+webcodecs/audioDecoder-codec-specific.https.any.worker.html?pcm_ulaw#Test reset during flush
+webcodecs/audioDecoder-codec-specific.https.any.worker.html?vorbis
+webcodecs/audioDecoder-codec-specific.https.any.worker.html?vorbis#AudioDecoder decodeQueueSize test
+webcodecs/audioDecoder-codec-specific.https.any.worker.html?vorbis#Test configure()
+webcodecs/audioDecoder-codec-specific.https.any.worker.html?vorbis#Test decoding
+webcodecs/audioDecoder-codec-specific.https.any.worker.html?vorbis#Test decoding a with a negative timestamp
+webcodecs/audioDecoder-codec-specific.https.any.worker.html?vorbis#Test decoding a with a positive timestamp
+webcodecs/audioDecoder-codec-specific.https.any.worker.html?vorbis#Test decoding after flush
+webcodecs/audioDecoder-codec-specific.https.any.worker.html?vorbis#Test isConfigSupported()
+webcodecs/audioDecoder-codec-specific.https.any.worker.html?vorbis#Test reset during flush
+webcodecs/audioDecoder-codec-specific.https.any.worker.html?vorbis#Test that AudioDecoder.isConfigSupported() returns a parsed configuration
+webcodecs/audioDecoder-codec-specific.https.any.worker.html?vorbis#Verify closed AudioDecoder operations
 webcodecs/audioDecoder-pcm-output.https.any.html#Test that decoded samples match the encoded input
+webcodecs/audioDecoder-pcm-output.https.any.html?pcm-f32#Test that decoded samples match the encoded input
+webcodecs/audioDecoder-pcm-output.https.any.html?pcm-s16#Test that decoded samples match the encoded input
+webcodecs/audioDecoder-pcm-output.https.any.html?pcm-s24#Test that decoded samples match the encoded input
+webcodecs/audioDecoder-pcm-output.https.any.html?pcm-s32#Test that decoded samples match the encoded input
+webcodecs/audioDecoder-pcm-output.https.any.html?pcm-u8#Test that decoded samples match the encoded input
 webcodecs/audioDecoder-pcm-output.https.any.worker.html#Test that decoded samples match the encoded input
+webcodecs/audioDecoder-pcm-output.https.any.worker.html?pcm-f32#Test that decoded samples match the encoded input
+webcodecs/audioDecoder-pcm-output.https.any.worker.html?pcm-s16#Test that decoded samples match the encoded input
+webcodecs/audioDecoder-pcm-output.https.any.worker.html?pcm-s24#Test that decoded samples match the encoded input
+webcodecs/audioDecoder-pcm-output.https.any.worker.html?pcm-s32#Test that decoded samples match the encoded input
+webcodecs/audioDecoder-pcm-output.https.any.worker.html?pcm-u8#Test that decoded samples match the encoded input
 webcodecs/chunk-serialization.any.html#Verify EncodedAudioChunk is serializable.
 webcodecs/chunk-serialization.any.html#Verify EncodedVideoChunk is serializable.
 webcodecs/encodedVideoChunk-serialization.crossAgentCluster.https.html
@@ -115995,13 +116171,128 @@ webcodecs/full-cycle-test.https.any.html#Encoding and decoding cycle
 webcodecs/full-cycle-test.https.any.html#Encoding and decoding cycle w/ rate control
 webcodecs/full-cycle-test.https.any.html#Encoding and decoding cycle w/ stripped color space
 webcodecs/full-cycle-test.https.any.html#Encoding and decoding cycle with realtime latency mode
+webcodecs/full-cycle-test.https.any.html?av1#Encoding and decoding cycle
+webcodecs/full-cycle-test.https.any.html?av1#Encoding and decoding cycle w/ rate control
+webcodecs/full-cycle-test.https.any.html?av1#Encoding and decoding cycle w/ stripped color space
+webcodecs/full-cycle-test.https.any.html?av1#Encoding and decoding cycle with realtime latency mode
+webcodecs/full-cycle-test.https.any.html?av1_444_high#Encoding and decoding cycle
+webcodecs/full-cycle-test.https.any.html?av1_444_high#Encoding and decoding cycle w/ rate control
+webcodecs/full-cycle-test.https.any.html?av1_444_high#Encoding and decoding cycle w/ stripped color space
+webcodecs/full-cycle-test.https.any.html?av1_444_high#Encoding and decoding cycle with realtime latency mode
+webcodecs/full-cycle-test.https.any.html?h264_annexb
+webcodecs/full-cycle-test.https.any.html?h264_annexb#Encoding and decoding cycle
+webcodecs/full-cycle-test.https.any.html?h264_annexb#Encoding and decoding cycle w/ rate control
+webcodecs/full-cycle-test.https.any.html?h264_annexb#Encoding and decoding cycle w/ stripped color space
+webcodecs/full-cycle-test.https.any.html?h264_annexb#Encoding and decoding cycle with realtime latency mode
+webcodecs/full-cycle-test.https.any.html?h264_avc
+webcodecs/full-cycle-test.https.any.html?h264_avc#Encoding and decoding cycle w/ stripped color space
+webcodecs/full-cycle-test.https.any.html?h265_annexb#Encoding and decoding cycle
+webcodecs/full-cycle-test.https.any.html?h265_annexb#Encoding and decoding cycle w/ rate control
+webcodecs/full-cycle-test.https.any.html?h265_annexb#Encoding and decoding cycle w/ stripped color space
+webcodecs/full-cycle-test.https.any.html?h265_annexb#Encoding and decoding cycle with realtime latency mode
+webcodecs/full-cycle-test.https.any.html?h265_hevc#Encoding and decoding cycle
+webcodecs/full-cycle-test.https.any.html?h265_hevc#Encoding and decoding cycle w/ rate control
+webcodecs/full-cycle-test.https.any.html?h265_hevc#Encoding and decoding cycle w/ stripped color space
+webcodecs/full-cycle-test.https.any.html?h265_hevc#Encoding and decoding cycle with realtime latency mode
+webcodecs/full-cycle-test.https.any.html?vp9_444_p1#Encoding and decoding cycle
+webcodecs/full-cycle-test.https.any.html?vp9_444_p1#Encoding and decoding cycle w/ rate control
+webcodecs/full-cycle-test.https.any.html?vp9_444_p1#Encoding and decoding cycle w/ stripped color space
+webcodecs/full-cycle-test.https.any.html?vp9_444_p1#Encoding and decoding cycle with realtime latency mode
+webcodecs/full-cycle-test.https.any.html?vp9_444_p3#Encoding and decoding cycle
+webcodecs/full-cycle-test.https.any.html?vp9_444_p3#Encoding and decoding cycle w/ rate control
+webcodecs/full-cycle-test.https.any.html?vp9_444_p3#Encoding and decoding cycle w/ stripped color space
+webcodecs/full-cycle-test.https.any.html?vp9_444_p3#Encoding and decoding cycle with realtime latency mode
+webcodecs/full-cycle-test.https.any.html?vp9_p0
+webcodecs/full-cycle-test.https.any.html?vp9_p0#Encoding and decoding cycle w/ stripped color space
+webcodecs/full-cycle-test.https.any.html?vp9_p2#Encoding and decoding cycle
+webcodecs/full-cycle-test.https.any.html?vp9_p2#Encoding and decoding cycle w/ rate control
+webcodecs/full-cycle-test.https.any.html?vp9_p2#Encoding and decoding cycle w/ stripped color space
+webcodecs/full-cycle-test.https.any.html?vp9_p2#Encoding and decoding cycle with realtime latency mode
 webcodecs/full-cycle-test.https.any.worker.html
 webcodecs/full-cycle-test.https.any.worker.html#Encoding and decoding cycle
 webcodecs/full-cycle-test.https.any.worker.html#Encoding and decoding cycle w/ rate control
 webcodecs/full-cycle-test.https.any.worker.html#Encoding and decoding cycle w/ stripped color space
 webcodecs/full-cycle-test.https.any.worker.html#Encoding and decoding cycle with realtime latency mode
-webcodecs/idlharness.https.any.html#idl_test setup
+webcodecs/full-cycle-test.https.any.worker.html?av1#Encoding and decoding cycle
+webcodecs/full-cycle-test.https.any.worker.html?av1#Encoding and decoding cycle w/ rate control
+webcodecs/full-cycle-test.https.any.worker.html?av1#Encoding and decoding cycle w/ stripped color space
+webcodecs/full-cycle-test.https.any.worker.html?av1#Encoding and decoding cycle with realtime latency mode
+webcodecs/full-cycle-test.https.any.worker.html?av1_444_high#Encoding and decoding cycle
+webcodecs/full-cycle-test.https.any.worker.html?av1_444_high#Encoding and decoding cycle w/ rate control
+webcodecs/full-cycle-test.https.any.worker.html?av1_444_high#Encoding and decoding cycle w/ stripped color space
+webcodecs/full-cycle-test.https.any.worker.html?av1_444_high#Encoding and decoding cycle with realtime latency mode
+webcodecs/full-cycle-test.https.any.worker.html?h264_annexb
+webcodecs/full-cycle-test.https.any.worker.html?h264_annexb#Encoding and decoding cycle
+webcodecs/full-cycle-test.https.any.worker.html?h264_annexb#Encoding and decoding cycle w/ rate control
+webcodecs/full-cycle-test.https.any.worker.html?h264_annexb#Encoding and decoding cycle w/ stripped color space
+webcodecs/full-cycle-test.https.any.worker.html?h264_annexb#Encoding and decoding cycle with realtime latency mode
+webcodecs/full-cycle-test.https.any.worker.html?h264_avc
+webcodecs/full-cycle-test.https.any.worker.html?h264_avc#Encoding and decoding cycle w/ stripped color space
+webcodecs/full-cycle-test.https.any.worker.html?h265_annexb#Encoding and decoding cycle
+webcodecs/full-cycle-test.https.any.worker.html?h265_annexb#Encoding and decoding cycle w/ rate control
+webcodecs/full-cycle-test.https.any.worker.html?h265_annexb#Encoding and decoding cycle w/ stripped color space
+webcodecs/full-cycle-test.https.any.worker.html?h265_annexb#Encoding and decoding cycle with realtime latency mode
+webcodecs/full-cycle-test.https.any.worker.html?h265_hevc#Encoding and decoding cycle
+webcodecs/full-cycle-test.https.any.worker.html?h265_hevc#Encoding and decoding cycle w/ rate control
+webcodecs/full-cycle-test.https.any.worker.html?h265_hevc#Encoding and decoding cycle w/ stripped color space
+webcodecs/full-cycle-test.https.any.worker.html?h265_hevc#Encoding and decoding cycle with realtime latency mode
+webcodecs/full-cycle-test.https.any.worker.html?vp9_444_p1#Encoding and decoding cycle
+webcodecs/full-cycle-test.https.any.worker.html?vp9_444_p1#Encoding and decoding cycle w/ rate control
+webcodecs/full-cycle-test.https.any.worker.html?vp9_444_p1#Encoding and decoding cycle w/ stripped color space
+webcodecs/full-cycle-test.https.any.worker.html?vp9_444_p1#Encoding and decoding cycle with realtime latency mode
+webcodecs/full-cycle-test.https.any.worker.html?vp9_444_p3#Encoding and decoding cycle
+webcodecs/full-cycle-test.https.any.worker.html?vp9_444_p3#Encoding and decoding cycle w/ rate control
+webcodecs/full-cycle-test.https.any.worker.html?vp9_444_p3#Encoding and decoding cycle w/ stripped color space
+webcodecs/full-cycle-test.https.any.worker.html?vp9_444_p3#Encoding and decoding cycle with realtime latency mode
+webcodecs/full-cycle-test.https.any.worker.html?vp9_p0
+webcodecs/full-cycle-test.https.any.worker.html?vp9_p0#Encoding and decoding cycle w/ stripped color space
+webcodecs/full-cycle-test.https.any.worker.html?vp9_p2#Encoding and decoding cycle
+webcodecs/full-cycle-test.https.any.worker.html?vp9_p2#Encoding and decoding cycle w/ rate control
+webcodecs/full-cycle-test.https.any.worker.html?vp9_p2#Encoding and decoding cycle w/ stripped color space
+webcodecs/full-cycle-test.https.any.worker.html?vp9_p2#Encoding and decoding cycle with realtime latency mode
+webcodecs/idlharness.https.any.html#AudioDecoder interface: attribute ondequeue
+webcodecs/idlharness.https.any.html#AudioDecoder interface: operation flush()
+webcodecs/idlharness.https.any.html#AudioDecoder interface: operation isConfigSupported(AudioDecoderConfig)
+webcodecs/idlharness.https.any.html#AudioEncoder interface: attribute ondequeue
+webcodecs/idlharness.https.any.html#AudioEncoder interface: operation flush()
+webcodecs/idlharness.https.any.html#AudioEncoder interface: operation isConfigSupported(AudioEncoderConfig)
+webcodecs/idlharness.https.any.html#ImageDecoder interface: attribute completed
+webcodecs/idlharness.https.any.html#ImageDecoder interface: operation decode(optional ImageDecodeOptions)
+webcodecs/idlharness.https.any.html#ImageDecoder interface: operation isTypeSupported(DOMString)
+webcodecs/idlharness.https.any.html#ImageTrackList interface: attribute ready
+webcodecs/idlharness.https.any.html#VideoColorSpace interface object length
+webcodecs/idlharness.https.any.html#VideoDecoder interface: attribute ondequeue
+webcodecs/idlharness.https.any.html#VideoDecoder interface: operation flush()
+webcodecs/idlharness.https.any.html#VideoDecoder interface: operation isConfigSupported(VideoDecoderConfig)
+webcodecs/idlharness.https.any.html#VideoEncoder interface: attribute ondequeue
+webcodecs/idlharness.https.any.html#VideoEncoder interface: operation encode(VideoFrame, optional VideoEncoderEncodeOptions)
+webcodecs/idlharness.https.any.html#VideoEncoder interface: operation flush()
+webcodecs/idlharness.https.any.html#VideoEncoder interface: operation isConfigSupported(VideoEncoderConfig)
+webcodecs/idlharness.https.any.html#VideoFrame interface object length
+webcodecs/idlharness.https.any.html#VideoFrame interface: operation allocationSize(optional VideoFrameCopyToOptions)
+webcodecs/idlharness.https.any.html#VideoFrame interface: operation copyTo(AllowSharedBufferSource, optional VideoFrameCopyToOptions)
 webcodecs/idlharness.https.any.worker.html
+webcodecs/idlharness.https.any.worker.html#AudioDecoder interface: attribute ondequeue
+webcodecs/idlharness.https.any.worker.html#AudioDecoder interface: operation flush()
+webcodecs/idlharness.https.any.worker.html#AudioDecoder interface: operation isConfigSupported(AudioDecoderConfig)
+webcodecs/idlharness.https.any.worker.html#AudioEncoder interface: attribute ondequeue
+webcodecs/idlharness.https.any.worker.html#AudioEncoder interface: operation flush()
+webcodecs/idlharness.https.any.worker.html#AudioEncoder interface: operation isConfigSupported(AudioEncoderConfig)
+webcodecs/idlharness.https.any.worker.html#ImageDecoder interface: attribute completed
+webcodecs/idlharness.https.any.worker.html#ImageDecoder interface: operation decode(optional ImageDecodeOptions)
+webcodecs/idlharness.https.any.worker.html#ImageDecoder interface: operation isTypeSupported(DOMString)
+webcodecs/idlharness.https.any.worker.html#ImageTrackList interface: attribute ready
+webcodecs/idlharness.https.any.worker.html#VideoColorSpace interface object length
+webcodecs/idlharness.https.any.worker.html#VideoDecoder interface: attribute ondequeue
+webcodecs/idlharness.https.any.worker.html#VideoDecoder interface: operation flush()
+webcodecs/idlharness.https.any.worker.html#VideoDecoder interface: operation isConfigSupported(VideoDecoderConfig)
+webcodecs/idlharness.https.any.worker.html#VideoEncoder interface: attribute ondequeue
+webcodecs/idlharness.https.any.worker.html#VideoEncoder interface: operation encode(VideoFrame, optional VideoEncoderEncodeOptions)
+webcodecs/idlharness.https.any.worker.html#VideoEncoder interface: operation flush()
+webcodecs/idlharness.https.any.worker.html#VideoEncoder interface: operation isConfigSupported(VideoEncoderConfig)
+webcodecs/idlharness.https.any.worker.html#VideoFrame interface object length
+webcodecs/idlharness.https.any.worker.html#VideoFrame interface: operation allocationSize(optional VideoFrameCopyToOptions)
+webcodecs/idlharness.https.any.worker.html#VideoFrame interface: operation copyTo(AllowSharedBufferSource, optional VideoFrameCopyToOptions)
 webcodecs/image-decoder-animated-zero-delay.https.any.html#Test animated GIF with zero first-frame delay decodes all frames
 webcodecs/image-decoder-animated-zero-delay.https.any.html#Test animated GIF with zero first-frame delay reports correct metadata
 webcodecs/image-decoder-animated-zero-delay.https.any.worker.html#Test animated GIF with zero first-frame delay decodes all frames
@@ -116084,12 +116375,24 @@ webcodecs/opus-multichannel.https.any.html#Encoding 16ch Opus produces a valid O
 webcodecs/opus-multichannel.https.any.html#Encoding then decoding 16ch Opus produces frames with 16 channels.
 webcodecs/per-frame-qp-encoding.https.any.html#Frame QP encoding, full range
 webcodecs/per-frame-qp-encoding.https.any.html#Frame QP encoding, good range with validation
+webcodecs/per-frame-qp-encoding.https.any.html?av1#Frame QP encoding, full range
+webcodecs/per-frame-qp-encoding.https.any.html?av1#Frame QP encoding, good range with validation
+webcodecs/per-frame-qp-encoding.https.any.html?vp9_p2#Frame QP encoding, full range
+webcodecs/per-frame-qp-encoding.https.any.html?vp9_p2#Frame QP encoding, good range with validation
 webcodecs/per-frame-qp-encoding.https.any.worker.html#Frame QP encoding, full range
 webcodecs/per-frame-qp-encoding.https.any.worker.html#Frame QP encoding, good range with validation
+webcodecs/per-frame-qp-encoding.https.any.worker.html?av1#Frame QP encoding, full range
+webcodecs/per-frame-qp-encoding.https.any.worker.html?av1#Frame QP encoding, good range with validation
+webcodecs/per-frame-qp-encoding.https.any.worker.html?vp9_p2#Frame QP encoding, full range
+webcodecs/per-frame-qp-encoding.https.any.worker.html?vp9_p2#Frame QP encoding, good range with validation
 webcodecs/reconfiguring-encoder.https.any.html
 webcodecs/reconfiguring-encoder.https.any.html#Reconfiguring encoder
+webcodecs/reconfiguring-encoder.https.any.html?av1#Reconfiguring encoder
+webcodecs/reconfiguring-encoder.https.any.html?vp9_p2#Reconfiguring encoder
 webcodecs/reconfiguring-encoder.https.any.worker.html
 webcodecs/reconfiguring-encoder.https.any.worker.html#Reconfiguring encoder
+webcodecs/reconfiguring-encoder.https.any.worker.html?av1#Reconfiguring encoder
+webcodecs/reconfiguring-encoder.https.any.worker.html?vp9_p2#Reconfiguring encoder
 webcodecs/serialization-to-shared-and-service-workers.https.html#AudioData cannot be cloned to a service worker
 webcodecs/serialization-to-shared-and-service-workers.https.html#AudioData cannot be cloned to a shared worker
 webcodecs/serialization-to-shared-and-service-workers.https.html#AudioData cannot be transferred to a service worker
@@ -116105,26 +116408,63 @@ webcodecs/serialization-to-shared-and-service-workers.https.html#VideoFrame cann
 webcodecs/temporal-svc-encoding.https.any.html
 webcodecs/temporal-svc-encoding.https.any.html#SVC L1T2
 webcodecs/temporal-svc-encoding.https.any.html#SVC L1T3
+webcodecs/temporal-svc-encoding.https.any.html?av1#SVC L1T2
+webcodecs/temporal-svc-encoding.https.any.html?av1#SVC L1T3
+webcodecs/temporal-svc-encoding.https.any.html?h264#SVC L1T2
+webcodecs/temporal-svc-encoding.https.any.html?h264#SVC L1T3
+webcodecs/temporal-svc-encoding.https.any.html?vp8#SVC L1T2
+webcodecs/temporal-svc-encoding.https.any.html?vp8#SVC L1T3
+webcodecs/temporal-svc-encoding.https.any.html?vp9#SVC L1T2
+webcodecs/temporal-svc-encoding.https.any.html?vp9#SVC L1T3
 webcodecs/temporal-svc-encoding.https.any.worker.html
 webcodecs/temporal-svc-encoding.https.any.worker.html#SVC L1T2
 webcodecs/temporal-svc-encoding.https.any.worker.html#SVC L1T3
+webcodecs/temporal-svc-encoding.https.any.worker.html?av1#SVC L1T2
+webcodecs/temporal-svc-encoding.https.any.worker.html?av1#SVC L1T3
+webcodecs/temporal-svc-encoding.https.any.worker.html?h264#SVC L1T2
+webcodecs/temporal-svc-encoding.https.any.worker.html?h264#SVC L1T3
+webcodecs/temporal-svc-encoding.https.any.worker.html?vp8#SVC L1T2
+webcodecs/temporal-svc-encoding.https.any.worker.html?vp8#SVC L1T3
+webcodecs/temporal-svc-encoding.https.any.worker.html?vp9#SVC L1T2
+webcodecs/temporal-svc-encoding.https.any.worker.html?vp9#SVC L1T3
 webcodecs/transfering.https.any.html#Test throwing VideoFrame constructor does not detach transfer buffers
 webcodecs/transfering.https.any.worker.html#Test throwing VideoFrame constructor does not detach transfer buffers
 webcodecs/video-decoder-no-size-in-configure.https.any.html#Test configure() without setting width and height
+webcodecs/video-decoder-no-size-in-configure.https.any.html?av1#Test configure() without setting width and height
+webcodecs/video-decoder-no-size-in-configure.https.any.html?h264_annexb#Test configure() without setting width and height
 webcodecs/video-decoder-no-size-in-configure.https.any.worker.html#Test configure() without setting width and height
+webcodecs/video-decoder-no-size-in-configure.https.any.worker.html?av1#Test configure() without setting width and height
+webcodecs/video-decoder-no-size-in-configure.https.any.worker.html?h264_annexb#Test configure() without setting width and height
 webcodecs/video-encoder-canvasImageSource.https.html#Test encode SVGImageElement-constructed VideoFrame
 webcodecs/video-encoder-flush.https.any.html
 webcodecs/video-encoder-flush.https.any.html#Test new flush after reset in a flush callback
 webcodecs/video-encoder-flush.https.any.html#Test reset during flush
+webcodecs/video-encoder-flush.https.any.html?av1
+webcodecs/video-encoder-flush.https.any.html?av1#Test new flush after reset in a flush callback
+webcodecs/video-encoder-flush.https.any.html?av1#Test reset during flush
 webcodecs/video-encoder-flush.https.any.worker.html
 webcodecs/video-encoder-flush.https.any.worker.html#Test new flush after reset in a flush callback
 webcodecs/video-encoder-flush.https.any.worker.html#Test reset during flush
+webcodecs/video-encoder-flush.https.any.worker.html?av1
+webcodecs/video-encoder-flush.https.any.worker.html?av1#Test new flush after reset in a flush callback
+webcodecs/video-encoder-flush.https.any.worker.html?av1#Test reset during flush
 webcodecs/video-encoder-h264.https.any.html#Test that encoding with a specific H264 profile actually produces that profile.
+webcodecs/video-encoder-h264.https.any.html?high#Test that encoding with a specific H264 profile actually produces that profile.
+webcodecs/video-encoder-h264.https.any.html?high-6.2
+webcodecs/video-encoder-h264.https.any.html?main#Test that encoding with a specific H264 profile actually produces that profile.
 webcodecs/video-encoder-h264.https.any.worker.html#Test that encoding with a specific H264 profile actually produces that profile.
+webcodecs/video-encoder-h264.https.any.worker.html?high#Test that encoding with a specific H264 profile actually produces that profile.
+webcodecs/video-encoder-h264.https.any.worker.html?high-6.2
+webcodecs/video-encoder-h264.https.any.worker.html?high-6.2#Test that encoding with a specific H264 profile actually produces that profile.
+webcodecs/video-encoder-h264.https.any.worker.html?main#Test that encoding with a specific H264 profile actually produces that profile.
 webcodecs/video-encoder-h26x-annexb.https.any.html
 webcodecs/video-encoder-h26x-annexb.https.any.html#Verify stream compliance h26x annexb
+webcodecs/video-encoder-h26x-annexb.https.any.html?h265_annexb_hardware#Verify stream compliance h26x annexb
+webcodecs/video-encoder-h26x-annexb.https.any.html?h265_annexb_software#Verify stream compliance h26x annexb
 webcodecs/video-encoder-h26x-annexb.https.any.worker.html
 webcodecs/video-encoder-h26x-annexb.https.any.worker.html#Verify stream compliance h26x annexb
+webcodecs/video-encoder-h26x-annexb.https.any.worker.html?h265_annexb_hardware#Verify stream compliance h26x annexb
+webcodecs/video-encoder-h26x-annexb.https.any.worker.html?h265_annexb_software#Verify stream compliance h26x annexb
 webcodecs/video-encoder-hbd.https.any.html#Test 16-to-8 bit conversion encoding of I420AP10
 webcodecs/video-encoder-hbd.https.any.html#Test 16-to-8 bit conversion encoding of I420P10
 webcodecs/video-encoder-hbd.https.any.html#Test 16-to-8 bit conversion encoding of I420P12
@@ -116134,6 +116474,42 @@ webcodecs/video-encoder-hbd.https.any.html#Test 16-to-8 bit conversion encoding 
 webcodecs/video-encoder-hbd.https.any.html#Test 16-to-8 bit conversion encoding of I444AP10
 webcodecs/video-encoder-hbd.https.any.html#Test 16-to-8 bit conversion encoding of I444P10
 webcodecs/video-encoder-hbd.https.any.html#Test 16-to-8 bit conversion encoding of I444P12
+webcodecs/video-encoder-hbd.https.any.html?av1#Test 16-to-8 bit conversion encoding of I420AP10
+webcodecs/video-encoder-hbd.https.any.html?av1#Test 16-to-8 bit conversion encoding of I420P10
+webcodecs/video-encoder-hbd.https.any.html?av1#Test 16-to-8 bit conversion encoding of I420P12
+webcodecs/video-encoder-hbd.https.any.html?av1#Test 16-to-8 bit conversion encoding of I422AP10
+webcodecs/video-encoder-hbd.https.any.html?av1#Test 16-to-8 bit conversion encoding of I422P10
+webcodecs/video-encoder-hbd.https.any.html?av1#Test 16-to-8 bit conversion encoding of I422P12
+webcodecs/video-encoder-hbd.https.any.html?av1#Test 16-to-8 bit conversion encoding of I444AP10
+webcodecs/video-encoder-hbd.https.any.html?av1#Test 16-to-8 bit conversion encoding of I444P10
+webcodecs/video-encoder-hbd.https.any.html?av1#Test 16-to-8 bit conversion encoding of I444P12
+webcodecs/video-encoder-hbd.https.any.html?vp9_p1#Test 16-to-8 bit conversion encoding of I420AP10
+webcodecs/video-encoder-hbd.https.any.html?vp9_p1#Test 16-to-8 bit conversion encoding of I420P10
+webcodecs/video-encoder-hbd.https.any.html?vp9_p1#Test 16-to-8 bit conversion encoding of I420P12
+webcodecs/video-encoder-hbd.https.any.html?vp9_p1#Test 16-to-8 bit conversion encoding of I422AP10
+webcodecs/video-encoder-hbd.https.any.html?vp9_p1#Test 16-to-8 bit conversion encoding of I422P10
+webcodecs/video-encoder-hbd.https.any.html?vp9_p1#Test 16-to-8 bit conversion encoding of I422P12
+webcodecs/video-encoder-hbd.https.any.html?vp9_p1#Test 16-to-8 bit conversion encoding of I444AP10
+webcodecs/video-encoder-hbd.https.any.html?vp9_p1#Test 16-to-8 bit conversion encoding of I444P10
+webcodecs/video-encoder-hbd.https.any.html?vp9_p1#Test 16-to-8 bit conversion encoding of I444P12
+webcodecs/video-encoder-hbd.https.any.html?vp9_p2#Test 16-bit high-bit-depth encoding of I420AP10
+webcodecs/video-encoder-hbd.https.any.html?vp9_p2#Test 16-bit high-bit-depth encoding of I420P10
+webcodecs/video-encoder-hbd.https.any.html?vp9_p2#Test 16-bit high-bit-depth encoding of I420P12
+webcodecs/video-encoder-hbd.https.any.html?vp9_p2#Test 16-bit high-bit-depth encoding of I422AP10
+webcodecs/video-encoder-hbd.https.any.html?vp9_p2#Test 16-bit high-bit-depth encoding of I422P10
+webcodecs/video-encoder-hbd.https.any.html?vp9_p2#Test 16-bit high-bit-depth encoding of I422P12
+webcodecs/video-encoder-hbd.https.any.html?vp9_p2#Test 16-bit high-bit-depth encoding of I444AP10
+webcodecs/video-encoder-hbd.https.any.html?vp9_p2#Test 16-bit high-bit-depth encoding of I444P10
+webcodecs/video-encoder-hbd.https.any.html?vp9_p2#Test 16-bit high-bit-depth encoding of I444P12
+webcodecs/video-encoder-hbd.https.any.html?vp9_p3#Test 16-bit high-bit-depth encoding of I420AP10
+webcodecs/video-encoder-hbd.https.any.html?vp9_p3#Test 16-bit high-bit-depth encoding of I420P10
+webcodecs/video-encoder-hbd.https.any.html?vp9_p3#Test 16-bit high-bit-depth encoding of I420P12
+webcodecs/video-encoder-hbd.https.any.html?vp9_p3#Test 16-bit high-bit-depth encoding of I422AP10
+webcodecs/video-encoder-hbd.https.any.html?vp9_p3#Test 16-bit high-bit-depth encoding of I422P10
+webcodecs/video-encoder-hbd.https.any.html?vp9_p3#Test 16-bit high-bit-depth encoding of I422P12
+webcodecs/video-encoder-hbd.https.any.html?vp9_p3#Test 16-bit high-bit-depth encoding of I444AP10
+webcodecs/video-encoder-hbd.https.any.html?vp9_p3#Test 16-bit high-bit-depth encoding of I444P10
+webcodecs/video-encoder-hbd.https.any.html?vp9_p3#Test 16-bit high-bit-depth encoding of I444P12
 webcodecs/video-encoder-hbd.https.any.worker.html#Test 16-to-8 bit conversion encoding of I420AP10
 webcodecs/video-encoder-hbd.https.any.worker.html#Test 16-to-8 bit conversion encoding of I420P10
 webcodecs/video-encoder-hbd.https.any.worker.html#Test 16-to-8 bit conversion encoding of I420P12
@@ -116143,6 +116519,42 @@ webcodecs/video-encoder-hbd.https.any.worker.html#Test 16-to-8 bit conversion en
 webcodecs/video-encoder-hbd.https.any.worker.html#Test 16-to-8 bit conversion encoding of I444AP10
 webcodecs/video-encoder-hbd.https.any.worker.html#Test 16-to-8 bit conversion encoding of I444P10
 webcodecs/video-encoder-hbd.https.any.worker.html#Test 16-to-8 bit conversion encoding of I444P12
+webcodecs/video-encoder-hbd.https.any.worker.html?av1#Test 16-to-8 bit conversion encoding of I420AP10
+webcodecs/video-encoder-hbd.https.any.worker.html?av1#Test 16-to-8 bit conversion encoding of I420P10
+webcodecs/video-encoder-hbd.https.any.worker.html?av1#Test 16-to-8 bit conversion encoding of I420P12
+webcodecs/video-encoder-hbd.https.any.worker.html?av1#Test 16-to-8 bit conversion encoding of I422AP10
+webcodecs/video-encoder-hbd.https.any.worker.html?av1#Test 16-to-8 bit conversion encoding of I422P10
+webcodecs/video-encoder-hbd.https.any.worker.html?av1#Test 16-to-8 bit conversion encoding of I422P12
+webcodecs/video-encoder-hbd.https.any.worker.html?av1#Test 16-to-8 bit conversion encoding of I444AP10
+webcodecs/video-encoder-hbd.https.any.worker.html?av1#Test 16-to-8 bit conversion encoding of I444P10
+webcodecs/video-encoder-hbd.https.any.worker.html?av1#Test 16-to-8 bit conversion encoding of I444P12
+webcodecs/video-encoder-hbd.https.any.worker.html?vp9_p1#Test 16-to-8 bit conversion encoding of I420AP10
+webcodecs/video-encoder-hbd.https.any.worker.html?vp9_p1#Test 16-to-8 bit conversion encoding of I420P10
+webcodecs/video-encoder-hbd.https.any.worker.html?vp9_p1#Test 16-to-8 bit conversion encoding of I420P12
+webcodecs/video-encoder-hbd.https.any.worker.html?vp9_p1#Test 16-to-8 bit conversion encoding of I422AP10
+webcodecs/video-encoder-hbd.https.any.worker.html?vp9_p1#Test 16-to-8 bit conversion encoding of I422P10
+webcodecs/video-encoder-hbd.https.any.worker.html?vp9_p1#Test 16-to-8 bit conversion encoding of I422P12
+webcodecs/video-encoder-hbd.https.any.worker.html?vp9_p1#Test 16-to-8 bit conversion encoding of I444AP10
+webcodecs/video-encoder-hbd.https.any.worker.html?vp9_p1#Test 16-to-8 bit conversion encoding of I444P10
+webcodecs/video-encoder-hbd.https.any.worker.html?vp9_p1#Test 16-to-8 bit conversion encoding of I444P12
+webcodecs/video-encoder-hbd.https.any.worker.html?vp9_p2#Test 16-bit high-bit-depth encoding of I420AP10
+webcodecs/video-encoder-hbd.https.any.worker.html?vp9_p2#Test 16-bit high-bit-depth encoding of I420P10
+webcodecs/video-encoder-hbd.https.any.worker.html?vp9_p2#Test 16-bit high-bit-depth encoding of I420P12
+webcodecs/video-encoder-hbd.https.any.worker.html?vp9_p2#Test 16-bit high-bit-depth encoding of I422AP10
+webcodecs/video-encoder-hbd.https.any.worker.html?vp9_p2#Test 16-bit high-bit-depth encoding of I422P10
+webcodecs/video-encoder-hbd.https.any.worker.html?vp9_p2#Test 16-bit high-bit-depth encoding of I422P12
+webcodecs/video-encoder-hbd.https.any.worker.html?vp9_p2#Test 16-bit high-bit-depth encoding of I444AP10
+webcodecs/video-encoder-hbd.https.any.worker.html?vp9_p2#Test 16-bit high-bit-depth encoding of I444P10
+webcodecs/video-encoder-hbd.https.any.worker.html?vp9_p2#Test 16-bit high-bit-depth encoding of I444P12
+webcodecs/video-encoder-hbd.https.any.worker.html?vp9_p3#Test 16-bit high-bit-depth encoding of I420AP10
+webcodecs/video-encoder-hbd.https.any.worker.html?vp9_p3#Test 16-bit high-bit-depth encoding of I420P10
+webcodecs/video-encoder-hbd.https.any.worker.html?vp9_p3#Test 16-bit high-bit-depth encoding of I420P12
+webcodecs/video-encoder-hbd.https.any.worker.html?vp9_p3#Test 16-bit high-bit-depth encoding of I422AP10
+webcodecs/video-encoder-hbd.https.any.worker.html?vp9_p3#Test 16-bit high-bit-depth encoding of I422P10
+webcodecs/video-encoder-hbd.https.any.worker.html?vp9_p3#Test 16-bit high-bit-depth encoding of I422P12
+webcodecs/video-encoder-hbd.https.any.worker.html?vp9_p3#Test 16-bit high-bit-depth encoding of I444AP10
+webcodecs/video-encoder-hbd.https.any.worker.html?vp9_p3#Test 16-bit high-bit-depth encoding of I444P10
+webcodecs/video-encoder-hbd.https.any.worker.html?vp9_p3#Test 16-bit high-bit-depth encoding of I444P12
 webcodecs/video-encoder-rescaling.https.any.html
 webcodecs/video-encoder-rescaling.https.any.html#Scaling Image in Encoding from 128 x 128 to 128 x 128 Format: I420
 webcodecs/video-encoder-rescaling.https.any.html#Scaling Image in Encoding from 128 x 128 to 128 x 128 Format: RGBX
@@ -116162,6 +116574,42 @@ webcodecs/video-encoder-rescaling.https.any.html#Scaling Image in Encoding from 
 webcodecs/video-encoder-rescaling.https.any.html#Scaling Image in Encoding from 64 x 64 to 128 x 128 Format: RGBX
 webcodecs/video-encoder-rescaling.https.any.html#Scaling Image in Encoding from 64 x 64 to 128 x 192 Format: I420
 webcodecs/video-encoder-rescaling.https.any.html#Scaling Image in Encoding from 64 x 64 to 128 x 192 Format: RGBX
+webcodecs/video-encoder-rescaling.https.any.html?av1&aspect#Scaling Image in Encoding from 128 x 128 to 128 x 128 Format: I420
+webcodecs/video-encoder-rescaling.https.any.html?av1&aspect#Scaling Image in Encoding from 128 x 128 to 128 x 128 Format: RGBX
+webcodecs/video-encoder-rescaling.https.any.html?av1&aspect#Scaling Image in Encoding from 128 x 192 to 64 x 64 Format: I420
+webcodecs/video-encoder-rescaling.https.any.html?av1&aspect#Scaling Image in Encoding from 128 x 192 to 64 x 64 Format: RGBX
+webcodecs/video-encoder-rescaling.https.any.html?av1&aspect#Scaling Image in Encoding from 64 x 64 to 128 x 192 Format: I420
+webcodecs/video-encoder-rescaling.https.any.html?av1&aspect#Scaling Image in Encoding from 64 x 64 to 128 x 192 Format: RGBX
+webcodecs/video-encoder-rescaling.https.any.html?av1&downscale#Scaling Image in Encoding from 128 x 128 to 64 x 64 Format: I420
+webcodecs/video-encoder-rescaling.https.any.html?av1&downscale#Scaling Image in Encoding from 128 x 128 to 64 x 64 Format: RGBX
+webcodecs/video-encoder-rescaling.https.any.html?av1&downscale#Scaling Image in Encoding from 128 x 256 to 64 x 128 Format: I420
+webcodecs/video-encoder-rescaling.https.any.html?av1&downscale#Scaling Image in Encoding from 128 x 256 to 64 x 128 Format: RGBX
+webcodecs/video-encoder-rescaling.https.any.html?av1&downscale#Scaling Image in Encoding from 192 x 192 to 64 x 64 Format: I420
+webcodecs/video-encoder-rescaling.https.any.html?av1&downscale#Scaling Image in Encoding from 192 x 192 to 64 x 64 Format: RGBX
+webcodecs/video-encoder-rescaling.https.any.html?av1&upscale#Scaling Image in Encoding from 32 x 32 to 96 x 96 Format: I420
+webcodecs/video-encoder-rescaling.https.any.html?av1&upscale#Scaling Image in Encoding from 32 x 32 to 96 x 96 Format: RGBX
+webcodecs/video-encoder-rescaling.https.any.html?av1&upscale#Scaling Image in Encoding from 64 x 32 to 128 x 64 Format: I420
+webcodecs/video-encoder-rescaling.https.any.html?av1&upscale#Scaling Image in Encoding from 64 x 32 to 128 x 64 Format: RGBX
+webcodecs/video-encoder-rescaling.https.any.html?av1&upscale#Scaling Image in Encoding from 64 x 64 to 128 x 128 Format: I420
+webcodecs/video-encoder-rescaling.https.any.html?av1&upscale#Scaling Image in Encoding from 64 x 64 to 128 x 128 Format: RGBX
+webcodecs/video-encoder-rescaling.https.any.html?h264_annexb&aspect#Scaling Image in Encoding from 128 x 128 to 128 x 128 Format: I420
+webcodecs/video-encoder-rescaling.https.any.html?h264_annexb&aspect#Scaling Image in Encoding from 128 x 128 to 128 x 128 Format: RGBX
+webcodecs/video-encoder-rescaling.https.any.html?h264_annexb&aspect#Scaling Image in Encoding from 128 x 192 to 64 x 64 Format: I420
+webcodecs/video-encoder-rescaling.https.any.html?h264_annexb&aspect#Scaling Image in Encoding from 128 x 192 to 64 x 64 Format: RGBX
+webcodecs/video-encoder-rescaling.https.any.html?h264_annexb&aspect#Scaling Image in Encoding from 64 x 64 to 128 x 192 Format: I420
+webcodecs/video-encoder-rescaling.https.any.html?h264_annexb&aspect#Scaling Image in Encoding from 64 x 64 to 128 x 192 Format: RGBX
+webcodecs/video-encoder-rescaling.https.any.html?h264_annexb&downscale#Scaling Image in Encoding from 128 x 128 to 64 x 64 Format: I420
+webcodecs/video-encoder-rescaling.https.any.html?h264_annexb&downscale#Scaling Image in Encoding from 128 x 128 to 64 x 64 Format: RGBX
+webcodecs/video-encoder-rescaling.https.any.html?h264_annexb&downscale#Scaling Image in Encoding from 128 x 256 to 64 x 128 Format: I420
+webcodecs/video-encoder-rescaling.https.any.html?h264_annexb&downscale#Scaling Image in Encoding from 128 x 256 to 64 x 128 Format: RGBX
+webcodecs/video-encoder-rescaling.https.any.html?h264_annexb&downscale#Scaling Image in Encoding from 192 x 192 to 64 x 64 Format: I420
+webcodecs/video-encoder-rescaling.https.any.html?h264_annexb&downscale#Scaling Image in Encoding from 192 x 192 to 64 x 64 Format: RGBX
+webcodecs/video-encoder-rescaling.https.any.html?h264_annexb&upscale#Scaling Image in Encoding from 32 x 32 to 96 x 96 Format: I420
+webcodecs/video-encoder-rescaling.https.any.html?h264_annexb&upscale#Scaling Image in Encoding from 32 x 32 to 96 x 96 Format: RGBX
+webcodecs/video-encoder-rescaling.https.any.html?h264_annexb&upscale#Scaling Image in Encoding from 64 x 32 to 128 x 64 Format: I420
+webcodecs/video-encoder-rescaling.https.any.html?h264_annexb&upscale#Scaling Image in Encoding from 64 x 32 to 128 x 64 Format: RGBX
+webcodecs/video-encoder-rescaling.https.any.html?h264_annexb&upscale#Scaling Image in Encoding from 64 x 64 to 128 x 128 Format: I420
+webcodecs/video-encoder-rescaling.https.any.html?h264_annexb&upscale#Scaling Image in Encoding from 64 x 64 to 128 x 128 Format: RGBX
 webcodecs/video-encoder-rescaling.https.any.worker.html
 webcodecs/video-encoder-rescaling.https.any.worker.html#Scaling Image in Encoding from 128 x 128 to 128 x 128 Format: I420
 webcodecs/video-encoder-rescaling.https.any.worker.html#Scaling Image in Encoding from 128 x 128 to 128 x 128 Format: RGBX
@@ -116181,18 +116629,112 @@ webcodecs/video-encoder-rescaling.https.any.worker.html#Scaling Image in Encodin
 webcodecs/video-encoder-rescaling.https.any.worker.html#Scaling Image in Encoding from 64 x 64 to 128 x 128 Format: RGBX
 webcodecs/video-encoder-rescaling.https.any.worker.html#Scaling Image in Encoding from 64 x 64 to 128 x 192 Format: I420
 webcodecs/video-encoder-rescaling.https.any.worker.html#Scaling Image in Encoding from 64 x 64 to 128 x 192 Format: RGBX
+webcodecs/video-encoder-rescaling.https.any.worker.html?av1&aspect#Scaling Image in Encoding from 128 x 128 to 128 x 128 Format: I420
+webcodecs/video-encoder-rescaling.https.any.worker.html?av1&aspect#Scaling Image in Encoding from 128 x 128 to 128 x 128 Format: RGBX
+webcodecs/video-encoder-rescaling.https.any.worker.html?av1&aspect#Scaling Image in Encoding from 128 x 192 to 64 x 64 Format: I420
+webcodecs/video-encoder-rescaling.https.any.worker.html?av1&aspect#Scaling Image in Encoding from 128 x 192 to 64 x 64 Format: RGBX
+webcodecs/video-encoder-rescaling.https.any.worker.html?av1&aspect#Scaling Image in Encoding from 64 x 64 to 128 x 192 Format: I420
+webcodecs/video-encoder-rescaling.https.any.worker.html?av1&aspect#Scaling Image in Encoding from 64 x 64 to 128 x 192 Format: RGBX
+webcodecs/video-encoder-rescaling.https.any.worker.html?av1&downscale#Scaling Image in Encoding from 128 x 128 to 64 x 64 Format: I420
+webcodecs/video-encoder-rescaling.https.any.worker.html?av1&downscale#Scaling Image in Encoding from 128 x 128 to 64 x 64 Format: RGBX
+webcodecs/video-encoder-rescaling.https.any.worker.html?av1&downscale#Scaling Image in Encoding from 128 x 256 to 64 x 128 Format: I420
+webcodecs/video-encoder-rescaling.https.any.worker.html?av1&downscale#Scaling Image in Encoding from 128 x 256 to 64 x 128 Format: RGBX
+webcodecs/video-encoder-rescaling.https.any.worker.html?av1&downscale#Scaling Image in Encoding from 192 x 192 to 64 x 64 Format: I420
+webcodecs/video-encoder-rescaling.https.any.worker.html?av1&downscale#Scaling Image in Encoding from 192 x 192 to 64 x 64 Format: RGBX
+webcodecs/video-encoder-rescaling.https.any.worker.html?av1&upscale#Scaling Image in Encoding from 32 x 32 to 96 x 96 Format: I420
+webcodecs/video-encoder-rescaling.https.any.worker.html?av1&upscale#Scaling Image in Encoding from 32 x 32 to 96 x 96 Format: RGBX
+webcodecs/video-encoder-rescaling.https.any.worker.html?av1&upscale#Scaling Image in Encoding from 64 x 32 to 128 x 64 Format: I420
+webcodecs/video-encoder-rescaling.https.any.worker.html?av1&upscale#Scaling Image in Encoding from 64 x 32 to 128 x 64 Format: RGBX
+webcodecs/video-encoder-rescaling.https.any.worker.html?av1&upscale#Scaling Image in Encoding from 64 x 64 to 128 x 128 Format: I420
+webcodecs/video-encoder-rescaling.https.any.worker.html?av1&upscale#Scaling Image in Encoding from 64 x 64 to 128 x 128 Format: RGBX
+webcodecs/video-encoder-rescaling.https.any.worker.html?h264_annexb&aspect#Scaling Image in Encoding from 128 x 128 to 128 x 128 Format: I420
+webcodecs/video-encoder-rescaling.https.any.worker.html?h264_annexb&aspect#Scaling Image in Encoding from 128 x 128 to 128 x 128 Format: RGBX
+webcodecs/video-encoder-rescaling.https.any.worker.html?h264_annexb&aspect#Scaling Image in Encoding from 128 x 192 to 64 x 64 Format: I420
+webcodecs/video-encoder-rescaling.https.any.worker.html?h264_annexb&aspect#Scaling Image in Encoding from 128 x 192 to 64 x 64 Format: RGBX
+webcodecs/video-encoder-rescaling.https.any.worker.html?h264_annexb&aspect#Scaling Image in Encoding from 64 x 64 to 128 x 192 Format: I420
+webcodecs/video-encoder-rescaling.https.any.worker.html?h264_annexb&aspect#Scaling Image in Encoding from 64 x 64 to 128 x 192 Format: RGBX
+webcodecs/video-encoder-rescaling.https.any.worker.html?h264_annexb&downscale#Scaling Image in Encoding from 128 x 128 to 64 x 64 Format: I420
+webcodecs/video-encoder-rescaling.https.any.worker.html?h264_annexb&downscale#Scaling Image in Encoding from 128 x 128 to 64 x 64 Format: RGBX
+webcodecs/video-encoder-rescaling.https.any.worker.html?h264_annexb&downscale#Scaling Image in Encoding from 128 x 256 to 64 x 128 Format: I420
+webcodecs/video-encoder-rescaling.https.any.worker.html?h264_annexb&downscale#Scaling Image in Encoding from 128 x 256 to 64 x 128 Format: RGBX
+webcodecs/video-encoder-rescaling.https.any.worker.html?h264_annexb&downscale#Scaling Image in Encoding from 192 x 192 to 64 x 64 Format: I420
+webcodecs/video-encoder-rescaling.https.any.worker.html?h264_annexb&downscale#Scaling Image in Encoding from 192 x 192 to 64 x 64 Format: RGBX
+webcodecs/video-encoder-rescaling.https.any.worker.html?h264_annexb&upscale#Scaling Image in Encoding from 32 x 32 to 96 x 96 Format: I420
+webcodecs/video-encoder-rescaling.https.any.worker.html?h264_annexb&upscale#Scaling Image in Encoding from 32 x 32 to 96 x 96 Format: RGBX
+webcodecs/video-encoder-rescaling.https.any.worker.html?h264_annexb&upscale#Scaling Image in Encoding from 64 x 32 to 128 x 64 Format: I420
+webcodecs/video-encoder-rescaling.https.any.worker.html?h264_annexb&upscale#Scaling Image in Encoding from 64 x 32 to 128 x 64 Format: RGBX
+webcodecs/video-encoder-rescaling.https.any.worker.html?h264_annexb&upscale#Scaling Image in Encoding from 64 x 64 to 128 x 128 Format: I420
+webcodecs/video-encoder-rescaling.https.any.worker.html?h264_annexb&upscale#Scaling Image in Encoding from 64 x 64 to 128 x 128 Format: RGBX
 webcodecs/video-frame-serialization.any.html#Verify closing frames does not propagate accross contexts.
 webcodecs/video-frame-serialization.any.html#Verify transferring frames closes them.
 webcodecs/video-frame-serialization.any.worker.html#Verify closing frames does not propagate accross contexts.
 webcodecs/video-frame-serialization.any.worker.html#Verify transferring frames closes them.
 webcodecs/videoDecoder-444-h264.https.any.html
+webcodecs/videoDecoder-444-h264.https.any.html?h264_444_avc#Test decoding h.264 4:4:4 content
 webcodecs/videoDecoder-444-h264.https.any.worker.html
 webcodecs/videoDecoder-444-h264.https.any.worker.html#Test decoding h.264 4:4:4 content
+webcodecs/videoDecoder-444-h264.https.any.worker.html?h264_444_avc#Test decoding h.264 4:4:4 content
 webcodecs/videoDecoder-codec-specific-orientation.https.any.html
+webcodecs/videoDecoder-codec-specific-orientation.https.any.html?h264_annexb#Decode frames with orientation metadata
+webcodecs/videoDecoder-codec-specific-orientation.https.any.html?h265_annexb#Decode frames with orientation metadata
 webcodecs/videoDecoder-codec-specific-orientation.https.any.worker.html
 webcodecs/videoDecoder-codec-specific-orientation.https.any.worker.html#Decode frames with orientation metadata
 webcodecs/videoDecoder-codec-specific-orientation.https.any.worker.html#Test that isConfigSupported() with orientation
+webcodecs/videoDecoder-codec-specific-orientation.https.any.worker.html?h264_annexb#Decode frames with orientation metadata
+webcodecs/videoDecoder-codec-specific-orientation.https.any.worker.html?h265_annexb#Decode frames with orientation metadata
 webcodecs/videoDecoder-codec-specific.https.any.html
+webcodecs/videoDecoder-codec-specific.https.any.html?av1
+webcodecs/videoDecoder-codec-specific.https.any.html?av1#Decode empty frame
+webcodecs/videoDecoder-codec-specific.https.any.html?av1#Test configure, reset, configure does not stall
+webcodecs/videoDecoder-codec-specific.https.any.html?av1#Test decoding chunks with duplicate timestamps preserves durations
+webcodecs/videoDecoder-codec-specific.https.any.html?av1#Test low-latency decoding
+webcodecs/videoDecoder-codec-specific.https.any.html?av1#VideoDecoder decodeQueueSize test
+webcodecs/videoDecoder-codec-specific.https.any.html?h264_annexb
+webcodecs/videoDecoder-codec-specific.https.any.html?h264_annexb#Close while decoding corrupt frame
+webcodecs/videoDecoder-codec-specific.https.any.html?h264_annexb#Decode a key frame
+webcodecs/videoDecoder-codec-specific.https.any.html?h264_annexb#Decode corrupt frame
+webcodecs/videoDecoder-codec-specific.https.any.html?h264_annexb#Decode empty frame
+webcodecs/videoDecoder-codec-specific.https.any.html?h264_annexb#Test closed VideoDecoder operations
+webcodecs/videoDecoder-codec-specific.https.any.html?h264_annexb#Test configure, reset, configure does not stall
+webcodecs/videoDecoder-codec-specific.https.any.html?h264_annexb#Test decoding a corrupt frame after reset in a flush callback
+webcodecs/videoDecoder-codec-specific.https.any.html?h264_annexb#Test decoding a with negative timestamp
+webcodecs/videoDecoder-codec-specific.https.any.html?h264_annexb#Test decoding after flush
+webcodecs/videoDecoder-codec-specific.https.any.html?h264_annexb#Test decoding chunks with duplicate timestamps preserves durations
+webcodecs/videoDecoder-codec-specific.https.any.html?h264_annexb#Test low-latency decoding
+webcodecs/videoDecoder-codec-specific.https.any.html?h264_annexb#Test new flush after reset in a flush callback
+webcodecs/videoDecoder-codec-specific.https.any.html?h264_annexb#Test reset during flush
+webcodecs/videoDecoder-codec-specific.https.any.html?h264_annexb#Test unconfigured VideoDecoder operations
+webcodecs/videoDecoder-codec-specific.https.any.html?h264_annexb#Verify reset() suppresses outputs
+webcodecs/videoDecoder-codec-specific.https.any.html?h264_annexb#VideoDecoder decodeQueueSize test
+webcodecs/videoDecoder-codec-specific.https.any.html?h264_avc#Decode empty frame
+webcodecs/videoDecoder-codec-specific.https.any.html?h264_avc#Test decoding chunks with duplicate timestamps preserves durations
+webcodecs/videoDecoder-codec-specific.https.any.html?h265_annexb
+webcodecs/videoDecoder-codec-specific.https.any.html?h265_annexb#Close while decoding corrupt frame
+webcodecs/videoDecoder-codec-specific.https.any.html?h265_annexb#Decode a key frame
+webcodecs/videoDecoder-codec-specific.https.any.html?h265_annexb#Decode corrupt frame
+webcodecs/videoDecoder-codec-specific.https.any.html?h265_annexb#Decode empty frame
+webcodecs/videoDecoder-codec-specific.https.any.html?h265_annexb#Test closed VideoDecoder operations
+webcodecs/videoDecoder-codec-specific.https.any.html?h265_annexb#Test configure, reset, configure does not stall
+webcodecs/videoDecoder-codec-specific.https.any.html?h265_annexb#Test decoding a corrupt frame after reset in a flush callback
+webcodecs/videoDecoder-codec-specific.https.any.html?h265_annexb#Test decoding a with negative timestamp
+webcodecs/videoDecoder-codec-specific.https.any.html?h265_annexb#Test decoding after flush
+webcodecs/videoDecoder-codec-specific.https.any.html?h265_annexb#Test decoding chunks with duplicate timestamps preserves durations
+webcodecs/videoDecoder-codec-specific.https.any.html?h265_annexb#Test low-latency decoding
+webcodecs/videoDecoder-codec-specific.https.any.html?h265_annexb#Test new flush after reset in a flush callback
+webcodecs/videoDecoder-codec-specific.https.any.html?h265_annexb#Test reset during flush
+webcodecs/videoDecoder-codec-specific.https.any.html?h265_annexb#Test unconfigured VideoDecoder operations
+webcodecs/videoDecoder-codec-specific.https.any.html?h265_annexb#Verify reset() suppresses outputs
+webcodecs/videoDecoder-codec-specific.https.any.html?h265_annexb#VideoDecoder decodeQueueSize test
+webcodecs/videoDecoder-codec-specific.https.any.html?h265_hevc
+webcodecs/videoDecoder-codec-specific.https.any.html?h265_hevc#Decode empty frame
+webcodecs/videoDecoder-codec-specific.https.any.html?h265_hevc#Test configure, reset, configure does not stall
+webcodecs/videoDecoder-codec-specific.https.any.html?h265_hevc#Test decoding chunks with duplicate timestamps preserves durations
+webcodecs/videoDecoder-codec-specific.https.any.html?h265_hevc#Test low-latency decoding
+webcodecs/videoDecoder-codec-specific.https.any.html?h265_hevc#VideoDecoder decodeQueueSize test
+webcodecs/videoDecoder-codec-specific.https.any.html?vp8#Decode empty frame
+webcodecs/videoDecoder-codec-specific.https.any.html?vp8#Test decoding chunks with duplicate timestamps preserves durations
+webcodecs/videoDecoder-codec-specific.https.any.html?vp9#Decode empty frame
+webcodecs/videoDecoder-codec-specific.https.any.html?vp9#Test decoding chunks with duplicate timestamps preserves durations
 webcodecs/videoDecoder-codec-specific.https.any.worker.html
 webcodecs/videoDecoder-codec-specific.https.any.worker.html#Close while decoding corrupt frame
 webcodecs/videoDecoder-codec-specific.https.any.worker.html#Decode a key frame
@@ -116217,9 +116759,63 @@ webcodecs/videoDecoder-codec-specific.https.any.worker.html#Test that isConfigSu
 webcodecs/videoDecoder-codec-specific.https.any.worker.html#Test unconfigured VideoDecoder operations
 webcodecs/videoDecoder-codec-specific.https.any.worker.html#Verify reset() suppresses outputs
 webcodecs/videoDecoder-codec-specific.https.any.worker.html#VideoDecoder decodeQueueSize test
+webcodecs/videoDecoder-codec-specific.https.any.worker.html?av1
+webcodecs/videoDecoder-codec-specific.https.any.worker.html?av1#Decode empty frame
+webcodecs/videoDecoder-codec-specific.https.any.worker.html?av1#Test configure, reset, configure does not stall
+webcodecs/videoDecoder-codec-specific.https.any.worker.html?av1#Test decoding chunks with duplicate timestamps preserves durations
+webcodecs/videoDecoder-codec-specific.https.any.worker.html?av1#Test low-latency decoding
+webcodecs/videoDecoder-codec-specific.https.any.worker.html?av1#VideoDecoder decodeQueueSize test
+webcodecs/videoDecoder-codec-specific.https.any.worker.html?h264_annexb
+webcodecs/videoDecoder-codec-specific.https.any.worker.html?h264_annexb#Close while decoding corrupt frame
+webcodecs/videoDecoder-codec-specific.https.any.worker.html?h264_annexb#Decode a key frame
+webcodecs/videoDecoder-codec-specific.https.any.worker.html?h264_annexb#Decode corrupt frame
+webcodecs/videoDecoder-codec-specific.https.any.worker.html?h264_annexb#Decode empty frame
+webcodecs/videoDecoder-codec-specific.https.any.worker.html?h264_annexb#Test closed VideoDecoder operations
+webcodecs/videoDecoder-codec-specific.https.any.worker.html?h264_annexb#Test configure, reset, configure does not stall
+webcodecs/videoDecoder-codec-specific.https.any.worker.html?h264_annexb#Test decoding a corrupt frame after reset in a flush callback
+webcodecs/videoDecoder-codec-specific.https.any.worker.html?h264_annexb#Test decoding a with negative timestamp
+webcodecs/videoDecoder-codec-specific.https.any.worker.html?h264_annexb#Test decoding after flush
+webcodecs/videoDecoder-codec-specific.https.any.worker.html?h264_annexb#Test decoding chunks with duplicate timestamps preserves durations
+webcodecs/videoDecoder-codec-specific.https.any.worker.html?h264_annexb#Test low-latency decoding
+webcodecs/videoDecoder-codec-specific.https.any.worker.html?h264_annexb#Test new flush after reset in a flush callback
+webcodecs/videoDecoder-codec-specific.https.any.worker.html?h264_annexb#Test reset during flush
+webcodecs/videoDecoder-codec-specific.https.any.worker.html?h264_annexb#Test unconfigured VideoDecoder operations
+webcodecs/videoDecoder-codec-specific.https.any.worker.html?h264_annexb#Verify reset() suppresses outputs
+webcodecs/videoDecoder-codec-specific.https.any.worker.html?h264_annexb#VideoDecoder decodeQueueSize test
+webcodecs/videoDecoder-codec-specific.https.any.worker.html?h264_avc#Decode empty frame
+webcodecs/videoDecoder-codec-specific.https.any.worker.html?h264_avc#Test decoding chunks with duplicate timestamps preserves durations
+webcodecs/videoDecoder-codec-specific.https.any.worker.html?h265_annexb
+webcodecs/videoDecoder-codec-specific.https.any.worker.html?h265_annexb#Close while decoding corrupt frame
+webcodecs/videoDecoder-codec-specific.https.any.worker.html?h265_annexb#Decode a key frame
+webcodecs/videoDecoder-codec-specific.https.any.worker.html?h265_annexb#Decode corrupt frame
+webcodecs/videoDecoder-codec-specific.https.any.worker.html?h265_annexb#Decode empty frame
+webcodecs/videoDecoder-codec-specific.https.any.worker.html?h265_annexb#Test closed VideoDecoder operations
+webcodecs/videoDecoder-codec-specific.https.any.worker.html?h265_annexb#Test configure, reset, configure does not stall
+webcodecs/videoDecoder-codec-specific.https.any.worker.html?h265_annexb#Test decoding a corrupt frame after reset in a flush callback
+webcodecs/videoDecoder-codec-specific.https.any.worker.html?h265_annexb#Test decoding a with negative timestamp
+webcodecs/videoDecoder-codec-specific.https.any.worker.html?h265_annexb#Test decoding after flush
+webcodecs/videoDecoder-codec-specific.https.any.worker.html?h265_annexb#Test decoding chunks with duplicate timestamps preserves durations
+webcodecs/videoDecoder-codec-specific.https.any.worker.html?h265_annexb#Test low-latency decoding
+webcodecs/videoDecoder-codec-specific.https.any.worker.html?h265_annexb#Test new flush after reset in a flush callback
+webcodecs/videoDecoder-codec-specific.https.any.worker.html?h265_annexb#Test reset during flush
+webcodecs/videoDecoder-codec-specific.https.any.worker.html?h265_annexb#Test unconfigured VideoDecoder operations
+webcodecs/videoDecoder-codec-specific.https.any.worker.html?h265_annexb#Verify reset() suppresses outputs
+webcodecs/videoDecoder-codec-specific.https.any.worker.html?h265_annexb#VideoDecoder decodeQueueSize test
+webcodecs/videoDecoder-codec-specific.https.any.worker.html?h265_hevc
+webcodecs/videoDecoder-codec-specific.https.any.worker.html?h265_hevc#Decode empty frame
+webcodecs/videoDecoder-codec-specific.https.any.worker.html?h265_hevc#Test configure, reset, configure does not stall
+webcodecs/videoDecoder-codec-specific.https.any.worker.html?h265_hevc#Test decoding chunks with duplicate timestamps preserves durations
+webcodecs/videoDecoder-codec-specific.https.any.worker.html?h265_hevc#Test low-latency decoding
+webcodecs/videoDecoder-codec-specific.https.any.worker.html?h265_hevc#VideoDecoder decodeQueueSize test
+webcodecs/videoDecoder-codec-specific.https.any.worker.html?vp8#Decode empty frame
+webcodecs/videoDecoder-codec-specific.https.any.worker.html?vp8#Test decoding chunks with duplicate timestamps preserves durations
+webcodecs/videoDecoder-codec-specific.https.any.worker.html?vp9#Decode empty frame
+webcodecs/videoDecoder-codec-specific.https.any.worker.html?vp9#Test decoding chunks with duplicate timestamps preserves durations
 webcodecs/videoDecoder-h264-sei.https.any.html
+webcodecs/videoDecoder-h264-sei.https.any.html?h264_sei_annexb#H.264 SEI recovery point frames are treated as keyframes.
 webcodecs/videoDecoder-h264-sei.https.any.worker.html
 webcodecs/videoDecoder-h264-sei.https.any.worker.html#H.264 SEI recovery point frames are treated as keyframes.
+webcodecs/videoDecoder-h264-sei.https.any.worker.html?h264_sei_annexb#H.264 SEI recovery point frames are treated as keyframes.
 webcodecs/videoDecoder-interlaced-h264.https.any.html
 webcodecs/videoDecoder-interlaced-h264.https.any.worker.html
 webcodecs/videoDecoder-interlaced-h264.https.any.worker.html#Test decoding h.264 interlaced content
