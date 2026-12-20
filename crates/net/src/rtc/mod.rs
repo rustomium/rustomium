@@ -56,6 +56,8 @@ pub(crate) const MAX_REMOTE_CANDIDATES: usize = 256;
 /// Received bytes the page may leave unconsumed before the peer stops
 /// reading its sockets (SCTP then slows the remote down).
 pub(crate) const RECEIVE_WINDOW: u64 = 16 * 1024 * 1024;
+/// The send and receive buffer size asked for the UDP sockets.
+const SOCKET_BUFFER: usize = 4 * 1024 * 1024;
 /// Bytes queued for sending per peer connection before sends fail.
 pub(crate) const MAX_QUEUED: u64 = 64 * 1024 * 1024;
 /// The largest message we accept (our `a=max-message-size`).
@@ -516,6 +518,10 @@ struct Peer {
     by_str0m: HashMap<ChannelId, u32>,
     open: HashMap<u32, bool>,
     queues: HashMap<u32, VecDeque<(bool, Vec<u8>)>>,
+    /// Channels closed by the page whose queued messages are still being
+    /// sent: they close once everything went out (`close()` delivers
+    /// what was sent before it).
+    closing_channels: std::collections::HashSet<u32>,
     queued: u64,
     next_remote: u32,
     stun: Vec<StunTxn>,
@@ -668,6 +674,7 @@ async fn run(
         by_str0m: HashMap::new(),
         open: HashMap::new(),
         queues: HashMap::new(),
+        closing_channels: std::collections::HashSet::new(),
         queued: 0,
         next_remote: REMOTE_CHANNEL_BASE,
         stun: Vec::new(),
@@ -705,6 +712,20 @@ impl Peer {
     /// Runs until the renderer closes the connection (`None`) or it fails.
     async fn serve(&mut self, commands: &mut mpsc::UnboundedReceiver<PeerInput>) -> Option<String> {
         loop {
+            // Channels with messages waiting: str0m applies a buffered-low
+            // threshold only on its next poll, so acks handled before then
+            // can drain the buffer past it with no event. Retry on every
+            // turn instead of relying on the event alone.
+            let waiting: Vec<u32> = self
+                .queues
+                .iter()
+                .filter(|(_, q)| !q.is_empty())
+                .map(|(c, _)| *c)
+                .chain(self.closing_channels.iter().copied())
+                .collect();
+            for c in waiting {
+                self.flush(c);
+            }
             self.media.request_keyframes(&mut self.rtc);
             for e in self.media.due_sources() {
                 self.emit(e);
@@ -911,6 +932,7 @@ impl Peer {
                 if let Some(c) = self.by_str0m.remove(&cid) {
                     self.channels.remove(&c);
                     self.open.remove(&c);
+                    self.closing_channels.remove(&c);
                     if let Some(q) = self.queues.remove(&c) {
                         self.queued -= q.iter().map(|(_, d)| d.len() as u64).sum::<u64>();
                     }
@@ -940,8 +962,37 @@ impl Peer {
         }
     }
 
-    /// Sends queued messages of `channel` while SCTP takes them.
+    /// Sends queued messages of `channel` while SCTP takes them, then
+    /// closes it if the page closed it and nothing is left to send.
     fn flush(&mut self, channel: u32) {
+        self.flush_queue(channel);
+        self.finish_close(channel);
+    }
+
+    /// Closes a closing channel once its queue and SCTP buffer are empty.
+    fn finish_close(&mut self, channel: u32) {
+        if !self.closing_channels.contains(&channel) {
+            return;
+        }
+        let Some(&cid) = self.channels.get(&channel) else {
+            self.closing_channels.remove(&channel);
+            return;
+        };
+        if self.queues.get(&channel).is_some_and(|q| !q.is_empty()) {
+            return;
+        }
+        if let Some(mut ch) = self.rtc.channel(cid) {
+            if ch.buffered_amount() > 0 {
+                // Hear when SCTP has sent the rest.
+                ch.set_buffered_amount_low_threshold(0);
+                return;
+            }
+        }
+        self.closing_channels.remove(&channel);
+        self.rtc.direct_api().close_data_channel(cid);
+    }
+
+    fn flush_queue(&mut self, channel: u32) {
         let Some(&cid) = self.channels.get(&channel) else {
             return;
         };
@@ -1031,7 +1082,8 @@ impl Peer {
             RtcCommand::CloseChannel { channel } => {
                 if let Some(cid) = self.channels.get(&channel).copied() {
                     if self.open.get(&channel).copied().unwrap_or(false) {
-                        self.rtc.direct_api().close_data_channel(cid);
+                        self.closing_channels.insert(channel);
+                        self.flush(channel);
                     } else {
                         // Never opened: nothing to tell the remote.
                         self.channels.remove(&channel);
@@ -1107,6 +1159,14 @@ impl Peer {
                     continue;
                 };
                 let _ = std.set_nonblocking(true);
+                // Room for a burst of SCTP or video packets: with the
+                // system default (64 KiB on Windows) a data channel
+                // sending as fast as it can overflows the receiver's
+                // buffer, and every lost packet costs a retransmission
+                // timeout (a second or more).
+                let s2 = socket2::SockRef::from(&std);
+                let _ = s2.set_recv_buffer_size(SOCKET_BUFFER);
+                let _ = s2.set_send_buffer_size(SOCKET_BUFFER);
                 let Ok(sock) = UdpSocket::from_std(std) else {
                     continue;
                 };
