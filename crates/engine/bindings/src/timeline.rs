@@ -31,7 +31,7 @@
 use std::collections::{HashMap, HashSet};
 
 use oxide_js::vm::{CallCtx, JsResult, RealmId, Value, Vm};
-use rustomium_dom::NodeId;
+use rustomium_dom::{NodeId, NodeMap};
 
 use crate::state::{Env, env};
 use crate::view::{PaintedContentKind, RectF};
@@ -83,6 +83,9 @@ pub const EVENT_TYPES: &[&str] = &[
 const LONG_TASK_MS: f64 = 50.0;
 /// A layout shift within this many ms of an input "had recent input".
 const RECENT_INPUT_MS: f64 = 500.0;
+/// The lowest `durationThreshold` of Event Timing (ms): shorter event
+/// entries are observed by nobody.
+const MIN_EVENT_DURATION: f64 = 16.0;
 /// The most elements whose rectangles go into an exact impact region.
 const MAX_REGION_RECTS: usize = 1000;
 
@@ -117,15 +120,15 @@ struct WindowTimeline {
     lcp_seen: HashSet<(NodeId, Option<String>)>,
     /// The elements' layout positions and visible rectangles in the last
     /// frame.
-    boxes: HashMap<NodeId, crate::view::PaintedBox>,
+    boxes: NodeMap<crate::view::PaintedBox>,
     /// Whether `boxes` holds a frame.
     measured: bool,
     /// The last input (realm time; `None`: none yet).
     last_input: Option<f64>,
     /// Events dispatched since the last frame.
     events: Vec<PendingEvent>,
-    /// Event counts to deliver (type, new interactions).
-    counts: Vec<(String, u32)>,
+    /// Event counts to deliver (type, events, new interactions).
+    counts: Vec<(String, u32, u32)>,
     /// A first input was seen.
     first_input: bool,
     /// The last interaction id given out.
@@ -257,6 +260,43 @@ fn region_area(rects: &[RectF]) -> f64 {
     total
 }
 
+/// A node of an entry, for the script side: its id as a number, which
+/// `N.node()` turns into the node while it lives (a wrapper made here
+/// would keep the node, and the detached tree it may end up in, alive as
+/// long as the entry is buffered). Ids that do not fit in a number go as
+/// the wrapper.
+fn node_ref(vm: &mut Vm, node: NodeId) -> Value {
+    let bits = node.to_bits();
+    if bits < (1 << 53) {
+        Value::Number(bits as f64)
+    } else {
+        crate::wrap(vm, node)
+    }
+}
+
+/// `N.node(ref, connected)`: the node of a [`node_ref`] number, if it
+/// still lives (and, with `connected`, is connected); else `null`.
+fn n_node(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let Value::Number(n) = c.arg(0) else {
+        return Ok(Value::Null);
+    };
+    if !(0.0..9_007_199_254_740_992.0).contains(&n) || n.fract() != 0.0 {
+        return Ok(Value::Null);
+    }
+    let node = NodeId::from_bits(n as u64);
+    let connected = matches!(c.arg(1), Value::Bool(true));
+    let env = env(vm);
+    let alive = {
+        let dom = env.dom.borrow();
+        dom.contains(node) && (!connected || dom.is_connected(node))
+    };
+    Ok(if alive {
+        crate::wrap(vm, node)
+    } else {
+        Value::Null
+    })
+}
+
 fn rect_value(vm: &mut Vm, r: &RectF) -> Value {
     let v = vec![
         Value::Number(r.x),
@@ -320,6 +360,9 @@ pub fn update_rendering(vm: &mut Vm) -> JsResult<()> {
     }
     let clock = crate::dom::events::clock(vm);
     for (realm, document, remote) in windows {
+        // Every window is known from now on, also those that have no
+        // timeline (`timeline_due` waits for new windows only).
+        env.state.borrow_mut().timeline.window(realm);
         if remote {
             continue;
         }
@@ -468,9 +511,11 @@ fn frame_entries(
         // Text: the union of an element's visible text.
         // (In paint order; `text_at` indexes it by element.)
         let mut text: Vec<(NodeId, RectF)> = Vec::new();
-        let mut text_at: HashMap<NodeId, usize> = HashMap::new();
+        let mut text_at: NodeMap<usize> = NodeMap::default();
         for c in &frame.content {
             match c.kind {
+                // (Text of an element already painted is no candidate.)
+                PaintedContentKind::Text if already(&(c.node, None)) => {}
                 PaintedContentKind::Text => match text_at.get(&c.node) {
                     Some(&i) => text[i].1 = union(&text[i].1, &c.visible),
                     None => {
@@ -627,15 +672,21 @@ fn frame_entries(
         let w = st.timeline.window(realm);
         w.first_paint |= paints || contentful;
         w.first_contentful_paint |= contentful;
-        w.lcp_seen.extend(seen);
+        if w.lcp_done {
+            // (Not needed any more.)
+            w.lcp_seen = HashSet::new();
+        } else {
+            w.lcp_seen.extend(seen);
+        }
         if let Some(l) = &lcp {
             w.lcp_size = l.0;
         }
-        w.boxes = frame.boxes.iter().map(|b| (b.node, *b)).collect();
+        w.boxes.clear();
+        w.boxes.extend(frame.boxes.iter().map(|b| (b.node, *b)));
         w.measured = true;
     }
     if let Some((size, node, url, image)) = lcp {
-        let element = crate::wrap(vm, node);
+        let element = node_ref(vm, node);
         batch.push(list(
             vm,
             vec![
@@ -653,7 +704,7 @@ fn frame_entries(
         let recent = last_input.is_some_and(|t| now - t <= RECENT_INPUT_MS);
         let mut src = Vec::new();
         for (n, a, b) in sources {
-            let node = crate::wrap(vm, n);
+            let node = node_ref(vm, n);
             let a = rect_value(vm, &a);
             let b = rect_value(vm, &b);
             src.push(list(vm, vec![node, a, b]));
@@ -684,13 +735,14 @@ fn event_entries(vm: &mut Vm, env: &Env, realm: RealmId, now: f64, batch: &mut V
         }
         (std::mem::take(&mut w.events), std::mem::take(&mut w.counts))
     };
-    for (type_, interactions) in counts {
+    for (type_, events, interactions) in counts {
         batch.push(list(
             vm,
             vec![
                 Value::str("count"),
                 Value::str(&type_),
                 Value::Number(f64::from(interactions)),
+                Value::Number(f64::from(events)),
             ],
         ));
     }
@@ -699,8 +751,16 @@ fn event_entries(vm: &mut Vm, env: &Env, realm: RealmId, now: f64, batch: &mut V
         // processing did).
         let end = e.end.unwrap_or(now).max(e.processing_end);
         let duration = ((end - e.start) / 8.0).round() * 8.0;
+        // An entry shorter than the lowest duration threshold is seen by
+        // no observer, and the buffer keeps only longer ones (104 ms and
+        // more): only a first input goes on (its `first-input` entry).
+        // Script that clicks a hundred checkboxes dispatches a hundred
+        // trusted `input` events.
+        if duration < MIN_EVENT_DURATION && !e.first_input {
+            continue;
+        }
         let target = if env.dom.borrow().contains(e.target) {
-            crate::wrap(vm, e.target)
+            node_ref(vm, e.target)
         } else {
             Value::Null
         };
@@ -836,7 +896,13 @@ pub(crate) fn event_dispatched(
         first_input,
         end: None,
     };
-    t.counts.push((type_.to_string(), new_interactions));
+    match t.counts.iter_mut().find(|c| c.0 == type_) {
+        Some(c) => {
+            c.1 += 1;
+            c.2 += new_interactions;
+        }
+        None => t.counts.push((type_.to_string(), 1, new_interactions)),
+    }
     if type_ == "pointerdown" {
         t.held_pointerdown = Some(event);
         return;
@@ -944,6 +1010,7 @@ const WINDOW_NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
     ("isWindow", 0, n_is_window),
     ("registerHook", 2, crate::frames::n_register_realm_hook),
     ("input", 0, n_input),
+    ("node", 2, n_node),
 ];
 
 const WORKER_NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[

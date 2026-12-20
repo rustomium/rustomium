@@ -37,6 +37,7 @@
     return s;
   };
   // The interfaces' prototype members are enumerable accessors / methods.
+  const rect = (r) => (r ? new DOMRectReadOnly(r[0], r[1], r[2], r[3]) : new DOMRectReadOnly());
   const attributes = (C, iface, names) => {
     for (const k of names) getter(C.prototype, k, function () { return slot(this, iface)[k]; });
   };
@@ -161,8 +162,11 @@
   tag(PerformancePaintTiming, 'PerformancePaintTiming');
 
   // An element of an entry, while it is connected to a fully active
-  // document (LCP's and Event Timing's "get an element").
-  const exposed = (el) => (el && el.isConnected ? el : null);
+  // document (LCP's and Event Timing's "get an element"). The engine
+  // gives elements as node references (numbers), resolved only when
+  // asked: an entry does not keep its element alive (nor make a wrapper
+  // for it), and a node that was freed since is not connected.
+  const exposed = (el) => (typeof el === 'number' ? N.node(el, true) : el && el.isConnected ? el : null);
   class LargestContentfulPaint extends PerformanceEntry {
     constructor() { super(TOKEN); illegal(); }
     get element() { return exposed(slot(this, 'lcp').element); }
@@ -186,7 +190,21 @@
       return o;
     }
   }
-  attributes(LayoutShift, 'shift', ['value', 'hadRecentInput', 'lastInputTime', 'sources']);
+  attributes(LayoutShift, 'shift', ['value', 'hadRecentInput', 'lastInputTime']);
+  // The attributions are made when first asked for (most entries are
+  // only buffered, or only their value is read).
+  getter(LayoutShift.prototype, 'sources', function () {
+    const st = slot(this, 'shift');
+    if (!st.sources) {
+      st.sources = Object.freeze(st.rawSources.map((s) => {
+        const a = new LayoutShiftAttribution(TOKEN);
+        E.set(a, { attribution: true, node: s[0], previousRect: rect(s[1]), currentRect: rect(s[2]) });
+        return a;
+      }));
+      st.rawSources = null;
+    }
+    return st.sources;
+  });
   tag(LayoutShift, 'LayoutShift');
 
   // ------------------------------------------------------------ Long Tasks
@@ -324,10 +342,18 @@
     if (interested) queueObserverTask();
     if (!addToBuffer) return;
     const type = entry.entryType;
+    // Event entries are buffered from 104 ms (Event Timing's "should add
+    // PerformanceEventTiming" without options).
+    if (type === 'event' && !(entry.duration >= 104)) return;
     const buf = buffers.get(type);
     if (buf.length >= TYPES[type].max) dropped.set(type, dropped.get(type) + 1);
     else buf.push(entry);
   };
+
+  // Whether an entry of `type` would be buffered or observed (one that is
+  // not is only counted as dropped, see `queueEntry`).
+  const wanted = (type) => buffers.get(type).length < TYPES[type].max
+    || observers.some((po) => O.get(po).options.some((o) => o.type === type));
 
   // https://w3c.github.io/resource-timing/#sec-extensions-performance-interface
   const bufferResource = (entry) => {
@@ -779,7 +805,6 @@
   }
 
   // ------------------------------------------------------------ entries from the engine
-  const rect = (r) => (r ? new DOMRectReadOnly(r[0], r[1], r[2], r[3]) : new DOMRectReadOnly());
   let firstInputDone = false;
   N.registerHook('timeline', function timeline(batch) {
     for (const d of batch) {
@@ -789,14 +814,14 @@
           break;
         case 'lcp': {
           // [_, renderTime, loadTime, size, image, background URL, element]
-          const el = d[6];
+          const el = typeof d[6] === 'number' ? N.node(d[6], false) : d[6];
           const renderTime = coarse(d[1]);
           let url = '';
           let loadTime = 0;
           if (d[4]) {
             if (d[5] !== null) {
               try { url = new URL(d[5], G.document.baseURI).href; } catch (e) { url = String(d[5]); }
-            } else {
+            } else if (el) {
               url = el.currentSrc || el.src || (el.getAttribute && (el.getAttribute('poster') || el.getAttribute('href'))) || '';
             }
             // Data URLs are reported truncated to 100 characters.
@@ -806,20 +831,20 @@
           const id = el && typeof el.id === 'string' ? el.id : '';
           queueEntry(make(LargestContentfulPaint, {
             lcp: true, name: '', entryType: 'largest-contentful-paint', startTime: renderTime, duration: 0,
-            renderTime, loadTime, size: d[3], id, url, element: el,
+            renderTime, loadTime, size: d[3], id, url, element: d[6],
           }));
           break;
         }
         case 'layout-shift': {
           // [_, startTime, value, hadRecentInput, lastInputTime, sources]
-          const sources = Object.freeze(d[5].map((s) => {
-            const a = new LayoutShiftAttribution(TOKEN);
-            E.set(a, { attribution: true, node: s[0], previousRect: rect(s[1]), currentRect: rect(s[2]) });
-            return a;
-          }));
+          if (!wanted('layout-shift')) {
+            // Neither buffered nor observed: only counted as dropped.
+            dropped.set('layout-shift', dropped.get('layout-shift') + 1);
+            break;
+          }
           queueEntry(make(LayoutShift, {
             shift: true, name: '', entryType: 'layout-shift', startTime: coarse(d[1]), duration: 0,
-            value: d[2], hadRecentInput: d[3], lastInputTime: coarse(d[4]), sources,
+            value: d[2], hadRecentInput: d[3], lastInputTime: coarse(d[4]), sources: null, rawSources: d[5],
           }));
           break;
         }
@@ -849,8 +874,8 @@
           break;
         }
         case 'count':
-          // [_, type, interactions]
-          if (counts.has(d[1])) counts.set(d[1], counts.get(d[1]) + 1);
+          // [_, type, interactions, events]
+          if (counts.has(d[1])) counts.set(d[1], counts.get(d[1]) + d[3]);
           interactionCount += d[2];
           break;
         default:
