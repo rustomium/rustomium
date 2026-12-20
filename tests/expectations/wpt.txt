@@ -96570,6 +96570,399 @@ webauthn/getcredential-ui-mode-immediate.https.html#Immediate mediation fails if
 webauthn/getcredential-ui-mode-immediate.https.html#Immediate mediation is incompatible with conditional mediation
 webauthn/idlharness-manual.https.window.html#idl_test setup
 webauthn/idlharness.https.window.html#idl_test setup
+webcodecs/audio-data-serialization.any.html#Verify closing AudioData does not propagate accross contexts.
+webcodecs/audio-data-serialization.any.html#Verify transferring audio data closes them.
+webcodecs/audio-decoder.https.any.html#Test that AudioDecoder.configure() doesn't support config: Opus with more than two channels and without description
+webcodecs/audio-decoder.https.any.html#Test that AudioDecoder.configure() doesn't support config: flac requires a description
+webcodecs/audio-decoder.https.any.html#Test that AudioDecoder.configure() doesn't support config: vorbis requires a description
+webcodecs/audio-decoder.https.any.worker.html#Test that AudioDecoder.configure() doesn't support config: Opus with more than two channels and without description
+webcodecs/audio-decoder.https.any.worker.html#Test that AudioDecoder.configure() doesn't support config: flac requires a description
+webcodecs/audio-decoder.https.any.worker.html#Test that AudioDecoder.configure() doesn't support config: vorbis requires a description
+webcodecs/audio-encoder-codec-specific.https.any.html
+webcodecs/audio-serialization.crossAgentCluster.https.html#AudioData posted to a cross-site iframe
+webcodecs/audio-serialization.crossAgentCluster.https.html#AudioData posted to a same-origin iframe
+webcodecs/audio-serialization.crossAgentCluster.https.html#AudioData transferred to a cross-site iframe
+webcodecs/audio-serialization.crossAgentCluster.https.html#AudioData transferred to a same-origin iframe
+webcodecs/audio-serialization.crossAgentCluster.https.html#EncodedAudioChunk posted to a cross-site iframe
+webcodecs/audio-serialization.crossAgentCluster.https.html#EncodedAudioChunk posted to a same-origin iframe
+webcodecs/audioDecoder-codec-specific.https.any.html
+webcodecs/audioDecoder-codec-specific.https.any.html#AudioDecoder decodeQueueSize test
+webcodecs/audioDecoder-codec-specific.https.any.html#Test configure()
+webcodecs/audioDecoder-codec-specific.https.any.html#Test decoding
+webcodecs/audioDecoder-codec-specific.https.any.html#Test decoding a with a negative timestamp
+webcodecs/audioDecoder-codec-specific.https.any.html#Test decoding a with a positive timestamp
+webcodecs/audioDecoder-codec-specific.https.any.html#Test decoding after flush
+webcodecs/audioDecoder-codec-specific.https.any.html#Test isConfigSupported()
+webcodecs/audioDecoder-codec-specific.https.any.html#Test reset during flush
+webcodecs/audioDecoder-codec-specific.https.any.html#Test that AudioDecoder.isConfigSupported() returns a parsed configuration
+webcodecs/audioDecoder-codec-specific.https.any.html#Verify closed AudioDecoder operations
+webcodecs/audioDecoder-codec-specific.https.any.worker.html
+webcodecs/audioDecoder-codec-specific.https.any.worker.html#AudioDecoder decodeQueueSize test
+webcodecs/audioDecoder-codec-specific.https.any.worker.html#Test configure()
+webcodecs/audioDecoder-codec-specific.https.any.worker.html#Test decoding
+webcodecs/audioDecoder-codec-specific.https.any.worker.html#Test decoding a with a negative timestamp
+webcodecs/audioDecoder-codec-specific.https.any.worker.html#Test decoding a with a positive timestamp
+webcodecs/audioDecoder-codec-specific.https.any.worker.html#Test decoding after flush
+webcodecs/audioDecoder-codec-specific.https.any.worker.html#Test isConfigSupported()
+webcodecs/audioDecoder-codec-specific.https.any.worker.html#Test reset during flush
+webcodecs/audioDecoder-codec-specific.https.any.worker.html#Test that AudioDecoder.isConfigSupported() returns a parsed configuration
+webcodecs/audioDecoder-codec-specific.https.any.worker.html#Verify closed AudioDecoder operations
+webcodecs/audioDecoder-pcm-output.https.any.html#Test that decoded samples match the encoded input
+webcodecs/audioDecoder-pcm-output.https.any.worker.html#Test that decoded samples match the encoded input
+webcodecs/chunk-serialization.any.html#Verify EncodedAudioChunk is serializable.
+webcodecs/chunk-serialization.any.html#Verify EncodedVideoChunk is serializable.
+webcodecs/encodedVideoChunk-serialization.crossAgentCluster.https.html
+webcodecs/encodedVideoChunk-serialization.crossAgentCluster.https.html#Verify chunks can be passed back and forth between main and data-url worker
+webcodecs/encodedVideoChunk-serialization.crossAgentCluster.https.html#Verify chunks can be passed back and forth between main and worker
+webcodecs/encodedVideoChunk-serialization.crossAgentCluster.https.html#Verify chunks can be passed within the same agent clusters
+webcodecs/encodedVideoChunk-serialization.crossAgentCluster.https.html#Verify chunks cannot be passed accross the different agent clusters
+webcodecs/encodedVideoChunk-serialization.crossAgentCluster.https.html#Verify chunks cannot be passed to serviceworker
+webcodecs/encodedVideoChunk-serialization.crossAgentCluster.https.html#Verify chunks cannot be passed to sharedworker
+webcodecs/encodedVideoChunk-serialization.crossAgentCluster.https.html#Verify chunks is unavailable in serviceworker
+webcodecs/encodedVideoChunk-serialization.crossAgentCluster.https.html#Verify chunks is unavailable in sharedworker
+webcodecs/full-cycle-test.https.any.html
+webcodecs/full-cycle-test.https.any.html#Encoding and decoding cycle
+webcodecs/full-cycle-test.https.any.html#Encoding and decoding cycle w/ rate control
+webcodecs/full-cycle-test.https.any.html#Encoding and decoding cycle w/ stripped color space
+webcodecs/full-cycle-test.https.any.html#Encoding and decoding cycle with realtime latency mode
+webcodecs/full-cycle-test.https.any.worker.html
+webcodecs/full-cycle-test.https.any.worker.html#Encoding and decoding cycle
+webcodecs/full-cycle-test.https.any.worker.html#Encoding and decoding cycle w/ rate control
+webcodecs/full-cycle-test.https.any.worker.html#Encoding and decoding cycle w/ stripped color space
+webcodecs/full-cycle-test.https.any.worker.html#Encoding and decoding cycle with realtime latency mode
+webcodecs/idlharness.https.any.html#idl_test setup
+webcodecs/idlharness.https.any.worker.html
+webcodecs/image-decoder-animated-zero-delay.https.any.html#Test animated GIF with zero first-frame delay decodes all frames
+webcodecs/image-decoder-animated-zero-delay.https.any.html#Test animated GIF with zero first-frame delay reports correct metadata
+webcodecs/image-decoder-animated-zero-delay.https.any.worker.html#Test animated GIF with zero first-frame delay decodes all frames
+webcodecs/image-decoder-animated-zero-delay.https.any.worker.html#Test animated GIF with zero first-frame delay reports correct metadata
+webcodecs/image-decoder-image-orientation-none.https.html#Test JPEG w/ EXIF orientation bottom-left on canvas w/o orientation.
+webcodecs/image-decoder-image-orientation-none.https.html#Test JPEG w/ EXIF orientation bottom-right on canvas w/o orientation.
+webcodecs/image-decoder-image-orientation-none.https.html#Test JPEG w/ EXIF orientation left-bottom on canvas w/o orientation.
+webcodecs/image-decoder-image-orientation-none.https.html#Test JPEG w/ EXIF orientation left-top on canvas w/o orientation.
+webcodecs/image-decoder-image-orientation-none.https.html#Test JPEG w/ EXIF orientation right-bottom on canvas w/o orientation.
+webcodecs/image-decoder-image-orientation-none.https.html#Test JPEG w/ EXIF orientation right-top on canvas w/o orientation.
+webcodecs/image-decoder-image-orientation-none.https.html#Test JPEG w/ EXIF orientation top-left on canvas w/o orientation
+webcodecs/image-decoder-image-orientation-none.https.html#Test JPEG w/ EXIF orientation top-right on canvas w/o orientation.
+webcodecs/image-decoder.https.any.html
+webcodecs/image-decoder.https.any.html#Test AVIF image HDR YUV 10-bit 4:2:0 decoding.
+webcodecs/image-decoder.https.any.html#Test AVIF image HDR YUV 10-bit 4:2:2 decoding.
+webcodecs/image-decoder.https.any.html#Test AVIF image HDR YUV 10-bit 4:4:4 decoding.
+webcodecs/image-decoder.https.any.html#Test AVIF image HDR YUV 12-bit 4:2:0 decoding.
+webcodecs/image-decoder.https.any.html#Test AVIF image HDR YUV 12-bit 4:2:2 decoding.
+webcodecs/image-decoder.https.any.html#Test AVIF image HDR YUV 12-bit 4:4:4 decoding.
+webcodecs/image-decoder.https.any.html#Test AVIF image YUV 4:2:0 decoding.
+webcodecs/image-decoder.https.any.html#Test AVIF image YUV 4:2:2 decoding.
+webcodecs/image-decoder.https.any.html#Test AVIF image YUV 4:4:4 decoding.
+webcodecs/image-decoder.https.any.html#Test AVIF image decoding.
+webcodecs/image-decoder.https.any.html#Test JPEG image YUV 4:2:0 decoding.
+webcodecs/image-decoder.https.any.html#Test JPEG image decoding.
+webcodecs/image-decoder.https.any.html#Test JPEG w/ EXIF orientation bottom-left.
+webcodecs/image-decoder.https.any.html#Test JPEG w/ EXIF orientation bottom-right.
+webcodecs/image-decoder.https.any.html#Test JPEG w/ EXIF orientation left-bottom.
+webcodecs/image-decoder.https.any.html#Test JPEG w/ EXIF orientation left-top.
+webcodecs/image-decoder.https.any.html#Test JPEG w/ EXIF orientation right-bottom.
+webcodecs/image-decoder.https.any.html#Test JPEG w/ EXIF orientation right-top.
+webcodecs/image-decoder.https.any.html#Test JPEG w/ EXIF orientation top-left.
+webcodecs/image-decoder.https.any.html#Test JPEG w/ EXIF orientation top-right.
+webcodecs/image-decoder.https.any.html#Test ReadableStream aborts completed on close
+webcodecs/image-decoder.https.any.html#Test ReadableStream aborts promises on track change
+webcodecs/image-decoder.https.any.html#Test ReadableStream of gif
+webcodecs/image-decoder.https.any.html#Test ReadableStream resolves completed
+webcodecs/image-decoder.https.any.html#Test WEBP image YUV 4:2:0 decoding.
+webcodecs/image-decoder.https.any.html#Test completed property on fully buffered decode
+webcodecs/image-decoder.https.any.html#Test decoding a partial ArrayBuffer results in EncodingError
+webcodecs/image-decoder.https.any.html#Test high bit depth HDR AVIF image decoding.
+webcodecs/image-decoder.https.any.html#Test multi-track AVIF image decoding w/ preferAnimation=false.
+webcodecs/image-decoder.https.any.html#Test multi-track AVIF image decoding w/ preferAnimation=true.
+webcodecs/image-decoder.https.any.html#Test that decode requests are serialized.
+webcodecs/image-decoder.https.any.html#Test track selection in multi track image.
+webcodecs/image-decoder.https.any.worker.html
+webcodecs/image-decoder.https.any.worker.html#Test AVIF image HDR YUV 10-bit 4:2:0 decoding.
+webcodecs/image-decoder.https.any.worker.html#Test AVIF image HDR YUV 10-bit 4:2:2 decoding.
+webcodecs/image-decoder.https.any.worker.html#Test AVIF image HDR YUV 10-bit 4:4:4 decoding.
+webcodecs/image-decoder.https.any.worker.html#Test AVIF image HDR YUV 12-bit 4:2:0 decoding.
+webcodecs/image-decoder.https.any.worker.html#Test AVIF image HDR YUV 12-bit 4:2:2 decoding.
+webcodecs/image-decoder.https.any.worker.html#Test AVIF image HDR YUV 12-bit 4:4:4 decoding.
+webcodecs/image-decoder.https.any.worker.html#Test AVIF image YUV 4:2:0 decoding.
+webcodecs/image-decoder.https.any.worker.html#Test AVIF image YUV 4:2:2 decoding.
+webcodecs/image-decoder.https.any.worker.html#Test AVIF image YUV 4:4:4 decoding.
+webcodecs/image-decoder.https.any.worker.html#Test AVIF image decoding.
+webcodecs/image-decoder.https.any.worker.html#Test JPEG image YUV 4:2:0 decoding.
+webcodecs/image-decoder.https.any.worker.html#Test JPEG image decoding.
+webcodecs/image-decoder.https.any.worker.html#Test JPEG w/ EXIF orientation bottom-left.
+webcodecs/image-decoder.https.any.worker.html#Test JPEG w/ EXIF orientation bottom-right.
+webcodecs/image-decoder.https.any.worker.html#Test JPEG w/ EXIF orientation left-bottom.
+webcodecs/image-decoder.https.any.worker.html#Test JPEG w/ EXIF orientation left-top.
+webcodecs/image-decoder.https.any.worker.html#Test JPEG w/ EXIF orientation right-bottom.
+webcodecs/image-decoder.https.any.worker.html#Test JPEG w/ EXIF orientation right-top.
+webcodecs/image-decoder.https.any.worker.html#Test JPEG w/ EXIF orientation top-left.
+webcodecs/image-decoder.https.any.worker.html#Test JPEG w/ EXIF orientation top-right.
+webcodecs/image-decoder.https.any.worker.html#Test ReadableStream aborts completed on close
+webcodecs/image-decoder.https.any.worker.html#Test ReadableStream aborts promises on track change
+webcodecs/image-decoder.https.any.worker.html#Test ReadableStream of gif
+webcodecs/image-decoder.https.any.worker.html#Test ReadableStream resolves completed
+webcodecs/image-decoder.https.any.worker.html#Test WEBP image YUV 4:2:0 decoding.
+webcodecs/image-decoder.https.any.worker.html#Test completed property on fully buffered decode
+webcodecs/image-decoder.https.any.worker.html#Test decoding a partial ArrayBuffer results in EncodingError
+webcodecs/image-decoder.https.any.worker.html#Test high bit depth HDR AVIF image decoding.
+webcodecs/image-decoder.https.any.worker.html#Test multi-track AVIF image decoding w/ preferAnimation=false.
+webcodecs/image-decoder.https.any.worker.html#Test multi-track AVIF image decoding w/ preferAnimation=true.
+webcodecs/image-decoder.https.any.worker.html#Test that decode requests are serialized.
+webcodecs/image-decoder.https.any.worker.html#Test track selection in multi track image.
+webcodecs/opus-multichannel.https.any.html#Encoding 16ch Opus produces a valid OpusHead decoderConfig description.
+webcodecs/opus-multichannel.https.any.html#Encoding then decoding 16ch Opus produces frames with 16 channels.
+webcodecs/per-frame-qp-encoding.https.any.html#Frame QP encoding, full range
+webcodecs/per-frame-qp-encoding.https.any.html#Frame QP encoding, good range with validation
+webcodecs/per-frame-qp-encoding.https.any.worker.html#Frame QP encoding, full range
+webcodecs/per-frame-qp-encoding.https.any.worker.html#Frame QP encoding, good range with validation
+webcodecs/reconfiguring-encoder.https.any.html
+webcodecs/reconfiguring-encoder.https.any.html#Reconfiguring encoder
+webcodecs/reconfiguring-encoder.https.any.worker.html
+webcodecs/reconfiguring-encoder.https.any.worker.html#Reconfiguring encoder
+webcodecs/serialization-to-shared-and-service-workers.https.html#AudioData cannot be cloned to a service worker
+webcodecs/serialization-to-shared-and-service-workers.https.html#AudioData cannot be cloned to a shared worker
+webcodecs/serialization-to-shared-and-service-workers.https.html#AudioData cannot be transferred to a service worker
+webcodecs/serialization-to-shared-and-service-workers.https.html#AudioData cannot be transferred to a shared worker
+webcodecs/serialization-to-shared-and-service-workers.https.html#EncodedAudioChunk cannot be cloned to a service worker
+webcodecs/serialization-to-shared-and-service-workers.https.html#EncodedAudioChunk cannot be cloned to a shared worker
+webcodecs/serialization-to-shared-and-service-workers.https.html#EncodedVideoChunk cannot be cloned to a service worker
+webcodecs/serialization-to-shared-and-service-workers.https.html#EncodedVideoChunk cannot be cloned to a shared worker
+webcodecs/serialization-to-shared-and-service-workers.https.html#VideoFrame cannot be cloned to a service worker
+webcodecs/serialization-to-shared-and-service-workers.https.html#VideoFrame cannot be cloned to a shared worker
+webcodecs/serialization-to-shared-and-service-workers.https.html#VideoFrame cannot be transferred to a service worker
+webcodecs/serialization-to-shared-and-service-workers.https.html#VideoFrame cannot be transferred to a shared worker
+webcodecs/temporal-svc-encoding.https.any.html
+webcodecs/temporal-svc-encoding.https.any.html#SVC L1T2
+webcodecs/temporal-svc-encoding.https.any.html#SVC L1T3
+webcodecs/temporal-svc-encoding.https.any.worker.html
+webcodecs/temporal-svc-encoding.https.any.worker.html#SVC L1T2
+webcodecs/temporal-svc-encoding.https.any.worker.html#SVC L1T3
+webcodecs/transfering.https.any.html#Test throwing VideoFrame constructor does not detach transfer buffers
+webcodecs/transfering.https.any.worker.html#Test throwing VideoFrame constructor does not detach transfer buffers
+webcodecs/video-decoder-no-size-in-configure.https.any.html#Test configure() without setting width and height
+webcodecs/video-decoder-no-size-in-configure.https.any.worker.html#Test configure() without setting width and height
+webcodecs/video-encoder-canvasImageSource.https.html#Test encode SVGImageElement-constructed VideoFrame
+webcodecs/video-encoder-flush.https.any.html
+webcodecs/video-encoder-flush.https.any.html#Test new flush after reset in a flush callback
+webcodecs/video-encoder-flush.https.any.html#Test reset during flush
+webcodecs/video-encoder-flush.https.any.worker.html
+webcodecs/video-encoder-flush.https.any.worker.html#Test new flush after reset in a flush callback
+webcodecs/video-encoder-flush.https.any.worker.html#Test reset during flush
+webcodecs/video-encoder-h264.https.any.html#Test that encoding with a specific H264 profile actually produces that profile.
+webcodecs/video-encoder-h264.https.any.worker.html#Test that encoding with a specific H264 profile actually produces that profile.
+webcodecs/video-encoder-h26x-annexb.https.any.html
+webcodecs/video-encoder-h26x-annexb.https.any.html#Verify stream compliance h26x annexb
+webcodecs/video-encoder-h26x-annexb.https.any.worker.html
+webcodecs/video-encoder-h26x-annexb.https.any.worker.html#Verify stream compliance h26x annexb
+webcodecs/video-encoder-hbd.https.any.html#Test 16-to-8 bit conversion encoding of I420AP10
+webcodecs/video-encoder-hbd.https.any.html#Test 16-to-8 bit conversion encoding of I420P10
+webcodecs/video-encoder-hbd.https.any.html#Test 16-to-8 bit conversion encoding of I420P12
+webcodecs/video-encoder-hbd.https.any.html#Test 16-to-8 bit conversion encoding of I422AP10
+webcodecs/video-encoder-hbd.https.any.html#Test 16-to-8 bit conversion encoding of I422P10
+webcodecs/video-encoder-hbd.https.any.html#Test 16-to-8 bit conversion encoding of I422P12
+webcodecs/video-encoder-hbd.https.any.html#Test 16-to-8 bit conversion encoding of I444AP10
+webcodecs/video-encoder-hbd.https.any.html#Test 16-to-8 bit conversion encoding of I444P10
+webcodecs/video-encoder-hbd.https.any.html#Test 16-to-8 bit conversion encoding of I444P12
+webcodecs/video-encoder-hbd.https.any.worker.html#Test 16-to-8 bit conversion encoding of I420AP10
+webcodecs/video-encoder-hbd.https.any.worker.html#Test 16-to-8 bit conversion encoding of I420P10
+webcodecs/video-encoder-hbd.https.any.worker.html#Test 16-to-8 bit conversion encoding of I420P12
+webcodecs/video-encoder-hbd.https.any.worker.html#Test 16-to-8 bit conversion encoding of I422AP10
+webcodecs/video-encoder-hbd.https.any.worker.html#Test 16-to-8 bit conversion encoding of I422P10
+webcodecs/video-encoder-hbd.https.any.worker.html#Test 16-to-8 bit conversion encoding of I422P12
+webcodecs/video-encoder-hbd.https.any.worker.html#Test 16-to-8 bit conversion encoding of I444AP10
+webcodecs/video-encoder-hbd.https.any.worker.html#Test 16-to-8 bit conversion encoding of I444P10
+webcodecs/video-encoder-hbd.https.any.worker.html#Test 16-to-8 bit conversion encoding of I444P12
+webcodecs/video-encoder-rescaling.https.any.html
+webcodecs/video-encoder-rescaling.https.any.html#Scaling Image in Encoding from 128 x 128 to 128 x 128 Format: I420
+webcodecs/video-encoder-rescaling.https.any.html#Scaling Image in Encoding from 128 x 128 to 128 x 128 Format: RGBX
+webcodecs/video-encoder-rescaling.https.any.html#Scaling Image in Encoding from 128 x 128 to 64 x 64 Format: I420
+webcodecs/video-encoder-rescaling.https.any.html#Scaling Image in Encoding from 128 x 128 to 64 x 64 Format: RGBX
+webcodecs/video-encoder-rescaling.https.any.html#Scaling Image in Encoding from 128 x 192 to 64 x 64 Format: I420
+webcodecs/video-encoder-rescaling.https.any.html#Scaling Image in Encoding from 128 x 192 to 64 x 64 Format: RGBX
+webcodecs/video-encoder-rescaling.https.any.html#Scaling Image in Encoding from 128 x 256 to 64 x 128 Format: I420
+webcodecs/video-encoder-rescaling.https.any.html#Scaling Image in Encoding from 128 x 256 to 64 x 128 Format: RGBX
+webcodecs/video-encoder-rescaling.https.any.html#Scaling Image in Encoding from 192 x 192 to 64 x 64 Format: I420
+webcodecs/video-encoder-rescaling.https.any.html#Scaling Image in Encoding from 192 x 192 to 64 x 64 Format: RGBX
+webcodecs/video-encoder-rescaling.https.any.html#Scaling Image in Encoding from 32 x 32 to 96 x 96 Format: I420
+webcodecs/video-encoder-rescaling.https.any.html#Scaling Image in Encoding from 32 x 32 to 96 x 96 Format: RGBX
+webcodecs/video-encoder-rescaling.https.any.html#Scaling Image in Encoding from 64 x 32 to 128 x 64 Format: I420
+webcodecs/video-encoder-rescaling.https.any.html#Scaling Image in Encoding from 64 x 32 to 128 x 64 Format: RGBX
+webcodecs/video-encoder-rescaling.https.any.html#Scaling Image in Encoding from 64 x 64 to 128 x 128 Format: I420
+webcodecs/video-encoder-rescaling.https.any.html#Scaling Image in Encoding from 64 x 64 to 128 x 128 Format: RGBX
+webcodecs/video-encoder-rescaling.https.any.html#Scaling Image in Encoding from 64 x 64 to 128 x 192 Format: I420
+webcodecs/video-encoder-rescaling.https.any.html#Scaling Image in Encoding from 64 x 64 to 128 x 192 Format: RGBX
+webcodecs/video-encoder-rescaling.https.any.worker.html
+webcodecs/video-encoder-rescaling.https.any.worker.html#Scaling Image in Encoding from 128 x 128 to 128 x 128 Format: I420
+webcodecs/video-encoder-rescaling.https.any.worker.html#Scaling Image in Encoding from 128 x 128 to 128 x 128 Format: RGBX
+webcodecs/video-encoder-rescaling.https.any.worker.html#Scaling Image in Encoding from 128 x 128 to 64 x 64 Format: I420
+webcodecs/video-encoder-rescaling.https.any.worker.html#Scaling Image in Encoding from 128 x 128 to 64 x 64 Format: RGBX
+webcodecs/video-encoder-rescaling.https.any.worker.html#Scaling Image in Encoding from 128 x 192 to 64 x 64 Format: I420
+webcodecs/video-encoder-rescaling.https.any.worker.html#Scaling Image in Encoding from 128 x 192 to 64 x 64 Format: RGBX
+webcodecs/video-encoder-rescaling.https.any.worker.html#Scaling Image in Encoding from 128 x 256 to 64 x 128 Format: I420
+webcodecs/video-encoder-rescaling.https.any.worker.html#Scaling Image in Encoding from 128 x 256 to 64 x 128 Format: RGBX
+webcodecs/video-encoder-rescaling.https.any.worker.html#Scaling Image in Encoding from 192 x 192 to 64 x 64 Format: I420
+webcodecs/video-encoder-rescaling.https.any.worker.html#Scaling Image in Encoding from 192 x 192 to 64 x 64 Format: RGBX
+webcodecs/video-encoder-rescaling.https.any.worker.html#Scaling Image in Encoding from 32 x 32 to 96 x 96 Format: I420
+webcodecs/video-encoder-rescaling.https.any.worker.html#Scaling Image in Encoding from 32 x 32 to 96 x 96 Format: RGBX
+webcodecs/video-encoder-rescaling.https.any.worker.html#Scaling Image in Encoding from 64 x 32 to 128 x 64 Format: I420
+webcodecs/video-encoder-rescaling.https.any.worker.html#Scaling Image in Encoding from 64 x 32 to 128 x 64 Format: RGBX
+webcodecs/video-encoder-rescaling.https.any.worker.html#Scaling Image in Encoding from 64 x 64 to 128 x 128 Format: I420
+webcodecs/video-encoder-rescaling.https.any.worker.html#Scaling Image in Encoding from 64 x 64 to 128 x 128 Format: RGBX
+webcodecs/video-encoder-rescaling.https.any.worker.html#Scaling Image in Encoding from 64 x 64 to 128 x 192 Format: I420
+webcodecs/video-encoder-rescaling.https.any.worker.html#Scaling Image in Encoding from 64 x 64 to 128 x 192 Format: RGBX
+webcodecs/video-frame-serialization.any.html#Verify closing frames does not propagate accross contexts.
+webcodecs/video-frame-serialization.any.html#Verify transferring frames closes them.
+webcodecs/video-frame-serialization.any.worker.html#Verify closing frames does not propagate accross contexts.
+webcodecs/video-frame-serialization.any.worker.html#Verify transferring frames closes them.
+webcodecs/videoDecoder-444-h264.https.any.html
+webcodecs/videoDecoder-444-h264.https.any.worker.html
+webcodecs/videoDecoder-444-h264.https.any.worker.html#Test decoding h.264 4:4:4 content
+webcodecs/videoDecoder-codec-specific-orientation.https.any.html
+webcodecs/videoDecoder-codec-specific-orientation.https.any.worker.html
+webcodecs/videoDecoder-codec-specific-orientation.https.any.worker.html#Decode frames with orientation metadata
+webcodecs/videoDecoder-codec-specific-orientation.https.any.worker.html#Test that isConfigSupported() with orientation
+webcodecs/videoDecoder-codec-specific.https.any.html
+webcodecs/videoDecoder-codec-specific.https.any.worker.html
+webcodecs/videoDecoder-codec-specific.https.any.worker.html#Close while decoding corrupt frame
+webcodecs/videoDecoder-codec-specific.https.any.worker.html#Decode a key frame
+webcodecs/videoDecoder-codec-specific.https.any.worker.html#Decode a key frame marked as delta fails
+webcodecs/videoDecoder-codec-specific.https.any.worker.html#Decode a non key frame first fails
+webcodecs/videoDecoder-codec-specific.https.any.worker.html#Decode corrupt frame
+webcodecs/videoDecoder-codec-specific.https.any.worker.html#Decode empty frame
+webcodecs/videoDecoder-codec-specific.https.any.worker.html#Test closed VideoDecoder operations
+webcodecs/videoDecoder-codec-specific.https.any.worker.html#Test configure()
+webcodecs/videoDecoder-codec-specific.https.any.worker.html#Test configure, reset, configure does not stall
+webcodecs/videoDecoder-codec-specific.https.any.worker.html#Test decoding a corrupt frame after reset in a flush callback
+webcodecs/videoDecoder-codec-specific.https.any.worker.html#Test decoding a with negative timestamp
+webcodecs/videoDecoder-codec-specific.https.any.worker.html#Test decoding after flush
+webcodecs/videoDecoder-codec-specific.https.any.worker.html#Test decoding chunks with duplicate timestamps preserves durations
+webcodecs/videoDecoder-codec-specific.https.any.worker.html#Test invalid configs
+webcodecs/videoDecoder-codec-specific.https.any.worker.html#Test isConfigSupported()
+webcodecs/videoDecoder-codec-specific.https.any.worker.html#Test isConfigSupported() with 1080p crop
+webcodecs/videoDecoder-codec-specific.https.any.worker.html#Test low-latency decoding
+webcodecs/videoDecoder-codec-specific.https.any.worker.html#Test new flush after reset in a flush callback
+webcodecs/videoDecoder-codec-specific.https.any.worker.html#Test reset during flush
+webcodecs/videoDecoder-codec-specific.https.any.worker.html#Test that isConfigSupported() returns a parsed configuration
+webcodecs/videoDecoder-codec-specific.https.any.worker.html#Test unconfigured VideoDecoder operations
+webcodecs/videoDecoder-codec-specific.https.any.worker.html#Verify reset() suppresses outputs
+webcodecs/videoDecoder-codec-specific.https.any.worker.html#VideoDecoder decodeQueueSize test
+webcodecs/videoDecoder-h264-sei.https.any.html
+webcodecs/videoDecoder-h264-sei.https.any.worker.html
+webcodecs/videoDecoder-h264-sei.https.any.worker.html#H.264 SEI recovery point frames are treated as keyframes.
+webcodecs/videoDecoder-interlaced-h264.https.any.html
+webcodecs/videoDecoder-interlaced-h264.https.any.worker.html
+webcodecs/videoDecoder-interlaced-h264.https.any.worker.html#Test decoding h.264 interlaced content
+webcodecs/videoFrame-canvasImageSource.html
+webcodecs/videoFrame-canvasImageSource.html#<video> and VideoFrame constructed VideoFrame
+webcodecs/videoFrame-canvasImageSource.html#CSSImageValue constructed VideoFrame
+webcodecs/videoFrame-canvasImageSource.html#SVGImageElement constructed VideoFrame
+webcodecs/videoFrame-construction.any.html
+webcodecs/videoFrame-construction.any.html#Test constructing from cropped ImageBitmap
+webcodecs/videoFrame-construction.any.html#Test we can construct a VideoFrame from a <video>.
+webcodecs/videoFrame-construction.crossOriginSource.sub.html
+webcodecs/videoFrame-construction.crossOriginSource.sub.html#Test creating a VideoFrame with a CORS enabled cross-origin HTMLImageElement with crossorigin="anonymous"
+webcodecs/videoFrame-construction.crossOriginSource.sub.html#Test creating a VideoFrame with a CORS enabled cross-origin HTMLImageElement without setting crossorigin
+webcodecs/videoFrame-construction.crossOriginSource.sub.html#Test creating a VideoFrame with a CORS enabled cross-origin HTMLVideoElement with crossorigin="anonymous"
+webcodecs/videoFrame-construction.crossOriginSource.sub.html#Test creating a VideoFrame with a CORS enabled cross-origin HTMLVideoElement without setting crossorigin
+webcodecs/videoFrame-construction.crossOriginSource.sub.html#Test creating a VideoFrame with a CORS enabled cross-origin SVGImageElement with crossorigin="anonymous"
+webcodecs/videoFrame-construction.crossOriginSource.sub.html#Test creating a VideoFrame with a CORS enabled cross-origin SVGImageElement without setting crossorigin
+webcodecs/videoFrame-construction.crossOriginSource.sub.html#Test creating a VideoFrame with a cross-origin HTMLImageElement
+webcodecs/videoFrame-construction.crossOriginSource.sub.html#Test creating a VideoFrame with a cross-origin HTMLVideoElement
+webcodecs/videoFrame-construction.crossOriginSource.sub.html#Test creating a VideoFrame with a cross-origin SVGImageElement
+webcodecs/videoFrame-construction.crossOriginSource.sub.html#Test creating a VideoFrame with a same-origin HTMLImageElement
+webcodecs/videoFrame-construction.crossOriginSource.sub.html#Test creating a VideoFrame with a same-origin HTMLVideoElement
+webcodecs/videoFrame-construction.crossOriginSource.sub.html#Test creating a VideoFrame with a same-origin SVGImageElement
+webcodecs/videoFrame-construction.crossOriginSource.sub.html#Test creating a VideoFrame with an HTMLImageElement redirected cross-origin then back to same-origin
+webcodecs/videoFrame-construction.window.html
+webcodecs/videoFrame-construction.window.html#Test that timeamp is required when constructing VideoFrame from HTMLCanvasElement
+webcodecs/videoFrame-construction.window.html#Test that timestamp is required when constructing VideoFrame from SVGImageElement
+webcodecs/videoFrame-copyTo.any.html#Test address overflow.
+webcodecs/videoFrame-copyTo.any.html#copyTo from byte data with codedHeight larger than visibleRect height
+webcodecs/videoFrame-copyTo.any.worker.html#Test address overflow.
+webcodecs/videoFrame-copyTo.any.worker.html#copyTo from byte data with codedHeight larger than visibleRect height
+webcodecs/videoFrame-copyTo.crossOriginIsolated.https.any.html#Test copying I420 frame to SharedArrayBuffer.
+webcodecs/videoFrame-copyTo.crossOriginIsolated.https.any.html#Test copying I420 frame to shared ArrayBufferView.
+webcodecs/videoFrame-copyTo.crossOriginIsolated.https.any.worker.html#Test copying I420 frame to SharedArrayBuffer.
+webcodecs/videoFrame-copyTo.crossOriginIsolated.https.any.worker.html#Test copying I420 frame to shared ArrayBufferView.
+webcodecs/videoFrame-drawImage.any.html#drawImage(VideoFrame) with canvas(480x360 display-p3 uint8).
+webcodecs/videoFrame-drawImage.any.html#drawImage(VideoFrame) with canvas(48x36 display-p3 uint8).
+webcodecs/videoFrame-drawImage.any.worker.html#drawImage(VideoFrame) with canvas(480x360 display-p3 uint8).
+webcodecs/videoFrame-drawImage.any.worker.html#drawImage(VideoFrame) with canvas(48x36 display-p3 uint8).
+webcodecs/videoFrame-encode-preserves-input.crossOrigin.https.html#A I420 VideoFrame encoded with avc1.42001E in a same-site cross-origin child must not mutate the parent's retained frame
+webcodecs/videoFrame-encode-preserves-input.crossOrigin.https.html#A I420 VideoFrame encoded with vp8 in a same-site cross-origin child must not mutate the parent's retained frame
+webcodecs/videoFrame-encode-preserves-input.crossOrigin.https.html#A NV12 VideoFrame encoded with avc1.42001E in a same-site cross-origin child must not mutate the parent's retained frame
+webcodecs/videoFrame-encode-preserves-input.crossOrigin.https.html#A NV12 VideoFrame encoded with vp8 in a same-site cross-origin child must not mutate the parent's retained frame
+webcodecs/videoFrame-encode-preserves-input.crossOrigin.https.html#A RGBA VideoFrame encoded with avc1.42001E in a same-site cross-origin child must not mutate the parent's retained frame
+webcodecs/videoFrame-encode-preserves-input.crossOrigin.https.html#A RGBA VideoFrame encoded with vp8 in a same-site cross-origin child must not mutate the parent's retained frame
+webcodecs/videoFrame-orientation-webgl-i420.window.html#texImage2D() of a 0 degrees rotated I420 VideoFrame
+webcodecs/videoFrame-orientation-webgl-i420.window.html#texImage2D() of a 0 degrees rotated and flipped I420 VideoFrame
+webcodecs/videoFrame-orientation-webgl-i420.window.html#texImage2D() of a 180 degrees rotated I420 VideoFrame
+webcodecs/videoFrame-orientation-webgl-i420.window.html#texImage2D() of a 180 degrees rotated and flipped I420 VideoFrame
+webcodecs/videoFrame-orientation-webgl-i420.window.html#texImage2D() of a 270 degrees rotated I420 VideoFrame
+webcodecs/videoFrame-orientation-webgl-i420.window.html#texImage2D() of a 270 degrees rotated and flipped I420 VideoFrame
+webcodecs/videoFrame-orientation-webgl-i420.window.html#texImage2D() of a 90 degrees rotated I420 VideoFrame
+webcodecs/videoFrame-orientation-webgl-i420.window.html#texImage2D() of a 90 degrees rotated and flipped I420 VideoFrame
+webcodecs/videoFrame-orientation-webgl.window.html#texImage2D() of a 0 degrees rotated VideoFrame
+webcodecs/videoFrame-orientation-webgl.window.html#texImage2D() of a 0 degrees rotated and flipped VideoFrame
+webcodecs/videoFrame-orientation-webgl.window.html#texImage2D() of a 180 degrees rotated VideoFrame
+webcodecs/videoFrame-orientation-webgl.window.html#texImage2D() of a 180 degrees rotated and flipped VideoFrame
+webcodecs/videoFrame-orientation-webgl.window.html#texImage2D() of a 270 degrees rotated VideoFrame
+webcodecs/videoFrame-orientation-webgl.window.html#texImage2D() of a 270 degrees rotated and flipped VideoFrame
+webcodecs/videoFrame-orientation-webgl.window.html#texImage2D() of a 90 degrees rotated VideoFrame
+webcodecs/videoFrame-orientation-webgl.window.html#texImage2D() of a 90 degrees rotated and flipped VideoFrame
+webcodecs/videoFrame-rgbx-webgl.window.html#texImage2D() (premultiplyAlpha=false) of a BGRX VideoFrame with padding byte 0 is opaque with correct RGB
+webcodecs/videoFrame-rgbx-webgl.window.html#texImage2D() (premultiplyAlpha=false) of a BGRX VideoFrame with padding byte 127 is opaque with correct RGB
+webcodecs/videoFrame-rgbx-webgl.window.html#texImage2D() (premultiplyAlpha=false) of a BGRX VideoFrame with padding byte 255 is opaque with correct RGB
+webcodecs/videoFrame-rgbx-webgl.window.html#texImage2D() (premultiplyAlpha=false) of a RGBX VideoFrame with padding byte 0 is opaque with correct RGB
+webcodecs/videoFrame-rgbx-webgl.window.html#texImage2D() (premultiplyAlpha=false) of a RGBX VideoFrame with padding byte 127 is opaque with correct RGB
+webcodecs/videoFrame-rgbx-webgl.window.html#texImage2D() (premultiplyAlpha=false) of a RGBX VideoFrame with padding byte 255 is opaque with correct RGB
+webcodecs/videoFrame-rgbx-webgl.window.html#texImage2D() (premultiplyAlpha=true) of a BGRX VideoFrame with padding byte 0 is opaque with correct RGB
+webcodecs/videoFrame-rgbx-webgl.window.html#texImage2D() (premultiplyAlpha=true) of a BGRX VideoFrame with padding byte 127 is opaque with correct RGB
+webcodecs/videoFrame-rgbx-webgl.window.html#texImage2D() (premultiplyAlpha=true) of a BGRX VideoFrame with padding byte 255 is opaque with correct RGB
+webcodecs/videoFrame-rgbx-webgl.window.html#texImage2D() (premultiplyAlpha=true) of a RGBX VideoFrame with padding byte 0 is opaque with correct RGB
+webcodecs/videoFrame-rgbx-webgl.window.html#texImage2D() (premultiplyAlpha=true) of a RGBX VideoFrame with padding byte 127 is opaque with correct RGB
+webcodecs/videoFrame-rgbx-webgl.window.html#texImage2D() (premultiplyAlpha=true) of a RGBX VideoFrame with padding byte 255 is opaque with correct RGB
+webcodecs/videoFrame-rgbx-webgl.window.html#texImage2D() as RGB (premultiplyAlpha=false) of a BGRX VideoFrame with padding byte 0 is opaque with correct RGB
+webcodecs/videoFrame-rgbx-webgl.window.html#texImage2D() as RGB (premultiplyAlpha=false) of a BGRX VideoFrame with padding byte 127 is opaque with correct RGB
+webcodecs/videoFrame-rgbx-webgl.window.html#texImage2D() as RGB (premultiplyAlpha=false) of a BGRX VideoFrame with padding byte 255 is opaque with correct RGB
+webcodecs/videoFrame-rgbx-webgl.window.html#texImage2D() as RGB (premultiplyAlpha=false) of a RGBX VideoFrame with padding byte 0 is opaque with correct RGB
+webcodecs/videoFrame-rgbx-webgl.window.html#texImage2D() as RGB (premultiplyAlpha=false) of a RGBX VideoFrame with padding byte 127 is opaque with correct RGB
+webcodecs/videoFrame-rgbx-webgl.window.html#texImage2D() as RGB (premultiplyAlpha=false) of a RGBX VideoFrame with padding byte 255 is opaque with correct RGB
+webcodecs/videoFrame-rgbx-webgl.window.html#texImage2D() as RGB (premultiplyAlpha=true) of a BGRX VideoFrame with padding byte 0 is opaque with correct RGB
+webcodecs/videoFrame-rgbx-webgl.window.html#texImage2D() as RGB (premultiplyAlpha=true) of a BGRX VideoFrame with padding byte 127 is opaque with correct RGB
+webcodecs/videoFrame-rgbx-webgl.window.html#texImage2D() as RGB (premultiplyAlpha=true) of a BGRX VideoFrame with padding byte 255 is opaque with correct RGB
+webcodecs/videoFrame-rgbx-webgl.window.html#texImage2D() as RGB (premultiplyAlpha=true) of a RGBX VideoFrame with padding byte 0 is opaque with correct RGB
+webcodecs/videoFrame-rgbx-webgl.window.html#texImage2D() as RGB (premultiplyAlpha=true) of a RGBX VideoFrame with padding byte 127 is opaque with correct RGB
+webcodecs/videoFrame-rgbx-webgl.window.html#texImage2D() as RGB (premultiplyAlpha=true) of a RGBX VideoFrame with padding byte 255 is opaque with correct RGB
+webcodecs/videoFrame-rgbx-webgl.window.html#texImage2D() of a cloned RGBX VideoFrame is opaque
+webcodecs/videoFrame-serialization.crossAgentCluster.https.html#Verify frames cannot be passed accross the different agent clusters
+webcodecs/videoFrame-serialization.crossAgentCluster.https.html#Verify frames cannot be transferred accross the different agent clusters
+webcodecs/videoFrame-serialization.https.html
+webcodecs/videoFrame-serialization.https.html#Verify frames can be passed back and forth between main and data-url worker
+webcodecs/videoFrame-serialization.https.html#Verify frames can be passed back and forth between main and worker
+webcodecs/videoFrame-serialization.https.html#Verify frames can be passed within the same agent clusters
+webcodecs/videoFrame-serialization.https.html#Verify frames can be transferred back and forth between main and data-url worker
+webcodecs/videoFrame-serialization.https.html#Verify frames can be transferred back and forth between main and worker
+webcodecs/videoFrame-serialization.https.html#Verify frames can be transferred within the same agent clusters
+webcodecs/videoFrame-serialization.https.html#Verify frames cannot be passed to serviceworker
+webcodecs/videoFrame-serialization.https.html#Verify frames cannot be passed to sharedworker
+webcodecs/videoFrame-serialization.https.html#Verify frames cannot be transferred to a sharedworker
+webcodecs/videoFrame-serialization.https.html#Verify frames cannot be transferred to serviceworker
+webcodecs/videoFrame-serialization.https.html#Verify frames is unavailable in serviceworker
+webcodecs/videoFrame-serialization.https.html#Verify frames is unavailable in sharedworker
+webcodecs/videoFrame-texImage.any.html#texImage2D with 480x360 srgb VideoFrame.
+webcodecs/videoFrame-texImage.any.html#texImage2D with 48x36 srgb VideoFrame.
+webcodecs/videoFrame-texImage.any.html#texImage2D with a closed VideoFrame.
+webcodecs/videoFrame-texImage.any.html#texSubImage2D with 480x360 srgb VideoFrame.
+webcodecs/videoFrame-texImage.any.html#texSubImage2D with 48x36 srgb VideoFrame.
+webcodecs/videoFrame-texImage.any.html#texSubImage2D with a closed VideoFrame.
+webcodecs/videoFrame-texImage.any.worker.html#texImage2D with 480x360 srgb VideoFrame.
+webcodecs/videoFrame-texImage.any.worker.html#texImage2D with 48x36 srgb VideoFrame.
+webcodecs/videoFrame-texImage.any.worker.html#texImage2D with a closed VideoFrame.
+webcodecs/videoFrame-texImage.any.worker.html#texSubImage2D with 480x360 srgb VideoFrame.
+webcodecs/videoFrame-texImage.any.worker.html#texSubImage2D with 48x36 srgb VideoFrame.
+webcodecs/videoFrame-texImage.any.worker.html#texSubImage2D with a closed VideoFrame.
 webmessaging/MessageEvent.any.html#initMessageEvent with no arguments
 webmessaging/MessageEvent.any.worker.html#initMessageEvent with no arguments
 webmessaging/Transferred_objects_unusable.sub.htm#Test Description: Objects listed in transfer are transferred, not just cloned, meaning that they are no longer usable on the sending side.

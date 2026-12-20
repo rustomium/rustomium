@@ -191,6 +191,7 @@ mod enc {
                 bitrate,
                 fec: false,
                 dtx: false,
+                music: false,
             })
             .map(Audio)
             .map_err(|e| format!("{e:?}"))
@@ -442,7 +443,7 @@ impl Recorder {
                     return;
                 }
                 RIn::Cmd(JobCommand::Close) => return,
-                RIn::Cmd(JobCommand::Record(_)) => {}
+                RIn::Cmd(_) => {}
                 RIn::Video(f) if self.paused_at.is_none() => {
                     if let Err(e) = self.video_frame(&f) {
                         send(JobEvent::error("EncodingError", e));

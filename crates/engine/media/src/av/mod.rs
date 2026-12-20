@@ -53,7 +53,7 @@ pub(crate) mod clock;
 #[cfg(feature = "native")]
 pub(crate) mod picture;
 #[cfg(feature = "native")]
-mod video;
+pub(crate) mod video;
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};

@@ -123,7 +123,7 @@ impl Decoder {
         })
     }
 
-    fn decode(&mut self, packet: &Packet) -> Result<Vec<Picture>, VideoError> {
+    pub(crate) fn decode(&mut self, packet: &Packet) -> Result<Vec<Picture>, VideoError> {
         let (data, pts) = (&packet.data, packet.pts_us);
         match self {
             Decoder::Vpx(d) => d.decode(data, pts),
@@ -142,7 +142,7 @@ impl Decoder {
     }
 
     /// The pictures still inside the decoder (end of stream).
-    fn drain(&mut self) -> Result<Vec<Picture>, VideoError> {
+    pub(crate) fn drain(&mut self) -> Result<Vec<Picture>, VideoError> {
         match self {
             // libvpx returns every picture from its decode call.
             Decoder::Vpx(_) => Ok(Vec::new()),
@@ -152,7 +152,7 @@ impl Decoder {
     }
 
     /// Forgets the frames in flight (the next packet is a keyframe).
-    fn flush(&mut self) {
+    pub(crate) fn flush(&mut self) {
         match self {
             Decoder::Vpx(_) => {}
             Decoder::Av1(d) => d.flush(),

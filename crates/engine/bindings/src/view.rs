@@ -2663,6 +2663,7 @@ pub(crate) fn install_prelude(vm: &mut Vm) {
     crate::workers::lazy::install(vm, crate::workers::lazy::Lazy::WebAudio);
     crate::workers::lazy::install(vm, crate::workers::lazy::Lazy::WebRtc);
     crate::workers::lazy::install(vm, crate::workers::lazy::Lazy::Capture);
+    crate::workers::lazy::install(vm, crate::workers::lazy::Lazy::WebCodecs);
 }
 
 /// Runs [`PRELUDE`] alone in the current realm (worker realms run it with

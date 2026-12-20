@@ -813,6 +813,8 @@ struct WptWorkerEnv {
     /// The test's profile, shared by the page and its workers (events are
     /// routed to the runtime that made the request).
     storage: Option<std::sync::Arc<StorageRouter>>,
+    /// Media jobs of the workers (WebCodecs codecs), in process.
+    jobs: std::sync::Arc<crate::wpt_serve::WptJobs>,
 }
 
 impl WptWorkerEnv {
@@ -825,6 +827,11 @@ impl WptWorkerEnv {
 }
 
 impl rustomium_bindings::workers::WorkerEnvironment for WptWorkerEnv {
+    fn media_jobs(&self) -> Option<std::sync::Arc<dyn rustomium_bindings::mediajobs::MediaJobs>> {
+        let jobs: std::sync::Arc<dyn rustomium_bindings::mediajobs::MediaJobs> = self.jobs.clone();
+        Some(jobs)
+    }
+
     fn fetch_script(
         &self,
         request: &rustomium_bindings::workers::ScriptRequest,
@@ -1043,6 +1050,7 @@ fn run_test(root: &Path, job: &Job) -> Vec<(String, Outcome)> {
     page.set_worker_environment(Some(std::sync::Arc::new(WptWorkerEnv {
         root: root.to_path_buf(),
         storage: profile.clone(),
+        jobs: std::sync::Arc::new(crate::wpt_serve::WptJobs::new(std::sync::Arc::default())),
     })));
     page.set_agent_wait_limit(std::time::Duration::from_secs(30));
     let storage = profile.map(|r| {

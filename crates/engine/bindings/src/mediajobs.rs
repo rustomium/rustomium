@@ -1,4 +1,4 @@
-//! Media jobs of a realm (`MediaRecorder` recordings): they run in the
+//! Media jobs of a realm (`MediaRecorder` recordings, WebCodecs codecs): they run in the
 //! media process (never in the renderer), started through the embedder's
 //! [`MediaJobs`] ([`crate::ViewHost::media_jobs`], or the worker
 //! environment's), and their events come back on any thread as agent
@@ -165,7 +165,7 @@ pub(crate) fn deliver(vm: &mut Vm, job: u64, event: JobEvent) {
         let Some(e) = st.media_jobs.get_mut(&job) else {
             return;
         };
-        let answered = e.pending > 0;
+        let answered = e.pending > 0 && event.is_answer();
         if answered {
             e.pending -= 1;
         }
@@ -202,6 +202,72 @@ pub(crate) fn deliver(vm: &mut Vm, job: u64, event: JobEvent) {
             Value::str(&name),
             Value::str(&message),
         ],
+        JobEvent::Picture {
+            width,
+            height,
+            format,
+            data,
+            timestamp,
+            cicp,
+        } => {
+            let buffer = crate::new_array_buffer(vm, data);
+            vec![
+                id,
+                Value::str("picture"),
+                buffer,
+                Value::Number(f64::from(width)),
+                Value::Number(f64::from(height)),
+                Value::str(&format),
+                Value::Number(timestamp as f64),
+                Value::Number(f64::from(cicp[0])),
+                Value::Number(f64::from(cicp[1])),
+                Value::Number(f64::from(cicp[2])),
+                Value::Number(f64::from(cicp[3])),
+            ]
+        }
+        JobEvent::Audio {
+            samples,
+            rate,
+            channels,
+            timestamp,
+        } => {
+            let bytes: Vec<u8> = samples.iter().flat_map(|s| s.to_le_bytes()).collect();
+            let buffer = crate::new_array_buffer(vm, bytes);
+            vec![
+                id,
+                Value::str("audio"),
+                buffer,
+                Value::Number(f64::from(rate)),
+                Value::Number(f64::from(channels)),
+                Value::Number(timestamp as f64),
+            ]
+        }
+        JobEvent::Chunk {
+            data,
+            key,
+            timestamp,
+            duration,
+            description,
+        } => {
+            let buffer = crate::new_array_buffer(vm, data);
+            let description = match description {
+                Some(d) => crate::new_array_buffer(vm, d),
+                None => Value::Null,
+            };
+            vec![
+                id,
+                Value::str("chunk"),
+                buffer,
+                Value::Bool(key),
+                Value::Number(timestamp as f64),
+                Value::Number(duration as f64),
+                description,
+            ]
+        }
+        JobEvent::Done => vec![id, Value::str("done")],
+        JobEvent::Flushed { id: flush } => {
+            vec![id, Value::str("flushed"), Value::Number(flush as f64)]
+        }
     };
     let saved = vm.realm;
     vm.realm = entry.realm;

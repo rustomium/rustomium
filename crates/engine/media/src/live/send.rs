@@ -527,6 +527,7 @@ mod enc {
                 bitrate,
                 fec,
                 dtx: c.fmtp.as_deref().is_some_and(|f| f.contains("usedtx=1")),
+                music: false,
             })
             .ok()?;
             Some(Encoder::Opus { pt: c.pt, enc })

@@ -236,6 +236,7 @@ const PRELUDES: &[&str] = &[
     "wakelock.js",
     "gamepad.js",
     "capture.js",
+    "webcodecs.js",
     "share.js",
 ];
 
