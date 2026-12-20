@@ -270,6 +270,16 @@ const TREES: &[&str] = &[
     // `test_driver.action_sequence()` with `pointerType: "touch"`).
     "touch-events",
     "pointerevents",
+    // Pointer Lock (requestPointerLock with movementX/Y; the browser
+    // confines the cursor).
+    "pointerlock",
+    // Close watchers (Esc through `test_driver`), invoker commands
+    // (`commandfor`/`command`, CommandEvent).
+    "close-watcher",
+    "html/semantics/the-button-element",
+    // The HTML Sanitizer API (`setHTML`, `parseHTML`) and Trusted Types.
+    "sanitizer-api",
+    "trusted-types",
     // Prioritized task scheduling (`scheduler.postTask`, `yield`).
     "scheduler",
     // The performance timeline and the entry types the engine measures.
