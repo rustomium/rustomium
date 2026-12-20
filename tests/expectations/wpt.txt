@@ -64359,9 +64359,6 @@ css/fill-stroke/text-decoration-stroke/text-decoration-stroke-valid.svg#e.style[
 css/fill-stroke/text-decoration-stroke/text-decoration-stroke-valid.svg#e.style['text-decoration-stroke'] = "url(\"https://example.com/\") none" should set the property value
 css/fill-stroke/text-decoration-stroke/text-decoration-stroke-valid.svg#e.style['text-decoration-stroke'] = "url(\"https://example.com/\") rgb(12, 34, 56)" should set the property value
 css/fill-stroke/text-decoration-stroke/text-decoration-stroke-valid.svg#e.style['text-decoration-stroke'] = "url(\"https://example.com/\")" should set the property value
-css/fill-stroke/webkit-text-stroke-computed.html#Property -webkit-text-stroke value '1px red'
-css/fill-stroke/webkit-text-stroke-computed.html#Property -webkit-text-stroke value '3px'
-css/fill-stroke/webkit-text-stroke-computed.html#Property -webkit-text-stroke value 'green'
 css/filter-effects/animation/backdrop-filter-composition-001.html#Compositing CSS Animations: property <backdrop-filter> underlying [blur(10px) saturate(0.75)] from accumulate [blur(40px)] to accumulate [blur(90px)] at (-0.5) should be [blur(25px) saturate(0.75)]
 css/filter-effects/animation/backdrop-filter-composition-001.html#Compositing CSS Animations: property <backdrop-filter> underlying [blur(10px) saturate(0.75)] from accumulate [blur(40px)] to accumulate [blur(90px)] at (0) should be [blur(50px) saturate(0.75)]
 css/filter-effects/animation/backdrop-filter-composition-001.html#Compositing CSS Animations: property <backdrop-filter> underlying [blur(10px) saturate(0.75)] from accumulate [blur(40px)] to accumulate [blur(90px)] at (0.25) should be [blur(62.5px) saturate(0.75)]
@@ -71677,7 +71674,6 @@ dom/events/Event-dispatch-single-activation-behavior.html#When clicking child <F
 dom/events/Event-dispatch-throwing-multiple-globals.html#exception thrown in event listener function should result in error event on listener's global
 dom/events/Event-dispatch-throwing-multiple-globals.html#exception thrown in event listener interface object should result in error event on listener's global
 dom/events/Event-isTrusted.any.html#Event-isTrusted
-dom/events/Event-timestamp-high-resolution.https.html#Constructed GamepadEvent timestamp should be high resolution and have the same time origin as performance.now()
 dom/events/EventListener-handleEvent-cross-realm.html#EventListener is cross-realm callable revoked Proxy
 dom/events/EventListener-handleEvent-cross-realm.html#EventListener is cross-realm non-callable revoked Proxy
 dom/events/EventListener-handleEvent-cross-realm.html#EventListener is cross-realm plain object with non-callable 'handleEvent' property
@@ -71691,8 +71687,6 @@ dom/events/EventListener-invoke-legacy.html
 dom/events/EventListener-invoke-legacy.html#Legacy listener of animationend
 dom/events/EventListener-invoke-legacy.html#Legacy listener of animationstart
 dom/events/EventListener-invoke-legacy.html#Legacy listener of transitionend
-dom/events/EventListener-invoke-legacy.html#Listener of animationend
-dom/events/EventListener-invoke-legacy.html#Listener of animationstart
 dom/events/EventTarget-dispatchEvent.html#If the event's initialized flag is not set, an InvalidStateError must be thrown (DeviceMotionEvent).
 dom/events/EventTarget-dispatchEvent.html#If the event's initialized flag is not set, an InvalidStateError must be thrown (DeviceOrientationEvent).
 dom/events/EventTarget-dispatchEvent.html#If the event's initialized flag is not set, an InvalidStateError must be thrown (DragEvent).
@@ -71816,45 +71810,25 @@ dom/events/webkit-animation-end-event.html
 dom/events/webkit-animation-end-event.html#dispatchEvent of a webkitAnimationEnd event does trigger a prefixed event handler or listener
 dom/events/webkit-animation-end-event.html#event types for prefixed and unprefixed animationend event handlers should be named appropriately
 dom/events/webkit-animation-end-event.html#event types for prefixed and unprefixed animationend event listeners should be named appropriately
-dom/events/webkit-animation-end-event.html#onwebkitanimationend event handler should not trigger if an unprefixed event handler also exists
-dom/events/webkit-animation-end-event.html#onwebkitanimationend event handler should not trigger if an unprefixed listener also exists
 dom/events/webkit-animation-end-event.html#onwebkitanimationend event handler should trigger for an animation
-dom/events/webkit-animation-end-event.html#webkitAnimationEnd event listener is case sensitive
-dom/events/webkit-animation-end-event.html#webkitAnimationEnd event listener should not trigger if an unprefixed event handler also exists
-dom/events/webkit-animation-end-event.html#webkitAnimationEnd event listener should not trigger if an unprefixed listener also exists
 dom/events/webkit-animation-end-event.html#webkitAnimationEnd event listener should trigger for an animation
 dom/events/webkit-animation-iteration-event.html
 dom/events/webkit-animation-iteration-event.html#dispatchEvent of a webkitAnimationIteration event does trigger a prefixed event handler or listener
 dom/events/webkit-animation-iteration-event.html#event types for prefixed and unprefixed animationiteration event handlers should be named appropriately
 dom/events/webkit-animation-iteration-event.html#event types for prefixed and unprefixed animationiteration event listeners should be named appropriately
-dom/events/webkit-animation-iteration-event.html#onwebkitanimationiteration event handler should not trigger if an unprefixed event handler also exists
-dom/events/webkit-animation-iteration-event.html#onwebkitanimationiteration event handler should not trigger if an unprefixed listener also exists
 dom/events/webkit-animation-iteration-event.html#onwebkitanimationiteration event handler should trigger for an animation
-dom/events/webkit-animation-iteration-event.html#webkitAnimationIteration event listener is case sensitive
-dom/events/webkit-animation-iteration-event.html#webkitAnimationIteration event listener should not trigger if an unprefixed event handler also exists
-dom/events/webkit-animation-iteration-event.html#webkitAnimationIteration event listener should not trigger if an unprefixed listener also exists
 dom/events/webkit-animation-iteration-event.html#webkitAnimationIteration event listener should trigger for an animation
 dom/events/webkit-animation-start-event.html
 dom/events/webkit-animation-start-event.html#dispatchEvent of a webkitAnimationStart event does trigger a prefixed event handler or listener
 dom/events/webkit-animation-start-event.html#event types for prefixed and unprefixed animationstart event handlers should be named appropriately
 dom/events/webkit-animation-start-event.html#event types for prefixed and unprefixed animationstart event listeners should be named appropriately
-dom/events/webkit-animation-start-event.html#onwebkitanimationstart event handler should not trigger if an unprefixed event handler also exists
-dom/events/webkit-animation-start-event.html#onwebkitanimationstart event handler should not trigger if an unprefixed listener also exists
 dom/events/webkit-animation-start-event.html#onwebkitanimationstart event handler should trigger for an animation
-dom/events/webkit-animation-start-event.html#webkitAnimationStart event listener is case sensitive
-dom/events/webkit-animation-start-event.html#webkitAnimationStart event listener should not trigger if an unprefixed event handler also exists
-dom/events/webkit-animation-start-event.html#webkitAnimationStart event listener should not trigger if an unprefixed listener also exists
 dom/events/webkit-animation-start-event.html#webkitAnimationStart event listener should trigger for an animation
 dom/events/webkit-transition-end-event.html
 dom/events/webkit-transition-end-event.html#dispatchEvent of a webkitTransitionEnd event does trigger a prefixed event handler or listener
 dom/events/webkit-transition-end-event.html#event types for prefixed and unprefixed transitionend event handlers should be named appropriately
 dom/events/webkit-transition-end-event.html#event types for prefixed and unprefixed transitionend event listeners should be named appropriately
-dom/events/webkit-transition-end-event.html#onwebkittransitionend event handler should not trigger if an unprefixed event handler also exists
-dom/events/webkit-transition-end-event.html#onwebkittransitionend event handler should not trigger if an unprefixed listener also exists
 dom/events/webkit-transition-end-event.html#onwebkittransitionend event handler should trigger for an animation
-dom/events/webkit-transition-end-event.html#webkitTransitionEnd event listener is case sensitive
-dom/events/webkit-transition-end-event.html#webkitTransitionEnd event listener should not trigger if an unprefixed event handler also exists
-dom/events/webkit-transition-end-event.html#webkitTransitionEnd event listener should not trigger if an unprefixed listener also exists
 dom/events/webkit-transition-end-event.html#webkitTransitionEnd event listener should trigger for an animation
 dom/idlharness.window.html?exclude=Node#Document interface: attribute fullscreen
 dom/idlharness.window.html?exclude=Node#Document interface: attribute fullscreenElement
@@ -72166,27 +72140,18 @@ dom/nodes/insertion-removing-steps/frame-post-connection-steps.html#Both frames 
 dom/nodes/insertion-removing-steps/insertion-removing-steps-iframe.window.html#Removing steps (innerHTML): script does not run synchronously during iframe destruction
 dom/nodes/insertion-removing-steps/insertion-removing-steps-iframe.window.html#Removing steps (replaceChildren): script does not run synchronously during iframe destruction
 dom/nodes/moveBefore/continue-css-animation-left.html
-dom/nodes/moveBefore/continue-css-animation-left.html#Node.moveBefore should preserve CSS animation state (left)
 dom/nodes/moveBefore/continue-css-animation-transform.html
-dom/nodes/moveBefore/continue-css-animation-transform.html#Node.moveBefore should preserve CSS animation state (transform)
 dom/nodes/moveBefore/continue-css-transition-left-pseudo.html
-dom/nodes/moveBefore/continue-css-transition-left-pseudo.html#Node.moveBefore should preserve CSS transition state on pseudo-elements (left)
 dom/nodes/moveBefore/continue-css-transition-left.html
-dom/nodes/moveBefore/continue-css-transition-left.html#Node.moveBefore should preserve CSS transition state (left)
 dom/nodes/moveBefore/continue-css-transition-transform-pseudo.html
-dom/nodes/moveBefore/continue-css-transition-transform-pseudo.html#Node.moveBefore should preserve CSS transition state on pseudo-elements (transform)
 dom/nodes/moveBefore/continue-css-transition-transform.html
 dom/nodes/moveBefore/continue-css-transition-transform.html#Node.moveBefore should preserve CSS transition state (transform)
 dom/nodes/moveBefore/css-animation-commit-styles.html
 dom/nodes/moveBefore/css-animation-commit-styles.html#Calling commitStyles after Node.moveBefore should commit mid-transition value
 dom/nodes/moveBefore/css-transition-cross-document.html
-dom/nodes/moveBefore/css-transition-cross-document.html#Moving a transition across documents should reset its state
 dom/nodes/moveBefore/css-transition-cross-shadow.html
-dom/nodes/moveBefore/css-transition-cross-shadow.html#Moving an element with a transition across shadow boundaries preserves the transition
 dom/nodes/moveBefore/css-transition-to-disconnected-document.html
-dom/nodes/moveBefore/css-transition-to-disconnected-document.html#Moving an element with a transition to a disconnected document should reset the transitionm state
 dom/nodes/moveBefore/css-transition-trigger.html
-dom/nodes/moveBefore/css-transition-trigger.html#Node.moveBefore should trigger CSS transition state (left) if needed
 dom/nodes/moveBefore/custom-element-move-reactions.html#When connectedMoveCallback is defined, it is called instead of disconnectedCallback/connectedCallback
 dom/nodes/moveBefore/custom-element-move-reactions.html#connectedMove runs when custom element is nested within a shadow root
 dom/nodes/moveBefore/dialog-moveBefore-shadow-root.html#moveBefore into a shadow host with no matching slot clears :focus-within on old ancestors
@@ -72209,7 +72174,6 @@ dom/nodes/moveBefore/form-associated-custom-element-reset.html#Moving a custom c
 dom/nodes/moveBefore/form-associated-custom-element-reset.html#Moving a non-form ID match updates custom control form owners in a document
 dom/nodes/moveBefore/form-associated-custom-element-reset.html#Moving a non-form ID match updates custom control form owners in a shadow tree
 dom/nodes/moveBefore/form-associated-custom-element-reset.html#Moving an ancestor of an ID match across a shadow boundary updates custom control form owners in both trees
-dom/nodes/moveBefore/fullscreen-preserve.html#Document#fullscreenElement
 dom/nodes/moveBefore/hover-style-update.html#Element loses hover when moved to different position
 dom/nodes/moveBefore/iframe-document-preserve.window.html#moveBefore(): about:blank iframe's document is preserved
 dom/nodes/moveBefore/iframe-document-preserve.window.html#moveBefore(): cross-origin iframe is preserved: remove new parent
@@ -91342,24 +91306,9 @@ html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#CharacterData in
 html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#CharacterData interface: operation streamReplaceWithHTML(optional SetHTMLOptions)
 html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#CharacterData interface: operation streamReplaceWithHTMLUnsafe(optional (SetHTMLUnsafeOptions or TrustedHTMLParserOptions))
 html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#CloseWatcher interface object length
-html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#CloseWatcher interface object name
 html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#CloseWatcher interface: attribute oncancel
 html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#CloseWatcher interface: attribute onclose
-html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#CloseWatcher interface: existence and properties of interface object
-html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#CloseWatcher interface: existence and properties of interface prototype object
-html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#CloseWatcher interface: existence and properties of interface prototype object's "constructor" property
-html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#CloseWatcher interface: existence and properties of interface prototype object's @@unscopables property
-html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#CloseWatcher interface: operation close()
-html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#CloseWatcher interface: operation destroy()
-html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#CloseWatcher interface: operation requestClose()
 html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#CommandEvent interface object length
-html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#CommandEvent interface object name
-html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#CommandEvent interface: attribute command
-html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#CommandEvent interface: attribute source
-html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#CommandEvent interface: existence and properties of interface object
-html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#CommandEvent interface: existence and properties of interface prototype object
-html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#CommandEvent interface: existence and properties of interface prototype object's "constructor" property
-html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#CommandEvent interface: existence and properties of interface prototype object's @@unscopables property
 html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#CustomElementRegistry interface: operation whenDefined(DOMString)
 html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#CustomStateSet interface: setlike<DOMString>
 html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#DOMStringList interface: calling contains(DOMString) on location.ancestorOrigins with too few arguments must throw TypeError
@@ -91397,8 +91346,6 @@ html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#Element interfac
 html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#Element interface: calling replaceWithHTML(DOMString, optional SetHTMLOptions) on document.createElement("noscript") with too few arguments must throw TypeError
 html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#Element interface: calling replaceWithHTMLUnsafe((TrustedHTML or DOMString), optional (SetHTMLUnsafeOptions or TrustedHTMLParserOptions)) on document.createElement("div") with too few arguments must throw TypeError
 html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#Element interface: calling replaceWithHTMLUnsafe((TrustedHTML or DOMString), optional (SetHTMLUnsafeOptions or TrustedHTMLParserOptions)) on document.createElement("noscript") with too few arguments must throw TypeError
-html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#Element interface: calling setHTML(DOMString, optional SetHTMLOptions) on document.createElement("div") with too few arguments must throw TypeError
-html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#Element interface: calling setHTML(DOMString, optional SetHTMLOptions) on document.createElement("noscript") with too few arguments must throw TypeError
 html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#Element interface: calling streamAfterHTML(optional SetHTMLOptions) on document.createElement("div") with too few arguments must throw TypeError
 html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#Element interface: calling streamAfterHTML(optional SetHTMLOptions) on document.createElement("noscript") with too few arguments must throw TypeError
 html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#Element interface: calling streamAfterHTMLUnsafe(optional (SetHTMLUnsafeOptions or TrustedHTMLParserOptions)) on document.createElement("div") with too few arguments must throw TypeError
@@ -91429,13 +91376,10 @@ html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#Element interfac
 html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#Element interface: document.createElement("div") must inherit property "appendHTMLUnsafe((TrustedHTML or DOMString), optional (SetHTMLUnsafeOptions or TrustedHTMLParserOptions))" with the proper type
 html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#Element interface: document.createElement("div") must inherit property "beforeHTML(DOMString, optional SetHTMLOptions)" with the proper type
 html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#Element interface: document.createElement("div") must inherit property "beforeHTMLUnsafe((TrustedHTML or DOMString), optional (SetHTMLUnsafeOptions or TrustedHTMLParserOptions))" with the proper type
-html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#Element interface: document.createElement("div") must inherit property "innerHTML" with the proper type
-html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#Element interface: document.createElement("div") must inherit property "outerHTML" with the proper type
 html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#Element interface: document.createElement("div") must inherit property "prependHTML(DOMString, optional SetHTMLOptions)" with the proper type
 html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#Element interface: document.createElement("div") must inherit property "prependHTMLUnsafe((TrustedHTML or DOMString), optional (SetHTMLUnsafeOptions or TrustedHTMLParserOptions))" with the proper type
 html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#Element interface: document.createElement("div") must inherit property "replaceWithHTML(DOMString, optional SetHTMLOptions)" with the proper type
 html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#Element interface: document.createElement("div") must inherit property "replaceWithHTMLUnsafe((TrustedHTML or DOMString), optional (SetHTMLUnsafeOptions or TrustedHTMLParserOptions))" with the proper type
-html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#Element interface: document.createElement("div") must inherit property "setHTML(DOMString, optional SetHTMLOptions)" with the proper type
 html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#Element interface: document.createElement("div") must inherit property "streamAfterHTML(optional SetHTMLOptions)" with the proper type
 html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#Element interface: document.createElement("div") must inherit property "streamAfterHTMLUnsafe(optional (SetHTMLUnsafeOptions or TrustedHTMLParserOptions))" with the proper type
 html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#Element interface: document.createElement("div") must inherit property "streamAppendHTML(optional SetHTMLOptions)" with the proper type
@@ -91454,13 +91398,10 @@ html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#Element interfac
 html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#Element interface: document.createElement("noscript") must inherit property "appendHTMLUnsafe((TrustedHTML or DOMString), optional (SetHTMLUnsafeOptions or TrustedHTMLParserOptions))" with the proper type
 html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#Element interface: document.createElement("noscript") must inherit property "beforeHTML(DOMString, optional SetHTMLOptions)" with the proper type
 html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#Element interface: document.createElement("noscript") must inherit property "beforeHTMLUnsafe((TrustedHTML or DOMString), optional (SetHTMLUnsafeOptions or TrustedHTMLParserOptions))" with the proper type
-html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#Element interface: document.createElement("noscript") must inherit property "innerHTML" with the proper type
-html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#Element interface: document.createElement("noscript") must inherit property "outerHTML" with the proper type
 html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#Element interface: document.createElement("noscript") must inherit property "prependHTML(DOMString, optional SetHTMLOptions)" with the proper type
 html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#Element interface: document.createElement("noscript") must inherit property "prependHTMLUnsafe((TrustedHTML or DOMString), optional (SetHTMLUnsafeOptions or TrustedHTMLParserOptions))" with the proper type
 html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#Element interface: document.createElement("noscript") must inherit property "replaceWithHTML(DOMString, optional SetHTMLOptions)" with the proper type
 html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#Element interface: document.createElement("noscript") must inherit property "replaceWithHTMLUnsafe((TrustedHTML or DOMString), optional (SetHTMLUnsafeOptions or TrustedHTMLParserOptions))" with the proper type
-html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#Element interface: document.createElement("noscript") must inherit property "setHTML(DOMString, optional SetHTMLOptions)" with the proper type
 html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#Element interface: document.createElement("noscript") must inherit property "streamAfterHTML(optional SetHTMLOptions)" with the proper type
 html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#Element interface: document.createElement("noscript") must inherit property "streamAfterHTMLUnsafe(optional (SetHTMLUnsafeOptions or TrustedHTMLParserOptions))" with the proper type
 html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#Element interface: document.createElement("noscript") must inherit property "streamAppendHTML(optional SetHTMLOptions)" with the proper type
@@ -91483,7 +91424,6 @@ html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#Element interfac
 html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#Element interface: operation prependHTMLUnsafe((TrustedHTML or DOMString), optional (SetHTMLUnsafeOptions or TrustedHTMLParserOptions))
 html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#Element interface: operation replaceWithHTML(DOMString, optional SetHTMLOptions)
 html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#Element interface: operation replaceWithHTMLUnsafe((TrustedHTML or DOMString), optional (SetHTMLUnsafeOptions or TrustedHTMLParserOptions))
-html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#Element interface: operation setHTML(DOMString, optional SetHTMLOptions)
 html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#Element interface: operation streamAfterHTML(optional SetHTMLOptions)
 html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#Element interface: operation streamAfterHTMLUnsafe(optional (SetHTMLUnsafeOptions or TrustedHTMLParserOptions))
 html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#Element interface: operation streamAppendHTML(optional SetHTMLOptions)
@@ -91910,8 +91850,6 @@ html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#SVGSVGElement in
 html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#SVGSVGElement interface: attribute onstorage
 html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#SVGSVGElement interface: attribute onunhandledrejection
 html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#SVGSVGElement interface: attribute onunload
-html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#Sanitizer interface object length
-html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#Sanitizer interface object name
 html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#Sanitizer interface: calling allowAttribute(SanitizerAttribute) on new Sanitizer({}) with too few arguments must throw TypeError
 html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#Sanitizer interface: calling allowElement(SanitizerElementWithAttributes) on new Sanitizer({}) with too few arguments must throw TypeError
 html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#Sanitizer interface: calling allowProcessingInstruction(SanitizerPI) on new Sanitizer({}) with too few arguments must throw TypeError
@@ -91922,40 +91860,10 @@ html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#Sanitizer interf
 html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#Sanitizer interface: calling setComments(boolean) on new Sanitizer({}) with too few arguments must throw TypeError
 html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#Sanitizer interface: calling setDataAttributes(boolean) on new Sanitizer({}) with too few arguments must throw TypeError
 html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#Sanitizer interface: calling setJavascriptURLs(boolean) on new Sanitizer({}) with too few arguments must throw TypeError
-html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#Sanitizer interface: existence and properties of interface object
-html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#Sanitizer interface: existence and properties of interface prototype object
-html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#Sanitizer interface: existence and properties of interface prototype object's "constructor" property
-html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#Sanitizer interface: existence and properties of interface prototype object's @@unscopables property
-html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#Sanitizer interface: new Sanitizer({}) must inherit property "allowAttribute(SanitizerAttribute)" with the proper type
-html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#Sanitizer interface: new Sanitizer({}) must inherit property "allowElement(SanitizerElementWithAttributes)" with the proper type
-html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#Sanitizer interface: new Sanitizer({}) must inherit property "allowProcessingInstruction(SanitizerPI)" with the proper type
-html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#Sanitizer interface: new Sanitizer({}) must inherit property "get()" with the proper type
-html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#Sanitizer interface: new Sanitizer({}) must inherit property "removeAttribute(SanitizerAttribute)" with the proper type
-html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#Sanitizer interface: new Sanitizer({}) must inherit property "removeElement(SanitizerElement)" with the proper type
-html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#Sanitizer interface: new Sanitizer({}) must inherit property "removeProcessingInstruction(SanitizerPI)" with the proper type
-html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#Sanitizer interface: new Sanitizer({}) must inherit property "removeUnsafe()" with the proper type
-html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#Sanitizer interface: new Sanitizer({}) must inherit property "replaceElementWithChildren(SanitizerElement)" with the proper type
-html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#Sanitizer interface: new Sanitizer({}) must inherit property "setComments(boolean)" with the proper type
-html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#Sanitizer interface: new Sanitizer({}) must inherit property "setDataAttributes(boolean)" with the proper type
-html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#Sanitizer interface: new Sanitizer({}) must inherit property "setJavascriptURLs(boolean)" with the proper type
-html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#Sanitizer interface: operation allowAttribute(SanitizerAttribute)
-html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#Sanitizer interface: operation allowElement(SanitizerElementWithAttributes)
-html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#Sanitizer interface: operation allowProcessingInstruction(SanitizerPI)
-html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#Sanitizer interface: operation get()
-html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#Sanitizer interface: operation removeAttribute(SanitizerAttribute)
-html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#Sanitizer interface: operation removeElement(SanitizerElement)
-html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#Sanitizer interface: operation removeProcessingInstruction(SanitizerPI)
-html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#Sanitizer interface: operation removeUnsafe()
-html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#Sanitizer interface: operation replaceElementWithChildren(SanitizerElement)
-html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#Sanitizer interface: operation setComments(boolean)
-html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#Sanitizer interface: operation setDataAttributes(boolean)
-html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#Sanitizer interface: operation setJavascriptURLs(boolean)
-html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#Sanitizer must be primary interface of new Sanitizer({})
 html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#ShadowRoot interface: operation appendHTML(DOMString, optional SetHTMLOptions)
 html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#ShadowRoot interface: operation appendHTMLUnsafe((TrustedHTML or DOMString), optional (SetHTMLUnsafeOptions or TrustedHTMLParserOptions))
 html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#ShadowRoot interface: operation prependHTML(DOMString, optional SetHTMLOptions)
 html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#ShadowRoot interface: operation prependHTMLUnsafe((TrustedHTML or DOMString), optional (SetHTMLUnsafeOptions or TrustedHTMLParserOptions))
-html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#ShadowRoot interface: operation setHTML(DOMString, optional SetHTMLOptions)
 html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#ShadowRoot interface: operation streamAppendHTML(optional SetHTMLOptions)
 html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#ShadowRoot interface: operation streamAppendHTMLUnsafe(optional (SetHTMLUnsafeOptions or TrustedHTMLParserOptions))
 html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#ShadowRoot interface: operation streamHTML(optional SetHTMLOptions)
@@ -91968,7 +91876,6 @@ html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#StorageEvent int
 html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#StorageEvent interface: operation initStorageEvent(DOMString, optional boolean, optional boolean, optional DOMString?, optional DOMString?, optional DOMString?, optional USVString, optional Storage?)
 html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#Stringification of errorVideo.error
 html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#Stringification of location.ancestorOrigins
-html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#Stringification of new Sanitizer({})
 html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#Stringification of new ToggleEvent("beforetoggle")
 html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#Stringification of new XMLSerializer()
 html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)#Stringification of window.external
@@ -92068,9 +91975,6 @@ html/dom/idlharness.https.html?include=(Document|Window)#Document interface: att
 html/dom/idlharness.https.html?include=(Document|Window)#Document interface: calling execCommand(DOMString, optional boolean, optional DOMString) on documentWithHandlers with too few arguments must throw TypeError
 html/dom/idlharness.https.html?include=(Document|Window)#Document interface: calling execCommand(DOMString, optional boolean, optional DOMString) on iframe.contentDocument with too few arguments must throw TypeError
 html/dom/idlharness.https.html?include=(Document|Window)#Document interface: calling execCommand(DOMString, optional boolean, optional DOMString) on new Document() with too few arguments must throw TypeError
-html/dom/idlharness.https.html?include=(Document|Window)#Document interface: calling parseHTML(DOMString, optional SetHTMLOptions) on documentWithHandlers with too few arguments must throw TypeError
-html/dom/idlharness.https.html?include=(Document|Window)#Document interface: calling parseHTML(DOMString, optional SetHTMLOptions) on iframe.contentDocument with too few arguments must throw TypeError
-html/dom/idlharness.https.html?include=(Document|Window)#Document interface: calling parseHTML(DOMString, optional SetHTMLOptions) on new Document() with too few arguments must throw TypeError
 html/dom/idlharness.https.html?include=(Document|Window)#Document interface: calling queryCommandEnabled(DOMString) on documentWithHandlers with too few arguments must throw TypeError
 html/dom/idlharness.https.html?include=(Document|Window)#Document interface: calling queryCommandEnabled(DOMString) on iframe.contentDocument with too few arguments must throw TypeError
 html/dom/idlharness.https.html?include=(Document|Window)#Document interface: calling queryCommandEnabled(DOMString) on new Document() with too few arguments must throw TypeError
@@ -92087,7 +91991,6 @@ html/dom/idlharness.https.html?include=(Document|Window)#Document interface: cal
 html/dom/idlharness.https.html?include=(Document|Window)#Document interface: calling queryCommandValue(DOMString) on iframe.contentDocument with too few arguments must throw TypeError
 html/dom/idlharness.https.html?include=(Document|Window)#Document interface: calling queryCommandValue(DOMString) on new Document() with too few arguments must throw TypeError
 html/dom/idlharness.https.html?include=(Document|Window)#Document interface: operation execCommand(DOMString, optional boolean, optional DOMString)
-html/dom/idlharness.https.html?include=(Document|Window)#Document interface: operation parseHTML(DOMString, optional SetHTMLOptions)
 html/dom/idlharness.https.html?include=(Document|Window)#Document interface: operation queryCommandEnabled(DOMString)
 html/dom/idlharness.https.html?include=(Document|Window)#Document interface: operation queryCommandIndeterm(DOMString)
 html/dom/idlharness.https.html?include=(Document|Window)#Document interface: operation queryCommandState(DOMString)
@@ -92153,36 +92056,29 @@ html/dom/idlharness.https.html?include=HTML.+#HTMLAreaElement interface: attribu
 html/dom/idlharness.https.html?include=HTML.+#HTMLAreaElement interface: attribute protocol
 html/dom/idlharness.https.html?include=HTML.+#HTMLAreaElement interface: attribute search
 html/dom/idlharness.https.html?include=HTML.+#HTMLAreaElement interface: attribute username
-html/dom/idlharness.https.html?include=HTML.+#HTMLButtonElement interface: attribute popoverTargetAction
-html/dom/idlharness.https.html?include=HTML.+#HTMLButtonElement interface: attribute popoverTargetElement
 html/dom/idlharness.https.html?include=HTML.+#HTMLButtonElement interface: attribute validity
 html/dom/idlharness.https.html?include=HTML.+#HTMLCanvasElement interface: attribute height
 html/dom/idlharness.https.html?include=HTML.+#HTMLCanvasElement interface: attribute width
 html/dom/idlharness.https.html?include=HTML.+#HTMLCanvasElement interface: operation getContext(DOMString, optional any)
 html/dom/idlharness.https.html?include=HTML.+#HTMLCanvasElement interface: operation toBlob(BlobCallback, optional DOMString, optional any)
 html/dom/idlharness.https.html?include=HTML.+#HTMLCanvasElement interface: operation toDataURL(optional DOMString, optional any)
-html/dom/idlharness.https.html?include=HTML.+#HTMLDialogElement interface: attribute closedBy
 html/dom/idlharness.https.html?include=HTML.+#HTMLDialogElement interface: attribute returnValue
 html/dom/idlharness.https.html?include=HTML.+#HTMLDialogElement interface: operation close(optional DOMString)
 html/dom/idlharness.https.html?include=HTML.+#HTMLDialogElement interface: operation requestClose(optional DOMString)
 html/dom/idlharness.https.html?include=HTML.+#HTMLElement interface: attribute accessKeyLabel
 html/dom/idlharness.https.html?include=HTML.+#HTMLElement interface: attribute contentEditable
 html/dom/idlharness.https.html?include=HTML.+#HTMLElement interface: attribute dir
-html/dom/idlharness.https.html?include=HTML.+#HTMLElement interface: attribute enterKeyHint
 html/dom/idlharness.https.html?include=HTML.+#HTMLElement interface: attribute hidden
-html/dom/idlharness.https.html?include=HTML.+#HTMLElement interface: attribute inputMode
 html/dom/idlharness.https.html?include=HTML.+#HTMLElement interface: attribute isContentEditable
 html/dom/idlharness.https.html?include=HTML.+#HTMLElement interface: attribute nonce
 html/dom/idlharness.https.html?include=HTML.+#HTMLElement interface: attribute onmouseenter
 html/dom/idlharness.https.html?include=HTML.+#HTMLElement interface: attribute onmouseleave
-html/dom/idlharness.https.html?include=HTML.+#HTMLElement interface: attribute popover
 html/dom/idlharness.https.html?include=HTML.+#HTMLElement interface: operation blur()
 html/dom/idlharness.https.html?include=HTML.+#HTMLElement interface: operation focus(optional FocusOptions)
 html/dom/idlharness.https.html?include=HTML.+#HTMLElement interface: operation hidePopover()
 html/dom/idlharness.https.html?include=HTML.+#HTMLElement interface: operation showPopover(optional ShowPopoverOptions)
 html/dom/idlharness.https.html?include=HTML.+#HTMLElement interface: operation togglePopover(optional (TogglePopoverOptions or boolean))
 html/dom/idlharness.https.html?include=HTML.+#HTMLFieldSetElement interface: attribute validity
-html/dom/idlharness.https.html?include=HTML.+#HTMLIFrameElement interface: document.createElement("iframe") must inherit property "srcdoc" with the proper type
 html/dom/idlharness.https.html?include=HTML.+#HTMLImageElement interface: attribute complete
 html/dom/idlharness.https.html?include=HTML.+#HTMLImageElement interface: attribute crossOrigin
 html/dom/idlharness.https.html?include=HTML.+#HTMLImageElement interface: attribute currentSrc
@@ -92191,8 +92087,6 @@ html/dom/idlharness.https.html?include=HTML.+#HTMLImageElement interface: attrib
 html/dom/idlharness.https.html?include=HTML.+#HTMLImageElement interface: attribute naturalWidth
 html/dom/idlharness.https.html?include=HTML.+#HTMLImageElement interface: attribute width
 html/dom/idlharness.https.html?include=HTML.+#HTMLInputElement interface: attribute files
-html/dom/idlharness.https.html?include=HTML.+#HTMLInputElement interface: attribute popoverTargetAction
-html/dom/idlharness.https.html?include=HTML.+#HTMLInputElement interface: attribute popoverTargetElement
 html/dom/idlharness.https.html?include=HTML.+#HTMLInputElement interface: attribute selectionDirection
 html/dom/idlharness.https.html?include=HTML.+#HTMLInputElement interface: attribute selectionEnd
 html/dom/idlharness.https.html?include=HTML.+#HTMLInputElement interface: attribute selectionStart
@@ -92243,7 +92137,6 @@ html/dom/idlharness.https.html?include=HTML.+#HTMLOptionElement interface: named
 html/dom/idlharness.https.html?include=HTML.+#HTMLOutputElement interface: attribute validity
 html/dom/idlharness.https.html?include=HTML.+#HTMLScriptElement interface: attribute async
 html/dom/idlharness.https.html?include=HTML.+#HTMLScriptElement interface: attribute crossOrigin
-html/dom/idlharness.https.html?include=HTML.+#HTMLScriptElement interface: document.createElement("script") must inherit property "src" with the proper type
 html/dom/idlharness.https.html?include=HTML.+#HTMLSelectElement interface: attribute validity
 html/dom/idlharness.https.html?include=HTML.+#HTMLSelectElement interface: operation remove()
 html/dom/idlharness.https.html?include=HTML.+#HTMLSelectElement interface: operation remove(long)
@@ -92883,17 +92776,11 @@ html/dom/render-blocking/non-render-blocking-scripts.optional.html#parser-insert
 html/dom/render-blocking/non-render-blocking-scripts.optional.html#script-inserted module script is not implicitly render-blocking
 html/dom/render-blocking/non-render-blocking-scripts.optional.html#script-inserted script is not implicitly render-blocking
 html/dom/render-blocking/non-render-blocking-scripts.optional.html#script-inserted sync script is not implicitly render-blocking
-html/dom/render-blocking/parser-blocking-script.html#Rendering is blocked before render-blocking resources are loaded
 html/dom/render-blocking/parser-inserted-async-inline-module-with-import.html
 html/dom/render-blocking/parser-inserted-async-inline-module-with-import.html#Parser-inserted async inline module script elements with "blocking=render" are render-blocking
-html/dom/render-blocking/parser-inserted-async-script.html#Rendering is blocked before render-blocking resources are loaded
-html/dom/render-blocking/parser-inserted-defer-script.html#Rendering is blocked before render-blocking resources are loaded
 html/dom/render-blocking/parser-inserted-inline-module-with-import.html
 html/dom/render-blocking/parser-inserted-inline-module-with-import.html#Parser-inserted module script elements with "blocking=render" are render-blocking
 html/dom/render-blocking/parser-inserted-module-script.html
-html/dom/render-blocking/parser-inserted-module-script.html#Rendering is blocked before render-blocking resources are loaded
-html/dom/render-blocking/parser-inserted-style-element.html#Rendering is blocked before render-blocking resources are loaded
-html/dom/render-blocking/parser-inserted-stylesheet-link.html#Rendering is blocked before render-blocking resources are loaded
 html/dom/render-blocking/remove-attr-script-keeps-blocking.html
 html/dom/render-blocking/remove-attr-script-keeps-blocking.html#Render-blocking script is loaded and evaluated
 html/dom/render-blocking/remove-attr-script-keeps-blocking.html#Rendering is blocked before render-blocking resources are loaded
@@ -92924,8 +92811,6 @@ html/dom/render-blocking/remove-pending-async-render-blocking-script.html#Remove
 html/dom/render-blocking/script-inserted-inline-module-with-import.html
 html/dom/render-blocking/script-inserted-inline-module-with-import.html#Script-inserted module script elements with "blocking=render" are render-blocking
 html/dom/render-blocking/script-inserted-module-script.html
-html/dom/render-blocking/script-inserted-module-script.html#Rendering is blocked before render-blocking resources are loaded
-html/dom/render-blocking/script-inserted-script.html#Rendering is blocked before render-blocking resources are loaded
 html/dom/render-blocking/script-inserted-style-element.html
 html/dom/render-blocking/script-inserted-style-element.html#Render-blocking stylesheet is applied
 html/dom/render-blocking/script-inserted-style-element.html#Rendering is blocked before render-blocking resources are loaded
@@ -93959,9 +93844,6 @@ html/semantics/forms/textfieldselection/selection.html#test scrollLeft preservat
 html/semantics/forms/textfieldselection/setSelectionRange.html#setSelectionRange on line boundaries
 html/semantics/forms/textfieldselection/textfieldselection-setSelectionRange.html#input setSelectionRange fires a select event
 html/semantics/forms/the-button-element/active-onblur.html#Buttons should clear :active when the user tabs away from them while holding spacebar.
-html/semantics/forms/the-button-element/button-click-submits-with-commandfor.html#clicking a button (implicit type) should NOT trigger a submit (with command and commandfor attribute)
-html/semantics/forms/the-button-element/button-click-submits-with-commandfor.html#clicking a button (implicit type) should NOT trigger a submit (with command attribute)
-html/semantics/forms/the-button-element/button-click-submits-with-commandfor.html#clicking a button (implicit type) should NOT trigger a submit (with commandfor attribute)
 html/semantics/forms/the-button-element/button-events.html#Switching from type=button to type=submit should submit the form
 html/semantics/forms/the-button-element/button-type.html#a button in auto state with a command or commandfor attribute should return button type
 html/semantics/forms/the-button-element/button-type.html#a button in auto state with a select element parent should return button type
@@ -94594,7 +94476,6 @@ html/semantics/forms/the-input-element/show-picker-disabled-readonly.html#input[
 html/semantics/forms/the-input-element/show-picker-disabled-readonly.html#input[type=url] showPicker() throws when readonly
 html/semantics/forms/the-input-element/show-picker-disabled-readonly.html#input[type=week] showPicker() throws when disabled
 html/semantics/forms/the-input-element/show-picker-disabled-readonly.html#input[type=week] showPicker() throws when readonly
-html/semantics/forms/the-input-element/show-picker-does-not-focus.html#input[type=file].showPicker() does not focus the element
 html/semantics/forms/the-input-element/show-picker-user-gesture.html#input[type=button] showPicker() requires a user gesture
 html/semantics/forms/the-input-element/show-picker-user-gesture.html#input[type=checkbox] showPicker() requires a user gesture
 html/semantics/forms/the-input-element/show-picker-user-gesture.html#input[type=color] showPicker() requires a user gesture
@@ -94748,7 +94629,6 @@ html/semantics/forms/the-label-element/label-attributes.sub.html#A labelable ele
 html/semantics/forms/the-label-element/label-attributes.sub.html#The 'for' attribute is an empty string.
 html/semantics/forms/the-label-element/label-attributes.sub.html#The labeled control for a label element that has no 'for' attribute is the first labelable element which is a descendant of that label element.
 html/semantics/forms/the-label-element/label-forwarded-click-pointer-properties.html#Click forwarded from label to control preserves pointer metadata
-html/semantics/forms/the-label-element/label-forwarded-click-pointer-properties.html#Click forwarded from label.click() is not trusted
 html/semantics/forms/the-label-element/labelable-elements.html#Check if the hidden input element has null 'labels'
 html/semantics/forms/the-label-element/labels-live-attribute-changes.html#The labels NodeList stays live when label associations change.
 html/semantics/forms/the-label-element/labels-live-label-removal.html#A retained labels list updates when an explicit label's subtree is removed and reinserted
@@ -94833,9 +94713,7 @@ html/semantics/interactive-elements/the-dialog-element/dialog-autofocus-multiple
 html/semantics/interactive-elements/the-dialog-element/dialog-autofocus.html
 html/semantics/interactive-elements/the-dialog-element/dialog-autofocus.html#autofocus when a modal dialog is opened
 html/semantics/interactive-elements/the-dialog-element/dialog-cancel-events.html
-html/semantics/interactive-elements/the-dialog-element/dialog-cancel-events.html#Test cancel event is fired when the dialog is closed by user close requests
 html/semantics/interactive-elements/the-dialog-element/dialog-cancel-preventDefault.html
-html/semantics/interactive-elements/the-dialog-element/dialog-cancel-preventDefault.html#Test cancel event with preventDefault on cancel event for dialog element
 html/semantics/interactive-elements/the-dialog-element/dialog-cancel-with-input.html
 html/semantics/interactive-elements/the-dialog-element/dialog-cancel-with-input.html#Test dialog modal is closed by escape key with input focused
 html/semantics/interactive-elements/the-dialog-element/dialog-cancel-with-select.html
@@ -95005,7 +94883,6 @@ html/semantics/interactive-elements/the-dialog-element/dialog-popover-closedby-s
 html/semantics/interactive-elements/the-dialog-element/dialog-popover-closedby-simple.html#Popover parent, dialog closedby=none child
 html/semantics/interactive-elements/the-dialog-element/dialog-requestclose-2.html#requestClose() should not close the dialog when disconnected
 html/semantics/interactive-elements/the-dialog-element/dialog-requestclose-3.html#requestClose() should not close the dialog when is in inactive document
-html/semantics/interactive-elements/the-dialog-element/dialog-requestclose-recurse.html#Calling requestClose inside of cancel event handler doesn't trigger another cancel event
 html/semantics/interactive-elements/the-dialog-element/dialog-return-value.html#Tests dialog.returnValue is settable and returns the last value set.
 html/semantics/interactive-elements/the-dialog-element/dialog-showModal.html#When the document is not attached to any pages, showModal() should throw.
 html/semantics/interactive-elements/the-dialog-element/dialog-showModal.html#opening dialog without focusable children
@@ -95029,7 +94906,6 @@ html/semantics/interactive-elements/the-dialog-element/modal-dialog-ancestor-is-
 html/semantics/interactive-elements/the-dialog-element/modal-dialog-blocks-mouse-events.html#Ensure that mouse events are not dispatched to an inert node.
 html/semantics/interactive-elements/the-dialog-element/modal-dialog-in-visibility-hidden.html#Modal dialog should have visibility: visible by default in UA sheet
 html/semantics/interactive-elements/the-dialog-element/modal-dialog-selection.html#By default, text inside a modal dialog can be selected
-html/semantics/interactive-elements/the-dialog-element/non-modal-canceling.html#Non-modal dialogs should not be cancelable via ESC
 html/semantics/interactive-elements/the-dialog-element/remove-dialog-should-unblock-document.html
 html/semantics/interactive-elements/the-dialog-element/show-modal-focusing-steps.html
 html/semantics/interactive-elements/the-dialog-element/show-modal-focusing-steps.html#focus when a modal dialog is opened
@@ -95252,7 +95128,6 @@ html/semantics/popovers/popover-attribute-basic.html#Removing a visible popover=
 html/semantics/popovers/popover-attribute-basic.html#Removing a visible popover=manual element from the document should close the popover
 html/semantics/popovers/popover-change-type.html
 html/semantics/popovers/popover-change-type.html#Changing the popover attribute should always update the auto/manual behavior.
-html/semantics/popovers/popover-close-request.html#Popover close request behavior
 html/semantics/popovers/popover-document-open.html#document.open should not break popovers
 html/semantics/popovers/popover-events.html#The "beforetoggle" event is not fired for element removal
 html/semantics/popovers/popover-events.html#The "toggle" event is coalesced
@@ -95260,22 +95135,12 @@ html/semantics/popovers/popover-events.html#The toggle event is still fired if t
 html/semantics/popovers/popover-focus-2.html?test1#Popover focus navigation with popovertarget invocation
 html/semantics/popovers/popover-focus-2.html?test2#Popover focus navigation with command/commandfor invocation
 html/semantics/popovers/popover-focus-2.html?test3#Popover focus navigation with imperative invocation
-html/semantics/popovers/popover-focus-3.html#Circular reference tab navigation with command/commandfor invocation
-html/semantics/popovers/popover-focus-3.html#Popover focus only returns to invoker when focus is within the popover with command/commandfor invocation
-html/semantics/popovers/popover-focus-3.html#Popover focus returns when popover is hidden by invoker with commandfor invocation
-html/semantics/popovers/popover-focus-4.html#Cases where the next focus candidate isn't in the direct parent scope with command/commandfor invocation
-html/semantics/popovers/popover-focus-5.html?commandfor#Focusing elements inside a popover with a custom-element with a slotted button inside, using commandfor
 html/semantics/popovers/popover-focus-5.html?commandfor#Focusing elements inside a popover with a custom-element with delegatesfocus inside, using commandfor
 html/semantics/popovers/popover-focus-5.html?commandfor#Focusing elements inside a popover with a details element inside, and the after button adjacent to invoker, using commandfor
-html/semantics/popovers/popover-focus-5.html?commandfor#Focusing elements inside a popover with a details element inside, using commandfor
 html/semantics/popovers/popover-focus-5.html?commandfor#Focusing elements inside a popover with custom-element with a slotted button, followed by a details element, where the after button is adjacent to the invoker, using commandfor
-html/semantics/popovers/popover-focus-5.html?commandfor#Focusing elements inside a popover with form controls inside, using commandfor
-html/semantics/popovers/popover-focus-5.html?commandforelement#Focusing elements inside a popover with a custom-element with a slotted button inside, using commandforelement
 html/semantics/popovers/popover-focus-5.html?commandforelement#Focusing elements inside a popover with a custom-element with delegatesfocus inside, using commandforelement
 html/semantics/popovers/popover-focus-5.html?commandforelement#Focusing elements inside a popover with a details element inside, and the after button adjacent to invoker, using commandforelement
-html/semantics/popovers/popover-focus-5.html?commandforelement#Focusing elements inside a popover with a details element inside, using commandforelement
 html/semantics/popovers/popover-focus-5.html?commandforelement#Focusing elements inside a popover with custom-element with a slotted button, followed by a details element, where the after button is adjacent to the invoker, using commandforelement
-html/semantics/popovers/popover-focus-5.html?commandforelement#Focusing elements inside a popover with form controls inside, using commandforelement
 html/semantics/popovers/popover-focus-5.html?imperative#Focusing elements inside a popover with a custom-element with delegatesfocus inside, using imperative
 html/semantics/popovers/popover-focus-5.html?imperative#Focusing elements inside a popover with a details element inside, and the after button adjacent to invoker, using imperative
 html/semantics/popovers/popover-focus-5.html?imperative#Focusing elements inside a popover with custom-element with a slotted button, followed by a details element, where the after button is adjacent to the invoker, using imperative
@@ -95328,20 +95193,11 @@ html/semantics/popovers/popover-hint-loseinterest-show-child.html#Showing a chil
 html/semantics/popovers/popover-hover-active-ancestors.html#Hiding a popover restores :hover on the ancestors of slotted content it was showing.
 html/semantics/popovers/popover-hover-active-ancestors.html#Hover still applies after removing the hovered slotted content of a showing popover.
 html/semantics/popovers/popover-hover-active-ancestors.html#Removing pressed slotted content does not leave :active on the popover.
-html/semantics/popovers/popover-light-dismiss-command-edge-cases.html#commandfor with show-popover does not light dismiss an already-open popover
-html/semantics/popovers/popover-light-dismiss-command-edge-cases.html#commandfor with type=button in form and valid command does not light dismiss
-html/semantics/popovers/popover-light-dismiss-command.html#A popover inside an invoking element doesn't participate in that invoker's ancestor chain
-html/semantics/popovers/popover-light-dismiss-command.html#Clicking inside a shadow DOM popover does not close that popover
-html/semantics/popovers/popover-light-dismiss-command.html#Clicking on invoking element, after using it for activation, shouldn't close its popover
 html/semantics/popovers/popover-light-dismiss-command.html#Clicking on invoking element, after using it for activation, shouldn't close its popover (nested case)
 html/semantics/popovers/popover-light-dismiss-command.html#Clicking on invoking element, after using it for activation, shouldn't close its popover (nested case, not used for invocation)
 html/semantics/popovers/popover-light-dismiss-command.html#Clicking on invoking element, even if it wasn't used for activation, shouldn't close its popover
-html/semantics/popovers/popover-light-dismiss-command.html#Clicking outside a shadow DOM popover should close that popover
-html/semantics/popovers/popover-light-dismiss-command.html#Ensure circular/convoluted ancestral relationships are functional
-html/semantics/popovers/popover-light-dismiss-command.html#Ensure circular/convoluted ancestral relationships are functional, with a direct showPopover()
 html/semantics/popovers/popover-light-dismiss-command.html#Moving focus back to the invoker element should not dismiss the popover
 html/semantics/popovers/popover-light-dismiss-command.html#Pointer down in one document and pointer up in another document shouldn't dismiss popover
-html/semantics/popovers/popover-light-dismiss-command.html#Pointer down inside invoker and up outside that invoker shouldn't dismiss popover
 html/semantics/popovers/popover-light-dismiss-disabled-button.html#Clicking on disabled popovertarget button should just close popover like normal
 html/semantics/popovers/popover-light-dismiss-disabled-button.html#Clicking on disabled popovertarget input button should just close popover like normal
 html/semantics/popovers/popover-light-dismiss-input-button.html#Clicking on invoking element, after using it for activation, shouldn't close its popover (nested case)
@@ -95349,7 +95205,6 @@ html/semantics/popovers/popover-light-dismiss-input-button.html#Clicking on invo
 html/semantics/popovers/popover-light-dismiss-input-button.html#Clicking on invoking element, even if it wasn't used for activation, shouldn't close its popover
 html/semantics/popovers/popover-light-dismiss-input-button.html#Moving focus back to the invoker element should not dismiss the popover
 html/semantics/popovers/popover-light-dismiss-input-button.html#Pointer down in one document and pointer up in another document shouldn't dismiss popover
-html/semantics/popovers/popover-light-dismiss-touch-scroll.html#Popovers should not be light dismissed when scrolling via touch.
 html/semantics/popovers/popover-light-dismiss.html
 html/semantics/popovers/popover-light-dismiss.html#Clicking on invoking element, after using it for activation, shouldn't close its popover (nested case)
 html/semantics/popovers/popover-light-dismiss.html#Clicking on invoking element, after using it for activation, shouldn't close its popover (nested case, not used for invocation)
@@ -95408,26 +95263,17 @@ html/semantics/popovers/popover-top-layer-combinations.html#Popover combination:
 html/semantics/popovers/popover-top-layer-combinations.html#Popover combination: Open Non-modal Popover Dialog
 html/semantics/popovers/popover-top-layer-combinations.html#Popover combination: Popover Dialog
 html/semantics/popovers/popover-top-layer-interactions.html#A Fullscreen Element should *not* close a Fullscreen Element.
-html/semantics/popovers/popover-top-layer-interactions.html#A Fullscreen Element should *not* close a Modal Dialog.
 html/semantics/popovers/popover-top-layer-interactions.html#A Fullscreen Element should close a Popover.
-html/semantics/popovers/popover-top-layer-interactions.html#A Modal Dialog should *not* close a Fullscreen Element.
-html/semantics/popovers/popover-top-layer-interactions.html#A Popover should *not* close a Fullscreen Element.
 html/semantics/popovers/popover-top-layer-nesting-anchor.tentative.html#Nested popover=auto ancestors with dialog
-html/semantics/popovers/popover-top-layer-nesting-anchor.tentative.html#Nested popover=auto ancestors with fullscreen
 html/semantics/popovers/popover-top-layer-nesting-anchor.tentative.html#Nested popover=auto ancestors, target is outer with dialog
 html/semantics/popovers/popover-top-layer-nesting-anchor.tentative.html#Nested popover=auto ancestors, target is outer with fullscreen
 html/semantics/popovers/popover-top-layer-nesting-anchor.tentative.html#Single popover=auto ancestor with dialog
-html/semantics/popovers/popover-top-layer-nesting-anchor.tentative.html#Single popover=auto ancestor with fullscreen
 html/semantics/popovers/popover-top-layer-nesting-anchor.tentative.html#Single popover=manual ancestor with dialog
-html/semantics/popovers/popover-top-layer-nesting-anchor.tentative.html#Single popover=manual ancestor with fullscreen
 html/semantics/popovers/popover-top-layer-nesting-anchor.tentative.html#Top layer inside of nested element with dialog
-html/semantics/popovers/popover-top-layer-nesting-anchor.tentative.html#Top layer inside of nested element with fullscreen
 html/semantics/popovers/popover-top-layer-nesting-hints.html#Nested auto/hint ancestors with dialog
-html/semantics/popovers/popover-top-layer-nesting-hints.html#Nested auto/hint ancestors with fullscreen
 html/semantics/popovers/popover-top-layer-nesting-hints.html#Nested auto/hint ancestors, target is auto with dialog
 html/semantics/popovers/popover-top-layer-nesting-hints.html#Nested auto/hint ancestors, target is auto with fullscreen
 html/semantics/popovers/popover-top-layer-nesting-hints.html#Single popover=hint ancestor with dialog
-html/semantics/popovers/popover-top-layer-nesting-hints.html#Single popover=hint ancestor with fullscreen
 html/semantics/popovers/popover-top-layer-nesting-hints.html#Unrelated hint, target=auto with dialog
 html/semantics/popovers/popover-top-layer-nesting-hints.html#Unrelated hint, target=auto with dialog, top layer element *is* a popover
 html/semantics/popovers/popover-top-layer-nesting-hints.html#Unrelated hint, target=auto with fullscreen
@@ -95437,23 +95283,17 @@ html/semantics/popovers/popover-top-layer-nesting-hints.html#Unrelated hint, tar
 html/semantics/popovers/popover-top-layer-nesting-hints.html#Unrelated hint, target=hint with fullscreen
 html/semantics/popovers/popover-top-layer-nesting-hints.html#Unrelated hint, target=hint with fullscreen, top layer element *is* a popover
 html/semantics/popovers/popover-top-layer-nesting.html#Nested popover=auto ancestors with dialog
-html/semantics/popovers/popover-top-layer-nesting.html#Nested popover=auto ancestors with fullscreen
 html/semantics/popovers/popover-top-layer-nesting.html#Nested popover=auto ancestors, target is outer with dialog
 html/semantics/popovers/popover-top-layer-nesting.html#Nested popover=auto ancestors, target is outer with fullscreen
 html/semantics/popovers/popover-top-layer-nesting.html#Single popover=auto ancestor with dialog
-html/semantics/popovers/popover-top-layer-nesting.html#Single popover=auto ancestor with fullscreen
-html/semantics/popovers/popover-top-layer-nesting.html#Single popover=manual ancestor with fullscreen
 html/semantics/popovers/popover-top-layer-nesting.html#Top layer inside of nested element with dialog
-html/semantics/popovers/popover-top-layer-nesting.html#Top layer inside of nested element with fullscreen
 html/semantics/popovers/popover-types-with-hints.html#If you: a) show a popover=auto (call it D), then b) show a descendent popover=hint of D (call it T), then c) hide D, then T should be hidden. (A popover=hint gets hidden when its ancestral popover=auto is hidden)
 html/semantics/popovers/popover-types-with-hints.html#If you: a) show a popover=auto (call it D), then b) show a non-descendent popover=hint of D (call it T), then c) hide D, then T should stay open. (Non-nested popover=hint does not get hidden when unrelated popover=autos are hidden)
 html/semantics/popovers/popover-types-with-hints.html#When showing an auto popover, hint popovers should be closed before auto popovers.
 html/semantics/popovers/popover-types-with-hints.html#autos close hints but not manuals
 html/semantics/popovers/popover-types-with-hints.html#manuals do not close popovers
-html/semantics/popovers/popovertarget-disabled-fieldset.html#Disabled fieldset ancestor should prevent popovertarget/command behavior.
 html/semantics/popovers/popovertarget-reflection.html#Element attribute reflection of popoverTargetElement/popovertarget should be kept in sync.
 html/semantics/popovers/toggleevent-interface.html#Missing type argument
-html/semantics/popovers/toggleevent-interface.html#source retains legacy retargeting after dispatch in a shadow tree
 html/semantics/scripting-1/the-script-element/css-module/charset-2.html
 html/semantics/scripting-1/the-script-element/css-module/charset-bom.html
 html/semantics/scripting-1/the-script-element/css-module/charset.html
@@ -95959,7 +95799,6 @@ largest-contentful-paint/same-origin-redirects.html#Same-origin image redirect w
 largest-contentful-paint/text-with-display-style.html
 largest-contentful-paint/text-with-display-style.html#Text with display style is observable.
 largest-contentful-paint/transparent-text-with-text-stroke.html
-largest-contentful-paint/transparent-text-with-text-stroke.html#Transparent text with text stroke decoration should not be excluded from LCP.
 largest-contentful-paint/video-data-uri.html
 largest-contentful-paint/video-data-uri.html#Video of data URI src should trigger an LCP entry to be emitted.
 largest-contentful-paint/video-play-after-poster.html
@@ -97930,7 +97769,6 @@ pointerevents/pointerlock/pointerevent_pointerlock_after_pointercapture.html#mou
 pointerevents/pointerlock/pointerevent_pointerlock_supercedes_capture.html
 pointerevents/pointerlock/pointerevent_pointerlock_supercedes_capture.html#mouse no pointercapture while pointerlock
 pointerevents/pointerlock/pointerevent_pointermove_in_pointerlock.html
-pointerevents/pointerlock/pointerevent_pointermove_in_pointerlock.html#pointermove event received
 pointerevents/pointerlock/pointerevent_pointermove_in_pointerlock.html#pointermove event received inner frame
 pointerevents/pointerlock/pointerevent_pointermove_on_chorded_mouse_button_when_locked.html
 pointerevents/pointerlock/pointerevent_pointermove_on_chorded_mouse_button_when_locked.html#pointer locked pointermove events received for button state changes
@@ -116232,17 +116070,13 @@ webrtc/RTCIceTransport.html?interop-2026#PC.close() should not cause the RTCIceT
 webrtc/RTCIceTransport.html?interop-2026#RTCIceTransport should transition to "gathering" then "complete", after sLD
 webrtc/RTCIceTransport.html?interop-2026#RTCIceTransport should transition to "gathering", then "complete" after sLD (DataChannel case)
 webrtc/RTCIceTransport.html?rest#RTCIceTransport should be in state "new" initially
-webrtc/RTCIceTransport.html?rest#RTCIceTransport should synchronously transition to "closed" with no event if the underlying transport is closed due to PC.close()
 webrtc/RTCIceTransport.html?rest#RTCIceTransport should transition to "closed" if the underlying transport is closed because the answer used bundle
-webrtc/RTCIceTransport.html?rest#RTCIceTransport should transition to "disconnected" if packets stop flowing
-webrtc/RTCIceTransport.html?rest#RTCIceTransport should transition to "disconnected" if packets stop flowing (DataChannel case)
 webrtc/RTCIceTransport.html?rest#RTCIceTransport.role is set by a pranswer
 webrtc/RTCIceTransport.html?rest#RTCIceTransport.role should be "unknown" before the answer is applied
 webrtc/RTCIceTransport.html?rest#RTCIceTransport.role should not change when the answerer initiates an ICE restart
 webrtc/RTCIceTransport.html?rest#Two connected iceTransports should have matching local/remote candidates returned
 webrtc/RTCIceTransport.html?rest#Validate selected candidate pair
 webrtc/RTCPeerConnection-GC.https.html
-webrtc/RTCPeerConnection-GC.https.html#GC does not collect a peer connection pipe rendering to a video element
 webrtc/RTCPeerConnection-SLD-SRD-timing.https.html#setLocalDescription and setRemoteDescription are not racy
 webrtc/RTCPeerConnection-addIceCandidate-connectionSetup.html
 webrtc/RTCPeerConnection-addIceCandidate.html?interop-2026#addIceCandidate should not recognize relayProtocol or url
@@ -116293,7 +116127,6 @@ webrtc/RTCPeerConnection-getStats.https.html?interop-2026#getStats() with track 
 webrtc/RTCPeerConnection-getStats.https.html?interop-2026#getStats(track) should not work if multiple senders have the same track
 webrtc/RTCPeerConnection-getStats.https.html?rest#RTCStats.timestamp increases with time passing
 webrtc/RTCPeerConnection-iceConnectionState-disconnected.https.html
-webrtc/RTCPeerConnection-iceConnectionState-disconnected.https.html#ICE goes to disconnected if the other side goes away
 webrtc/RTCPeerConnection-iceConnectionState-disconnected.https.html#ICE restart when ICE is disconnected results in checking, then connected
 webrtc/RTCPeerConnection-iceConnectionState.https.html
 webrtc/RTCPeerConnection-iceConnectionState.https.html#Closing a PeerConnection should not fire iceconnectionstatechange event
@@ -116565,7 +116398,6 @@ webrtc/RTCRtpSender-encode-same-track-twice.https.html#Two RTCRtpSenders encodin
 webrtc/RTCRtpSender-getStats.https.html#sender.getStats() should return stats report containing ICE candidate stats
 webrtc/RTCRtpSender-getStats.https.html#sender.getStats() should work on a stopped transceiver but not have outbound-rtp stats after renegotiation
 webrtc/RTCRtpSender-maxFramerate.https.html#setParameters() with maxFramerate limits the encoded frame rate of a VideoTrackGenerator track generated at 60 fps
-webrtc/RTCRtpSender-maxFramerate.https.html#setParameters() with maxFramerate limits the encoded frame rate of a canvas track generated at 60 fps
 webrtc/RTCRtpSender-replaceTrack.https.html
 webrtc/RTCRtpSender-setParameters.html?interop-2026#setParameters() with already used parameters should reject with InvalidStateError if the event loop has been relinquished
 webrtc/RTCRtpSender-setStreams.https.html
@@ -116659,13 +116491,113 @@ webrtc/historical.html?rest#RTCPeerConnection member onaddstream should not exis
 webrtc/historical.html?rest#RTCPeerConnection with rtcpMuxPolicy "negotiate" should throw TypeError
 webrtc/historical.html?rest#setConfiguration with rtcpMuxPolicy "negotiate" should throw TypeError
 webrtc/idlharness.https.window.html?exclude=(RTCSessionDescription|RTCPeerConnectionIceErrorEvent|RTCRtpReceiver|RTCDtlsTransport|RTCIceTransport|RTCDTMFToneChangeEvent|RTCError|RTCErrorEvent)
+webrtc/idlharness.https.window.html?exclude=(RTCSessionDescription|RTCPeerConnectionIceErrorEvent|RTCRtpReceiver|RTCDtlsTransport|RTCIceTransport|RTCDTMFToneChangeEvent|RTCError|RTCErrorEvent)#RTCCertificate interface object length
+webrtc/idlharness.https.window.html?exclude=(RTCSessionDescription|RTCPeerConnectionIceErrorEvent|RTCRtpReceiver|RTCDtlsTransport|RTCIceTransport|RTCDTMFToneChangeEvent|RTCError|RTCErrorEvent)#RTCCertificate interface: idlTestObjects.certificate must inherit property "expires" with the proper type
+webrtc/idlharness.https.window.html?exclude=(RTCSessionDescription|RTCPeerConnectionIceErrorEvent|RTCRtpReceiver|RTCDtlsTransport|RTCIceTransport|RTCDTMFToneChangeEvent|RTCError|RTCErrorEvent)#RTCCertificate interface: idlTestObjects.certificate must inherit property "getFingerprints()" with the proper type
+webrtc/idlharness.https.window.html?exclude=(RTCSessionDescription|RTCPeerConnectionIceErrorEvent|RTCRtpReceiver|RTCDtlsTransport|RTCIceTransport|RTCDTMFToneChangeEvent|RTCError|RTCErrorEvent)#RTCCertificate must be primary interface of idlTestObjects.certificate
+webrtc/idlharness.https.window.html?exclude=(RTCSessionDescription|RTCPeerConnectionIceErrorEvent|RTCRtpReceiver|RTCDtlsTransport|RTCIceTransport|RTCDTMFToneChangeEvent|RTCError|RTCErrorEvent)#RTCDTMFSender interface: attribute canInsertDTMF
+webrtc/idlharness.https.window.html?exclude=(RTCSessionDescription|RTCPeerConnectionIceErrorEvent|RTCRtpReceiver|RTCDtlsTransport|RTCIceTransport|RTCDTMFToneChangeEvent|RTCError|RTCErrorEvent)#RTCDTMFSender interface: attribute ontonechange
+webrtc/idlharness.https.window.html?exclude=(RTCSessionDescription|RTCPeerConnectionIceErrorEvent|RTCRtpReceiver|RTCDtlsTransport|RTCIceTransport|RTCDTMFToneChangeEvent|RTCError|RTCErrorEvent)#RTCDTMFSender interface: attribute toneBuffer
+webrtc/idlharness.https.window.html?exclude=(RTCSessionDescription|RTCPeerConnectionIceErrorEvent|RTCRtpReceiver|RTCDtlsTransport|RTCIceTransport|RTCDTMFToneChangeEvent|RTCError|RTCErrorEvent)#RTCDTMFSender interface: operation insertDTMF(DOMString, optional unsigned long, optional unsigned long)
+webrtc/idlharness.https.window.html?exclude=(RTCSessionDescription|RTCPeerConnectionIceErrorEvent|RTCRtpReceiver|RTCDtlsTransport|RTCIceTransport|RTCDTMFToneChangeEvent|RTCError|RTCErrorEvent)#RTCDataChannel interface object length
+webrtc/idlharness.https.window.html?exclude=(RTCSessionDescription|RTCPeerConnectionIceErrorEvent|RTCRtpReceiver|RTCDtlsTransport|RTCIceTransport|RTCDTMFToneChangeEvent|RTCError|RTCErrorEvent)#RTCDataChannel interface: attribute binaryType
+webrtc/idlharness.https.window.html?exclude=(RTCSessionDescription|RTCPeerConnectionIceErrorEvent|RTCRtpReceiver|RTCDtlsTransport|RTCIceTransport|RTCDTMFToneChangeEvent|RTCError|RTCErrorEvent)#RTCDataChannel interface: attribute onbufferedamountlow
+webrtc/idlharness.https.window.html?exclude=(RTCSessionDescription|RTCPeerConnectionIceErrorEvent|RTCRtpReceiver|RTCDtlsTransport|RTCIceTransport|RTCDTMFToneChangeEvent|RTCError|RTCErrorEvent)#RTCDataChannel interface: attribute onclose
+webrtc/idlharness.https.window.html?exclude=(RTCSessionDescription|RTCPeerConnectionIceErrorEvent|RTCRtpReceiver|RTCDtlsTransport|RTCIceTransport|RTCDTMFToneChangeEvent|RTCError|RTCErrorEvent)#RTCDataChannel interface: attribute onclosing
+webrtc/idlharness.https.window.html?exclude=(RTCSessionDescription|RTCPeerConnectionIceErrorEvent|RTCRtpReceiver|RTCDtlsTransport|RTCIceTransport|RTCDTMFToneChangeEvent|RTCError|RTCErrorEvent)#RTCDataChannel interface: attribute onerror
+webrtc/idlharness.https.window.html?exclude=(RTCSessionDescription|RTCPeerConnectionIceErrorEvent|RTCRtpReceiver|RTCDtlsTransport|RTCIceTransport|RTCDTMFToneChangeEvent|RTCError|RTCErrorEvent)#RTCDataChannel interface: attribute onmessage
+webrtc/idlharness.https.window.html?exclude=(RTCSessionDescription|RTCPeerConnectionIceErrorEvent|RTCRtpReceiver|RTCDtlsTransport|RTCIceTransport|RTCDTMFToneChangeEvent|RTCError|RTCErrorEvent)#RTCDataChannel interface: attribute onopen
+webrtc/idlharness.https.window.html?exclude=(RTCSessionDescription|RTCPeerConnectionIceErrorEvent|RTCRtpReceiver|RTCDtlsTransport|RTCIceTransport|RTCDTMFToneChangeEvent|RTCError|RTCErrorEvent)#RTCDataChannelEvent interface: attribute channel
+webrtc/idlharness.https.window.html?exclude=(RTCSessionDescription|RTCPeerConnectionIceErrorEvent|RTCRtpReceiver|RTCDtlsTransport|RTCIceTransport|RTCDTMFToneChangeEvent|RTCError|RTCErrorEvent)#RTCIceCandidate interface object length
+webrtc/idlharness.https.window.html?exclude=(RTCSessionDescription|RTCPeerConnectionIceErrorEvent|RTCRtpReceiver|RTCDtlsTransport|RTCIceTransport|RTCDTMFToneChangeEvent|RTCError|RTCErrorEvent)#RTCIceCandidate interface: attribute relayProtocol
+webrtc/idlharness.https.window.html?exclude=(RTCSessionDescription|RTCPeerConnectionIceErrorEvent|RTCRtpReceiver|RTCDtlsTransport|RTCIceTransport|RTCDTMFToneChangeEvent|RTCError|RTCErrorEvent)#RTCIceCandidate interface: attribute url
+webrtc/idlharness.https.window.html?exclude=(RTCSessionDescription|RTCPeerConnectionIceErrorEvent|RTCRtpReceiver|RTCDtlsTransport|RTCIceTransport|RTCDTMFToneChangeEvent|RTCError|RTCErrorEvent)#RTCIceCandidate interface: operation toJSON()
+webrtc/idlharness.https.window.html?exclude=(RTCSessionDescription|RTCPeerConnectionIceErrorEvent|RTCRtpReceiver|RTCDtlsTransport|RTCIceTransport|RTCDTMFToneChangeEvent|RTCError|RTCErrorEvent)#RTCIceCandidatePair interface object length
+webrtc/idlharness.https.window.html?exclude=(RTCSessionDescription|RTCPeerConnectionIceErrorEvent|RTCRtpReceiver|RTCDtlsTransport|RTCIceTransport|RTCDTMFToneChangeEvent|RTCError|RTCErrorEvent)#RTCIceCandidatePair interface object name
+webrtc/idlharness.https.window.html?exclude=(RTCSessionDescription|RTCPeerConnectionIceErrorEvent|RTCRtpReceiver|RTCDtlsTransport|RTCIceTransport|RTCDTMFToneChangeEvent|RTCError|RTCErrorEvent)#RTCIceCandidatePair interface: attribute local
+webrtc/idlharness.https.window.html?exclude=(RTCSessionDescription|RTCPeerConnectionIceErrorEvent|RTCRtpReceiver|RTCDtlsTransport|RTCIceTransport|RTCDTMFToneChangeEvent|RTCError|RTCErrorEvent)#RTCIceCandidatePair interface: attribute remote
+webrtc/idlharness.https.window.html?exclude=(RTCSessionDescription|RTCPeerConnectionIceErrorEvent|RTCRtpReceiver|RTCDtlsTransport|RTCIceTransport|RTCDTMFToneChangeEvent|RTCError|RTCErrorEvent)#RTCIceCandidatePair interface: existence and properties of interface object
+webrtc/idlharness.https.window.html?exclude=(RTCSessionDescription|RTCPeerConnectionIceErrorEvent|RTCRtpReceiver|RTCDtlsTransport|RTCIceTransport|RTCDTMFToneChangeEvent|RTCError|RTCErrorEvent)#RTCIceCandidatePair interface: existence and properties of interface prototype object
+webrtc/idlharness.https.window.html?exclude=(RTCSessionDescription|RTCPeerConnectionIceErrorEvent|RTCRtpReceiver|RTCDtlsTransport|RTCIceTransport|RTCDTMFToneChangeEvent|RTCError|RTCErrorEvent)#RTCIceCandidatePair interface: existence and properties of interface prototype object's "constructor" property
+webrtc/idlharness.https.window.html?exclude=(RTCSessionDescription|RTCPeerConnectionIceErrorEvent|RTCRtpReceiver|RTCDtlsTransport|RTCIceTransport|RTCDTMFToneChangeEvent|RTCError|RTCErrorEvent)#RTCIceCandidatePair interface: existence and properties of interface prototype object's @@unscopables property
+webrtc/idlharness.https.window.html?exclude=(RTCSessionDescription|RTCPeerConnectionIceErrorEvent|RTCRtpReceiver|RTCDtlsTransport|RTCIceTransport|RTCDTMFToneChangeEvent|RTCError|RTCErrorEvent)#RTCIceCandidatePair interface: idlTestObjects.iceCandidatePair must inherit property "local" with the proper type
+webrtc/idlharness.https.window.html?exclude=(RTCSessionDescription|RTCPeerConnectionIceErrorEvent|RTCRtpReceiver|RTCDtlsTransport|RTCIceTransport|RTCDTMFToneChangeEvent|RTCError|RTCErrorEvent)#RTCIceCandidatePair interface: idlTestObjects.iceCandidatePair must inherit property "remote" with the proper type
+webrtc/idlharness.https.window.html?exclude=(RTCSessionDescription|RTCPeerConnectionIceErrorEvent|RTCRtpReceiver|RTCDtlsTransport|RTCIceTransport|RTCDTMFToneChangeEvent|RTCError|RTCErrorEvent)#RTCIceCandidatePair must be primary interface of idlTestObjects.iceCandidatePair
+webrtc/idlharness.https.window.html?exclude=(RTCSessionDescription|RTCPeerConnectionIceErrorEvent|RTCRtpReceiver|RTCDtlsTransport|RTCIceTransport|RTCDTMFToneChangeEvent|RTCError|RTCErrorEvent)#RTCPeerConnection interface object length
+webrtc/idlharness.https.window.html?exclude=(RTCSessionDescription|RTCPeerConnectionIceErrorEvent|RTCRtpReceiver|RTCDtlsTransport|RTCIceTransport|RTCDTMFToneChangeEvent|RTCError|RTCErrorEvent)#RTCPeerConnection interface: attribute onconnectionstatechange
+webrtc/idlharness.https.window.html?exclude=(RTCSessionDescription|RTCPeerConnectionIceErrorEvent|RTCRtpReceiver|RTCDtlsTransport|RTCIceTransport|RTCDTMFToneChangeEvent|RTCError|RTCErrorEvent)#RTCPeerConnection interface: attribute ondatachannel
+webrtc/idlharness.https.window.html?exclude=(RTCSessionDescription|RTCPeerConnectionIceErrorEvent|RTCRtpReceiver|RTCDtlsTransport|RTCIceTransport|RTCDTMFToneChangeEvent|RTCError|RTCErrorEvent)#RTCPeerConnection interface: attribute onicecandidate
+webrtc/idlharness.https.window.html?exclude=(RTCSessionDescription|RTCPeerConnectionIceErrorEvent|RTCRtpReceiver|RTCDtlsTransport|RTCIceTransport|RTCDTMFToneChangeEvent|RTCError|RTCErrorEvent)#RTCPeerConnection interface: attribute onicecandidateerror
+webrtc/idlharness.https.window.html?exclude=(RTCSessionDescription|RTCPeerConnectionIceErrorEvent|RTCRtpReceiver|RTCDtlsTransport|RTCIceTransport|RTCDTMFToneChangeEvent|RTCError|RTCErrorEvent)#RTCPeerConnection interface: attribute oniceconnectionstatechange
+webrtc/idlharness.https.window.html?exclude=(RTCSessionDescription|RTCPeerConnectionIceErrorEvent|RTCRtpReceiver|RTCDtlsTransport|RTCIceTransport|RTCDTMFToneChangeEvent|RTCError|RTCErrorEvent)#RTCPeerConnection interface: attribute onicegatheringstatechange
+webrtc/idlharness.https.window.html?exclude=(RTCSessionDescription|RTCPeerConnectionIceErrorEvent|RTCRtpReceiver|RTCDtlsTransport|RTCIceTransport|RTCDTMFToneChangeEvent|RTCError|RTCErrorEvent)#RTCPeerConnection interface: attribute onnegotiationneeded
+webrtc/idlharness.https.window.html?exclude=(RTCSessionDescription|RTCPeerConnectionIceErrorEvent|RTCRtpReceiver|RTCDtlsTransport|RTCIceTransport|RTCDTMFToneChangeEvent|RTCError|RTCErrorEvent)#RTCPeerConnection interface: attribute onsignalingstatechange
+webrtc/idlharness.https.window.html?exclude=(RTCSessionDescription|RTCPeerConnectionIceErrorEvent|RTCRtpReceiver|RTCDtlsTransport|RTCIceTransport|RTCDTMFToneChangeEvent|RTCError|RTCErrorEvent)#RTCPeerConnection interface: attribute ontrack
+webrtc/idlharness.https.window.html?exclude=(RTCSessionDescription|RTCPeerConnectionIceErrorEvent|RTCRtpReceiver|RTCDtlsTransport|RTCIceTransport|RTCDTMFToneChangeEvent|RTCError|RTCErrorEvent)#RTCPeerConnection interface: operation addIceCandidate(RTCIceCandidateInit, VoidFunction, RTCPeerConnectionErrorCallback)
+webrtc/idlharness.https.window.html?exclude=(RTCSessionDescription|RTCPeerConnectionIceErrorEvent|RTCRtpReceiver|RTCDtlsTransport|RTCIceTransport|RTCDTMFToneChangeEvent|RTCError|RTCErrorEvent)#RTCPeerConnection interface: operation addIceCandidate(optional RTCIceCandidateInit)
+webrtc/idlharness.https.window.html?exclude=(RTCSessionDescription|RTCPeerConnectionIceErrorEvent|RTCRtpReceiver|RTCDtlsTransport|RTCIceTransport|RTCDTMFToneChangeEvent|RTCError|RTCErrorEvent)#RTCPeerConnection interface: operation addTransceiver((MediaStreamTrack or DOMString), optional RTCRtpTransceiverInit)
+webrtc/idlharness.https.window.html?exclude=(RTCSessionDescription|RTCPeerConnectionIceErrorEvent|RTCRtpReceiver|RTCDtlsTransport|RTCIceTransport|RTCDTMFToneChangeEvent|RTCError|RTCErrorEvent)#RTCPeerConnection interface: operation createAnswer(RTCSessionDescriptionCallback, RTCPeerConnectionErrorCallback)
+webrtc/idlharness.https.window.html?exclude=(RTCSessionDescription|RTCPeerConnectionIceErrorEvent|RTCRtpReceiver|RTCDtlsTransport|RTCIceTransport|RTCDTMFToneChangeEvent|RTCError|RTCErrorEvent)#RTCPeerConnection interface: operation createAnswer(optional RTCAnswerOptions)
+webrtc/idlharness.https.window.html?exclude=(RTCSessionDescription|RTCPeerConnectionIceErrorEvent|RTCRtpReceiver|RTCDtlsTransport|RTCIceTransport|RTCDTMFToneChangeEvent|RTCError|RTCErrorEvent)#RTCPeerConnection interface: operation createDataChannel(USVString, optional RTCDataChannelInit)
+webrtc/idlharness.https.window.html?exclude=(RTCSessionDescription|RTCPeerConnectionIceErrorEvent|RTCRtpReceiver|RTCDtlsTransport|RTCIceTransport|RTCDTMFToneChangeEvent|RTCError|RTCErrorEvent)#RTCPeerConnection interface: operation createOffer(RTCSessionDescriptionCallback, RTCPeerConnectionErrorCallback, optional RTCOfferOptions)
+webrtc/idlharness.https.window.html?exclude=(RTCSessionDescription|RTCPeerConnectionIceErrorEvent|RTCRtpReceiver|RTCDtlsTransport|RTCIceTransport|RTCDTMFToneChangeEvent|RTCError|RTCErrorEvent)#RTCPeerConnection interface: operation createOffer(optional RTCOfferOptions)
+webrtc/idlharness.https.window.html?exclude=(RTCSessionDescription|RTCPeerConnectionIceErrorEvent|RTCRtpReceiver|RTCDtlsTransport|RTCIceTransport|RTCDTMFToneChangeEvent|RTCError|RTCErrorEvent)#RTCPeerConnection interface: operation generateCertificate(AlgorithmIdentifier)
+webrtc/idlharness.https.window.html?exclude=(RTCSessionDescription|RTCPeerConnectionIceErrorEvent|RTCRtpReceiver|RTCDtlsTransport|RTCIceTransport|RTCDTMFToneChangeEvent|RTCError|RTCErrorEvent)#RTCPeerConnection interface: operation getStats(optional MediaStreamTrack?)
+webrtc/idlharness.https.window.html?exclude=(RTCSessionDescription|RTCPeerConnectionIceErrorEvent|RTCRtpReceiver|RTCDtlsTransport|RTCIceTransport|RTCDTMFToneChangeEvent|RTCError|RTCErrorEvent)#RTCPeerConnection interface: operation setConfiguration(optional RTCConfiguration)
+webrtc/idlharness.https.window.html?exclude=(RTCSessionDescription|RTCPeerConnectionIceErrorEvent|RTCRtpReceiver|RTCDtlsTransport|RTCIceTransport|RTCDTMFToneChangeEvent|RTCError|RTCErrorEvent)#RTCPeerConnection interface: operation setLocalDescription(RTCLocalSessionDescriptionInit, VoidFunction, RTCPeerConnectionErrorCallback)
+webrtc/idlharness.https.window.html?exclude=(RTCSessionDescription|RTCPeerConnectionIceErrorEvent|RTCRtpReceiver|RTCDtlsTransport|RTCIceTransport|RTCDTMFToneChangeEvent|RTCError|RTCErrorEvent)#RTCPeerConnection interface: operation setLocalDescription(optional RTCLocalSessionDescriptionInit)
+webrtc/idlharness.https.window.html?exclude=(RTCSessionDescription|RTCPeerConnectionIceErrorEvent|RTCRtpReceiver|RTCDtlsTransport|RTCIceTransport|RTCDTMFToneChangeEvent|RTCError|RTCErrorEvent)#RTCPeerConnection interface: operation setRemoteDescription(RTCSessionDescriptionInit)
+webrtc/idlharness.https.window.html?exclude=(RTCSessionDescription|RTCPeerConnectionIceErrorEvent|RTCRtpReceiver|RTCDtlsTransport|RTCIceTransport|RTCDTMFToneChangeEvent|RTCError|RTCErrorEvent)#RTCPeerConnection interface: operation setRemoteDescription(RTCSessionDescriptionInit, VoidFunction, RTCPeerConnectionErrorCallback)
+webrtc/idlharness.https.window.html?exclude=(RTCSessionDescription|RTCPeerConnectionIceErrorEvent|RTCRtpReceiver|RTCDtlsTransport|RTCIceTransport|RTCDTMFToneChangeEvent|RTCError|RTCErrorEvent)#RTCPeerConnectionIceEvent interface object length
+webrtc/idlharness.https.window.html?exclude=(RTCSessionDescription|RTCPeerConnectionIceErrorEvent|RTCRtpReceiver|RTCDtlsTransport|RTCIceTransport|RTCDTMFToneChangeEvent|RTCError|RTCErrorEvent)#RTCRtpSender interface object length
+webrtc/idlharness.https.window.html?exclude=(RTCSessionDescription|RTCPeerConnectionIceErrorEvent|RTCRtpReceiver|RTCDtlsTransport|RTCIceTransport|RTCDTMFToneChangeEvent|RTCError|RTCErrorEvent)#RTCRtpSender interface: attribute dtmf
+webrtc/idlharness.https.window.html?exclude=(RTCSessionDescription|RTCPeerConnectionIceErrorEvent|RTCRtpReceiver|RTCDtlsTransport|RTCIceTransport|RTCDTMFToneChangeEvent|RTCError|RTCErrorEvent)#RTCRtpSender interface: operation getCapabilities(DOMString)
+webrtc/idlharness.https.window.html?exclude=(RTCSessionDescription|RTCPeerConnectionIceErrorEvent|RTCRtpReceiver|RTCDtlsTransport|RTCIceTransport|RTCDTMFToneChangeEvent|RTCError|RTCErrorEvent)#RTCRtpSender interface: operation getStats()
+webrtc/idlharness.https.window.html?exclude=(RTCSessionDescription|RTCPeerConnectionIceErrorEvent|RTCRtpReceiver|RTCDtlsTransport|RTCIceTransport|RTCDTMFToneChangeEvent|RTCError|RTCErrorEvent)#RTCRtpSender interface: operation replaceTrack(MediaStreamTrack?)
+webrtc/idlharness.https.window.html?exclude=(RTCSessionDescription|RTCPeerConnectionIceErrorEvent|RTCRtpReceiver|RTCDtlsTransport|RTCIceTransport|RTCDTMFToneChangeEvent|RTCError|RTCErrorEvent)#RTCRtpSender interface: operation setParameters(RTCRtpSendParameters, optional RTCSetParameterOptions)
+webrtc/idlharness.https.window.html?exclude=(RTCSessionDescription|RTCPeerConnectionIceErrorEvent|RTCRtpReceiver|RTCDtlsTransport|RTCIceTransport|RTCDTMFToneChangeEvent|RTCError|RTCErrorEvent)#RTCRtpTransceiver interface object length
+webrtc/idlharness.https.window.html?exclude=(RTCSessionDescription|RTCPeerConnectionIceErrorEvent|RTCRtpReceiver|RTCDtlsTransport|RTCIceTransport|RTCDTMFToneChangeEvent|RTCError|RTCErrorEvent)#RTCRtpTransceiver interface: attribute direction
+webrtc/idlharness.https.window.html?exclude=(RTCSessionDescription|RTCPeerConnectionIceErrorEvent|RTCRtpReceiver|RTCDtlsTransport|RTCIceTransport|RTCDTMFToneChangeEvent|RTCError|RTCErrorEvent)#RTCRtpTransceiver interface: attribute receiver
+webrtc/idlharness.https.window.html?exclude=(RTCSessionDescription|RTCPeerConnectionIceErrorEvent|RTCRtpReceiver|RTCDtlsTransport|RTCIceTransport|RTCDTMFToneChangeEvent|RTCError|RTCErrorEvent)#RTCRtpTransceiver interface: attribute sender
+webrtc/idlharness.https.window.html?exclude=(RTCSessionDescription|RTCPeerConnectionIceErrorEvent|RTCRtpReceiver|RTCDtlsTransport|RTCIceTransport|RTCDTMFToneChangeEvent|RTCError|RTCErrorEvent)#RTCRtpTransceiver interface: calling setCodecPreferences(sequence<RTCRtpCodec>) on new RTCPeerConnection().addTransceiver('audio') with too few arguments must throw TypeError
+webrtc/idlharness.https.window.html?exclude=(RTCSessionDescription|RTCPeerConnectionIceErrorEvent|RTCRtpReceiver|RTCDtlsTransport|RTCIceTransport|RTCDTMFToneChangeEvent|RTCError|RTCErrorEvent)#RTCSctpTransport interface object length
+webrtc/idlharness.https.window.html?exclude=(RTCSessionDescription|RTCPeerConnectionIceErrorEvent|RTCRtpReceiver|RTCDtlsTransport|RTCIceTransport|RTCDTMFToneChangeEvent|RTCError|RTCErrorEvent)#RTCSctpTransport interface: attribute onstatechange
+webrtc/idlharness.https.window.html?exclude=(RTCSessionDescription|RTCPeerConnectionIceErrorEvent|RTCRtpReceiver|RTCDtlsTransport|RTCIceTransport|RTCDTMFToneChangeEvent|RTCError|RTCErrorEvent)#RTCStatsReport interface object length
+webrtc/idlharness.https.window.html?exclude=(RTCSessionDescription|RTCPeerConnectionIceErrorEvent|RTCRtpReceiver|RTCDtlsTransport|RTCIceTransport|RTCDTMFToneChangeEvent|RTCError|RTCErrorEvent)#RTCStatsReport interface: maplike<DOMString, object>
+webrtc/idlharness.https.window.html?exclude=(RTCSessionDescription|RTCPeerConnectionIceErrorEvent|RTCRtpReceiver|RTCDtlsTransport|RTCIceTransport|RTCDTMFToneChangeEvent|RTCError|RTCErrorEvent)#Stringification of idlTestObjects.certificate
+webrtc/idlharness.https.window.html?exclude=(RTCSessionDescription|RTCPeerConnectionIceErrorEvent|RTCRtpReceiver|RTCDtlsTransport|RTCIceTransport|RTCDTMFToneChangeEvent|RTCError|RTCErrorEvent)#Stringification of idlTestObjects.iceCandidatePair
 webrtc/idlharness.https.window.html?exclude=(RTCSessionDescription|RTCPeerConnectionIceErrorEvent|RTCRtpReceiver|RTCDtlsTransport|RTCIceTransport|RTCDTMFToneChangeEvent|RTCError|RTCErrorEvent)#Test driver for asyncInitCertificate
 webrtc/idlharness.https.window.html?exclude=(RTCSessionDescription|RTCPeerConnectionIceErrorEvent|RTCRtpReceiver|RTCDtlsTransport|RTCIceTransport|RTCDTMFToneChangeEvent|RTCError|RTCErrorEvent)#Test driver for asyncInitTransports
-webrtc/idlharness.https.window.html?exclude=(RTCSessionDescription|RTCPeerConnectionIceErrorEvent|RTCRtpReceiver|RTCDtlsTransport|RTCIceTransport|RTCDTMFToneChangeEvent|RTCError|RTCErrorEvent)#idl_test setup
 webrtc/idlharness.https.window.html?include=(RTCSessionDescription|RTCPeerConnectionIceErrorEvent|RTCRtpReceiver|RTCDtlsTransport|RTCIceTransport|RTCDTMFToneChangeEvent|RTCError|RTCErrorEvent)
+webrtc/idlharness.https.window.html?include=(RTCSessionDescription|RTCPeerConnectionIceErrorEvent|RTCRtpReceiver|RTCDtlsTransport|RTCIceTransport|RTCDTMFToneChangeEvent|RTCError|RTCErrorEvent)#RTCDTMFToneChangeEvent interface object length
+webrtc/idlharness.https.window.html?include=(RTCSessionDescription|RTCPeerConnectionIceErrorEvent|RTCRtpReceiver|RTCDtlsTransport|RTCIceTransport|RTCDTMFToneChangeEvent|RTCError|RTCErrorEvent)#RTCDTMFToneChangeEvent interface object name
+webrtc/idlharness.https.window.html?include=(RTCSessionDescription|RTCPeerConnectionIceErrorEvent|RTCRtpReceiver|RTCDtlsTransport|RTCIceTransport|RTCDTMFToneChangeEvent|RTCError|RTCErrorEvent)#RTCDTMFToneChangeEvent interface: attribute tone
+webrtc/idlharness.https.window.html?include=(RTCSessionDescription|RTCPeerConnectionIceErrorEvent|RTCRtpReceiver|RTCDtlsTransport|RTCIceTransport|RTCDTMFToneChangeEvent|RTCError|RTCErrorEvent)#RTCDTMFToneChangeEvent interface: existence and properties of interface object
+webrtc/idlharness.https.window.html?include=(RTCSessionDescription|RTCPeerConnectionIceErrorEvent|RTCRtpReceiver|RTCDtlsTransport|RTCIceTransport|RTCDTMFToneChangeEvent|RTCError|RTCErrorEvent)#RTCDTMFToneChangeEvent interface: existence and properties of interface prototype object
+webrtc/idlharness.https.window.html?include=(RTCSessionDescription|RTCPeerConnectionIceErrorEvent|RTCRtpReceiver|RTCDtlsTransport|RTCIceTransport|RTCDTMFToneChangeEvent|RTCError|RTCErrorEvent)#RTCDTMFToneChangeEvent interface: existence and properties of interface prototype object's "constructor" property
+webrtc/idlharness.https.window.html?include=(RTCSessionDescription|RTCPeerConnectionIceErrorEvent|RTCRtpReceiver|RTCDtlsTransport|RTCIceTransport|RTCDTMFToneChangeEvent|RTCError|RTCErrorEvent)#RTCDTMFToneChangeEvent interface: existence and properties of interface prototype object's @@unscopables property
+webrtc/idlharness.https.window.html?include=(RTCSessionDescription|RTCPeerConnectionIceErrorEvent|RTCRtpReceiver|RTCDtlsTransport|RTCIceTransport|RTCDTMFToneChangeEvent|RTCError|RTCErrorEvent)#RTCDtlsTransport interface object length
+webrtc/idlharness.https.window.html?include=(RTCSessionDescription|RTCPeerConnectionIceErrorEvent|RTCRtpReceiver|RTCDtlsTransport|RTCIceTransport|RTCDTMFToneChangeEvent|RTCError|RTCErrorEvent)#RTCDtlsTransport interface: attribute iceTransport
+webrtc/idlharness.https.window.html?include=(RTCSessionDescription|RTCPeerConnectionIceErrorEvent|RTCRtpReceiver|RTCDtlsTransport|RTCIceTransport|RTCDTMFToneChangeEvent|RTCError|RTCErrorEvent)#RTCDtlsTransport interface: attribute onerror
+webrtc/idlharness.https.window.html?include=(RTCSessionDescription|RTCPeerConnectionIceErrorEvent|RTCRtpReceiver|RTCDtlsTransport|RTCIceTransport|RTCDTMFToneChangeEvent|RTCError|RTCErrorEvent)#RTCDtlsTransport interface: attribute onstatechange
+webrtc/idlharness.https.window.html?include=(RTCSessionDescription|RTCPeerConnectionIceErrorEvent|RTCRtpReceiver|RTCDtlsTransport|RTCIceTransport|RTCDTMFToneChangeEvent|RTCError|RTCErrorEvent)#RTCDtlsTransport interface: operation getRemoteCertificates()
+webrtc/idlharness.https.window.html?include=(RTCSessionDescription|RTCPeerConnectionIceErrorEvent|RTCRtpReceiver|RTCDtlsTransport|RTCIceTransport|RTCDTMFToneChangeEvent|RTCError|RTCErrorEvent)#RTCError interface object length
+webrtc/idlharness.https.window.html?include=(RTCSessionDescription|RTCPeerConnectionIceErrorEvent|RTCRtpReceiver|RTCDtlsTransport|RTCIceTransport|RTCDTMFToneChangeEvent|RTCError|RTCErrorEvent)#RTCErrorEvent interface: attribute error
+webrtc/idlharness.https.window.html?include=(RTCSessionDescription|RTCPeerConnectionIceErrorEvent|RTCRtpReceiver|RTCDtlsTransport|RTCIceTransport|RTCDTMFToneChangeEvent|RTCError|RTCErrorEvent)#RTCIceTransport interface object length
+webrtc/idlharness.https.window.html?include=(RTCSessionDescription|RTCPeerConnectionIceErrorEvent|RTCRtpReceiver|RTCDtlsTransport|RTCIceTransport|RTCDTMFToneChangeEvent|RTCError|RTCErrorEvent)#RTCIceTransport interface: attribute component
+webrtc/idlharness.https.window.html?include=(RTCSessionDescription|RTCPeerConnectionIceErrorEvent|RTCRtpReceiver|RTCDtlsTransport|RTCIceTransport|RTCDTMFToneChangeEvent|RTCError|RTCErrorEvent)#RTCIceTransport interface: attribute ongatheringstatechange
+webrtc/idlharness.https.window.html?include=(RTCSessionDescription|RTCPeerConnectionIceErrorEvent|RTCRtpReceiver|RTCDtlsTransport|RTCIceTransport|RTCDTMFToneChangeEvent|RTCError|RTCErrorEvent)#RTCIceTransport interface: attribute onselectedcandidatepairchange
+webrtc/idlharness.https.window.html?include=(RTCSessionDescription|RTCPeerConnectionIceErrorEvent|RTCRtpReceiver|RTCDtlsTransport|RTCIceTransport|RTCDTMFToneChangeEvent|RTCError|RTCErrorEvent)#RTCIceTransport interface: attribute onstatechange
+webrtc/idlharness.https.window.html?include=(RTCSessionDescription|RTCPeerConnectionIceErrorEvent|RTCRtpReceiver|RTCDtlsTransport|RTCIceTransport|RTCDTMFToneChangeEvent|RTCError|RTCErrorEvent)#RTCIceTransport interface: idlTestObjects.iceTransport must inherit property "component" with the proper type
+webrtc/idlharness.https.window.html?include=(RTCSessionDescription|RTCPeerConnectionIceErrorEvent|RTCRtpReceiver|RTCDtlsTransport|RTCIceTransport|RTCDTMFToneChangeEvent|RTCError|RTCErrorEvent)#RTCIceTransport interface: operation getLocalParameters()
+webrtc/idlharness.https.window.html?include=(RTCSessionDescription|RTCPeerConnectionIceErrorEvent|RTCRtpReceiver|RTCDtlsTransport|RTCIceTransport|RTCDTMFToneChangeEvent|RTCError|RTCErrorEvent)#RTCIceTransport interface: operation getRemoteParameters()
+webrtc/idlharness.https.window.html?include=(RTCSessionDescription|RTCPeerConnectionIceErrorEvent|RTCRtpReceiver|RTCDtlsTransport|RTCIceTransport|RTCDTMFToneChangeEvent|RTCError|RTCErrorEvent)#RTCIceTransport interface: operation getSelectedCandidatePair()
+webrtc/idlharness.https.window.html?include=(RTCSessionDescription|RTCPeerConnectionIceErrorEvent|RTCRtpReceiver|RTCDtlsTransport|RTCIceTransport|RTCDTMFToneChangeEvent|RTCError|RTCErrorEvent)#RTCRtpReceiver interface object length
+webrtc/idlharness.https.window.html?include=(RTCSessionDescription|RTCPeerConnectionIceErrorEvent|RTCRtpReceiver|RTCDtlsTransport|RTCIceTransport|RTCDTMFToneChangeEvent|RTCError|RTCErrorEvent)#RTCRtpReceiver interface: operation getCapabilities(DOMString)
+webrtc/idlharness.https.window.html?include=(RTCSessionDescription|RTCPeerConnectionIceErrorEvent|RTCRtpReceiver|RTCDtlsTransport|RTCIceTransport|RTCDTMFToneChangeEvent|RTCError|RTCErrorEvent)#RTCRtpReceiver interface: operation getStats()
+webrtc/idlharness.https.window.html?include=(RTCSessionDescription|RTCPeerConnectionIceErrorEvent|RTCRtpReceiver|RTCDtlsTransport|RTCIceTransport|RTCDTMFToneChangeEvent|RTCError|RTCErrorEvent)#RTCSessionDescription interface: operation toJSON()
 webrtc/idlharness.https.window.html?include=(RTCSessionDescription|RTCPeerConnectionIceErrorEvent|RTCRtpReceiver|RTCDtlsTransport|RTCIceTransport|RTCDTMFToneChangeEvent|RTCError|RTCErrorEvent)#Test driver for asyncInitCertificate
 webrtc/idlharness.https.window.html?include=(RTCSessionDescription|RTCPeerConnectionIceErrorEvent|RTCRtpReceiver|RTCDtlsTransport|RTCIceTransport|RTCDTMFToneChangeEvent|RTCError|RTCErrorEvent)#Test driver for asyncInitTransports
-webrtc/idlharness.https.window.html?include=(RTCSessionDescription|RTCPeerConnectionIceErrorEvent|RTCRtpReceiver|RTCDtlsTransport|RTCIceTransport|RTCDTMFToneChangeEvent|RTCError|RTCErrorEvent)#idl_test setup
 webrtc/legacy/RTCPeerConnection-createOffer-offerToReceive.optional.html#offerToReceiveAudio set to false with a "recvonly" transceiver should change the direction to "inactive"
 webrtc/legacy/RTCPeerConnection-createOffer-offerToReceive.optional.html#offerToReceiveAudio set to false with a track should create a "sendonly" transceiver
 webrtc/legacy/RTCPeerConnection-createOffer-offerToReceive.optional.html#offerToReceiveVideo set to false with a "recvonly" transceiver should change the direction to "inactive"
@@ -116758,7 +116690,6 @@ webrtc/protocol/handover-datachannel.html
 webrtc/protocol/handover-datachannel.html#Handover with datachannel reinitiated from new callee completes
 webrtc/protocol/handover-failure.html
 webrtc/protocol/handover-failure.html#A handover whose new DTLS association fails to verify reports failed and stops using the previous association
-webrtc/protocol/handover-media.html#Media (audio) keeps flowing to the offerer after a DTLS handover via ICE restart
 webrtc/protocol/handover-media.html#Media (video) keeps flowing to the offerer after a DTLS handover via ICE restart
 webrtc/protocol/handover-media.html#Media keeps flowing to the offerer on every transport after a DTLS handover with multiple transports
 webrtc/protocol/handover-torture.html
@@ -116777,7 +116708,6 @@ webrtc/protocol/msid-parse.html#Description with no msid produces a track with a
 webrtc/protocol/msid-parse.html#Description with two msid produces two streams
 webrtc/protocol/pt-no-bundle.html#Description with no BUNDLE group and PT number reuse validates
 webrtc/protocol/rtp-clockrate.html
-webrtc/protocol/rtp-clockrate.html#video rtp timestamps increase by approximately 90000 per second
 webrtc/protocol/rtp-extension-support.html#RTP header extension reassignment causes failure
 webrtc/protocol/rtp-headerextensions.html#Audio level header extension is supported.
 webrtc/protocol/rtp-headerextensions.html#MID header extension is supported.
