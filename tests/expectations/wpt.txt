@@ -87662,7 +87662,30 @@ gamepad/gamepad-default-permissions-policy.https.sub.html#Permissions-Policy all
 gamepad/gamepad-default-permissions-policy.https.sub.html#Permissions-Policy allow="gamepad" allows cross-origin with feature allowed.
 gamepad/gamepad-default-permissions-policy.https.sub.html#Permissions-Policy allow="gamepad" allows same-origin by default.
 gamepad/idlharness-extensions.https.window.html#idl_test setup
-gamepad/idlharness.window.html#idl_test setup
+gamepad/idlharness.window.html#Gamepad interface object length
+gamepad/idlharness.window.html#Gamepad interface: attribute axes
+gamepad/idlharness.window.html#Gamepad interface: attribute buttons
+gamepad/idlharness.window.html#Gamepad interface: attribute connected
+gamepad/idlharness.window.html#Gamepad interface: attribute id
+gamepad/idlharness.window.html#Gamepad interface: attribute index
+gamepad/idlharness.window.html#Gamepad interface: attribute mapping
+gamepad/idlharness.window.html#Gamepad interface: attribute timestamp
+gamepad/idlharness.window.html#Gamepad interface: attribute touches
+gamepad/idlharness.window.html#Gamepad interface: attribute vibrationActuator
+gamepad/idlharness.window.html#GamepadButton interface object length
+gamepad/idlharness.window.html#GamepadButton interface: attribute pressed
+gamepad/idlharness.window.html#GamepadButton interface: attribute touched
+gamepad/idlharness.window.html#GamepadButton interface: attribute value
+gamepad/idlharness.window.html#GamepadEvent interface object length
+gamepad/idlharness.window.html#GamepadEvent interface: attribute gamepad
+gamepad/idlharness.window.html#GamepadHapticActuator interface object length
+gamepad/idlharness.window.html#GamepadHapticActuator interface: attribute effects
+gamepad/idlharness.window.html#HTMLBodyElement interface: attribute ongamepadconnected
+gamepad/idlharness.window.html#HTMLBodyElement interface: attribute ongamepaddisconnected
+gamepad/idlharness.window.html#HTMLFrameSetElement interface: attribute ongamepadconnected
+gamepad/idlharness.window.html#HTMLFrameSetElement interface: attribute ongamepaddisconnected
+gamepad/idlharness.window.html#Window interface: attribute ongamepadconnected
+gamepad/idlharness.window.html#Window interface: attribute ongamepaddisconnected
 html-aam/accname-computation-by-element/area.html#area expecting name from 1 aria-labelledby ref
 html-aam/accname-computation-by-element/area.html#area expecting name from 2 aria-labelledby refs
 html-aam/accname-computation-by-element/area.html#area expecting name from alt
