@@ -112829,7 +112829,6 @@ webrtc/RTCIceTransport.html?rest#Two connected iceTransports should have matchin
 webrtc/RTCIceTransport.html?rest#Validate selected candidate pair
 webrtc/RTCPeerConnection-GC.https.html
 webrtc/RTCPeerConnection-GC.https.html#GC does not collect a peer connection pipe rendering to a video element
-webrtc/RTCPeerConnection-GC.https.html#GC does not collect an HTMLMediaElement playing a video track
 webrtc/RTCPeerConnection-SLD-SRD-timing.https.html#setLocalDescription and setRemoteDescription are not racy
 webrtc/RTCPeerConnection-addIceCandidate-connectionSetup.html
 webrtc/RTCPeerConnection-addIceCandidate.html?interop-2026#addIceCandidate should not recognize relayProtocol or url
@@ -112858,13 +112857,7 @@ webrtc/RTCPeerConnection-connectionState.https.html#when adding a datachannel to
 webrtc/RTCPeerConnection-constructor.html#RTCPeerConnection.length
 webrtc/RTCPeerConnection-createDataChannel.html?interop-2026#createDataChannel with id 65535 and negotiated not set should succeed, but not set the channel's id
 webrtc/RTCPeerConnection-createDataChannel.html?rest#Channels created (after SCTP connected) should have id assigned
-webrtc/RTCPeerConnection-createDataChannel.html?rest#Renegotiation with audio/video and datachannel should work properly
-webrtc/RTCPeerConnection-createDataChannel.html?rest#Renegotiation with audio/video and negotiated datachannel should work properly
 webrtc/RTCPeerConnection-createDataChannel.html?rest#Reusing a data channel id that is in use (after setRemoteDescription, negotiated via DCEP) should throw OperationError
-webrtc/RTCPeerConnection-createDataChannel.html?rest#addTrack, then creating datachannel, should negotiate properly
-webrtc/RTCPeerConnection-createDataChannel.html?rest#addTrack, then creating datachannel, should negotiate properly when max-bundle is used
-webrtc/RTCPeerConnection-createDataChannel.html?rest#addTrack, then creating negotiated datachannel, should negotiate properly
-webrtc/RTCPeerConnection-createDataChannel.html?rest#addTrack, then creating negotiated datachannel, should negotiate properly when max-bundle is used
 webrtc/RTCPeerConnection-createDataChannel.html?rest#createDataChannel with label lone surrogate should succeed
 webrtc/RTCPeerConnection-createDataChannel.html?rest#createDataChannel with no argument should throw TypeError
 webrtc/RTCPeerConnection-createDataChannel.html?rest#createDataChannel with protocol lone surrogate should succeed
@@ -112885,7 +112878,6 @@ webrtc/RTCPeerConnection-getStats.https.html?interop-2026#getStats() with track 
 webrtc/RTCPeerConnection-getStats.https.html?interop-2026#getStats() with track not added to connection should reject with InvalidAccessError
 webrtc/RTCPeerConnection-getStats.https.html?interop-2026#getStats(track) should not work if multiple senders have the same track
 webrtc/RTCPeerConnection-getStats.https.html?rest#RTCStats.timestamp increases with time passing
-webrtc/RTCPeerConnection-helper-test.html#A test video track transmits at least 40 Kbits/sec of data at 480x360 size
 webrtc/RTCPeerConnection-iceConnectionState-disconnected.https.html
 webrtc/RTCPeerConnection-iceConnectionState-disconnected.https.html#ICE goes to disconnected if the other side goes away
 webrtc/RTCPeerConnection-iceConnectionState-disconnected.https.html#ICE restart when ICE is disconnected results in checking, then connected
@@ -112938,15 +112930,7 @@ webrtc/RTCPeerConnection-onnegotiationneeded.html#Calling setStreams with duplic
 webrtc/RTCPeerConnection-onnegotiationneeded.html#Calling setStreams with the same stream as before should not cause negotiationneeded to fire
 webrtc/RTCPeerConnection-onnegotiationneeded.html#Calling setStreams with the same streams as before in a different order should not cause negotiationneeded to fire
 webrtc/RTCPeerConnection-ontrack.https.html
-webrtc/RTCPeerConnection-ontrack.https.html#Using offerToReceiveAudio and offerToReceiveVideo should only cause a audio track event to fire, if audio was the only type negotiated
-webrtc/RTCPeerConnection-ontrack.https.html#Using offerToReceiveAudio and offerToReceiveVideo should only cause a video track event to fire, if video was the only type negotiated
-webrtc/RTCPeerConnection-ontrack.https.html#addTrack() should cause remote connection to fire ontrack when setRemoteDescription()
-webrtc/RTCPeerConnection-ontrack.https.html#addTransceiver order of kinds is retained in ontrack at the receiver
-webrtc/RTCPeerConnection-ontrack.https.html#addTransceiver('video') should cause remote connection to fire ontrack when setRemoteDescription()
-webrtc/RTCPeerConnection-ontrack.https.html#addTransceiver() with inactive direction should not cause remote connection to fire ontrack when setRemoteDescription()
 webrtc/RTCPeerConnection-ontrack.https.html#ontrack should not fire for rejected media sections
-webrtc/RTCPeerConnection-ontrack.https.html#setRemoteDescription should trigger ontrack event when the MSID of the stream is is parsed.
-webrtc/RTCPeerConnection-ontrack.https.html#setRemoteDescription() with m= line of recvonly direction should not trigger track event
 webrtc/RTCPeerConnection-operations.https.html?interop-2026#Firing of negotiationneeded does NOT use operations chain
 webrtc/RTCPeerConnection-operations.https.html?interop-2026#addIceCandidate uses operations chain
 webrtc/RTCPeerConnection-operations.https.html?interop-2026#createAnswer must detect InvalidStateError synchronously when chain is empty (prerequisite)
@@ -112969,8 +112953,6 @@ webrtc/RTCPeerConnection-perfect-negotiation-stress-glare.https.html#Perfect neg
 webrtc/RTCPeerConnection-perfect-negotiation.https.html
 webrtc/RTCPeerConnection-perfect-negotiation.https.html#Perfect negotiation glare
 webrtc/RTCPeerConnection-perfect-negotiation.https.html#Perfect negotiation glare with roles reversed
-webrtc/RTCPeerConnection-perfect-negotiation.https.html#Perfect negotiation setup connects
-webrtc/RTCPeerConnection-perfect-negotiation.https.html#Perfect negotiation setup connects with roles reversed
 webrtc/RTCPeerConnection-pranswer-description-types.html#Local descriptions change type from "pranswer" to "answer" on the final answer
 webrtc/RTCPeerConnection-relay-canvas.https.html#Two PeerConnections relaying a canvas source
 webrtc/RTCPeerConnection-remote-track-currentTime.https.html
@@ -113018,17 +113000,9 @@ webrtc/RTCPeerConnection-setLocalDescription-answer.html#Setting previously gene
 webrtc/RTCPeerConnection-setLocalDescription-offer.html?rest#Negotiation works when there has been a repeated setLocalDescription(offer)
 webrtc/RTCPeerConnection-setLocalDescription-offer.html?rest#Setting previously generated offer after a call to createAnswer should work
 webrtc/RTCPeerConnection-setLocalDescription-parameterless.https.html?rest
-webrtc/RTCPeerConnection-setLocalDescription-parameterless.https.html?rest#Parameterless SLD() in 'have-remote-offer' sets transceiver.currentDirection
-webrtc/RTCPeerConnection-setLocalDescription-parameterless.https.html?rest#Parameterless SLD() in a full O/A exchange succeeds
-webrtc/RTCPeerConnection-setLocalDescription-parameterless.https.html?rest#Parameterless SLD() never settles if closed while pending
-webrtc/RTCPeerConnection-setLocalDescription-parameterless.https.html?rest#Parameterless SLD() rejects with InvalidStateError if already closed
-webrtc/RTCPeerConnection-setLocalDescription-parameterless.https.html?rest#Parameterless SLD() uses [[LastCreatedAnswer]] if it is still valid
-webrtc/RTCPeerConnection-setLocalDescription-parameterless.https.html?rest#Parameterless SLD() uses [[LastCreatedOffer]] if it is still valid
-webrtc/RTCPeerConnection-setLocalDescription-parameterless.https.html?rest#Parameterless SRD() rejects with TypeError.
 webrtc/RTCPeerConnection-setLocalDescription-pranswer.html#setLocalDescription(answer) from have-local-pranswer state should succeed
 webrtc/RTCPeerConnection-setLocalDescription-pranswer.html#setLocalDescription(pranswer) can be applied multiple times while still in have-local-pranswer
 webrtc/RTCPeerConnection-setRemoteDescription-nomsid.html
-webrtc/RTCPeerConnection-setRemoteDescription-nomsid.html#setRemoteDescription with an SDP without a=msid lines triggers ontrack with a default stream.
 webrtc/RTCPeerConnection-setRemoteDescription-offer.html?interop-2026
 webrtc/RTCPeerConnection-setRemoteDescription-offer.html?interop-2026#setRemoteDescription(offer) from have-local-offer fires signalingstatechange twice
 webrtc/RTCPeerConnection-setRemoteDescription-offer.html?interop-2026#setRemoteDescription(offer) in have-local-offer should update internal state with a queued task, in the right order
@@ -113047,81 +113021,33 @@ webrtc/RTCPeerConnection-setRemoteDescription-rollback.html?interop-2026#rollbac
 webrtc/RTCPeerConnection-setRemoteDescription-rollback.html?interop-2026#rollback of a remote offer should remove touched transceiver
 webrtc/RTCPeerConnection-setRemoteDescription-rollback.html?rest#Implicit rollback with only a datachannel works
 webrtc/RTCPeerConnection-setRemoteDescription-rollback.html?rest#explicit rollback of local offer should remove transceivers and transport
-webrtc/RTCPeerConnection-setRemoteDescription-rollback.html?rest#local offer created before setRemoteDescription(remote offer) with different transceiver level assignments then rollback should still be usable
 webrtc/RTCPeerConnection-setRemoteDescription-rollback.html?rest#onremovetrack fires during remote rollback
-webrtc/RTCPeerConnection-setRemoteDescription-rollback.html?rest#rollback a local offer with audio direction change to negotiated stable state and then add video receiver
-webrtc/RTCPeerConnection-setRemoteDescription-rollback.html?rest#rollback of a local offer to negotiated stable state should enable applying of a remote offer
 webrtc/RTCPeerConnection-setRemoteDescription-rollback.html?rest#rollback of a remote offer should keep a transceiver
-webrtc/RTCPeerConnection-setRemoteDescription-rollback.html?rest#rollback of a remote offer should keep a transceiver created by addtrack
-webrtc/RTCPeerConnection-setRemoteDescription-rollback.html?rest#rollback of a remote offer should keep a transceiver without tracks
-webrtc/RTCPeerConnection-setRemoteDescription-rollback.html?rest#rollback of a remote offer to negotiated stable state should enable applying of a local offer
 webrtc/RTCPeerConnection-setRemoteDescription-rollback.html?rest#rollback of a remote offer with stream changes
 webrtc/RTCPeerConnection-setRemoteDescription-rollback.html?rest#two transceivers with same mids
 webrtc/RTCPeerConnection-setRemoteDescription-rollback.html?rest#when using addTrack, implicit rollback of a local offer should visit stable state, but not fire negotiationneeded
 webrtc/RTCPeerConnection-setRemoteDescription-rollback.html?rest#when using addTransceiver, implicit rollback of a local offer should visit stable state, but not fire negotiationneeded until we settle in stable
 webrtc/RTCPeerConnection-setRemoteDescription-tracks.https.html
-webrtc/RTCPeerConnection-setRemoteDescription-tracks.https.html#addTrack() for an existing stream makes stream.onaddtrack fire.
-webrtc/RTCPeerConnection-setRemoteDescription-tracks.https.html#addTrack() with a track and a stream makes ontrack fire with a track and a stream.
-webrtc/RTCPeerConnection-setRemoteDescription-tracks.https.html#addTrack() with a track and no stream makes ontrack fire with a track and no stream.
-webrtc/RTCPeerConnection-setRemoteDescription-tracks.https.html#addTrack() with a track and two streams makes ontrack fire with a track and two streams.
-webrtc/RTCPeerConnection-setRemoteDescription-tracks.https.html#addTrack() with two tracks and one stream makes ontrack fire twice with the tracks and shared stream.
-webrtc/RTCPeerConnection-setRemoteDescription-tracks.https.html#ontrack fires before setRemoteDescription resolves.
-webrtc/RTCPeerConnection-setRemoteDescription-tracks.https.html#ontrack's receiver matches getReceivers().
-webrtc/RTCPeerConnection-setRemoteDescription-tracks.https.html#removeTrack() does not remove the receiver.
 webrtc/RTCPeerConnection-setRemoteDescription-tracks.https.html#removeTrack() makes stream.onremovetrack fire and the track to be removed from the stream.
 webrtc/RTCPeerConnection-setRemoteDescription-tracks.https.html#removeTrack() makes track.onmute fire and the track to be muted.
 webrtc/RTCPeerConnection-setRemoteDescription-tracks.https.html#removeTrack() twice is safe.
-webrtc/RTCPeerConnection-setRemoteDescription-tracks.https.html#stream.onaddtrack fires before setRemoteDescription resolves.
 webrtc/RTCPeerConnection-setRemoteDescription-tracks.https.html#stream.onremovetrack fires before setRemoteDescription resolves.
 webrtc/RTCPeerConnection-setRemoteDescription-tracks.https.html#track.onmute fires before setRemoteDescription resolves.
 webrtc/RTCPeerConnection-setRemoteDescription.html#Closing on rollback neither resolves nor rejects
 webrtc/RTCPeerConnection-setRemoteDescription.html#Closing on setRemoteDescription() neither resolves nor rejects
 webrtc/RTCPeerConnection-setRemoteDescription.html#setRemoteDescription() with invalid SDP and stable state should reject with InvalidStateError
 webrtc/RTCPeerConnection-transceivers.https.html
-webrtc/RTCPeerConnection-transceivers.https.html#Can setup two-way call using a single transceiver
 webrtc/RTCPeerConnection-transceivers.https.html#Changing transceiver direction to 'sendrecv' makes ontrack fire
-webrtc/RTCPeerConnection-transceivers.https.html#Closing the PC stops the transceivers
-webrtc/RTCPeerConnection-transceivers.https.html#addTrack reuses reusable transceivers
-webrtc/RTCPeerConnection-transceivers.https.html#addTrack(0 streams): ontrack fires with no stream
-webrtc/RTCPeerConnection-transceivers.https.html#addTrack(1 stream): ontrack fires with corresponding stream
-webrtc/RTCPeerConnection-transceivers.https.html#addTrack(2 streams): ontrack fires with corresponding two streams
-webrtc/RTCPeerConnection-transceivers.https.html#addTransceiver does not reuse reusable transceivers
-webrtc/RTCPeerConnection-transceivers.https.html#addTransceiver('audio'): creates a transceiver with direction sendrecv
-webrtc/RTCPeerConnection-transceivers.https.html#addTransceiver('audio'): transceiver.currentDirection is null
-webrtc/RTCPeerConnection-transceivers.https.html#addTransceiver('audio'): transceiver.receiver.track.kind == 'audio'
-webrtc/RTCPeerConnection-transceivers.https.html#addTransceiver('audio'): transceiver.sender.track == null
-webrtc/RTCPeerConnection-transceivers.https.html#addTransceiver('audio'): transceiver.stopped is false
-webrtc/RTCPeerConnection-transceivers.https.html#addTransceiver('video'): transceiver.receiver.track.kind == 'video'
-webrtc/RTCPeerConnection-transceivers.https.html#addTransceiver(0 streams): ontrack fires with no stream
-webrtc/RTCPeerConnection-transceivers.https.html#addTransceiver(1 stream): ontrack fires with corresponding stream
-webrtc/RTCPeerConnection-transceivers.https.html#addTransceiver(2 streams): ontrack fires with corresponding two streams
-webrtc/RTCPeerConnection-transceivers.https.html#addTransceiver(track): "transceiver == {sender,receiver}"
-webrtc/RTCPeerConnection-transceivers.https.html#addTransceiver(track): creates a transceiver for the track
-webrtc/RTCPeerConnection-transceivers.https.html#addTransceiver(track, init): initialize direction to inactive
-webrtc/RTCPeerConnection-transceivers.https.html#addTransceiver(track, init): initialize sendEncodings[0].active to false
-webrtc/RTCPeerConnection-transceivers.https.html#setLocalDescription(answer): transceiver.currentDirection is recvonly
-webrtc/RTCPeerConnection-transceivers.https.html#setLocalDescription(answer): transceiver.currentDirection is sendonly
-webrtc/RTCPeerConnection-transceivers.https.html#setRemoteDescription(offer): "transceiver == {sender,receiver}"
-webrtc/RTCPeerConnection-transceivers.https.html#setRemoteDescription(offer): ontrack fires with a track
-webrtc/RTCPeerConnection-transceivers.https.html#setRemoteDescription(offer): ontrack fires with a transceiver.
-webrtc/RTCPeerConnection-transceivers.https.html#setRemoteDescription(offer): ontrack's stream.id is the same as stream.id
-webrtc/RTCPeerConnection-transceivers.https.html#setRemoteDescription(offer): transceiver.currentDirection is null
-webrtc/RTCPeerConnection-transceivers.https.html#setRemoteDescription(offer): transceiver.direction is recvonly
-webrtc/RTCPeerConnection-transceivers.https.html#setRemoteDescription(offer): transceiver.mid is the same on both ends
-webrtc/RTCPeerConnection-transceivers.https.html#setRemoteDescription(offer): transceiver.stopped is false
 webrtc/RTCPeerConnection-transceivers.https.html#transceiver.direction does not revert to an old state
 webrtc/RTCPeerConnection-transceivers.https.html#transceiver.sender.track does not revert to an old state
 webrtc/RTCPeerConnection-transport-stats.https.html#DTLS statistics on transport-stats after setLocalDescription
 webrtc/RTCPeerConnection-transport-stats.https.html#ICE statistics on transport-stats after setLocalDescription
-webrtc/RTCPeerConnection-video-element-loadedmetadata-event.html
-webrtc/RTCPeerConnection-video-element-loadedmetadata-event.html#RTCPeerConnection-video-element-loadedmetadata-event
-webrtc/RTCPeerConnection-videoDetectorTest.html
-webrtc/RTCPeerConnection-videoDetectorTest.html#Signal detector detects track change within reasonable time
 webrtc/RTCPeerConnectionIceEvent-constructor.html#RTCPeerConnectionIceEvent with no arguments throws TypeError
 webrtc/RTCPeerConnectionIceEvent-constructor.html#RTCPeerConnectionIceEvent with non RTCIceCandidate object throws
 webrtc/RTCRtpEncodingParameters-codec-opus-stereo.https.html
 webrtc/RTCRtpEncodingParameters-codec-opus-stereo.https.html#Sending and receiving a mono track with opus (stereo decoder upmix)
 webrtc/RTCRtpEncodingParameters-codec-opus-stereo.https.html#Sending and receiving a stereo track with opus
+webrtc/RTCRtpParameters-codec.html?interop-2026
 webrtc/RTCRtpParameters-codec.html?interop-2026#Codec should be undefined after negotiating away the currently set codec on a video sender
 webrtc/RTCRtpParameters-codec.html?interop-2026#Codec should be undefined after negotiating away the currently set codec on an audio sender
 webrtc/RTCRtpParameters-codec.html?interop-2026#Creating a video sender with addTransceiver and codec should work
@@ -113141,6 +113067,7 @@ webrtc/RTCRtpParameters-codec.html?interop-2026#Setting codec on an audio sender
 webrtc/RTCRtpParameters-codec.html?interop-2026#Stats output-rtp should match the selected codec in non-simulcast usecase on a video sender
 webrtc/RTCRtpParameters-codec.html?interop-2026#Stats output-rtp should match the selected codec in non-simulcast usecase on an audio sender
 webrtc/RTCRtpParameters-codec.html?interop-2026#Stats output-rtp should match the selected codec in simulcast usecase on a video sender
+webrtc/RTCRtpParameters-codec.html?rest
 webrtc/RTCRtpParameters-codec.html?rest#Stats output-rtp should match the selected mixed codecs in simulcast usecase on a video sender
 webrtc/RTCRtpParameters-codecs.html?interop-2026#RTCRtpReceiver.getParameters() codecs should match local SDP (audio, answerer)
 webrtc/RTCRtpParameters-codecs.html?interop-2026#setParameters() with codec.channels modified should reject with InvalidModificationError (audio)
@@ -113194,9 +113121,6 @@ webrtc/RTCRtpParameters-transactionId.html?rest#sender.getParameters() should re
 webrtc/RTCRtpParameters-transactionId.html?rest#setParameters() when the event loop has been relinquished since the last getParameters() should reject with InvalidStateError
 webrtc/RTCRtpReceiver-audio-jitterBufferTarget-stats.https.html#measure raising and lowering audio jitterBufferTarget
 webrtc/RTCRtpReceiver-getContributingSources.https.html
-webrtc/RTCRtpReceiver-getContributingSources.https.html#[audio] getContributingSources() returns an empty list in loopback call
-webrtc/RTCRtpReceiver-getContributingSources.https.html#[video] getContributingSources() returns an empty list in loopback call
-webrtc/RTCRtpReceiver-getParameters.html?interop-2026#getParameters() surfaces codecs on two-way receiver at the right time
 webrtc/RTCRtpReceiver-getStats.https.html?interop-2026#receiver.getStats() should return stats report containing ICE candidate stats
 webrtc/RTCRtpReceiver-getStats.https.html?rest#receiver.getStats() should work on a stopped transceiver but not have inbound-rtp objects after renegotiation
 webrtc/RTCRtpReceiver-getSynchronizationSources.https.html
@@ -113224,25 +113148,18 @@ webrtc/RTCRtpReceiver.https.html#RTCRtpReceiver should have a null transport aft
 webrtc/RTCRtpReceiver.https.html#RTCRtpReceivers that do not necessarily share a bundle transport should not have the same transport object
 webrtc/RTCRtpSender-encode-same-track-twice.https.html
 webrtc/RTCRtpSender-encode-same-track-twice.https.html#Two RTCRtpSenders encoding the same track
-webrtc/RTCRtpSender-getParameters.html#getParameters() surfaces codecs on two-way sender with addTrack at the right time
 webrtc/RTCRtpSender-getStats.https.html#sender.getStats() should return stats report containing ICE candidate stats
 webrtc/RTCRtpSender-getStats.https.html#sender.getStats() should work on a stopped transceiver but not have outbound-rtp stats after renegotiation
 webrtc/RTCRtpSender-maxFramerate.https.html#setParameters() with maxFramerate limits the encoded frame rate of a VideoTrackGenerator track generated at 60 fps
 webrtc/RTCRtpSender-maxFramerate.https.html#setParameters() with maxFramerate limits the encoded frame rate of a canvas track generated at 60 fps
 webrtc/RTCRtpSender-replaceTrack.https.html
-webrtc/RTCRtpSender-replaceTrack.https.html#ReplaceTrack null -> new track transmits the new track
-webrtc/RTCRtpSender-replaceTrack.https.html#ReplaceTrack transmits the new track not the old track
 webrtc/RTCRtpSender-setParameters.html?interop-2026#setParameters() with already used parameters should reject with InvalidStateError if the event loop has been relinquished
 webrtc/RTCRtpSender-setStreams.https.html
-webrtc/RTCRtpSender-setStreams.https.html#Adding streams and changing direction causes new streams to be reported via ontrack on callee
 webrtc/RTCRtpSender-setStreams.https.html#Adding streams to an active transceiver causes new streams to be reported via ontrack on callee
-webrtc/RTCRtpSender-setStreams.https.html#setStreams can be used to reconstruct a stream with a track on the remote side
-webrtc/RTCRtpSender-setStreams.https.html#setStreams causes streams to be reported via ontrack on callee
 webrtc/RTCRtpSender-transport.https.html
 webrtc/RTCRtpSender-transport.https.html#RTCRtpSender/receiver.transport at the right time, with bundle policy balanced
 webrtc/RTCRtpSender-transport.https.html#RTCRtpSender/receiver.transport at the right time, with bundle policy max-bundle
 webrtc/RTCRtpSender-transport.https.html#RTCRtpSender/receiver.transport at the right time, with bundle policy max-compat
-webrtc/RTCRtpSender-transport.https.html#RTCRtpSender/receiver.transport has a value when connected
 webrtc/RTCRtpSender-transport.https.html#RTCRtpSender/receiver/SCTP transport at the right time, with bundle policy balanced
 webrtc/RTCRtpSender-transport.https.html#RTCRtpSender/receiver/SCTP transport at the right time, with bundle policy max-bundle
 webrtc/RTCRtpSender-transport.https.html#RTCRtpSender/receiver/SCTP transport at the right time, with bundle policy max-compat
@@ -113282,18 +113199,13 @@ webrtc/RTCRtpTransceiver.https.html?interop-2026#checkStopAfterCreateOffer
 webrtc/RTCRtpTransceiver.https.html?interop-2026#checkStopAfterSetLocalAnswer
 webrtc/RTCRtpTransceiver.https.html?interop-2026#checkStopAfterSetLocalOffer
 webrtc/RTCRtpTransceiver.https.html?interop-2026#checkStopAfterSetRemoteOffer
-webrtc/RTCRtpTransceiver.https.html?rest#checkAddTrackPairs
 webrtc/RTCRtpTransceiver.https.html?rest#checkAddTransceiverNoTrackDoesntPair
 webrtc/RTCRtpTransceiver.https.html?rest#checkAddTransceiverThenAddTrackPairs
 webrtc/RTCRtpTransceiver.https.html?rest#checkAddTransceiverThenReplaceTrackDoesntPair
-webrtc/RTCRtpTransceiver.https.html?rest#checkAddTransceiverWithSetRemoteOfferSending
 webrtc/RTCRtpTransceiver.https.html?rest#checkAddTransceiverWithTrackDoesntPair
 webrtc/RTCRtpTransceiver.https.html?rest#checkNoMidAnswer
 webrtc/RTCRtpTransceiver.https.html?rest#checkNoMidOffer
 webrtc/RTCRtpTransceiver.https.html?rest#checkRemoveTrackNegotiation
-webrtc/RTCRtpTransceiver.https.html?rest#checkReplaceTrackNullDoesntPreventPairing
-webrtc/RTCRtpTransceiver.https.html?rest#checkSendrecvWithNoSendTrack
-webrtc/RTCRtpTransceiver.https.html?rest#checkSendrecvWithTracklessStream
 webrtc/RTCRtpTransceiver.https.html?rest#track with audio gets unmuted when setting the transceiver direction to 'sendrecv' after 'inactive'
 webrtc/RTCRtpTransceiver.https.html?rest#track with video gets unmuted when setting the transceiver direction to 'sendrecv' after 'inactive'
 webrtc/RTCSctpTransport-events.html#SctpTransport objects are created at appropriate times
@@ -113306,13 +113218,7 @@ webrtc/RTCSctpTransport-maxChannels.html?rest#Sctp transport has null maxChannel
 webrtc/RTCTrackEvent-fire.html
 webrtc/RTCTrackEvent-fire.html#Applying a remote description with a new msid should trigger firing an event with populated streams
 webrtc/RTCTrackEvent-fire.html#Applying a remote description with removed msid should trigger firing a removetrack event on the corresponding stream
-webrtc/RTCTrackEvent-fire.html#Duplicate a=msid should result in a track event with one stream
-webrtc/RTCTrackEvent-fire.html#Source-level msid should be ignored if media-level msid is present
 webrtc/RTCTrackEvent-fire.html#Source-level msid should be ignored, or an error should be thrown, if a different media-level msid is present
-webrtc/RTCTrackEvent-fire.html#Source-level msid should be parsed if media-level msid is absent
-webrtc/RTCTrackEvent-fire.html#When a=msid is absent, the track should still be associated with a stream
-webrtc/RTCTrackEvent-fire.html#a=msid:- should result in a track event with no streams
-webrtc/RTCTrackEvent-fire.html#stream ids should be found even if msid-semantic is absent
 webrtc/RollbackEvents.https.html
 webrtc/RollbackEvents.https.html#[audio] Track with stream: removal due to direction changing and then add back using rollback
 webrtc/RollbackEvents.https.html#[audio] Track with stream: removal due to disassociation in rollback and then add it back again
@@ -113327,7 +113233,6 @@ webrtc/back-forward-cache-with-closed-webrtc-connection.https.window.html#Testin
 webrtc/back-forward-cache-with-open-webrtc-connection-ccns.https.tentative.window.html#Testing BFCache support for page with open WebRTC connection and "Cache-Control: no-store" header.
 webrtc/back-forward-cache-with-open-webrtc-connection.https.window.html#Testing BFCache support for page with open WebRTC connection and live MediaStreamTrack.
 webrtc/getstats.html
-webrtc/getstats.html#Can get stats from a basic WebRTC call.
 webrtc/historical.html?interop-2026#RTCDataChannel member reliable should not exist
 webrtc/historical.html?interop-2026#RTCPeerConnection member createDTMFSender should not exist
 webrtc/historical.html?interop-2026#RTCPeerConnection member onremovestream should not exist
@@ -113349,7 +113254,6 @@ webrtc/idlharness.https.window.html?include=(RTCSessionDescription|RTCPeerConnec
 webrtc/idlharness.https.window.html?include=(RTCSessionDescription|RTCPeerConnectionIceErrorEvent|RTCRtpReceiver|RTCDtlsTransport|RTCIceTransport|RTCDTMFToneChangeEvent|RTCError|RTCErrorEvent)#idl_test setup
 webrtc/legacy/RTCPeerConnection-createOffer-offerToReceive.optional.html#offerToReceiveAudio set to false with a "recvonly" transceiver should change the direction to "inactive"
 webrtc/legacy/RTCPeerConnection-createOffer-offerToReceive.optional.html#offerToReceiveAudio set to false with a track should create a "sendonly" transceiver
-webrtc/legacy/RTCPeerConnection-createOffer-offerToReceive.optional.html#offerToReceiveVideo option should be ignored if a non-stopped "sendrecv" transceiver exists
 webrtc/legacy/RTCPeerConnection-createOffer-offerToReceive.optional.html#offerToReceiveVideo set to false with a "recvonly" transceiver should change the direction to "inactive"
 webrtc/legacy/RTCPeerConnection-createOffer-offerToReceive.optional.html#offerToReceiveVideo set to false with a track should create a "sendonly" transceiver
 webrtc/legacy/RTCPeerConnection-createOffer-offerToReceive.optional.html#subsequent offerToReceiveAudio set to false with a track should change the direction to "sendonly"
@@ -113361,7 +113265,6 @@ webrtc/legacy/munge-dont.html#Rejects SDP munging between createAnswer and setLo
 webrtc/legacy/munge-dont.html#Rejects SDP munging between createOffer and setLocalDescription
 webrtc/legacy/onaddstream.https.html#Check onaddstream
 webrtc/legacy/simplecall_callbacks.optional.https.html
-webrtc/legacy/simplecall_callbacks.optional.https.html#Can set up a basic WebRTC call.
 webrtc/outbound-rtp-encoding-index.https.html#In simulcast, encodingIndex reflects index of sendEncodings
 webrtc/outbound-rtp-encoding-index.https.html#In singlecast, encodingIndex is 0
 webrtc/protocol/additional-codecs.html#Listing an additional codec in the answer causes it to be sent.
@@ -113448,7 +113351,6 @@ webrtc/protocol/handover-torture.html
 webrtc/protocol/handover-torture.html#Rapid handovers: DTLS closure alerts from retired associations do not foul the final transport
 webrtc/protocol/handover-torture.html#Rapid interleaved fingerprint-changing and non-changing ICE restarts settle
 webrtc/protocol/ice-state.https.html
-webrtc/protocol/ice-state.https.html#PC should enter disconnected state when a failing candidate is sent
 webrtc/protocol/missing-fields.html#Answer description with no mid is accepted
 webrtc/protocol/missing-fields.html#Offer description with no mid is accepted
 webrtc/protocol/msid-generate.html#AddTrack with the stream twice produces single MSID with a stream ID
@@ -113462,9 +113364,6 @@ webrtc/protocol/msid-parse.html#Description with two msid produces two streams
 webrtc/protocol/pt-no-bundle.html#Description with no BUNDLE group and PT number reuse validates
 webrtc/protocol/rtp-clockrate.html
 webrtc/protocol/rtp-clockrate.html#video rtp timestamps increase by approximately 90000 per second
-webrtc/protocol/rtp-demuxing.html
-webrtc/protocol/rtp-demuxing.html#Can demux two video tracks with different payload types on a bundled connection
-webrtc/protocol/rtp-demuxing.html#Can demux two video tracks with the same payload type on an unbundled connection
 webrtc/protocol/rtp-extension-support.html#RTP header extension reassignment causes failure
 webrtc/protocol/rtp-headerextensions.html#Audio level header extension is supported.
 webrtc/protocol/rtp-headerextensions.html#MID header extension is supported.
@@ -113487,17 +113386,11 @@ webrtc/protocol/unknown-media-types-negotiation.html#Endpoints disagreeing about
 webrtc/protocol/unknown-media-types-negotiation.html#Once negotiated with a rejected unknown media type both endpoints have it in both descriptions
 webrtc/protocol/vp8-fmtp.html#setRemoteDescription parses max-fr and max-fs fmtp parameters
 webrtc/receiver-track-live.https.html
-webrtc/receiver-track-live.https.html#Clean-up
-webrtc/receiver-track-live.https.html#Inactivate the audio transceiver
-webrtc/receiver-track-live.https.html#Reactivate the audio transceiver
-webrtc/receiver-track-live.https.html#Setup audio call
 webrtc/rtp-stats-lifetime.https.html#RTCInboundRtpStreamStats are created by packet reception
 webrtc/rtp-stats-lifetime.https.html#RTCInboundRtpStreamStats exists for early media
 webrtc/rtp-stats-lifetime.https.html#RTCOutboundRtpStreamStats exists per simulcast encoding
 webrtc/simplecall-no-ssrcs.https.html
-webrtc/simplecall-no-ssrcs.https.html#Can set up a basic WebRTC call without announcing ssrcs.
 webrtc/simplecall.https.html
-webrtc/simplecall.https.html#Can set up a basic WebRTC call.
 webrtc/simulcast/av1.https.html
 webrtc/simulcast/av1.https.html#AV1 simulcast setup with two streams
 webrtc/simulcast/basic.https.html
