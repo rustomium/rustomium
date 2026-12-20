@@ -108,11 +108,16 @@ Measured on 2026-12-17 with `cargo xtask bench all`: rustOmium `0.1.0-alpha.17` 
 | Memory, empty browser | **68 MB** (3 processes) | 418 MB (8 processes) | 6.1× less |
 | Memory, 10 pages open | **938 MB** (12 processes) | 1,280 MB (18 processes) | 27% less |
 | Page load, 6 recorded real pages (median of the load event) | 134 ms | 92 ms | 1.5× slower |
-| [Speedometer 3.1](https://browserbench.org/Speedometer3.1/) (web app responsiveness) | **8.24** (2026-12-19) | 34.5 | 4.2× slower |
-| [JetStream 2.2](https://browserbench.org/JetStream2.2/) (JavaScript and WebAssembly) | **42.1** (2026-12-19) | 395 | 9.4× slower |
-| [MotionMark 1.3.2](https://browserbench.org/MotionMark1.3.2/) (graphics) | 745 | 4,018 | 5.4× slower |
+| [Speedometer 3.1](https://browserbench.org/Speedometer3.1/) (web app responsiveness) | **8.24** (2026-12-20) | 34.5 | 4.2× slower |
+| [JetStream 2.2](https://browserbench.org/JetStream2.2/) (JavaScript and WebAssembly) | **42.1** (2026-12-20) | 395 | 9.4× slower |
+| [MotionMark 1.3.2](https://browserbench.org/MotionMark1.3.2/) (graphics) | 758 (2026-12-20) | 4,018 | 5.3× slower |
 | Rendering similarity to Chrome, 11 synthetic CSS pages | mean SSIM 0.99 | reference | |
 | Rendering similarity to Chrome, 6 real pages | mean SSIM 0.83 | reference | mostly text anti-aliasing and font fallback |
+
+**Speedometer, JetStream and MotionMark on 2026-12-20.** The three suite rows come from a run on the same machine with nothing else running: `main` at `fcfd0f8e` (the 2026-12-19 run below) against `main` after the Web API work of 2026-12-19/20, alternating. Chrome was not run again; its figures are those of 2026-12-17.
+- JetStream, 3 runs each: 42.2 (42.2 to 42.6) → **42.1** (42.0 to 42.2), unchanged.
+- Speedometer, 5 runs each: 8.16 (8.15 to 8.31) → **8.24** (8.05 to 8.36), about 1% better. The first run of the day found it 10% slower (7.53): the new performance timeline (paint, largest contentful paint and layout shift entries) restyled and laid out the page again after every painted frame, which made the TodoMVC Complex-DOM subtests up to 2.3× slower. It now reports the layout of the frame that was painted. TodoMVC-Svelte-Complex-DOM is now 13% faster than before, the two Charts subtests 9–10%, TodoMVC-WebComponents 14% slower and TodoMVC-jQuery 4% slower.
+- MotionMark, 3 runs each: 735 (731 to 754) → **758** (649 to 778), within its usual spread.
 
 **Speedometer and JetStream on 2026-12-19.** Those two rows come from a later run, on the same machine with nothing else running: `main` at `847cb2dc` (the morning of 2026-12-18) against `main` at `fcfd0f8e`, alternating, JetStream 3 times and Speedometer 5 times each. Chrome was not run again; its figures are those of 2026-12-17.
 - JetStream: 35.9 (35.8 to 36.0) → **42.1** (41.9 to 42.2), **17% better**. The largest gains: `regex-dna` 3.9× (a faster regular-expression matcher), `ai-astar` 3.8× (array built-ins working on the array's storage directly), `json-parse` and `json-stringify` 1.6–1.7×, `richards-wasm` 1.65× (direct calls between compiled JavaScript and WebAssembly), `gaussian-blur` 1.6×, the Stanford crypto tests 1.2–1.6× (shorter optimized code: no repeated boxing, work done once instead of twice), `earley-boyer` 1.35× (`instanceof` without a call into the engine). `n-body` lost 8%.
