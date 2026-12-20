@@ -1328,9 +1328,18 @@
   function setIce(pc, state) {
     const s = PCS.get(pc);
     if (s.closed || s.ice === state) return;
+    s.iceNext = null;
     // An agent that found its pair and finished checking at once still
-    // passes through 'connected' (as in Chrome; tests wait for it).
-    if (state === 'completed' && (s.ice === 'new' || s.ice === 'checking')) setIce(pc, 'connected');
+    // passes through 'connected' (as in Chrome; tests wait for it), for a
+    // task of its own: a page awaiting 'connected' sees it.
+    if (state === 'completed' && (s.ice === 'new' || s.ice === 'checking')) {
+      setIce(pc, 'connected');
+      s.iceNext = 'completed';
+      queueTask(() => {
+        if (s.iceNext === 'completed') setIce(pc, 'completed');
+      });
+      return;
+    }
     s.ice = state;
     fire(pc, new Event('iceconnectionstatechange'));
     fire(s.dtlsTransport.iceTransport, new Event('statechange'));
