@@ -1651,6 +1651,8 @@ pub(crate) fn drive(
     // every 16 ms of real time, as a browser's rendering opportunities do
     // (a page polling `getStats()` in a loop still captures its canvas).
     let mut last_frame_real = std::time::Instant::now();
+    // When the loop started waiting (real time, and the clock then).
+    let mut waiting_since: Option<(std::time::Instant, f64)> = None;
     let mut console = Vec::new();
     loop {
         let now = page.time();
@@ -1692,11 +1694,23 @@ pub(crate) fn drive(
         if delivered {
             continue;
         }
-        // A service worker is answering a request (on its thread).
+        // A service worker is answering a request (on its thread), or
+        // WebRTC traffic is flowing: the clock keeps to real time, so timers
+        // still fire while media streams without a pause.
         if view.waiting() {
+            let (since, from) = *waiting_since.get_or_insert((std::time::Instant::now(), now));
             std::thread::sleep(std::time::Duration::from_millis(1));
+            let caught_up = (from + since.elapsed().as_secs_f64() * 1000.0).min(max_ms);
+            if let Some(t) = page
+                .next_timer_due()
+                .filter(|t| *t <= caught_up && !view.waiting_for_worker())
+            {
+                page.set_time(t.max(now));
+                waiting_since = None;
+            }
             continue;
         }
+        waiting_since = None;
         // The performance timeline measures what the page paints now (a
         // document waiting for its first contentful paint changed, input
         // events wait for the frame that ends them).

@@ -939,7 +939,14 @@ impl WptView {
         self.layout.animation_deadline()
     }
 
-    /// Whether requests are waiting for a service worker's answer.
+    /// Whether requests are waiting for a service worker's answer (the
+    /// clock stops for it).
+    pub(crate) fn waiting_for_worker(&self) -> bool {
+        self.pending.get() > 0
+    }
+
+    /// Whether requests are waiting for a service worker's answer, or
+    /// WebRTC work or remote media players are in flight.
     pub(crate) fn waiting(&self) -> bool {
         self.pending.get() > 0
             || rtc_busy()
