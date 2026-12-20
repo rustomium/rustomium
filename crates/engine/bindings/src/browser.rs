@@ -896,7 +896,7 @@ pub(crate) fn n_policy_allowed(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> 
 
 /// `N.isTopLevel()`: whether the running script's window is a top-level
 /// one (not in a frame, in this renderer or another).
-fn n_is_top_level(vm: &mut Vm, _c: &CallCtx<'_>) -> JsResult<Value> {
+pub(crate) fn n_is_top_level(vm: &mut Vm, _c: &CallCtx<'_>) -> JsResult<Value> {
     let env = env(vm);
     if crate::oopif::context(&env).is_some() {
         return Ok(Value::Bool(false));
@@ -958,7 +958,7 @@ fn policy_allows(env: &crate::Env, doc: NodeId, feature: &str) -> bool {
             });
             return !named || allow_delegates(c.allow.as_deref(), feature, &own);
         }
-        if !matches!(feature, "camera" | "microphone") {
+        if !matches!(feature, "camera" | "microphone" | "display-capture") {
             return false;
         }
         return allow_delegates(c.allow.as_deref(), feature, &own);

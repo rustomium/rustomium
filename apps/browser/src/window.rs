@@ -1428,6 +1428,7 @@ impl App {
             // The tab's camera/microphone indicator: stop its capture (the
             // tracks end at the next poll).
             ShellCommand::StopTabCapture { tab } => crate::capture::stop_tab(tab),
+            ShellCommand::StopSharing { tab } => crate::capture::stop_sharing(tab),
             ShellCommand::DeleteHistoryUrl(url) => crate::profile::delete_history_url(&url),
         }
     }
@@ -1999,7 +2000,11 @@ impl ApplicationHandler<WakeUp> for App {
         // The pointer lock notice hides after a few seconds.
         if pointer_lock::notice_pending() {
             for state in &mut self.windows {
-                let active = state.shell.tabs().get(state.shell.active_tab()).map(|t| t.id);
+                let active = state
+                    .shell
+                    .tabs()
+                    .get(state.shell.active_tab())
+                    .map(|t| t.id);
                 pointer_lock::sync(state, active);
             }
             let at = Instant::now() + Duration::from_millis(250);

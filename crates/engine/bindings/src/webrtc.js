@@ -144,6 +144,8 @@
         if (st.watchers) for (const fn of st.watchers.splice(0)) fn('ended', false);
       }
       getCapabilities() { return TS.get(this).local ? capabilitiesOf(this) : {}; }
+      // Capture Handle: no captured page exposes a handle yet.
+      getCaptureHandle() { return null; }
       getConstraints() { const l = TS.get(this).local; return l ? Object.assign({}, l.constraints) : {}; }
       getSettings() {
         const st = TS.get(this);
@@ -160,7 +162,7 @@
         return Promise.resolve();
       }
     };
-    for (const e of ['mute', 'unmute', 'ended']) handler(MediaStreamTrack.prototype, e);
+    for (const e of ['mute', 'unmute', 'ended', 'capturehandlechange']) handler(MediaStreamTrack.prototype, e);
     // Web Audio (webaudio.js): a MediaStreamAudioDestinationNode's track
     // (its audio reaches MediaStreamAudioSourceNodes through `tap`).
     hidden(MediaStreamTrack, '__tapTrack', (tap) => {
@@ -346,10 +348,10 @@
 
   const SUPPORTED = {
     aspectRatio: true, autoGainControl: true, brightness: true, channelCount: true, colorTemperature: true,
-    contrast: true, deviceId: true, displaySurface: true, echoCancellation: true, exposureCompensation: true,
+    contrast: true, cursor: true, deviceId: true, displaySurface: true, echoCancellation: true, exposureCompensation: true,
     exposureMode: true, exposureTime: true, facingMode: true, focusDistance: true, focusMode: true,
-    frameRate: true, groupId: true, height: true, iso: true, latency: true, noiseSuppression: true,
-    pan: true, pointsOfInterest: true, resizeMode: true, sampleRate: true, sampleSize: true, saturation: true,
+    frameRate: true, groupId: true, height: true, iso: true, latency: true, logicalSurface: true, noiseSuppression: true,
+    pan: true, pointsOfInterest: true, resizeMode: true, restrictOwnAudio: true, sampleRate: true, sampleSize: true, saturation: true,
     sharpness: true, suppressLocalAudioPlayback: true, tilt: true, torch: true, voiceIsolation: true,
     whiteBalanceMode: true, width: true, zoom: true,
   };
@@ -422,7 +424,7 @@
     const t = new MediaStreamTrack(TOKEN, kind, g.label, null);
     const st = TS.get(t);
     st.muted = false;
-    st.local = { source: g.source, settings: g.settings, deviceId: g.device_id, groupId: g.group_id, ec: g.echo_cancellation, agc: g.auto_gain_control, ns: g.noise_suppression, constraints: {}, size: null, fps: null };
+    st.local = { source: g.source, settings: g.settings, deviceId: g.device_id, groupId: g.group_id, ec: g.echo_cancellation, agc: g.auto_gain_control, ns: g.noise_suppression, constraints: {}, size: null, fps: null, display: g.display || null };
     let src = SOURCES.get(g.source);
     if (!src) { src = { tracks: new Set() }; SOURCES.set(g.source, src); }
     src.tracks.add(t);
@@ -447,6 +449,22 @@
     const st = TS.get(t);
     const l = st.local;
     if (!l) return {};
+    const d = l.display;
+    if (d && st.kind === 'video') {
+      const w = l.size ? l.size[0] : l.settings.width;
+      const h = l.size ? l.size[1] : l.settings.height;
+      return {
+        aspectRatio: Math.round((w / h) * 1e4) / 1e4, cursor: d.cursor, deviceId: l.deviceId, displaySurface: d.surface.toLowerCase(),
+        frameRate: l.fps || l.settings.fps, height: h, logicalSurface: d.logical, resizeMode: l.size ? 'crop-and-scale' : 'none',
+        screenPixelRatio: d.pixel_ratio, width: w,
+      };
+    }
+    if (d) {
+      return {
+        autoGainControl: false, channelCount: 1, deviceId: l.deviceId, echoCancellation: false, noiseSuppression: false,
+        restrictOwnAudio: d.restrict_own_audio, sampleRate: 48000, sampleSize: 16, suppressLocalAudioPlayback: d.suppress_local_audio_playback,
+      };
+    }
     if (st.kind === 'video') {
       const w = l.size ? l.size[0] : l.settings.width;
       const h = l.size ? l.size[1] : l.settings.height;
@@ -464,6 +482,21 @@
     const st = TS.get(t);
     const l = st.local;
     if (!l) return {};
+    const d = l.display;
+    if (d && st.kind === 'video') {
+      const mw = l.settings.max_width || l.settings.width, mh = l.settings.max_height || l.settings.height;
+      return {
+        aspectRatio: { max: mw, min: 1 / mh }, cursor: [d.cursor], deviceId: l.deviceId, displaySurface: d.surface.toLowerCase(),
+        frameRate: { max: l.settings.max_fps || l.settings.fps, min: 1 }, height: { max: mh, min: 1 }, logicalSurface: d.logical,
+        resizeMode: ['none', 'crop-and-scale'], width: { max: mw, min: 1 },
+      };
+    }
+    if (d) {
+      return {
+        autoGainControl: [false], channelCount: { max: 1, min: 1 }, deviceId: l.deviceId, echoCancellation: [false],
+        noiseSuppression: [false], sampleRate: { max: 48000, min: 48000 }, sampleSize: { max: 16, min: 16 },
+      };
+    }
     if (st.kind === 'video') {
       const mw = l.settings.max_width || l.settings.width, mh = l.settings.max_height || l.settings.height;
       return {
@@ -487,6 +520,7 @@
     const caps = capabilitiesOf(t);
     const within = (r, lo, hi) => {
       if (!r) return true;
+      if (r.min !== undefined && r.max !== undefined && r.min > r.max) return false;
       if (r.exact !== undefined && (r.exact < lo || r.exact > hi)) return false;
       if (r.min !== undefined && r.min > hi) return false;
       if (r.max !== undefined && r.max < lo) return false;
@@ -512,6 +546,7 @@
       if (!within(n.sample_rate, 48000, 48000)) return 'sampleRate';
       if (!within(n.channel_count, 1, 1)) return 'channelCount';
       if (n.device_id.exact && n.device_id.values.length && !n.device_id.values.includes(l.deviceId)) return 'deviceId';
+      if (l.display) { l.constraints = c && typeof c === 'object' ? Object.assign({}, c) : {}; return null; }
       if (n.echo_cancellation) l.ec = n.echo_cancellation[0];
       if (n.auto_gain_control) l.agc = n.auto_gain_control[0];
       if (n.noise_suppression) l.ns = n.noise_suppression[0];
@@ -637,11 +672,168 @@
         } else if (!sent) reject(fail('Permission denied', 'NotAllowedError'));
       });
     }
+    // https://w3c.github.io/mediacapture-screen-share/#dom-mediadevices-getdisplaymedia
+    // The browser shows its picker (screens, windows, tabs); the tracks
+    // are local tracks like getUserMedia()'s (their sources are display
+    // captures).
     getDisplayMedia() {
-      return Promise.reject(fail('Permission denied', 'NotAllowedError'));
+      const options = arguments[0];
+      return new Promise((resolve, reject) => {
+        if (options !== undefined && options !== null && typeof options !== 'object') {
+          throw new TypeError(`${GDM}: The provided value is not of type 'DisplayMediaStreamOptions'.`);
+        }
+        const o = options || {};
+        for (const k of Object.keys(DISPLAY_ENUMS)) {
+          const v = o[k];
+          if (v !== undefined && !DISPLAY_ENUMS[k][1].includes(String(v))) {
+            throw new TypeError(`${GDM}: Failed to read the '${k}' property from 'DisplayMediaStreamOptions': The provided value '${String(v)}' is not a valid enum value of type ${DISPLAY_ENUMS[k][0]}.`);
+          }
+        }
+        const controller = o.controller;
+        if (controller !== undefined && !(controller instanceof CaptureController)) {
+          throw new TypeError(`${GDM}: Failed to read the 'controller' property from 'DisplayMediaStreamOptions': Failed to convert value to 'CaptureController'.`);
+        }
+        if (!N.fullyActive()) throw fail(`${GDM}: The document is not fully active.`, 'InvalidStateError');
+        if (!N.activation(false)) throw fail(`${GDM}: getDisplayMedia() requires transient activation (user gesture).`, 'InvalidStateError');
+        const video = o.video === undefined ? true : o.video;
+        const audio = o.audio === undefined ? false : o.audio;
+        if (!wants(video)) throw new TypeError(`${GDM}: video must be requested`);
+        for (const tc of [video, audio]) {
+          if (!tc || typeof tc !== 'object') continue;
+          if (tc.advanced !== undefined) throw new TypeError(`${GDM}: Advanced constraints are not supported`);
+          for (const k of Object.keys(tc)) {
+            const v = tc[k];
+            if (v !== null && typeof v === 'object' && !Array.isArray(v) && (v.min !== undefined || v.exact !== undefined)) {
+              throw new TypeError(`${GDM}: min and exact constraints are not supported (${k})`);
+            }
+          }
+        }
+        const surfaceOf = (v) => {
+          if (typeof v === 'string') return v;
+          if (v && typeof v === 'object' && typeof v.ideal === 'string') return v.ideal;
+          if (Array.isArray(v) && v.length) return String(v[0]);
+          return null;
+        };
+        const surface = video && typeof video === 'object' ? surfaceOf(video.displaySurface) : null;
+        if (o.monitorTypeSurfaces === 'exclude' && surface === 'monitor') {
+          throw new TypeError(`${GDM}: displaySurface 'monitor' was requested with monitorTypeSurfaces 'exclude'`);
+        }
+        const cs = controller ? CC.get(controller) : null;
+        if (cs) {
+          if (cs.bound) throw fail(`${GDM}: A CaptureController can only be used once.`, 'InvalidStateError');
+          cs.bound = true;
+        }
+        // The activation is used up: one gesture, one picker (and one
+        // delegated capability, as Chrome).
+        N.activation(true);
+        const ac = audio && typeof audio === 'object' ? audio : {};
+        const flag = (v) => (typeof v === 'boolean' ? v : v && typeof v === 'object' && typeof v.ideal === 'boolean' ? v.ideal : false);
+        const request = {
+          audio: wants(audio) ? normalizeTrack(audio) : null,
+          video: normalizeTrack(video),
+          display: {
+            surface: ['monitor', 'window', 'browser'].includes(surface) ? surface[0].toUpperCase() + surface.slice(1) : null,
+            exclude_monitors: o.monitorTypeSurfaces === 'exclude',
+            exclude_self: o.selfBrowserSurface === 'exclude',
+            exclude_system_audio: o.systemAudio === 'exclude',
+            suppress_local_audio_playback: flag(ac.suppressLocalAudioPlayback),
+            restrict_own_audio: flag(ac.restrictOwnAudio),
+          },
+        };
+        const failed = (e) => {
+          if (cs) cs.closed = true;
+          reject(e);
+        };
+        const sent = N.getDisplayMedia(JSON.stringify(request), (json) => {
+          let r;
+          try { r = JSON.parse(json); } catch (e) { r = { error: { name: 'AbortError', message: 'Unknown error' } }; }
+          if (r.error) {
+            if (r.error.name === 'OverconstrainedError') failed(new OverconstrainedError(r.error.constraint, ''));
+            else failed(fail(r.error.message, r.error.name));
+            return;
+          }
+          const tracks = r.tracks.map(makeLocalTrack);
+          // The video track first.
+          tracks.sort((a, b) => (a.kind === b.kind ? 0 : a.kind === 'video' ? -1 : 1));
+          for (const t of tracks) {
+            const l = TS.get(t).local;
+            const tc = t.kind === 'video' ? video : audio;
+            if (tc && typeof tc === 'object') l.constraints = Object.assign({}, tc);
+          }
+          if (cs) {
+            cs.track = tracks.find((t) => t.kind === 'video') || null;
+            cs.surface = cs.track ? TS.get(cs.track).local.display.surface.toLowerCase() : null;
+            // The window of opportunity for setFocusBehavior() closes
+            // with this task.
+            queueTask(() => { cs.closed = true; });
+          }
+          resolve(new MediaStream(tracks));
+        });
+        if (typeof sent === 'string') {
+          const e = JSON.parse(sent).error;
+          failed(e.name === 'TypeError' ? new TypeError(`${GDM}: ${e.message}`) : fail(e.message, e.name));
+        } else if (!sent) failed(fail('Permission denied', 'NotAllowedError'));
+      });
     }
-    setCaptureHandleConfig() {}
+    // https://w3c.github.io/mediacapture-handle/identity/#dom-mediadevices-setcapturehandleconfig
+    // Stored only: no capturer reads capture handles yet.
+    setCaptureHandleConfig(config) {
+      const SCH = "Failed to execute 'setCaptureHandleConfig' on 'MediaDevices'";
+      if (config !== undefined && config !== null && typeof config !== 'object') {
+        throw new TypeError(`${SCH}: The provided value is not of type 'CaptureHandleConfig'.`);
+      }
+      const c = config || {};
+      const handle = c.handle === undefined ? '' : String(c.handle);
+      const origins = c.permittedOrigins === undefined ? [] : Array.from(c.permittedOrigins, String);
+      if (!N.isTopLevel()) throw fail(`${SCH}: Can only be called from the top-level document.`, 'InvalidStateError');
+      if (handle.length > 1024) throw new TypeError(`${SCH}: Handle length exceeds 1024 16-bit characters.`);
+      if (origins.includes('*')) {
+        if (origins.length > 1) throw fail(`${SCH}: Wildcard only valid in isolation.`, 'NotSupportedError');
+      } else {
+        for (const s of origins) {
+          let u = null;
+          try { u = new URL(s); } catch (e) { u = null; }
+          if (!u || u.origin === 'null') throw fail(`${SCH}: Invalid origin encountered.`, 'NotSupportedError');
+        }
+      }
+      hidden(this, '__handle', { exposeOrigin: !!c.exposeOrigin, handle, permittedOrigins: origins });
+    }
   }
+
+  // https://w3c.github.io/mediacapture-screen-share/#dom-capturecontroller
+  const CC = new WeakMap();
+  const FOCUS_BEHAVIORS = ['focus-capturing-application', 'focus-captured-surface', 'no-focus-change'];
+  class CaptureController extends EventTarget {
+    constructor() {
+      super();
+      CC.set(this, { bound: false, closed: false, track: null, surface: null, focus: null });
+    }
+    setFocusBehavior(focusBehavior) {
+      const SFB = "Failed to execute 'setFocusBehavior' on 'CaptureController'";
+      const cs = CC.get(this);
+      if (!cs) throw new TypeError('Illegal invocation');
+      if (arguments.length < 1) throw new TypeError(`${SFB}: 1 argument required, but only 0 present.`);
+      const v = String(focusBehavior);
+      if (!FOCUS_BEHAVIORS.includes(v)) {
+        throw new TypeError(`${SFB}: The provided value '${v}' is not a valid enum value of type CaptureStartFocusBehavior.`);
+      }
+      if (cs.closed) throw fail(`${SFB}: The window of opportunity for focus-decision is closed.`, 'InvalidStateError');
+      if (cs.track && cs.track.readyState === 'ended') throw fail(`${SFB}: The video track has ended.`, 'InvalidStateError');
+      if (cs.surface === 'monitor') throw fail(`${SFB}: The captured display surface must be either a tab or a window.`, 'InvalidStateError');
+      cs.focus = v;
+      if (cs.track) cs.closed = true;
+    }
+  }
+  tag(CaptureController, 'CaptureController');
+  const GDM = "Failed to execute 'getDisplayMedia' on 'MediaDevices'";
+  const DISPLAY_ENUMS = {
+    selfBrowserSurface: ['SelfCapturePreferenceEnum', ['include', 'exclude']],
+    systemAudio: ['SystemAudioPreferenceEnum', ['include', 'exclude']],
+    windowAudio: ['WindowAudioPreferenceEnum', ['system', 'window', 'exclude']],
+    surfaceSwitching: ['SurfaceSwitchingPreferenceEnum', ['include', 'exclude']],
+    monitorTypeSurfaces: ['MonitorTypeSurfacesEnum', ['include', 'exclude']],
+    audioSelection: ['AudioSelectionPreferenceEnum', ['preferred']],
+  };
   handler(MediaDevices.prototype, 'devicechange');
   tag(MediaDevices, 'MediaDevices');
   RTC.mediaDevicesClass = MediaDevices;
@@ -676,6 +868,100 @@
     }
   }
   global('MediaDevices', MediaDevices);
+  global('CaptureController', CaptureController);
+
+  // MediaStreamTrackProcessor (mediacapture-transform; on windows, as in
+  // Chrome): a video track's frames as a stream of VideoFrames. The frames
+  // come from a detached, muted video element playing the track (the
+  // media process draws it), sampled at the track's frame rate; the stream
+  // closes when the track ends. Audio tracks are not supported yet.
+  const MSTP = new WeakMap();
+  class MediaStreamTrackProcessor {
+    constructor(init) {
+      const where = "Failed to construct 'MediaStreamTrackProcessor'";
+      if (arguments.length < 1) throw new TypeError(`${where}: 1 argument required, but only 0 present.`);
+      // Chrome's older form takes the track itself.
+      let track = init;
+      let max;
+      if (!(init instanceof MediaStreamTrack)) {
+        if (init === null || (typeof init !== 'object' && typeof init !== 'function')) {
+          throw new TypeError(`${where}: The provided value is not of type 'MediaStreamTrackProcessorInit'.`);
+        }
+        track = init.track;
+        if (!(track instanceof MediaStreamTrack)) {
+          throw new TypeError(`${where}: Failed to read the 'track' property from 'MediaStreamTrackProcessorInit': Required member is undefined.`);
+        }
+        if (init.maxBufferSize !== undefined) max = Number(init.maxBufferSize) >>> 0;
+      } else if (arguments.length > 1 && arguments[1] !== undefined) {
+        max = Number(arguments[1]) >>> 0;
+      }
+      if (track.readyState === 'ended') throw new TypeError(`${where}: Input track cannot be ended`);
+      if (track.kind !== 'video') throw fail(`${where}: Audio tracks are not supported.`, 'NotSupportedError');
+      MSTP.set(this, { track, max: Math.max(1, max || 1), readable: null });
+    }
+    get readable() {
+      const s = MSTP.get(this);
+      if (!s) throw new TypeError('Illegal invocation');
+      if (!s.readable) s.readable = trackFrames(s.track, s.max);
+      return s.readable;
+    }
+  }
+  tag(MediaStreamTrackProcessor, 'MediaStreamTrackProcessor');
+  const trackFrames = (track, max) => {
+    let video = null;
+    let timer = 0;
+    let done = false;
+    let ctl = null;
+    let lastTime = -1;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      if (timer) clearTimeout(timer);
+      timer = 0;
+      if (video) { video.srcObject = null; video = null; }
+      try { ctl.close(); } catch (_) { /* Already closed or errored. */ }
+    };
+    const fps = () => {
+      const r = track.getSettings().frameRate;
+      return r > 0 && r <= 240 ? r : 30;
+    };
+    const tick = () => {
+      timer = 0;
+      if (done) return;
+      if (track.readyState === 'ended') { finish(); return; }
+      const VF = G.VideoFrame;
+      if (video && VF && video.readyState >= 2 && ctl.desiredSize > 0 && track.enabled) {
+        const t = video.currentTime;
+        if (t !== lastTime) {
+          lastTime = t;
+          try {
+            ctl.enqueue(new VF(video, { timestamp: Math.round(performance.now() * 1000) }));
+          } catch (_) { /* No picture yet. */ }
+        }
+      }
+      timer = setTimeout(tick, 1000 / fps());
+    };
+    const stream = new ReadableStream({
+      start(c) {
+        ctl = c;
+        if (track.readyState === 'ended') { finish(); return; }
+        RTC.watchTrack(track, (what) => { if (what === 'ended') finish(); });
+        const doc = G.document;
+        if (doc && typeof doc.createElement === 'function') {
+          video = doc.createElement('video');
+          video.muted = true;
+          video.autoplay = true;
+          video.srcObject = new MediaStream([track]);
+          const p = video.play && video.play();
+          if (p && typeof p.catch === 'function') p.catch(() => {});
+        }
+        timer = setTimeout(tick, 0);
+      },
+      cancel() { finish(); },
+    }, { highWaterMark: max });
+    return stream;
+  };
+  global('MediaStreamTrackProcessor', MediaStreamTrackProcessor);
   global('MediaDeviceInfo', MediaDeviceInfo);
   global('InputDeviceInfo', InputDeviceInfo);
   global('OverconstrainedError', OverconstrainedError);

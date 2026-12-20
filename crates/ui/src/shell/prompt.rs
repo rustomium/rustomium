@@ -1,6 +1,7 @@
 //! Prompt bubbles for page requests, anchored under the omnibox like the
 //! password bubble: permission prompts (Block / Allow), HTTP sign-in
-//! (username and password fields), "Pop-ups blocked" and notifications.
+//! (username and password fields), "Pop-ups blocked", notifications and
+//! choosers (a list of choices: the screen-sharing picker).
 //! The browser builds a [`PagePromptView`]; the user's answer comes back as
 //! [`ShellCommand::PagePrompt`]. A toolbar button shows that the active
 //! page had pop-ups blocked.
@@ -9,17 +10,19 @@
 //! the tab strip, toolbar and find bar are hidden and the page fills the
 //! window.
 
-use rustomium_gfx::{Insets, Vec2};
+use rustomium_gfx::{CornerRadii, Insets, Point, Vec2};
 use rustomium_text::FontWeight;
 
-use super::overlays::{TextButton, hidden_bubble, set_height, set_visible};
+use super::overlays::{TextButton, focus_ring, hidden_bubble, set_height, set_visible};
 use super::{BrowserShell, ShellCommand};
+use crate::event::CursorKind;
 use crate::event::{Key, KeyEvent, NamedKey};
 use crate::icons::Icon;
+use crate::impl_as_any;
 use crate::theme::Theme;
 use crate::tree::Ui;
-use crate::widget::{Justify, Length, Style, WidgetId};
-use crate::widgets::{Button, IconView, Label, TextField};
+use crate::widget::{Justify, Length, PaintCx, Semantics, Style, Widget, WidgetId};
+use crate::widgets::{Button, IconView, Label, TextField, baseline_in};
 
 /// A text field of a prompt.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -66,6 +69,9 @@ pub struct PagePromptView {
     pub lines: Vec<String>,
     /// Text fields.
     pub fields: Vec<PromptField>,
+    /// Choices, one of which the user selects (the screen-sharing picker);
+    /// the first is selected at first. The answer names the selected one.
+    pub choices: Vec<String>,
     /// Buttons, left to right.
     pub buttons: Vec<PromptButton>,
 }
@@ -81,9 +87,69 @@ pub struct PromptAnswer {
     pub button: Option<usize>,
     /// The fields' text.
     pub fields: Vec<String>,
+    /// The selected choice (`None`: the prompt had none).
+    pub choice: Option<usize>,
 }
 
 const PROMPT_WIDTH: f32 = 340.0;
+/// Height of a choice row.
+const CHOICE_HEIGHT: f32 = 34.0;
+/// Most choice rows shown (a long list is cut: the picker lists screens
+/// first).
+const MAX_CHOICES: usize = 12;
+
+/// A selectable row of a chooser prompt.
+#[derive(Debug)]
+struct ChoiceRow {
+    text: String,
+    selected: bool,
+}
+
+impl Widget for ChoiceRow {
+    fn paint(&mut self, cx: &mut PaintCx<'_>) {
+        let p = &cx.theme.palette;
+        let r = cx.rect.inflate(-2.0, -2.0);
+        if self.selected {
+            cx.list.fill_rounded_rect(r, 6.0, p.accent.with_alpha(0.16));
+            cx.list
+                .uniform_border(r, CornerRadii::uniform(6.0), 1.0, p.accent);
+        } else if cx.state.hot || cx.state.pressed {
+            cx.list.fill_rounded_rect(r, 6.0, p.hover_overlay);
+        }
+        let style = cx.theme.text_style(13.0, FontWeight::NORMAL);
+        let shaped = cx
+            .fonts
+            .shape_truncated(&self.text, &style, (r.width() - 24.0).max(0.0));
+        cx.list.text(
+            &shaped,
+            Point::new(r.x0 + 12.0, baseline_in(r, &shaped)),
+            p.text,
+        );
+        if cx.state.focus_visible {
+            focus_ring(cx, r, 6.0);
+        }
+    }
+
+    fn interactive(&self) -> bool {
+        true
+    }
+
+    fn focusable(&self) -> bool {
+        true
+    }
+
+    fn semantics(&self) -> Option<Semantics> {
+        let mut s = Semantics::new(accesskit::Role::ListBoxOption).label(self.text.clone());
+        s.selected = Some(self.selected);
+        Some(s)
+    }
+
+    fn cursor(&self) -> CursorKind {
+        CursorKind::Pointer
+    }
+
+    impl_as_any!();
+}
 
 /// Widgets and state of the prompt bubble.
 #[derive(Debug)]
@@ -93,6 +159,9 @@ pub(super) struct PromptState {
     close: Option<WidgetId>,
     buttons: Vec<WidgetId>,
     fields: Vec<WidgetId>,
+    /// The choice rows and the selected one.
+    choices: Vec<WidgetId>,
+    selected: Option<usize>,
     /// The "pop-ups blocked" toolbar button.
     popup_button: WidgetId,
     /// Visibility of the root's rows before fullscreen hid them.
@@ -118,6 +187,8 @@ impl PromptState {
             close: None,
             buttons: Vec::new(),
             fields: Vec::new(),
+            choices: Vec::new(),
+            selected: None,
             popup_button,
             fullscreen: None,
         }
@@ -165,6 +236,8 @@ impl BrowserShell {
         st.close = None;
         st.buttons.clear();
         st.fields.clear();
+        st.choices.clear();
+        st.selected = None;
         let Some(view) = prompt.clone() else {
             st.view = None;
             set_visible(&mut self.ui, bubble, false);
@@ -238,6 +311,26 @@ impl BrowserShell {
             fields.push(id);
             height += 40.0;
         }
+        let mut choices = Vec::new();
+        for (i, c) in view.choices.iter().take(MAX_CHOICES).enumerate() {
+            choices.push(
+                ui.add(
+                    bubble,
+                    ChoiceRow {
+                        text: c.clone(),
+                        selected: i == 0,
+                    },
+                    Style::default()
+                        .width(Length::Flex(1.0))
+                        .height(Length::Fixed(CHOICE_HEIGHT))
+                        .margin(Insets::new(0.0, 12.0, 0.0, 12.0)),
+                ),
+            );
+            height += CHOICE_HEIGHT;
+        }
+        if !choices.is_empty() {
+            height += 6.0;
+        }
         let row = ui.add(
             bubble,
             crate::widgets::Panel::new(),
@@ -265,6 +358,8 @@ impl BrowserShell {
         st.close = Some(close);
         st.buttons = buttons;
         st.fields = fields;
+        st.selected = (!choices.is_empty()).then_some(0);
+        st.choices = choices;
         st.view = prompt;
         self.ui.invalidate();
     }
@@ -280,6 +375,28 @@ impl BrowserShell {
             self.overlays.prompt.buttons.clone(),
             self.overlays.prompt.fields.clone(),
         )
+    }
+
+    /// The prompt's choice rows (tests, automation).
+    pub fn page_prompt_choices(&self) -> Vec<WidgetId> {
+        self.overlays.prompt.choices.clone()
+    }
+
+    /// Selects choice `index` of the prompt (a click on its row).
+    pub fn select_page_prompt_choice(&mut self, index: usize) {
+        let st = &mut self.overlays.prompt;
+        if index >= st.choices.len() {
+            return;
+        }
+        st.selected = Some(index);
+        let rows = st.choices.clone();
+        for (i, r) in rows.into_iter().enumerate() {
+            if let Some(w) = self.ui.widget_mut::<ChoiceRow>(r) {
+                w.selected = i == index;
+            }
+        }
+        self.ui.invalidate();
+        self.ui.request_redraw();
     }
 
     /// Answers the prompt shown as if the user pressed button `button`
@@ -300,12 +417,14 @@ impl BrowserShell {
                     .unwrap_or_default()
             })
             .collect();
+        let choice = self.overlays.prompt.selected;
         self.show_page_prompt(None);
         self.commands.push(ShellCommand::PagePrompt(PromptAnswer {
             tab: view.tab,
             tag: view.tag,
             button,
             fields,
+            choice,
         }));
         true
     }
@@ -424,6 +543,16 @@ impl BrowserShell {
         }
         if Some(source) == self.overlays.prompt.close {
             self.answer_page_prompt(None);
+            return true;
+        }
+        if let Some(i) = self
+            .overlays
+            .prompt
+            .choices
+            .iter()
+            .position(|&c| c == source)
+        {
+            self.select_page_prompt_choice(i);
             return true;
         }
         if let Some(i) = self

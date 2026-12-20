@@ -1,4 +1,5 @@
-//! Camera and microphone capture (WebRTC v3, docs/design-webrtc.md §13).
+//! Camera and microphone capture (WebRTC v3, docs/design-webrtc.md §13),
+//! and the shared parts of screen capture ([`display`]).
 //!
 //! - [`ToCapture`] / [`FromCapture`]: the browser's link to the **capture
 //!   process** (`--process-type=capture`, one per browser, the only
@@ -18,6 +19,7 @@
 
 pub mod broker;
 mod camera;
+pub mod display;
 pub mod fake;
 pub mod hub;
 mod mic;

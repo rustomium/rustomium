@@ -466,8 +466,20 @@ pub(crate) struct WptView {
     /// site like a renderer's: its peer connections, senders and players
     /// (remote tracks are only given to the same site).
     site_net: std::cell::OnceCell<Option<rustomium_net::NetClient>>,
-    /// Media elements playing remote WebRTC tracks.
+    /// Media elements playing remote WebRTC tracks (and screen captures).
     players: crate::wpt_media::Players,
+    /// The rings of screen-capture sources (`getDisplayMedia()`), which
+    /// media elements (and so `MediaStreamTrackProcessor`) play: source →
+    /// (ring, layout).
+    display_rings: RefCell<
+        HashMap<
+            u64,
+            (
+                rustomium_ipc::os::SharedMemory,
+                rustomium_media::capture::SourceRing,
+            ),
+        >,
+    >,
     /// `test_driver` input devices (see `crate::wpt_input`).
     pub(crate) input: RefCell<crate::wpt_input::InputState>,
     /// Permission states set by `test_driver.set_permission()`: name →
@@ -548,6 +560,7 @@ impl WptView {
             sessions: RefCell::default(),
             site_net: std::cell::OnceCell::new(),
             players: crate::wpt_media::Players::default(),
+            display_rings: RefCell::default(),
             input: RefCell::default(),
             permissions: RefCell::default(),
             webauthn: RefCell::default(),
@@ -640,7 +653,7 @@ impl WptView {
         }
     }
 
-    /// Whether capture of the `camera` or `microphone` is allowed: unless
+    /// Whether capture of the `camera`, `microphone` or `display-capture` is allowed: unless
     /// `test_driver` denied it, requests are granted (fake UI).
     fn capture_allowed(&self, name: &str) -> bool {
         self.permissions.borrow().get(name)
@@ -649,10 +662,9 @@ impl WptView {
 
     /// The page's site lock (as the browser locks its renderer).
     fn site_lock(&self) -> rustomium_net::SiteLock {
-        rustomium_url::Url::parse(&self.url)
-            .map_or(rustomium_net::SiteLock::Opaque, |u| {
-                rustomium_net::SiteLock::for_url(&u)
-            })
+        rustomium_url::Url::parse(&self.url).map_or(rustomium_net::SiteLock::Opaque, |u| {
+            rustomium_net::SiteLock::for_url(&u)
+        })
     }
 
     /// The page's site-locked connection to the in-process network
@@ -676,6 +688,44 @@ impl WptView {
         const SALT: &[u8] = b"wpt";
         for (id, r) in requests {
             let reply = match r {
+                // Screen capture: the fake picker selects the surface the
+                // page prefers (as Chrome's `--use-fake-ui-for-media-stream`
+                // auto-selects one) and the fake camera stands in for it.
+                BrowserRequest::Media { request, .. } if request.is_display() => {
+                    use rustomium_media::capture::display::{fake_choice, open_fake_display};
+                    let reply = if self.capture_allowed("display-capture") {
+                        let surface = fake_choice(&request.display.clone().unwrap_or_default());
+                        open_fake_display(
+                            capture_broker(),
+                            &request,
+                            surface,
+                            std::time::Duration::from_secs(5),
+                        )
+                        .map(|opened| {
+                            opened
+                                .into_iter()
+                                .map(|t| {
+                                    self.sessions
+                                        .borrow_mut()
+                                        .push((t.track.source, t.session.session));
+                                    self.display_rings.borrow_mut().insert(
+                                        t.track.source,
+                                        (t.session.ring.clone(), t.session.layout),
+                                    );
+                                    self.media.add_source(
+                                        t.track.source,
+                                        t.session.ring,
+                                        t.session.layout,
+                                    );
+                                    t.track
+                                })
+                                .collect()
+                        })
+                    } else {
+                        Err(rustomium_media::capture::request::CaptureError::denied())
+                    };
+                    BrowserReply::Media(reply)
+                }
                 // Denied by `test_driver.set_permission()`.
                 BrowserRequest::Media { request, .. }
                     if (request.audio.is_some() && !self.capture_allowed("microphone"))
@@ -952,9 +1002,7 @@ impl WptView {
     /// Whether requests are waiting for a service worker's answer, or
     /// WebRTC work or remote media players are in flight.
     pub(crate) fn waiting(&self) -> bool {
-        self.pending.get() > 0
-            || rtc_busy()
-            || self.players.existing(|p| p.busy()).unwrap_or(false)
+        self.pending.get() > 0 || rtc_busy() || self.players.existing(|p| p.busy()).unwrap_or(false)
     }
 
     /// Loads the images of `<img>` elements whose source changed (HTML
@@ -1540,6 +1588,9 @@ impl ViewHost for WptView {
                 let mut s = self.sessions.borrow_mut();
                 if let Some(i) = s.iter().position(|(x, _)| *x == source) {
                     let (_, session) = s.remove(i);
+                    if self.display_rings.borrow_mut().remove(&source).is_some() {
+                        self.players.existing(|p| p.remove_capture(source));
+                    }
                     self.media.remove_source(source);
                     capture_broker().close(session);
                 }
@@ -1549,15 +1600,16 @@ impl ViewHost for WptView {
         }
     }
 
-    /// Media elements playing remote WebRTC tracks get players (see
-    /// `crate::wpt_media`); other loads are not taken.
+    /// Media elements playing remote WebRTC tracks and screen captures
+    /// get players (see `crate::wpt_media`); other loads are not taken.
     fn media_command(
         &self,
         element: u64,
         command: rustomium_media::element::Command,
         params: rustomium_media::client::LoadParams,
     ) -> bool {
-        if !crate::wpt_media::takes(&command, &params) {
+        let rings = self.display_rings.borrow();
+        if !crate::wpt_media::takes(&command, &params, |s| rings.contains_key(&s)) {
             self.players.existing(|p| p.destroy(element));
             return false;
         }
@@ -1567,9 +1619,15 @@ impl ViewHost for WptView {
         };
         let is_load = matches!(command, rustomium_media::element::Command::Load { .. });
         let done = if is_load {
-            self.players.with(create, |p| p.command(element, command, &params))
+            self.players.with(create, |p| {
+                for (source, (ring, layout)) in rings.iter() {
+                    p.add_capture(*source, ring, *layout);
+                }
+                p.command(element, command, &params);
+            })
         } else {
-            self.players.existing(|p| p.command(element, command, &params))
+            self.players
+                .existing(|p| p.command(element, command, &params))
         };
         done.is_some()
     }

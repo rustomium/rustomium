@@ -2,7 +2,10 @@
 //! docs/design-webrtc.md §13): the capture broker (one capture process per
 //! browser), the decisions (stored or one-time grants, the prompt, Chrome's
 //! `--use-fake-ui-for-media-stream`), the sessions per tab (for the in-use
-//! indicator, Stop and revocation) and per-origin device ids.
+//! indicator, Stop and revocation) and per-origin device ids. Screen
+//! captures (`getDisplayMedia()`) are sessions too: their surfaces are
+//! grabbed by [`crate::screen_capture`] (or, with synthetic devices, by
+//! the capture process's fake camera).
 //!
 //! Opening devices blocks (the capture process answers within a second or
 //! two), so grants run on a thread of their own; their answers are picked
@@ -13,8 +16,9 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError, mpsc};
 use std::time::Duration;
 
 use rustomium_media::capture::broker::CaptureBroker;
+use rustomium_media::capture::display::{DisplaySurface, fake_choice, open_fake_display};
 use rustomium_media::capture::request::{
-    CaptureError, CaptureRequest, GrantedTrack, PageDevice, open_tracks, page_devices,
+    CaptureError, CaptureRequest, GrantedTrack, OpenedTrack, PageDevice, open_tracks, page_devices,
 };
 use rustomium_media::capture::{DeviceKind, fake_devices_requested, fake_ui_answer};
 use rustomium_renderer::Waker;
@@ -110,14 +114,35 @@ fn salt() -> Vec<u8> {
     .clone()
 }
 
+/// What delivers a session's frames.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Backing {
+    /// A capture process session.
+    Broker(u64),
+    /// A screen grabber of the browser ([`crate::screen_capture`]).
+    Grabber,
+}
+
+impl Backing {
+    /// Stops it (the source is `source`).
+    fn close(self, source: u64) {
+        match self {
+            Backing::Broker(s) => broker().close(s),
+            Backing::Grabber => crate::screen_capture::stop(source),
+        }
+    }
+}
+
 /// A live capture session.
 #[derive(Debug, Clone)]
 struct Session {
     renderer: u64,
     tab: u64,
     origin: String,
-    session: u64,
+    backing: Backing,
     kind: DeviceKind,
+    /// A screen capture: what is shared.
+    display: Option<DisplaySurface>,
 }
 
 #[derive(Default)]
@@ -161,6 +186,9 @@ pub(crate) fn finished() -> Vec<Finished> {
 
 /// The permissions a request needs.
 pub(crate) fn permissions_of(request: &CaptureRequest) -> Vec<&'static str> {
+    if request.is_display() {
+        return vec!["display-capture"];
+    }
     let mut v = Vec::new();
     if request.video.is_some() {
         v.push("camera");
@@ -237,7 +265,8 @@ pub(crate) fn open(
 }
 
 /// Opens the devices of a granted request on a thread and hands the
-/// `getUserMedia()` answer to `done` there.
+/// `getUserMedia()` answer to `done` there. A screen capture takes the
+/// surface a picker without UI would ([`Pick::auto`]).
 pub(crate) fn open_then(
     tab: u64,
     renderer: u64,
@@ -245,15 +274,156 @@ pub(crate) fn open_then(
     request: CaptureRequest,
     done: impl FnOnce(PageReply) + Send + 'static,
 ) {
+    let pick = request.is_display().then(|| Pick::auto(&request));
+    open_with(tab, renderer, origin, request, pick, done);
+}
+
+/// What the user (or a picker without UI) chose to share.
+#[derive(Debug, Clone)]
+pub(crate) enum Pick {
+    /// A synthetic surface (with synthetic devices).
+    Fake(DisplaySurface),
+    /// A screen or a window.
+    Real(crate::screen_capture::Surface),
+    /// Nothing can be shared here.
+    None,
+}
+
+impl Pick {
+    /// The choice of a picker without UI for `request`.
+    pub(crate) fn auto(request: &CaptureRequest) -> Pick {
+        let o = request.display.clone().unwrap_or_default();
+        if config().fake_devices {
+            return Pick::Fake(fake_choice(&o));
+        }
+        crate::screen_capture::auto_pick(&o).map_or(Pick::None, Pick::Real)
+    }
+
+    /// The choices of the picker for `request`, with their labels.
+    pub(crate) fn choices(request: &CaptureRequest) -> Vec<(Pick, String)> {
+        let o = request.display.clone().unwrap_or_default();
+        if config().fake_devices {
+            let mut kinds = vec![
+                DisplaySurface::Monitor,
+                DisplaySurface::Window,
+                DisplaySurface::Browser,
+            ];
+            if o.exclude_monitors {
+                kinds.retain(|k| *k != DisplaySurface::Monitor);
+            }
+            if let Some(p) = o.surface {
+                kinds.sort_by_key(|k| *k != p);
+            }
+            return kinds
+                .into_iter()
+                .map(|k| {
+                    let (label, _) = rustomium_media::capture::display::fake_surface(k);
+                    (Pick::Fake(k), label.to_owned())
+                })
+                .collect();
+        }
+        crate::screen_capture::surfaces(&o)
+            .into_iter()
+            .map(|s| {
+                let label = match s.surface {
+                    DisplaySurface::Monitor => s.label.clone(),
+                    _ => format!("Window: {}", s.label),
+                };
+                (Pick::Real(s), label)
+            })
+            .collect()
+    }
+}
+
+/// Opens a granted request on a thread (a screen capture of `pick`) and
+/// hands the answer to `done` there.
+pub(crate) fn open_with(
+    tab: u64,
+    renderer: u64,
+    origin: String,
+    request: CaptureRequest,
+    pick: Option<Pick>,
+    done: impl FnOnce(PageReply) + Send + 'static,
+) {
     let _ = std::thread::Builder::new()
         .name("rustomium-capture-open".into())
         .spawn(move || {
-            let reply = match grant(tab, renderer, &origin, &request) {
+            let result = match pick {
+                Some(p) => grant_display(tab, renderer, &origin, &request, p),
+                None => grant(tab, renderer, &origin, &request),
+            };
+            let reply = match result {
                 Ok(tracks) => PageReply::Media(Ok(tracks)),
                 Err(e) => PageReply::Media(Err(e)),
             };
             done(reply);
         });
+}
+
+/// Opens a screen capture of `pick` for a granted `getDisplayMedia()`;
+/// the answer arrives through [`finished`].
+pub(crate) fn open_display(
+    tab: u64,
+    renderer: u64,
+    id: u64,
+    origin: String,
+    request: CaptureRequest,
+    pick: Pick,
+    waker: Waker,
+) {
+    let tx = sender();
+    open_with(tab, renderer, origin, request, Some(pick), move |reply| {
+        let _ = tx.send((tab, renderer, id, reply));
+        waker();
+    });
+}
+
+fn grant_display(
+    tab: u64,
+    renderer: u64,
+    origin: &str,
+    request: &CaptureRequest,
+    pick: Pick,
+) -> Result<Vec<GrantedTrack>, CaptureError> {
+    match pick {
+        Pick::None => Err(if crate::screen_capture::supported() {
+            CaptureError::new("NotFoundError", "Requested device not found")
+        } else {
+            crate::screen_capture::unsupported()
+        }),
+        Pick::Fake(surface) => {
+            let opened = open_fake_display(broker(), request, surface, OPEN_TIMEOUT)?;
+            register(tab, renderer, origin, opened, Some(surface))
+        }
+        Pick::Real(surface) => {
+            let started = crate::screen_capture::start(&surface, request)?;
+            let source = started.track.source;
+            if let Err(e) =
+                crate::media::add_capture_source(renderer, source, started.ring, started.layout)
+            {
+                eprintln!("rustomium: screen capture: {e}");
+                crate::screen_capture::stop(source);
+                return Err(CaptureError::new(
+                    "AbortError",
+                    "Starting videoinput failed",
+                ));
+            }
+            with(|s| {
+                s.sessions.insert(
+                    source,
+                    Session {
+                        renderer,
+                        tab,
+                        origin: origin.to_owned(),
+                        backing: Backing::Grabber,
+                        kind: DeviceKind::VideoInput,
+                        display: Some(surface.surface),
+                    },
+                )
+            });
+            Ok(vec![started.track])
+        }
+    }
 }
 
 fn grant(
@@ -264,6 +434,19 @@ fn grant(
 ) -> Result<Vec<GrantedTrack>, CaptureError> {
     let b = broker();
     let opened = open_tracks(b, request, &salt_for(tab), origin, OPEN_TIMEOUT)?;
+    register(tab, renderer, origin, opened, None)
+}
+
+/// Hands opened capture process sessions to the renderer's media process
+/// and records them (closing them all if one cannot be handed over).
+fn register(
+    tab: u64,
+    renderer: u64,
+    origin: &str,
+    opened: Vec<OpenedTrack>,
+    display: Option<DisplaySurface>,
+) -> Result<Vec<GrantedTrack>, CaptureError> {
+    let b = broker();
     let mut out = Vec::new();
     let mut added: Vec<(u64, u64)> = Vec::new();
     for t in opened {
@@ -291,8 +474,9 @@ fn grant(
                     renderer,
                     tab,
                     origin: origin.to_owned(),
-                    session,
+                    backing: Backing::Broker(session),
                     kind: t.track.kind,
+                    display,
                 },
             )
         });
@@ -343,7 +527,7 @@ pub(crate) fn stop(renderer: u64, source: u64) {
         _ => None,
     });
     if let Some(s) = s {
-        broker().close(s.session);
+        s.backing.close(source);
         crate::media::remove_capture_source(renderer, source);
     }
 }
@@ -365,7 +549,7 @@ fn end(pick: impl Fn(&Session) -> bool) {
     let told: Vec<(u64, u64)> = gone
         .into_iter()
         .map(|(source, s)| {
-            broker().close(s.session);
+            s.backing.close(source);
             crate::media::remove_capture_source(s.renderer, source);
             (s.renderer, source)
         })
@@ -373,9 +557,26 @@ fn end(pick: impl Fn(&Session) -> bool) {
     with(|st| st.pending.extend(told));
 }
 
-/// The user stopped tab `tab`'s capture: every session ends.
+/// The user stopped tab `tab`'s capture (the camera/microphone
+/// indicator): its device sessions end.
 pub(crate) fn stop_tab(tab: u64) {
-    end(|s| s.tab == tab);
+    end(|s| s.tab == tab && s.display.is_none());
+}
+
+/// "Stop sharing": tab `tab`'s screen captures end.
+pub(crate) fn stop_sharing(tab: u64) {
+    end(|s| s.tab == tab && s.display.is_some());
+}
+
+/// What tab `tab` shares now (its first screen capture), with the
+/// capturing origin.
+pub(crate) fn tab_sharing(tab: u64) -> Option<(String, DisplaySurface)> {
+    with(|st| {
+        st.sessions
+            .values()
+            .filter(|s| s.tab == tab && s.kind == DeviceKind::VideoInput)
+            .find_map(|s| Some((s.origin.clone(), s.display?)))
+    })
 }
 
 /// A permission of `origin` was revoked: its sessions of that kind end.
@@ -383,8 +584,9 @@ pub(crate) fn revoked(origin: &str, name: Option<&str>) {
     end(|s| {
         s.origin == origin
             && match name {
-                Some("camera") => s.kind == DeviceKind::VideoInput,
-                Some("microphone") => s.kind == DeviceKind::AudioInput,
+                Some("camera") => s.kind == DeviceKind::VideoInput && s.display.is_none(),
+                Some("microphone") => s.kind == DeviceKind::AudioInput && s.display.is_none(),
+                Some("display-capture") => s.display.is_some(),
                 _ => true,
             }
     })
@@ -400,19 +602,24 @@ pub(crate) fn renderer_gone(renderer: u64) {
 /// revocation): (renderer, source).
 pub(crate) fn ended() -> Vec<(u64, u64)> {
     let mut out = with(|st| std::mem::take(&mut st.pending));
-    let Some(b) = BROKER.get() else {
-        return out;
-    };
-    b.tick();
-    let ended: HashSet<u64> = b.take_ended().into_iter().collect();
-    if ended.is_empty() {
+    // Grabbers whose surface went away (sources), sessions whose device
+    // stopped (broker sessions).
+    let grabbed: HashSet<u64> = crate::screen_capture::take_ended().into_iter().collect();
+    let ended: HashSet<u64> = BROKER.get().map_or_else(HashSet::new, |b| {
+        b.tick();
+        b.take_ended().into_iter().collect()
+    });
+    if ended.is_empty() && grabbed.is_empty() {
         return out;
     }
     let gone: Vec<(u64, Session)> = with(|st| {
         let ids: Vec<u64> = st
             .sessions
             .iter()
-            .filter(|(_, s)| ended.contains(&s.session))
+            .filter(|(id, s)| match s.backing {
+                Backing::Broker(session) => ended.contains(&session),
+                Backing::Grabber => grabbed.contains(id),
+            })
             .map(|(id, _)| *id)
             .collect();
         ids.into_iter()
@@ -437,7 +644,11 @@ pub(crate) fn devices_changed() -> bool {
 pub(crate) fn tab_capture(tab: u64) -> (bool, bool) {
     with(|st| {
         let mut out = (false, false);
-        for s in st.sessions.values().filter(|s| s.tab == tab) {
+        for s in st
+            .sessions
+            .values()
+            .filter(|s| s.tab == tab && s.display.is_none())
+        {
             match s.kind {
                 DeviceKind::VideoInput => out.0 = true,
                 DeviceKind::AudioInput => out.1 = true,
@@ -454,6 +665,7 @@ pub(crate) fn capturing_origins() -> HashSet<String> {
 
 /// Stops the capture process (browser exit).
 pub(crate) fn shutdown() {
+    crate::screen_capture::shutdown();
     if let Some(b) = BROKER.get() {
         b.shutdown();
     }

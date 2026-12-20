@@ -31,6 +31,7 @@ mod passwords;
 mod printers;
 mod process;
 mod profile;
+mod screen_capture;
 mod share;
 mod tab;
 mod taskmgr;

@@ -1,12 +1,15 @@
-//! Media elements playing remote WebRTC tracks in WPT runs
-//! (`video.srcObject = remoteStream`): players in a media "process" on a
+//! Media elements playing remote WebRTC tracks and screen captures in WPT
+//! runs (`video.srcObject = remoteStream`): players in a media "process" on a
 //! thread of this process, brokered by a [`MediaHost`] as the browser
 //! brokers a renderer's, so `loadedmetadata`, `resize`, `timeupdate` and
 //! `drawImage(video)` see the frames that arrived over RTP.
 //!
-//! Only loads whose tracks are all remote get a player; other loads (URLs,
-//! local capture tracks) are not taken, as before (the WPT server is not
-//! reachable from the media process's network connection).
+//! Only loads whose tracks are all remote or screen captures get a player;
+//! other loads (URLs, camera and microphone tracks) are not taken, as
+//! before (the WPT server is not reachable from the media process's
+//! network connection). Screen captures are handed to the players' media
+//! process as the browser hands a renderer's (their rings have a reader
+//! there and one in the page's in-process senders).
 
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
@@ -67,6 +70,8 @@ pub(crate) struct WptPlayers {
     /// Elements whose players were refused or lost, for the page.
     refused: Vec<u64>,
     lost: Vec<u64>,
+    /// Capture sources handed to the media process.
+    captures: std::collections::HashSet<u64>,
 }
 
 impl std::fmt::Debug for WptPlayers {
@@ -78,14 +83,15 @@ impl std::fmt::Debug for WptPlayers {
 }
 
 /// Whether a load is one this module plays: a `MediaStream` whose tracks
-/// are all remote (and at least one).
-pub(crate) fn takes(cmd: &Command, params: &LoadParams) -> bool {
+/// are all remote or `playable` capture sources (and at least one).
+pub(crate) fn takes(cmd: &Command, params: &LoadParams, playable: impl Fn(u64) -> bool) -> bool {
     match cmd {
         Command::Load { .. } => params.stream.as_ref().is_some_and(|t| {
             !t.is_empty()
-                && t
-                    .iter()
-                    .all(|t| matches!(t.source, TrackSource::Remote(_)))
+                && t.iter().all(|t| match t.source {
+                    TrackSource::Remote(_) => true,
+                    TrackSource::Capture(s) => playable(s),
+                })
         }),
         _ => true,
     }
@@ -135,6 +141,28 @@ impl WptPlayers {
             loading: HashMap::new(),
             refused: Vec::new(),
             lost: Vec::new(),
+            captures: std::collections::HashSet::new(),
+        }
+    }
+
+    /// Hands capture source `source` to the media process (once).
+    pub(crate) fn add_capture(
+        &mut self,
+        source: u64,
+        ring: &rustomium_ipc::os::SharedMemory,
+        layout: rustomium_media::capture::SourceRing,
+    ) {
+        if self.captures.insert(source)
+            && let Err(e) = self.host.add_capture_source(source, ring.clone(), layout)
+        {
+            eprintln!("xtask: wpt media: capture source {source}: {e}");
+        }
+    }
+
+    /// Capture source `source` ended.
+    pub(crate) fn remove_capture(&mut self, source: u64) {
+        if self.captures.remove(&source) {
+            self.host.remove_capture_source(source);
         }
     }
 
@@ -200,9 +228,7 @@ impl WptPlayers {
             }
             let msg = self.client.recv_timeout(left)?;
             match &msg.event {
-                PlayerEvent::FrameGrab { request: r, frame }
-                    if msg.key == key && *r == request =>
-                {
+                PlayerEvent::FrameGrab { request: r, frame } if msg.key == key && *r == request => {
                     return Some((msg.load, frame.clone()));
                 }
                 _ => self.stash.push_back(msg),

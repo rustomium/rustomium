@@ -126,13 +126,17 @@ impl TrackConstraints {
     }
 }
 
-/// A `getUserMedia()` request (`None`: the kind is not asked for).
+/// A `getUserMedia()` request (`None`: the kind is not asked for), or a
+/// `getDisplayMedia()` one (`display` is set; `video` always is).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct CaptureRequest {
     /// `audio`.
     pub audio: Option<TrackConstraints>,
     /// `video`.
     pub video: Option<TrackConstraints>,
+    /// Screen capture: the display options (`getDisplayMedia()`).
+    #[serde(default)]
+    pub display: Option<super::display::DisplayOptions>,
 }
 
 impl CaptureRequest {
@@ -141,6 +145,15 @@ impl CaptureRequest {
         (self.audio.is_some() || self.video.is_some())
             && self.audio.as_ref().is_none_or(TrackConstraints::valid)
             && self.video.as_ref().is_none_or(TrackConstraints::valid)
+            && self
+                .display
+                .as_ref()
+                .is_none_or(|d| self.video.is_some() && d.valid())
+    }
+
+    /// Whether this is a screen capture (`getDisplayMedia()`).
+    pub fn is_display(&self) -> bool {
+        self.display.is_some()
     }
 }
 
@@ -165,6 +178,9 @@ pub struct GrantedTrack {
     pub auto_gain_control: bool,
     /// See `echo_cancellation`.
     pub noise_suppression: bool,
+    /// A screen capture's track: what it captures.
+    #[serde(default)]
+    pub display: Option<super::display::DisplayTrack>,
 }
 
 /// Why a request failed (`DOMException` names and Chrome's messages).
@@ -479,6 +495,7 @@ pub fn open_tracks(
             echo_cancellation: audio && flag(c.echo_cancellation),
             auto_gain_control: audio && flag(c.auto_gain_control),
             noise_suppression: audio && flag(c.noise_suppression),
+            display: None,
         };
         out.push(OpenedTrack {
             track,

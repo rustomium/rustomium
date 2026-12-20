@@ -99957,6 +99957,17 @@ scheduler/tentative/yield/yield-cross-origin-propagation.html
 scheduler/tentative/yield/yield-cross-origin-propagation.html#Test scheduler.yield() does not use propagated state in cross origin frames
 scheduler/tentative/yield/yield-same-origin-propagation.html
 scheduler/tentative/yield/yield-same-origin-propagation.html#Test scheduler.yield() uses propagated state in same origin frames
+screen-capture/delegate-request.https.sub.html#Display-capture request from a subframe fails without delegation when the top frame has user activation
+screen-capture/getdisplaymedia-after-discard.https.html#getDisplayMedia() in a discarded browsing context
+screen-capture/getdisplaymedia-framerate.https.html#getDisplayMedia() must adhere to frameRate if set
+screen-capture/permissions-policy-audio+video.https.sub.html
+screen-capture/permissions-policy-audio.https.sub.html
+screen-capture/permissions-policy-video.https.sub.html
+screen-capture/tentative/getdisplaymedia-captured-surface-resolution.https.html
+screen-capture/tentative/getdisplaymedia-captured-surface-resolution.https.html#applyConstraints() should not change the capabilities resolution and screenPixelRatio of captured surface type monitor
+screen-capture/tentative/getdisplaymedia-captured-surface-resolution.https.html#applyConstraints() should not change the capabilities resolution and screenPixelRatio of captured surface type window
+screen-capture/tentative/getdisplaymedia-captured-surface-resolution.https.html#getDisplayMedia() and screenPixelRatio for captured surface type monitor
+screen-capture/tentative/getdisplaymedia-captured-surface-resolution.https.html#getDisplayMedia() and screenPixelRatio for captured surface type window
 screen-wake-lock/chrome-bug-1348019.https.html
 screen-wake-lock/chrome-bug-1348019.https.html#Appending iframe in release event listener does not cause a crash when page visibility changes
 screen-wake-lock/idlharness.https.window.html#Navigator interface: attribute wakeLock

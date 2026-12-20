@@ -41,6 +41,14 @@ enum Action {
         String,
         Box<rustomium_media::capture::request::CaptureRequest>,
     ),
+    /// The screen-sharing picker (`getDisplayMedia()`): (request id,
+    /// origin, the request, the surfaces offered).
+    Display(
+        u64,
+        String,
+        Box<rustomium_media::capture::request::CaptureRequest>,
+        Vec<crate::capture::Pick>,
+    ),
 }
 
 #[derive(Debug, Clone)]
@@ -170,6 +178,46 @@ fn start_capture(
         crate::media::ensure_host(r, &net, tab_id)
             .then(|| {
                 crate::capture::open(tab_id, r.id(), id, origin, request, waker.clone());
+            })
+            .is_some()
+    });
+    if !started {
+        tab.page_reply(
+            id,
+            PageReply::Media(Err(rustomium_media::capture::request::CaptureError::new(
+                "AbortError",
+                "Starting videoinput failed",
+            ))),
+        );
+    }
+}
+
+/// Starts the screen capture the user picked (on a thread).
+fn start_display(
+    state: &mut WindowState,
+    tab_id: u64,
+    id: u64,
+    origin: String,
+    request: rustomium_media::capture::request::CaptureRequest,
+    pick: crate::capture::Pick,
+    waker: &rustomium_renderer::Waker,
+) {
+    let Some(tab) = tab_of(state, tab_id) else {
+        return;
+    };
+    let net = tab.net().clone();
+    let started = tab.renderer().is_some_and(|r| {
+        crate::media::ensure_host(r, &net, tab_id)
+            .then(|| {
+                crate::capture::open_display(
+                    tab_id,
+                    r.id(),
+                    id,
+                    origin,
+                    request,
+                    pick,
+                    waker.clone(),
+                );
             })
             .is_some()
     });
@@ -350,6 +398,7 @@ pub(super) fn request(
                         "Show notifications".into()
                     }],
                     fields: Vec::new(),
+                    choices: Vec::new(),
                     buttons: vec![
                         PromptButton::new("Block", false),
                         PromptButton::new("Allow", true),
@@ -373,6 +422,65 @@ pub(super) fn request(
                 == rustomium_net::SiteLock::for_url_str(&top);
             if !same_site || !secure_origin(&origin) || !secure_origin(&top) {
                 reply(state, PageReply::Media(Err(CaptureError::denied())));
+                return;
+            }
+            // Screen capture: the picker every time (nothing is stored but
+            // a denial set in the settings).
+            if request.is_display() {
+                let denied = crate::profile::permission(partition, &top, "display-capture")
+                    .as_deref()
+                    == Some("denied");
+                if denied || crate::capture::fake_ui() == Some(false) {
+                    reply(state, PageReply::Media(Err(CaptureError::denied())));
+                    return;
+                }
+                if crate::capture::fake_ui() == Some(true) {
+                    let pick = crate::capture::Pick::auto(&request);
+                    start_display(state, tab_id, id, origin, *request, pick, waker);
+                    return;
+                }
+                let (picks, labels): (Vec<_>, Vec<_>) =
+                    crate::capture::Pick::choices(&request).into_iter().unzip();
+                if picks.is_empty() {
+                    let e = if crate::screen_capture::supported() {
+                        CaptureError::new("NotFoundError", "Requested device not found")
+                    } else {
+                        crate::screen_capture::unsupported()
+                    };
+                    reply(state, PageReply::Media(Err(e)));
+                    return;
+                }
+                let waiting = with(|s| {
+                    s.prompts.iter().any(|p| {
+                        p.view.tab == tab_id
+                            && matches!(p.action, Action::Media(..) | Action::Display(..))
+                    })
+                });
+                if waiting {
+                    reply(state, PageReply::Media(Err(CaptureError::dismissed())));
+                    return;
+                }
+                let host = host_of(&top).to_owned();
+                let mut lines = vec!["Choose what to share:".to_owned()];
+                if request.audio.is_some() {
+                    lines.push("(audio is not shared)".to_owned());
+                }
+                queue(
+                    |tag| PagePromptView {
+                        tab: tab_id,
+                        tag,
+                        icon: Icon::Bell,
+                        title: format!("{host} wants to share your screen"),
+                        lines,
+                        fields: Vec::new(),
+                        choices: labels,
+                        buttons: vec![
+                            PromptButton::new("Cancel", false),
+                            PromptButton::new("Share", true),
+                        ],
+                    },
+                    Action::Display(id, origin, request, picks),
+                );
                 return;
             }
             let names = crate::capture::permissions_of(&request);
@@ -419,6 +527,7 @@ pub(super) fn request(
                     title: format!("{host} wants to"),
                     lines,
                     fields: Vec::new(),
+                    choices: Vec::new(),
                     buttons: vec![
                         PromptButton::new("Never allow", false),
                         PromptButton::new("Allow this time", false),
@@ -586,6 +695,7 @@ pub(super) fn request(
                         "{host} will be able to edit {name} until you close all tabs for this site"
                     )],
                     fields: Vec::new(),
+                    choices: Vec::new(),
                     buttons: vec![
                         PromptButton::new("Don't allow", false),
                         PromptButton::new("Allow", true),
@@ -625,6 +735,7 @@ pub(super) fn request(
                     title: format!("{what} copied to the clipboard"),
                     lines: vec![copied.chars().take(120).collect()],
                     fields: Vec::new(),
+                    choices: Vec::new(),
                     buttons: vec![PromptButton::new("Close", true)],
                 },
                 Action::Notification,
@@ -676,6 +787,7 @@ pub(super) fn request(
                     title: title.chars().take(80).collect(),
                     lines,
                     fields: Vec::new(),
+                    choices: Vec::new(),
                     buttons: vec![PromptButton::new("Close", false)],
                 },
                 Action::Notification,
@@ -808,6 +920,7 @@ pub(super) fn auth_required(tab: u64, url: &str, challenge: &str) {
                     secret: true,
                 },
             ],
+            choices: Vec::new(),
             buttons: vec![
                 PromptButton::new("Cancel", false),
                 PromptButton::new("Sign in", true),
@@ -859,6 +972,7 @@ impl App {
                 title: "Pop-ups blocked".into(),
                 lines,
                 fields: Vec::new(),
+                choices: Vec::new(),
                 buttons: vec![
                     PromptButton::new("Always allow", false),
                     PromptButton::new("Done", true),
@@ -982,6 +1096,20 @@ impl App {
                     start_capture(state, answer.tab, id, origin, *request, &waker);
                 }
             }
+            Action::Display(id, origin, request, picks) => {
+                use rustomium_media::capture::request::CaptureError;
+                let pick = match (answer.button, answer.choice) {
+                    (Some(1), Some(i)) => picks.get(i).cloned(),
+                    _ => None,
+                };
+                match pick {
+                    Some(pick) => {
+                        let waker = self.waker.clone();
+                        start_display(state, answer.tab, id, origin, *request, pick, &waker);
+                    }
+                    None => tab.page_reply(id, PageReply::Media(Err(CaptureError::denied()))),
+                }
+            }
         }
         sync_chrome(state);
         if state.shell.needs_redraw() {
@@ -1054,6 +1182,7 @@ impl App {
                         title: "Can't open this".into(),
                         lines: vec![line],
                         fields: Vec::new(),
+                        choices: Vec::new(),
                         buttons: vec![PromptButton::new("Close", true)],
                     },
                     Action::Notification,
@@ -1076,6 +1205,7 @@ impl App {
                                 "{host} will be able to edit files in {name} until you close all tabs for this site"
                             )],
                             fields: Vec::new(),
+                            choices: Vec::new(),
                             buttons: vec![
                                 PromptButton::new("Cancel", false),
                                 PromptButton::new("Edit files", true),
@@ -1112,6 +1242,7 @@ impl App {
                     title,
                     lines,
                     fields: Vec::new(),
+                    choices: Vec::new(),
                     buttons: vec![PromptButton::new("Close", true)],
                 },
                 Action::Notification,
@@ -1246,6 +1377,20 @@ impl App {
                     .shell
                     .set_tab_capture(t.id, crate::capture::tab_capture(t.id));
             }
+            // The sharing bar: while a tab of the window shares a surface.
+            let sharing = state.tabs.iter().find_map(|t| {
+                let (origin, surface) = crate::capture::tab_sharing(t.id)?;
+                let what = match surface {
+                    rustomium_media::capture::display::DisplaySurface::Monitor => "your screen",
+                    rustomium_media::capture::display::DisplaySurface::Window => "a window",
+                    rustomium_media::capture::display::DisplaySurface::Browser => "a tab",
+                };
+                Some(rustomium_ui::shell::SharingView {
+                    tab: t.id,
+                    text: format!("{} is sharing {what}.", host_of(&origin)),
+                })
+            });
+            changed |= state.shell.set_sharing(sharing);
             if changed {
                 state.window.request_redraw();
             }

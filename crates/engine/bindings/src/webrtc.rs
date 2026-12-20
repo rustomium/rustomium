@@ -66,6 +66,8 @@ pub const GLOBALS: &[&str] = &[
     "MediaDeviceInfo",
     "InputDeviceInfo",
     "OverconstrainedError",
+    "CaptureController",
+    "MediaStreamTrackProcessor",
 ];
 
 /// What the embedder's transport is told (on the page's thread).
@@ -919,11 +921,54 @@ fn n_get_user_media(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
             ));
         }
     }
-    if !request.valid() {
+    // Screen capture goes through `N.getDisplayMedia` only.
+    if !request.valid() || request.is_display() {
         return Ok(ret(
             json!({ "error": { "name": "TypeError", "message": "Invalid constraints" } }),
         ));
     }
+    Ok(Value::Bool(crate::browser::request_with_callback(
+        vm,
+        crate::browser::BrowserRequest::Media {
+            origin,
+            request: Box::new(request),
+        },
+        cb,
+    )))
+}
+
+/// `N.getDisplayMedia(requestJSON, callback)`: asks the browser for a
+/// screen capture (its picker); `true` if it went, or the error as JSON
+/// (the `display-capture` permissions policy refused). The page checked
+/// the options and the transient activation.
+fn n_get_display_media(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let json = arg_string(vm, &c.arg(0))?;
+    let cb = c.arg(1);
+    let request: rustomium_media::capture::request::CaptureRequest =
+        match serde_json::from_str(&json) {
+            Ok(r) => r,
+            Err(_) => {
+                return Ok(ret(
+                    json!({ "error": { "name": "TypeError", "message": "Invalid constraints" } }),
+                ));
+            }
+        };
+    if !crate::browser::current_policy_allows(vm, "display-capture") {
+        crate::dom::window::console_message(
+            vm,
+            "warn",
+            "[Violation] Permissions policy violation: display-capture is not allowed in this document.",
+        );
+        return Ok(ret(
+            json!({ "error": { "name": "NotAllowedError", "message": "Permission denied" } }),
+        ));
+    }
+    if !request.is_display() || !request.valid() {
+        return Ok(ret(
+            json!({ "error": { "name": "TypeError", "message": "Invalid constraints" } }),
+        ));
+    }
+    let (origin, _) = crate::browser::document_origins(vm);
     Ok(Value::Bool(crate::browser::request_with_callback(
         vm,
         crate::browser::BrowserRequest::Media {
@@ -1189,6 +1234,9 @@ const NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
     ("setSender", 4, n_set_sender),
     ("sendMedia", 7, n_send_media),
     ("getUserMedia", 2, n_get_user_media),
+    ("getDisplayMedia", 2, n_get_display_media),
+    ("fullyActive", 0, crate::locks::n_fully_active),
+    ("isTopLevel", 0, crate::browser::n_is_top_level),
     ("enumerateDevices", 1, n_enumerate_devices),
     ("stopCapture", 1, n_stop_capture),
     ("rtcShared", 1, crate::media::n_rtc_shared),
