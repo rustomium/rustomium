@@ -55,6 +55,7 @@ fn sign_in(tab: u64) -> PagePromptView {
                 secret: true,
             },
         ],
+        choices: Vec::new(),
         buttons: vec![
             PromptButton::new("Cancel", false),
             PromptButton::new("Sign in", true),
@@ -73,6 +74,7 @@ fn permission_prompt_buttons_answer() {
         title: "a.test wants to".into(),
         lines: vec!["Show notifications".into()],
         fields: Vec::new(),
+        choices: Vec::new(),
         buttons: vec![
             PromptButton::new("Block", false),
             PromptButton::new("Allow", true),
@@ -89,6 +91,7 @@ fn permission_prompt_buttons_answer() {
             tag: 3,
             button: Some(1),
             fields: Vec::new(),
+            choice: None,
         })]
     );
     assert!(s.page_prompt().is_none());
@@ -124,6 +127,7 @@ fn sign_in_prompt_takes_typed_credentials() {
             tag: 7,
             button: Some(1),
             fields: vec!["ann".into(), "pw!".into()],
+            choice: None,
         })]
     );
     // Escape closes a prompt without a button.
@@ -162,4 +166,61 @@ fn popups_button_and_fullscreen() {
     s.set_fullscreen(false);
     s.paint();
     assert_eq!(s.content_rect(), before);
+}
+
+#[test]
+fn picker_prompt_answers_with_the_chosen_surface() {
+    let mut s = shell();
+    let tab = s.tabs()[0].id;
+    s.show_page_prompt(Some(PagePromptView {
+        tab,
+        tag: 9,
+        icon: Icon::Bell,
+        title: "a.test wants to share your screen".into(),
+        lines: vec!["Choose what to share:".into()],
+        fields: Vec::new(),
+        choices: vec!["Entire screen 1".into(), "Window: Notes".into()],
+        buttons: vec![
+            PromptButton::new("Cancel", false),
+            PromptButton::new("Share", true),
+        ],
+    }));
+    let choices = s.page_prompt_choices();
+    assert_eq!(choices.len(), 2);
+    // The second surface, then Share.
+    click(&mut s, choices[1]);
+    assert!(s.take_commands().is_empty());
+    let (buttons, _) = s.page_prompt_widgets();
+    click(&mut s, buttons[1]);
+    assert_eq!(
+        s.take_commands(),
+        [ShellCommand::PagePrompt(PromptAnswer {
+            tab,
+            tag: 9,
+            button: Some(1),
+            fields: Vec::new(),
+            choice: Some(1),
+        })]
+    );
+    assert!(s.page_prompt().is_none());
+}
+
+#[test]
+fn sharing_bar_stops_sharing() {
+    use rustomium_ui::shell::SharingView;
+    let mut s = shell();
+    let tab = s.tabs()[0].id;
+    assert!(s.sharing().is_none());
+    let view = SharingView {
+        tab,
+        text: "a.test is sharing your screen.".into(),
+    };
+    assert!(s.set_sharing(Some(view.clone())));
+    assert!(!s.set_sharing(Some(view.clone())));
+    assert_eq!(s.sharing(), Some(&view));
+    let stop = s.stop_sharing_button();
+    click(&mut s, stop);
+    assert_eq!(s.take_commands(), [ShellCommand::StopSharing { tab }]);
+    assert!(s.set_sharing(None));
+    assert!(s.sharing().is_none());
 }

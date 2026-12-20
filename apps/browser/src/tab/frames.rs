@@ -199,7 +199,8 @@ impl Tab {
         }
     }
 
-    /// `getUserMedia()` of an out-of-process frame (WebRTC v3): allowed
+    /// `getUserMedia()` (and `getDisplayMedia()` with a picker without UI)
+    /// of an out-of-process frame (WebRTC v3): allowed
     /// when the iframe's `allow` attribute delegates the permission to
     /// the frame's committed origin and the **top-level** origin holds it
     /// (permission delegation, as Chrome); no prompt is shown for frames
@@ -224,8 +225,11 @@ impl Tab {
             && names.iter().all(|n| {
                 rustomium_bindings::browser::allow_delegates(f.allow.as_deref(), n, origin)
             });
+        // Screen capture needs the picker, which frames do not show yet:
+        // only a picker without UI grants it.
         let granted = crate::capture::fake_ui() == Some(true)
             || (crate::capture::fake_ui().is_none()
+                && !request.is_display()
                 && names
                     .iter()
                     .all(|n| crate::capture::granted(self.partition, &top, n)));

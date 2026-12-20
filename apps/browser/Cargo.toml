@@ -81,8 +81,9 @@ media-asm = ["media", "rustomium-media/asm"]
 media-no-asm = ["media", "rustomium-media/no-asm"]
 
 [target.'cfg(windows)'.dependencies]
-# Console attachment and message boxes for the GUI-subsystem executable (src/console.rs).
-windows-sys.workspace = true
+# Console attachment and message boxes for the GUI-subsystem executable (src/console.rs);
+# the screens and windows of the screen-sharing picker (src/screen_capture/windows.rs).
+windows-sys = { workspace = true, features = ["Win32_Graphics_Dwm"] }
 # Several clipboard formats in one write (text, CF_HTML, PNG, CF_DIBV5, web
 # custom formats; src/clipboard.rs). Already in the tree through arboard; BSL-1.0.
 clipboard-win.workspace = true
@@ -90,13 +91,27 @@ clipboard-win.workspace = true
 # WinRT, already in the tree through wgpu and cpal).
 # The share sheet for Web Share (src/share.rs).
 # Gamepads that are not XInput devices (src/gamepad/windows.rs).
+# Screen capture through Windows.Graphics.Capture on Direct3D 11
+# (src/screen_capture/windows.rs; d3d11.dll and dxgi.dll are in every Windows).
 windows = { workspace = true, features = [
     "ApplicationModel_DataTransfer",
     "Foundation",
     "Foundation_Collections",
     "Gaming_Input",
+    "Graphics",
+    "Graphics_Capture",
+    "Graphics_DirectX",
+    "Graphics_DirectX_Direct3D11",
     "Media",
     "Media_Playback",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Gdi",
+    "Win32_System_WinRT",
+    "Win32_System_WinRT_Direct3D11",
+    "Win32_System_WinRT_Graphics_Capture",
     "Win32_UI_Shell",
 ] }
 

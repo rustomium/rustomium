@@ -28,6 +28,7 @@ mod omnibox;
 mod overlays;
 mod pdf_bar;
 mod prompt;
+mod share_bar;
 
 pub use access::ShellAccessTree;
 pub use bookmarks::{
@@ -44,6 +45,7 @@ pub use overlays::{
 };
 pub use pdf_bar::{PdfAction, PdfState};
 pub use prompt::{PagePromptView, PromptAnswer, PromptButton, PromptField};
+pub use share_bar::SharingView;
 
 /// Edge or corner of the window used for interactive resizing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -237,6 +239,12 @@ pub enum ShellCommand {
     /// The camera/microphone indicator in tab `tab` was clicked: stop the
     /// tab's capture (WebRTC v3).
     StopTabCapture {
+        /// The tab.
+        tab: u64,
+    },
+    /// "Stop sharing" in the sharing bar: end tab `tab`'s screen capture
+    /// (`getDisplayMedia()`).
+    StopSharing {
         /// The tab.
         tab: u64,
     },
@@ -579,6 +587,8 @@ pub struct BrowserShell {
     find: FindBar,
     /// The PDF viewer's toolbar.
     pdf: pdf_bar::PdfBar,
+    /// The screen-sharing bar.
+    share: share_bar::ShareBar,
     /// Tab dragging (UI-004).
     drag: drag::DragState,
     /// Downloads button and bubble, password bubble, sign-in dropdown,
@@ -721,6 +731,8 @@ impl BrowserShell {
         );
         // PDF toolbar (shown while the active tab shows a PDF).
         let pdf = pdf_bar::PdfBar::new(&mut ui, root);
+        // Screen-sharing bar (shown while a tab of the window shares).
+        let share = share_bar::ShareBar::new(&mut ui, root);
         // Find bar (hidden until Ctrl+F): a panel at the right edge,
         // under the toolbar.
         let find_row = ui.add(
@@ -819,6 +831,7 @@ impl BrowserShell {
                 query: String::new(),
             },
             pdf,
+            share,
             drag,
             overlays,
             field_menu,
@@ -2066,6 +2079,7 @@ impl BrowserShell {
                 ActionKind::MiddleClick if self.bookmark_middle_click(source) => {}
                 ActionKind::Submit(_) if self.bookmark_submit(source) => {}
                 ActionKind::Click if self.pdf_click(source) => {}
+                ActionKind::Click if self.share_click(source) => {}
                 ActionKind::Submit(ref text) if self.pdf_submit(source, text) => {}
                 ActionKind::Submit(_) if self.prompt_submit(source) => {}
                 ActionKind::Click => {
