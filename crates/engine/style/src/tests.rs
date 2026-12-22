@@ -3335,6 +3335,26 @@ fn has_invalidation_skips_ancestors_out_of_reach() {
 }
 
 #[test]
+fn text_changes_skip_has_arguments_they_cannot_change() {
+    // New text cannot make an element match `:has(.hit)`; it can make one
+    // match `:has(:empty)`.
+    let page = |selector: &str| {
+        format!(
+            "<style>div:has({selector}) {{ color: red }}</style><div><div><p id=p>x</p></div></div>"
+        )
+    };
+    let edit = |dom: &mut Dom, d: NodeId| {
+        let text = dom.first_child(by_id(dom, d, "p")).expect("text");
+        dom.replace_data(text, 0, 1, "");
+    };
+    let before = crate::stylist::has_evaluations();
+    check_incremental(&page(".hit"), edit);
+    assert_eq!(crate::stylist::has_evaluations(), before);
+    check_incremental(&page(":empty"), edit);
+    assert!(crate::stylist::has_evaluations() >= before + 2);
+}
+
+#[test]
 fn has_with_complex_relative_selectors() {
     // The compound next to the anchor is checked first; results must not
     // change: a match deep below a child, none without that child, and
