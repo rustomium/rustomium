@@ -74,10 +74,7 @@ mod tests {
         assert_eq!(c.verdict(t0 + Duration::from_millis(4999)), Verdict::Fresh);
         assert_eq!(c.next_change(t0), t0 + DISCONNECTED_AFTER);
         assert_eq!(c.verdict(t0 + DISCONNECTED_AFTER), Verdict::Disconnected);
-        assert_eq!(
-            c.next_change(t0 + DISCONNECTED_AFTER),
-            t0 + FAILED_AFTER
-        );
+        assert_eq!(c.next_change(t0 + DISCONNECTED_AFTER), t0 + FAILED_AFTER);
         assert_eq!(c.verdict(t0 + FAILED_AFTER), Verdict::Expired);
     }
 

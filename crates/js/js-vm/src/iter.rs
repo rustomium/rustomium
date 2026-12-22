@@ -50,11 +50,13 @@ impl Vm {
         {
             return None;
         }
-        if !matches!(self.obj(ap).props.get_data(&self.shapes, key), Some(Value::Object(f)) if f == values) {
+        if !matches!(self.obj(ap).props.get_data(&self.shapes, key), Some(Value::Object(f)) if f == values)
+        {
             return None;
         }
         let next_key = &self.keys.next;
-        if !matches!(self.obj(aip).props.get_data(&self.shapes, next_key), Some(Value::Object(f)) if f == next) {
+        if !matches!(self.obj(aip).props.get_data(&self.shapes, next_key), Some(Value::Object(f)) if f == next)
+        {
             return None;
         }
         let slots = self.slot_values([Value::Object(o), Value::Number(0.0), Value::Number(1.0)]);

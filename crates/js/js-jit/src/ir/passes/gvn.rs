@@ -511,175 +511,183 @@ fn reads(g: &Graph, v: ValueId) -> Reads {
 /// accumulator, a bridging or exiting terminator reads every slot).
 fn frame_stores_live(g: &mut Graph, order: &[BlockId], dead: &mut [bool], st: &mut Stats) {
     let sinks = {
-    let g: &Graph = g;
-    // Slot numbering: the accumulator 0, register r at r + 1.
-    let mut nslots = 1usize;
-    let mut note = |s: Slot| {
-        if let Slot::Reg(r) = s {
-            nslots = nslots.max(r as usize + 2);
-        }
-    };
-    for d in &g.insts {
-        if let Op::FrameStore(s) | Op::FrameLoad(s) = d.op {
-            note(s);
-        }
-    }
-    for s in &g.states {
-        for &(r, _) in &s.regs {
-            note(Slot::Reg(r));
-        }
-    }
-    let idx = |s: Slot| match s {
-        Slot::Acc => 0,
-        Slot::Reg(r) => r as usize + 1,
-    };
-    let words = nslots.div_ceil(64);
-    let n = g.blocks.len();
-    let all = || vec![u64::MAX; words];
-    let none = || vec![0u64; words];
-    let set = |b: &mut [u64], i: usize| b[i / 64] |= 1 << (i % 64);
-    let clear = |b: &mut [u64], i: usize| b[i / 64] &= !(1 << (i % 64));
-    let get = |b: &[u64], i: usize| b[i / 64] >> (i % 64) & 1 != 0;
-    let insts: Vec<Vec<ValueId>> = g
-        .blocks
-        .iter()
-        .map(|b| b.insts.iter().copied().filter(|v| !dead[v.index()]).collect())
-        .collect();
-    // What the terminator reads.
-    let term_reads = |b: BlockId| -> Vec<u64> {
-        match &g.block(b).term {
-            Term::Jump(_) | Term::Branch { .. } => none(),
-            Term::Return { .. } => {
-                let mut x = none();
-                set(&mut x, 0);
-                x
+        let g: &Graph = g;
+        // Slot numbering: the accumulator 0, register r at r + 1.
+        let mut nslots = 1usize;
+        let mut note = |s: Slot| {
+            if let Slot::Reg(r) = s {
+                nslots = nslots.max(r as usize + 2);
             }
-            _ => all(),
+        };
+        for d in &g.insts {
+            if let Op::FrameStore(s) | Op::FrameLoad(s) = d.op {
+                note(s);
+            }
         }
-    };
-    // Applies instruction `v` backwards to `live`; returns whether it is a
-    // store to a dead slot.
-    let step = |live: &mut Vec<u64>, v: ValueId| -> bool {
-        match reads(g, v) {
-            Reads::Nothing => {
-                if let Op::FrameStore(s) = g.inst(v).op {
-                    let i = idx(s);
-                    let was = get(live, i);
-                    clear(live, i);
-                    return !was;
+        for s in &g.states {
+            for &(r, _) in &s.regs {
+                note(Slot::Reg(r));
+            }
+        }
+        let idx = |s: Slot| match s {
+            Slot::Acc => 0,
+            Slot::Reg(r) => r as usize + 1,
+        };
+        let words = nslots.div_ceil(64);
+        let n = g.blocks.len();
+        let all = || vec![u64::MAX; words];
+        let none = || vec![0u64; words];
+        let set = |b: &mut [u64], i: usize| b[i / 64] |= 1 << (i % 64);
+        let clear = |b: &mut [u64], i: usize| b[i / 64] &= !(1 << (i % 64));
+        let get = |b: &[u64], i: usize| b[i / 64] >> (i % 64) & 1 != 0;
+        let insts: Vec<Vec<ValueId>> = g
+            .blocks
+            .iter()
+            .map(|b| {
+                b.insts
+                    .iter()
+                    .copied()
+                    .filter(|v| !dead[v.index()])
+                    .collect()
+            })
+            .collect();
+        // What the terminator reads.
+        let term_reads = |b: BlockId| -> Vec<u64> {
+            match &g.block(b).term {
+                Term::Jump(_) | Term::Branch { .. } => none(),
+                Term::Return { .. } => {
+                    let mut x = none();
+                    set(&mut x, 0);
+                    x
+                }
+                _ => all(),
+            }
+        };
+        // Applies instruction `v` backwards to `live`; returns whether it is a
+        // store to a dead slot.
+        let step = |live: &mut Vec<u64>, v: ValueId| -> bool {
+            match reads(g, v) {
+                Reads::Nothing => {
+                    if let Op::FrameStore(s) = g.inst(v).op {
+                        let i = idx(s);
+                        let was = get(live, i);
+                        clear(live, i);
+                        return !was;
+                    }
+                }
+                Reads::One(s) => set(live, idx(s)),
+                Reads::NotHeld(sid) => {
+                    let stt = g.state(sid);
+                    let mut held = none();
+                    if stt.acc.is_some() {
+                        set(&mut held, 0);
+                    }
+                    for &(r, _) in &stt.regs {
+                        set(&mut held, idx(Slot::Reg(r)));
+                    }
+                    for (w, h) in live.iter_mut().zip(&held) {
+                        *w |= !h;
+                    }
+                }
+                Reads::All => *live = all(),
+            }
+            false
+        };
+        // Backward liveness to a fixed point.
+        let succs: Vec<Vec<BlockId>> = (0..n).map(|b| g.succs(BlockId(b as u32))).collect();
+        let mut live_in: Vec<Vec<u64>> = vec![none(); n];
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for &b in order.iter().rev() {
+                let mut live = term_reads(b);
+                for s in &succs[b.index()] {
+                    for (w, x) in live.iter_mut().zip(&live_in[s.index()]) {
+                        *w |= x;
+                    }
+                }
+                for &v in insts[b.index()].iter().rev() {
+                    step(&mut live, v);
+                }
+                if live != live_in[b.index()] {
+                    live_in[b.index()] = live;
+                    changed = true;
                 }
             }
-            Reads::One(s) => set(live, idx(s)),
-            Reads::NotHeld(sid) => {
-                let stt = g.state(sid);
-                let mut held = none();
-                if stt.acc.is_some() {
-                    set(&mut held, 0);
-                }
-                for &(r, _) in &stt.regs {
-                    set(&mut held, idx(Slot::Reg(r)));
-                }
-                for (w, h) in live.iter_mut().zip(&held) {
-                    *w |= !h;
-                }
-            }
-            Reads::All => *live = all(),
         }
-        false
-    };
-    // Backward liveness to a fixed point.
-    let succs: Vec<Vec<BlockId>> = (0..n).map(|b| g.succs(BlockId(b as u32))).collect();
-    let mut live_in: Vec<Vec<u64>> = vec![none(); n];
-    let mut changed = true;
-    while changed {
-        changed = false;
-        for &b in order.iter().rev() {
+        // Stores to slots dead after them.
+        let mut live_out = vec![none(); n];
+        for &b in order {
             let mut live = term_reads(b);
             for s in &succs[b.index()] {
                 for (w, x) in live.iter_mut().zip(&live_in[s.index()]) {
                     *w |= x;
                 }
             }
+            live_out[b.index()] = live.clone();
             for &v in insts[b.index()].iter().rev() {
-                step(&mut live, v);
-            }
-            if live != live_in[b.index()] {
-                live_in[b.index()] = live;
-                changed = true;
-            }
-        }
-    }
-    // Stores to slots dead after them.
-    let mut live_out = vec![none(); n];
-    for &b in order {
-        let mut live = term_reads(b);
-        for s in &succs[b.index()] {
-            for (w, x) in live.iter_mut().zip(&live_in[s.index()]) {
-                *w |= x;
+                if step(&mut live, v) {
+                    dead[v.index()] = true;
+                    st.stores += 1;
+                }
             }
         }
-        live_out[b.index()] = live.clone();
-        for &v in insts[b.index()].iter().rev() {
-            if step(&mut live, v) {
-                dead[v.index()] = true;
-                st.stores += 1;
-            }
-        }
-    }
-    // Stores only frame states read: a store whose slot, up to the next
-    // store to it in the block or the block's end (where the slot must be
-    // dead), is read by nothing but the states of deopt-only operations
-    // and back-edge safepoints. Those states then hold the value instead
-    // (each gets its own copy), and the store goes: the slot is written
-    // only if the code leaves there.
-    let mut sinks: Vec<(ValueId, Slot, ValueId, Vec<ValueId>)> = Vec::new();
-    for &b in order {
-        let list = &insts[b.index()];
-        for (k, &v) in list.iter().enumerate() {
-            let Op::FrameStore(slot) = g.inst(v).op else { continue };
-            if dead[v.index()] {
-                continue;
-            }
-            let i = idx(slot);
-            let mut readers = Vec::new();
-            let mut ok = None;
-            for &w in &list[k + 1..] {
-                match reads(g, w) {
-                    Reads::Nothing => {
-                        if g.inst(w).op == Op::FrameStore(slot) {
-                            ok = Some(true);
-                            break;
+        // Stores only frame states read: a store whose slot, up to the next
+        // store to it in the block or the block's end (where the slot must be
+        // dead), is read by nothing but the states of deopt-only operations
+        // and back-edge safepoints. Those states then hold the value instead
+        // (each gets its own copy), and the store goes: the slot is written
+        // only if the code leaves there.
+        let mut sinks: Vec<(ValueId, Slot, ValueId, Vec<ValueId>)> = Vec::new();
+        for &b in order {
+            let list = &insts[b.index()];
+            for (k, &v) in list.iter().enumerate() {
+                let Op::FrameStore(slot) = g.inst(v).op else {
+                    continue;
+                };
+                if dead[v.index()] {
+                    continue;
+                }
+                let i = idx(slot);
+                let mut readers = Vec::new();
+                let mut ok = None;
+                for &w in &list[k + 1..] {
+                    match reads(g, w) {
+                        Reads::Nothing => {
+                            if g.inst(w).op == Op::FrameStore(slot) {
+                                ok = Some(true);
+                                break;
+                            }
                         }
-                    }
-                    Reads::One(s2) => {
-                        if s2 == slot {
+                        Reads::One(s2) => {
+                            if s2 == slot {
+                                ok = Some(false);
+                                break;
+                            }
+                        }
+                        Reads::NotHeld(sid) => {
+                            let stt = g.state(sid);
+                            let held = match slot {
+                                Slot::Acc => stt.acc.is_some(),
+                                Slot::Reg(r) => stt.regs.iter().any(|&(q, _)| q == r),
+                            };
+                            if !held {
+                                readers.push(w);
+                            }
+                        }
+                        Reads::All => {
                             ok = Some(false);
                             break;
                         }
                     }
-                    Reads::NotHeld(sid) => {
-                        let stt = g.state(sid);
-                        let held = match slot {
-                            Slot::Acc => stt.acc.is_some(),
-                            Slot::Reg(r) => stt.regs.iter().any(|&(q, _)| q == r),
-                        };
-                        if !held {
-                            readers.push(w);
-                        }
-                    }
-                    Reads::All => {
-                        ok = Some(false);
-                        break;
-                    }
+                }
+                let ok = ok.unwrap_or_else(|| !get(&live_out[b.index()], i));
+                if ok && !readers.is_empty() {
+                    sinks.push((v, slot, g.inst(v).args[0], readers));
                 }
             }
-            let ok = ok.unwrap_or_else(|| !get(&live_out[b.index()], i));
-            if ok && !readers.is_empty() {
-                sinks.push((v, slot, g.inst(v).args[0], readers));
-            }
         }
-    }
-    sinks
+        sinks
     };
     for (store, slot, val, readers) in sinks {
         // A later store of the same block may have sunk into the same

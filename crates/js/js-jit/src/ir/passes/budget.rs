@@ -66,7 +66,10 @@ pub(crate) fn run(g: &mut Graph) -> Stats {
     // Each block's innermost loop (the smallest body holding it).
     let bodies = super::licm::bodies(g);
     let mut inner: Vec<Option<usize>> = vec![None; n];
-    let sizes: Vec<usize> = bodies.iter().map(|b| b.iter().filter(|&&x| x).count()).collect();
+    let sizes: Vec<usize> = bodies
+        .iter()
+        .map(|b| b.iter().filter(|&&x| x).count())
+        .collect();
     for (li, body) in bodies.iter().enumerate() {
         for (bi, &inside) in body.iter().enumerate() {
             if inside && inner[bi].is_none_or(|o| sizes[li] < sizes[o]) {
@@ -89,7 +92,11 @@ pub(crate) fn run(g: &mut Graph) -> Stats {
             if !body[b.index()] {
                 continue;
             }
-            let own = if inner[b.index()] == Some(li) { charge[b.index()] } else { 0 };
+            let own = if inner[b.index()] == Some(li) {
+                charge[b.index()]
+            } else {
+                0
+            };
             let from = if b == l.header {
                 Some(0)
             } else {
@@ -117,7 +124,11 @@ pub(crate) fn run(g: &mut Graph) -> Stats {
     if let Some(&(_, entry)) = g.entries.iter().find(|&&(pc, _)| pc == 0) {
         let mut dist = vec![u64::MAX; n];
         for &b in &order {
-            let own = if inner[b.index()].is_none() { charge[b.index()] } else { 0 };
+            let own = if inner[b.index()].is_none() {
+                charge[b.index()]
+            } else {
+                0
+            };
             let from = if b == entry {
                 Some(0)
             } else {
@@ -147,7 +158,15 @@ pub(crate) fn run(g: &mut Graph) -> Stats {
     for (b, sum) in placed {
         let pc = g.block(b).pc;
         let n = sum.min(u64::from(u32::MAX)) as u32;
-        let v = g.push(b, Op::Charge(n), Vec::new(), Rep::Tagged, Type::BOT, None, pc);
+        let v = g.push(
+            b,
+            Op::Charge(n),
+            Vec::new(),
+            Rep::Tagged,
+            Type::BOT,
+            None,
+            pc,
+        );
         // First in the block (before the back edge's `Safepoint`).
         let insts = &mut g.block_mut(b).insts;
         insts.pop();

@@ -3726,7 +3726,10 @@ pub fn parse_shorthand(id: ShorthandId, value: &[ComponentValue]) -> Option<Pars
                     L::WebkitTextStrokeWidth,
                     V::LineWidth(width.unwrap_or(LineWidth::Length(SpecifiedLP::px(0.0)))),
                 ),
-                (L::WebkitTextStrokeColor, V::Color(color.unwrap_or(SpecifiedColor::CurrentColor))),
+                (
+                    L::WebkitTextStrokeColor,
+                    V::Color(color.unwrap_or(SpecifiedColor::CurrentColor)),
+                ),
             ]
         }
         S::PageBreakBefore | S::PageBreakAfter | S::PageBreakInside => {

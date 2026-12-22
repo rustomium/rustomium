@@ -1703,7 +1703,9 @@ mod tests {
     fn nested_lists_cross_in_messages() {
         let nested = |lists: usize| {
             let mut list = DisplayList::new();
-            list.push_clip(Shape::Path(crate::Path::rect(Rect::new(0.0, 0.0, 9.0, 9.0))));
+            list.push_clip(Shape::Path(crate::Path::rect(Rect::new(
+                0.0, 0.0, 9.0, 9.0,
+            ))));
             list.pop();
             for _ in 0..lists {
                 let mut outer = DisplayList::new();

@@ -2053,8 +2053,7 @@ pub mod activation {
             })
             && {
                 let w = crate::wrap(vm, el);
-                crate::view::call_hook(vm, "commandActivate", &[w])?
-                    .is_some_and(|v| v.to_boolean())
+                crate::view::call_hook(vm, "commandActivate", &[w])?.is_some_and(|v| v.to_boolean())
             };
         if !disabled
             && !commanded

@@ -33,7 +33,10 @@ thread_local! {
 /// tab is active and the window focused): hides the cursor and holds it
 /// in the window. Returns whether it locked.
 pub(super) fn lock(state: &mut WindowState, tab: u64) -> bool {
-    if LOCK.with_borrow(|l| l.as_ref().is_some_and(|l| l.window == state.id && l.tab == tab)) {
+    if LOCK.with_borrow(|l| {
+        l.as_ref()
+            .is_some_and(|l| l.window == state.id && l.tab == tab)
+    }) {
         return true;
     }
     unlock(state, true);
@@ -63,9 +66,7 @@ pub(super) fn lock(state: &mut WindowState, tab: u64) -> bool {
 /// Unlocks the pointer of `state`'s window, if locked; the page is told
 /// when `notify` (the browser ended the lock, not the page).
 pub(super) fn unlock(state: &mut WindowState, notify: bool) {
-    let Some(lock) = LOCK.with_borrow_mut(|l| {
-        l.take_if(|l| l.window == state.id)
-    }) else {
+    let Some(lock) = LOCK.with_borrow_mut(|l| l.take_if(|l| l.window == state.id)) else {
         return;
     };
     let _ = state.window.set_cursor_grab(CursorGrabMode::None);

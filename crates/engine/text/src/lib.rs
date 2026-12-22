@@ -35,8 +35,7 @@ pub use context::{
 };
 pub use font::{
     Blob, Font, FontFamily, FontFeature, FontMetrics, FontVariation, FontWeight, OutlineCommand,
-    SmallCaps,
-    TextStyle,
+    SmallCaps, TextStyle,
 };
 pub use lines::Line;
 pub use shape::{ClusterExtent, ShapedGlyph, ShapedRun, ShapedText};

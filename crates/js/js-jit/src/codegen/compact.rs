@@ -230,9 +230,13 @@ impl Tx<'_, '_> {
         let (fwd, next) = self.compact_forward(cell);
         let (fi, fg) = self.word_handle(next);
         let nb = self.b.create_block();
-        self.b
-            .ins()
-            .brif(fwd, fb, &[BlockArg::Value(fi), BlockArg::Value(fg)], nb, &[]);
+        self.b.ins().brif(
+            fwd,
+            fb,
+            &[BlockArg::Value(fi), BlockArg::Value(fg)],
+            nb,
+            &[],
+        );
         self.b.switch_to_block(nb);
         if let Some(sv) = stored {
             let needs = self.compact_needs_barrier(cell);
@@ -317,11 +321,10 @@ impl Tx<'_, '_> {
     /// word (the slot-table object's word when it is).
     pub(crate) fn compact_forward(&mut self, cell: V) -> (V, V) {
         let shape = self.b.ins().load(types::I32, mem(), cell, 0);
-        let fwd = self.b.ins().icmp_imm_s(
-            IntCC::Equal,
-            shape,
-            i64::from(COMPACT_FORWARDED as i32),
-        );
+        let fwd = self
+            .b
+            .ins()
+            .icmp_imm_s(IntCC::Equal, shape, i64::from(COMPACT_FORWARDED as i32));
         let next = self.b.ins().load(types::I64, mem(), cell, 8);
         (fwd, next)
     }
@@ -351,10 +354,15 @@ impl Tx<'_, '_> {
         if !self.code.follow_forwarded {
             // A dominating guard passed on the compact header: not
             // forwarded.
-            return self.split_repr(repr, ty, |t| fat(t, w), |t| {
-                let cell = t.compact_cell(o, w, None);
-                compact(t, cell)
-            });
+            return self.split_repr(
+                repr,
+                ty,
+                |t| fat(t, w),
+                |t| {
+                    let cell = t.compact_cell(o, w, None);
+                    compact(t, cell)
+                },
+            );
         }
         let fb = self.b.create_block();
         let wp = self.b.append_block_param(fb, types::I64);

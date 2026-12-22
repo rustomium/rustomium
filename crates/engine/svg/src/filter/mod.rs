@@ -304,9 +304,7 @@ impl Renderer<'_> {
         transform: Affine,
     ) -> Option<DisplayList> {
         let filters = self.style_for(node, None, false).svg.filter.clone()?;
-        self.filter_html_with(
-            node, &filters, content, border_box, transform, false, None,
-        )
+        self.filter_html_with(node, &filters, content, border_box, transform, false, None)
     }
 
     /// [`Self::filter_html`] with the filter functions `filters` (a

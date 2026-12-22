@@ -352,10 +352,8 @@ impl GcHooks for DomGc {
             self.lost.clear();
         }
         let minor = marker.is_minor();
-        let light = minor
-            && !diagnostic
-            && light_minor()
-            && !self.quiescent(&env, &env.state.borrow());
+        let light =
+            minor && !diagnostic && light_minor() && !self.quiescent(&env, &env.state.borrow());
         if !diagnostic {
             self.minor = minor;
             self.marking = true;

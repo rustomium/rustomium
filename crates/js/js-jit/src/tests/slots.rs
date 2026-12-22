@@ -255,7 +255,11 @@ fn compiled_code_follows_forwarded_in(src: &str) {
         assert!(jit.enable_inline_objects(&vm));
         jit.set_opt(opt);
         vm.set_jit(Some(jit.clone() as Rc<dyn JitBackend>), threshold);
-        assert_eq!(eval(&mut vm, src), expected, "threshold {threshold}, opt {opt:?}");
+        assert_eq!(
+            eval(&mut vm, src),
+            expected,
+            "threshold {threshold}, opt {opt:?}"
+        );
     }
     for (threshold, stubs, opt) in [(0, true, None), (0, false, Some(0)), (3, true, Some(2))] {
         let mut vm = new_vm();
@@ -265,6 +269,10 @@ fn compiled_code_follows_forwarded_in(src: &str) {
         jit.set_template_sync_max(Some(true), Some(stubs), None);
         jit.set_opt(opt);
         vm.set_jit(Some(jit.clone() as Rc<dyn JitBackend>), threshold);
-        assert_eq!(eval(&mut vm, src), expected, "template, threshold {threshold}, opt {opt:?}");
+        assert_eq!(
+            eval(&mut vm, src),
+            expected,
+            "template, threshold {threshold}, opt {opt:?}"
+        );
     }
 }

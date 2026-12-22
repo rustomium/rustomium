@@ -1616,7 +1616,11 @@ pub(crate) fn analyze(
     let candidate: Vec<bool> = (0..nr)
         .map(|r| evidence[r] && native_use[r] && !force_boxed[r] && !object_use[r])
         .collect();
-    let counter = if int_counters() { counters(insns, nr) } else { vec![false; nr] };
+    let counter = if int_counters() {
+        counters(insns, nr)
+    } else {
+        vec![false; nr]
+    };
 
     // ------------------------------------------- feedback, speculation
     let feedback = code.feedback.as_deref();
@@ -1889,7 +1893,11 @@ pub(crate) fn analyze(
                         && !conservative
                         && !no_star
                     {
-                        t = if counter[r as usize] && !no_int[pc] { Ty::I32 } else { Ty::F64 };
+                        t = if counter[r as usize] && !no_int[pc] {
+                            Ty::I32
+                        } else {
+                            Ty::F64
+                        };
                     }
                     new_ty[r as usize] = new_ty[r as usize].join(t);
                 }
@@ -1901,7 +1909,11 @@ pub(crate) fn analyze(
                         && !conservative
                         && !no_star
                     {
-                        t = if counter[dst as usize] && !no_int[pc] { Ty::I32 } else { Ty::F64 };
+                        t = if counter[dst as usize] && !no_int[pc] {
+                            Ty::I32
+                        } else {
+                            Ty::F64
+                        };
                     }
                     new_ty[dst as usize] = new_ty[dst as usize].join(t);
                 }

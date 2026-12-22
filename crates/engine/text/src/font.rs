@@ -526,7 +526,12 @@ impl Font {
                 (self.sink)(OutlineCommand::LineTo(self.x + x, self.y - y));
             }
             fn quad_to(&mut self, cx0: f32, cy0: f32, x: f32, y: f32) {
-                (self.sink)(OutlineCommand::QuadTo(self.x + cx0, self.y - cy0, self.x + x, self.y - y));
+                (self.sink)(OutlineCommand::QuadTo(
+                    self.x + cx0,
+                    self.y - cy0,
+                    self.x + x,
+                    self.y - y,
+                ));
             }
             fn curve_to(&mut self, cx0: f32, cy0: f32, cx1: f32, cy1: f32, x: f32, y: f32) {
                 (self.sink)(OutlineCommand::CurveTo(
@@ -557,7 +562,11 @@ impl Font {
             let Some(outline) = outlines.get(skrifa::GlyphId::new(id)) else {
                 continue;
             };
-            let mut pen = Pen { x, y, sink: &mut *sink };
+            let mut pen = Pen {
+                x,
+                y,
+                sink: &mut *sink,
+            };
             // An unreadable glyph only loses its own outline.
             let _ = outline.draw(DrawSettings::unhinted(Size::new(size), location), &mut pen);
         }

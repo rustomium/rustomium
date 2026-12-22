@@ -112,11 +112,16 @@ impl AsciiOrder {
                 .iter()
                 .filter(|&&o| order.primary[o as usize] == order.primary[ch as usize])
                 .count();
-            let expect = if (ch as u8).is_ascii_alphabetic() { 2 } else { 1 };
+            let expect = if (ch as u8).is_ascii_alphabetic() {
+                2
+            } else {
+                1
+            };
             if alone != expect || order.primary[lower as usize] != order.primary[ch as usize] {
                 return None;
             }
-            if (ch as u8).is_ascii_uppercase() && order.full[lower as usize] > order.full[ch as usize]
+            if (ch as u8).is_ascii_uppercase()
+                && order.full[lower as usize] > order.full[ch as usize]
             {
                 return None;
             }
@@ -129,8 +134,10 @@ impl AsciiOrder {
         ];
         for x in samples {
             for y in samples {
-                let (xu, yu): (Vec<u16>, Vec<u16>) =
-                    (x.iter().map(|&b| u16::from(b)).collect(), y.iter().map(|&b| u16::from(b)).collect());
+                let (xu, yu): (Vec<u16>, Vec<u16>) = (
+                    x.iter().map(|&b| u16::from(b)).collect(),
+                    y.iter().map(|&b| u16::from(b)).collect(),
+                );
                 if order.compare(&xu, &yu) != Some(c.compare_utf16(&xu, &yu)) {
                     return None;
                 }
@@ -162,12 +169,18 @@ impl AsciiOrder {
                 }
                 o => {
                     // The rest must still be printable ASCII.
-                    a[k + 1..].iter().chain(&b[k + 1..]).try_for_each(|&u| rank(u).map(drop))?;
+                    a[k + 1..]
+                        .iter()
+                        .chain(&b[k + 1..])
+                        .try_for_each(|&u| rank(u).map(drop))?;
                     return Some(o);
                 }
             }
         }
-        a[n..].iter().chain(&b[n..]).try_for_each(|&u| rank(u).map(drop))?;
+        a[n..]
+            .iter()
+            .chain(&b[n..])
+            .try_for_each(|&u| rank(u).map(drop))?;
         Some(a.len().cmp(&b.len()).then(tertiary))
     }
 }
@@ -407,12 +420,16 @@ mod tests {
 
     #[test]
     fn ascii_order_matches_the_collator() {
-        let c = CollatorBorrowed::try_new(CollatorPreferences::default(), CollatorOptions::default())
-            .expect("root collator");
+        let c =
+            CollatorBorrowed::try_new(CollatorPreferences::default(), CollatorOptions::default())
+                .expect("root collator");
         let t = AsciiOrder::build(&c).expect("root sorts ASCII as modelled");
         // Every pair of strings of up to two printable characters, over a
         // spread of characters.
-        let set: Vec<u16> = b" !-.09:@AZ[_`az{~Bb".iter().map(|&b| u16::from(b)).collect();
+        let set: Vec<u16> = b" !-.09:@AZ[_`az{~Bb"
+            .iter()
+            .map(|&b| u16::from(b))
+            .collect();
         let mut strs: Vec<Vec<u16>> = vec![Vec::new()];
         for &x in &set {
             strs.push(vec![x]);

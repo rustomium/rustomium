@@ -2185,7 +2185,9 @@ impl<'o> Painter<'_, 'o> {
             let mut path = Path::new();
             run.font.glyph_outlines(
                 run.size,
-                run.glyphs.iter().map(|g| (g.id, abs.x + g.x, baseline + g.y)),
+                run.glyphs
+                    .iter()
+                    .map(|g| (g.id, abs.x + g.x, baseline + g.y)),
                 &mut |cmd| {
                     use rustomium_text::OutlineCommand as O;
                     match cmd {

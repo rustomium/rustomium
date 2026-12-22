@@ -1457,13 +1457,7 @@ impl Renderer {
     /// Moves the pointer over `target` (the hit-test result or the capture
     /// target): boundary events from the previous target, then
     /// `pointermove` and `mousemove`.
-    fn pointer_moved_to(
-        &mut self,
-        target: Option<NodeId>,
-        x: f32,
-        y: f32,
-        movement: (f64, f64),
-    ) {
+    fn pointer_moved_to(&mut self, target: Option<NodeId>, x: f32, y: f32, movement: (f64, f64)) {
         self.pointer_boundary(target, x, y);
         if let Some(t) = target {
             self.input.movement = movement;

@@ -1181,7 +1181,10 @@ fn counters_speculated_int32() {
                  + '/' + g(1 / 0, 2) + '/' + f(a, '1', 3) + '/' + g(2147483647, 3) + '/' + f(a, 1, 2) \
                  + '/' + h(1, 1) + '/' + h(-0, 0)";
     let (got, _) = check_jsir(src);
-    assert!(got.contains("2147483660:20") && got.ends_with("-Infinity"), "{got}");
+    assert!(
+        got.contains("2147483660:20") && got.ends_with("-Infinity"),
+        "{got}"
+    );
 }
 
 /// The step budget counts about the same for the same work in every tier
