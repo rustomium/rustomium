@@ -122,10 +122,10 @@ fn bit(bits: &[u8], n: u16) -> bool {
 #[derive(Debug, Clone, Copy)]
 enum Src {
     Key(u16),
-    /// An analog axis read as a trigger, else a key.
-    Trigger(u16, u16),
-    /// A hat axis direction (axis, negative side), else a key.
-    Hat(u16, bool, u16),
+    /// An analog axis read as a trigger.
+    Trigger(u16),
+    /// A hat axis direction (axis, negative side).
+    Hat(u16, bool),
     None,
 }
 
@@ -215,7 +215,7 @@ impl Device {
         };
         let trigger = |a: u16, k: u16| {
             if has_abs(a) {
-                Src::Trigger(a, k)
+                Src::Trigger(a)
             } else {
                 Src::Key(k)
             }
@@ -224,7 +224,7 @@ impl Device {
             if bit(&keys, k) || !has_abs(a) {
                 Src::Key(k)
             } else {
-                Src::Hat(a, neg, k)
+                Src::Hat(a, neg)
             }
         };
         let (buttons, axes) = if standard {
@@ -334,8 +334,8 @@ impl Device {
             .iter()
             .map(|s| match *s {
                 Src::Key(k) => digital(key(k)),
-                Src::Trigger(a, _) => analog((self.axis(a) + 1.0) / 2.0, 0.1),
-                Src::Hat(a, neg, _) => {
+                Src::Trigger(a) => analog((self.axis(a) + 1.0) / 2.0, 0.1),
+                Src::Hat(a, neg) => {
                     let v = self.axis(a);
                     digital(if neg { v < -0.5 } else { v > 0.5 })
                 }

@@ -197,7 +197,7 @@ pub(crate) fn start(surface: &Surface, request: &CaptureRequest) -> Result<Start
 
 /// The capture thread: grabs `surface` and writes `fps` frames a second
 /// until stopped or the surface is gone.
-#[cfg_attr(not(windows), allow(unused_variables))]
+#[cfg_attr(not(windows), allow(unused_variables, unused_mut))]
 fn run(
     source: u64,
     surface: &Surface,

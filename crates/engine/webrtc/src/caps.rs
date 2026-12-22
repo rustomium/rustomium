@@ -300,6 +300,8 @@ pub struct Capabilities {
     pub h264: bool,
 }
 
+// (Not derived: the value is `false` on some systems only.)
+#[allow(clippy::derivable_impls)]
 impl Default for Capabilities {
     fn default() -> Capabilities {
         Capabilities {
