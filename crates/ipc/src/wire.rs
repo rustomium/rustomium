@@ -1,17 +1,24 @@
 //! Wire format for messages that cross a process boundary.
 //!
 //! Messages are encoded with [`postcard`]. Decoding is the first line of
-//! defence against a compromised child process, so it is strict: size-limited,
-//! and trailing bytes are rejected. It is fuzzed (`fuzz/fuzz_targets/ipc_decode.rs`).
+//! defence against a compromised child process, so it is strict: limited in
+//! size and nesting, and trailing bytes are rejected. It is fuzzed (`fuzz/fuzz_targets/ipc_decode.rs`).
 
 use std::fmt;
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
+use crate::depth::Limited;
+
 /// Largest encoded message accepted. Bulk data (display lists, images) goes
 /// through shared memory, not through messages.
 pub const MAX_MESSAGE_SIZE: usize = 64 * 1024 * 1024;
+
+/// Most levels of values within values accepted (structs, lists, options,
+/// enum variants with data). Display lists nest the most: 32 lists
+/// (`rustomium_gfx::transfer::MAX_NESTING`), two levels each, in a message.
+pub const MAX_DEPTH: u32 = 128;
 
 /// A message could not be encoded.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -65,8 +72,10 @@ pub fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, DecodeError> {
     if bytes.len() > MAX_MESSAGE_SIZE {
         return Err(DecodeError::TooLarge(bytes.len()));
     }
-    let (msg, rest) =
-        postcard::take_from_bytes(bytes).map_err(|e| DecodeError::Malformed(e.to_string()))?;
+    let malformed = |e: postcard::Error| DecodeError::Malformed(e.to_string());
+    let mut d = postcard::Deserializer::from_bytes(bytes);
+    let msg = T::deserialize(Limited::new(&mut d, MAX_DEPTH)).map_err(malformed)?;
+    let rest = d.finalize().map_err(malformed)?;
     if rest.is_empty() {
         Ok(msg)
     } else {
@@ -109,6 +118,32 @@ mod tests {
                 assert_eq!(decode::<Sample>(&encode(&msg).unwrap()).unwrap(), msg);
             }
         }
+    }
+
+    /// A message nested without end is refused, not followed until the stack
+    /// is exhausted.
+    #[test]
+    fn deep_messages_are_refused() {
+        let nested = |levels: usize| {
+            let mut m = Sample::Unit;
+            for _ in 0..levels {
+                m = Sample::Nested(Some(Box::new(m)));
+            }
+            m
+        };
+        let ok = nested(MAX_DEPTH as usize / 2 - 1);
+        assert_eq!(decode::<Sample>(&encode(&ok).unwrap()).unwrap(), ok);
+        let deep = encode(&nested(MAX_DEPTH as usize / 2)).unwrap();
+        assert!(matches!(
+            decode::<Sample>(&deep),
+            Err(DecodeError::Malformed(_))
+        ));
+        // `Nested`, `Some`, `Nested`, ...: what the fuzzer found.
+        let endless = [2u8, 1].repeat(4 << 20);
+        assert!(matches!(
+            decode::<Sample>(&endless),
+            Err(DecodeError::Malformed(_))
+        ));
     }
 
     #[test]

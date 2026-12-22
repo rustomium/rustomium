@@ -5187,6 +5187,7 @@ dependencies = [
  "postcard",
  "raw-window-handle",
  "rustomium-base",
+ "rustomium-ipc",
  "rustomium-text",
  "serde",
  "softbuffer",

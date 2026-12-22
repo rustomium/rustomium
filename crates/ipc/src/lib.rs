@@ -13,6 +13,7 @@
 // and the copy routines of `os::SharedMemory`.
 
 pub mod channel;
+mod depth;
 pub mod os;
 pub mod process;
 pub mod validate;

@@ -1698,6 +1698,34 @@ mod tests {
         assert_eq!(decoded.remote_frames(), vec![7 << 32 | 3]);
     }
 
+    /// The deepest lists accepted are within the nesting limit of messages.
+    #[test]
+    fn nested_lists_cross_in_messages() {
+        let nested = |lists: usize| {
+            let mut list = DisplayList::new();
+            list.push_clip(Shape::Path(crate::Path::rect(Rect::new(0.0, 0.0, 9.0, 9.0))));
+            list.pop();
+            for _ in 0..lists {
+                let mut outer = DisplayList::new();
+                outer.push_list(Arc::new(list));
+                list = outer;
+            }
+            list
+        };
+        let send = |list: &DisplayList, dec: &mut ListDecoder| {
+            let wire = ListEncoder::new().encode(list);
+            // (Within a message's own levels.)
+            let bytes = rustomium_ipc::wire::encode(&Some(Some(Some((wire,))))).unwrap();
+            let wire: Option<Option<Option<(WireList,)>>> =
+                rustomium_ipc::wire::decode(&bytes).unwrap();
+            dec.decode(wire.unwrap().unwrap().unwrap().0)
+        };
+        let mut dec = ListDecoder::new();
+        let deepest = nested(MAX_NESTING);
+        assert_eq!(send(&deepest, &mut dec).unwrap().items(), deepest.items());
+        assert!(send(&nested(MAX_NESTING + 1), &mut dec).is_err());
+    }
+
     #[test]
     fn hostile_lists_are_rejected() {
         let mut dec = ListDecoder::new();
