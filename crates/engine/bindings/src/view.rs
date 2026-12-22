@@ -881,6 +881,13 @@ pub trait ViewHost: std::fmt::Debug {
     fn image_loading(&self, _node: NodeId) -> bool {
         false
     }
+    /// The DOM version up to which the host has seen the sources of
+    /// images: [`ViewHost::image_loading`] knows nothing of an `<img>`
+    /// element whose source changed later, which is still to be loaded.
+    /// `None`: the host loads no images, or sees sources as they change.
+    fn image_sources_seen(&self) -> Option<u64> {
+        None
+    }
     /// The decoded image of the `<img>` element `node` (device pixels),
     /// for drawing it into a canvas (`drawImage()`, patterns,
     /// `createImageBitmap()`).

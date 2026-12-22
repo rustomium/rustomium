@@ -1630,15 +1630,21 @@ impl Document {
         MediaContext::new(device(viewport), matches!(self.tree, Tree::Scripted(_)))
     }
 
-    /// The DOM state [`Document::discover`] last ran with: (DOM version,
-    /// HTML images in the arena), for [`Document::discovery_needed`].
-    pub(crate) fn discovery_state(&self) -> Option<(u64, usize)> {
-        self.dom()
-            .map(|(dom, _)| (dom.version(), dom.html_image_count()))
+    /// Notes that [`Document::discover`] runs now, or has nothing to find
+    /// up to here (the collector keeps images whose source changed later,
+    /// see `ViewHost::image_sources_seen`). Returns the DOM state for
+    /// [`Document::discovery_needed`]: (DOM version, HTML images in the
+    /// arena).
+    pub(crate) fn mark_discovered(&self) -> Option<(u64, usize)> {
+        let state = self
+            .dom()
+            .map(|(dom, _)| (dom.version(), dom.html_image_count()))?;
+        self.engine.borrow_mut().sources_seen = state.0;
+        Some(state)
     }
 
     /// Whether [`Document::discover`] may find something new since it ran
-    /// with DOM state `since` (see [`Document::discovery_state`]): an
+    /// with DOM state `since` (see [`Document::mark_discovered`]): an
     /// element it reads (`title`, `base`, `link`, `style`, `img`,
     /// `picture`/`source`, `video`) changed, came or went, the text of a
     /// `title` changed, an `<img>` was created, or the frame documents

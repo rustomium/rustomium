@@ -190,6 +190,9 @@ pub(crate) struct Engine {
     /// still loading for the collector (see [`crate::view`]): `load` or
     /// `error` will fire at them.
     pub(crate) fetching_images: std::collections::HashSet<NodeId>,
+    /// The DOM version up to which the sources of images were looked at
+    /// (see [`crate::document::Document::mark_discovered`]).
+    pub(crate) sources_seen: u64,
     /// `<img>` elements whose image is not CORS-same-origin (they taint
     /// canvases; see [`crate::view`]).
     pub(crate) unclean_images: std::collections::HashSet<NodeId>,
@@ -531,6 +534,7 @@ impl Engine {
             broken_images: std::collections::HashSet::new(),
             unloaded_images: std::collections::HashSet::new(),
             fetching_images: std::collections::HashSet::new(),
+            sources_seen: 0,
             unclean_images: std::collections::HashSet::new(),
             css_images: HashMap::new(),
             wanted_css_images: Vec::new(),

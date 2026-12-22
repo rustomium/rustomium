@@ -290,6 +290,22 @@ fn loading_images(env: &Env, roots: &mut Vec<NodeId>) {
         .into_iter()
         .chain(env.windows.borrow().iter().filter_map(|w| w.document.get()))
         .collect();
+    // Images that changed since the host last looked at their sources: a new
+    // source of theirs is still to be loaded, whatever became of the last
+    // one (`None`: any may have changed).
+    let changed: Option<std::collections::HashSet<NodeId>> = match host.image_sources_seen() {
+        None => Some(std::collections::HashSet::new()),
+        Some(seen) => dom.changes_since(seen).map(|changes| {
+            changes
+                .iter()
+                .filter_map(|(_, c)| match *c {
+                    rustomium_dom::DomChange::Data(n) => Some(n),
+                    _ => None,
+                })
+                .collect()
+        }),
+    };
+    let unseen = |n: NodeId| changed.as_ref().is_none_or(|c| c.contains(&n));
     for n in dom.all_nodes() {
         let Some(e) = dom.element(n) else { continue };
         if e.namespace != Some(rustomium_dom::Namespace::Html)
@@ -303,7 +319,7 @@ fn loading_images(env: &Env, roots: &mut Vec<NodeId>) {
             .attribute("src")
             .or_else(|| e.attribute("srcset"))
             .is_some_and(|s| !s.trim().is_empty());
-        if source && docs.contains(&dom.node_document(n)) && host.image_loading(n) {
+        if source && docs.contains(&dom.node_document(n)) && (unseen(n) || host.image_loading(n)) {
             roots.push(n);
         }
     }

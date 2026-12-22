@@ -488,6 +488,11 @@ impl ViewHost for RendererView {
                 || engine.unloaded_images.contains(&node))
     }
 
+    fn image_sources_seen(&self) -> Option<u64> {
+        // (Busy: none for certain.)
+        Some(self.engine.try_borrow().map_or(0, |e| e.sources_seen))
+    }
+
     fn image_data(&self, node: NodeId) -> Option<rustomium_gfx::Image> {
         let engine = self.engine.try_borrow().ok()?;
         engine.images.get(&node).map(|(i, _)| i.clone())

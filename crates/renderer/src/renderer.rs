@@ -522,7 +522,7 @@ struct Renderer {
     /// per update, and while hidden nothing renders to clear `dirty`).
     discovered: Option<(u64, u64, bool)>,
     /// The DOM state of the last discovery walk (see
-    /// `Document::discovery_state`).
+    /// `Document::mark_discovered`).
     discovered_dom: Option<(u64, usize)>,
     /// When to give back memory next (see [`Renderer::trim_memory`]), and
     /// whether that trim is a full one (after loading, when hidden).
@@ -2766,10 +2766,10 @@ impl Renderer {
             self.discovered = Some(seen);
             // (Nothing discovery reads changed up to here: the next check
             // reads the log from here, not from the last walk.)
-            self.discovered_dom = doc.discovery_state();
+            self.discovered_dom = doc.mark_discovered();
         } else if self.discovered != Some(seen) || lazy {
             self.discovered = Some(seen);
-            self.discovered_dom = doc.discovery_state();
+            self.discovered_dom = doc.mark_discovered();
             let generation = doc.loads;
             for r in doc.discover(viewport) {
                 self.loader
