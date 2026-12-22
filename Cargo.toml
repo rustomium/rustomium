@@ -196,7 +196,7 @@ secret-service = { version = "5.2.0", default-features = false, features = ["rt-
 security-framework = { version = "3.7.0", default-features = false }
 
 # Internal
-rustomium-base = { path = "crates/base", version = "0.1.0-alpha.18" }
+rustomium-base = { path = "crates/base", version = "0.1.0-alpha.19" }
 rustomium-alloc = { path = "crates/alloc", version = "0.0.0" }
 rustomium-ipc = { path = "crates/ipc", version = "0.0.0" }
 rustomium-sandbox = { path = "crates/sandbox", version = "0.0.0" }

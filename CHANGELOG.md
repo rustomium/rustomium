@@ -5,6 +5,29 @@ libraries have their own changelogs and versions.
 
 ## [Unreleased]
 
+## [0.1.0-alpha.19] - 2026-12-22
+
+### Security
+
+- **Full renderer sandbox restored on Windows.** In 0.1.0-alpha.18 the
+  renderer processes ran with a weaker sandbox than intended: a system
+  library needed by screen sharing was loaded at startup, which kept them
+  from giving up access to the Windows graphics and window interface
+  (win32k). If you use alpha.18, please update. Earlier versions are not
+  affected.
+
+### Changed
+
+- **Pages finish loading sooner:** the loading indicator stops, and going
+  back restores the scroll position, with the page's `load` event, instead
+  of up to a second later when its scripts came to rest. DevTools clients
+  get `Page.loadEventFired` at the same time.
+- **Smoother animations:** animated colours and other inherited properties
+  restyle only the elements they affect, and `backdrop-filter` (blurred
+  overlays such as cookie banners) redraws only the part that changed
+  beneath it; blurs are faster too. The start of ansa.it spends about 80%
+  less time painting.
+
 ## [0.1.0-alpha.18] - 2026-12-20
 
 ### Added
