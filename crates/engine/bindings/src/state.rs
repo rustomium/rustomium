@@ -378,6 +378,19 @@ pub struct LoopState {
     pub script_realms: Vec<(String, oxide_js::vm::RealmId)>,
 }
 
+/// Answers that are walks of a whole document without a cache.
+#[derive(Debug, Default)]
+pub(crate) struct LookupCaches {
+    /// Named access on the window.
+    pub(crate) window_names: RefCell<Option<crate::dom::idmap::IdMap>>,
+    /// `Document`'s named getter: every property a script reads from
+    /// `document` that the prototype chain does not have asks it (feature
+    /// tests).
+    pub(crate) document_names: RefCell<Option<crate::dom::idmap::IdMap>>,
+    /// The `base` element that sets the document's base URL.
+    pub(crate) base: RefCell<Option<crate::view::BaseCache>>,
+}
+
 /// The binding state of one JS runtime: the DOM arena, the windows and
 /// event-loop data.
 #[derive(Debug)]
@@ -432,6 +445,9 @@ pub struct Env {
     pub webgl: RefCell<crate::webgl::WebGlRegistry>,
     /// The media elements (see [`crate::media`]).
     pub media: RefCell<crate::media::MediaRegistry>,
+    /// Lookups cached against versions of `dom` (so they are this page's
+    /// only: the next page's DOM may reach the same version).
+    pub(crate) lookups: LookupCaches,
     /// The runtime's WebSockets (see [`crate::websocket`]).
     pub websockets: RefCell<crate::websocket::Sockets>,
     /// The runtime's streamed requests (see [`crate::netstream`]).

@@ -312,14 +312,6 @@ pub(crate) fn document_named(d: &rustomium_dom::Dom, n: NodeId, name: &str) -> b
             .is_some_and(|e| document_named_keys(e).contains(&Some(name)))
 }
 
-thread_local! {
-    /// Name lookups of `Document`'s named getter: every property a script
-    /// reads from `document` that the prototype chain does not have asks
-    /// it (feature tests), each a walk of the whole document without it.
-    static DOCUMENT_NAMED_CACHE: std::cell::RefCell<Option<crate::dom::idmap::IdMap>> =
-        const { std::cell::RefCell::new(None) };
-}
-
 /// `Document`'s named getter: `undefined` (`None`) when no element is
 /// named `name`, the content window of a lone `iframe`, a lone element,
 /// or a live `HTMLCollection` of the elements so named.
@@ -329,14 +321,19 @@ fn document_named_item(vm: &mut Vm, doc: NodeId, name: &str) -> Option<Value> {
     if name.is_empty() {
         return None;
     }
+    let env = env(vm);
     let all = with_dom(vm, |d| {
         if !d.contains(doc) {
             return Vec::new();
         }
         // (A fast "no" for the names nothing has.)
-        let first = DOCUMENT_NAMED_CACHE.with_borrow_mut(|cache| {
-            crate::dom::idmap::lookup(cache, d, doc, document_named_keys, name)
-        });
+        let first = crate::dom::idmap::lookup(
+            &mut env.lookups.document_names.borrow_mut(),
+            d,
+            doc,
+            document_named_keys,
+            name,
+        );
         if first.is_none() {
             return Vec::new();
         }

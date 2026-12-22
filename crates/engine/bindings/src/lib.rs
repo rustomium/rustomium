@@ -161,6 +161,7 @@ fn install_with(
         canvases: std::cell::RefCell::new(Default::default()),
         canvas_dirty: std::cell::Cell::new(false),
         webgl: Default::default(),
+        lookups: state::LookupCaches::default(),
         media: std::cell::RefCell::new(Default::default()),
         websockets: std::cell::RefCell::new(Default::default()),
         net_streams: std::cell::RefCell::new(Default::default()),

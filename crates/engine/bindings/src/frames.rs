@@ -1363,10 +1363,6 @@ fn named_keys(e: &rustomium_dom::ElementData) -> [Option<&str>; 2] {
     [e.attribute("id"), name]
 }
 
-thread_local! {
-    static NAMED_CACHE: std::cell::RefCell<Option<crate::dom::idmap::IdMap>> = const { std::cell::RefCell::new(None) };
-}
-
 fn named_get_own(
     vm: &mut Vm,
     o: ObjRef,
@@ -1414,11 +1410,10 @@ fn named_get_own(
         if !d.contains(doc) {
             return None;
         }
-        NAMED_CACHE.with_borrow_mut(|cache| {
-            // Scripts probe many global names that are not defined
-            // (`typeof x`), each a walk of the whole document without it.
-            crate::dom::idmap::lookup(cache, d, doc, named_keys, &name)
-        })
+        // Scripts probe many global names that are not defined
+        // (`typeof x`), each a walk of the whole document without it.
+        let cache = &mut env.lookups.window_names.borrow_mut();
+        crate::dom::idmap::lookup(cache, d, doc, named_keys, &name)
     });
     Ok(found.map(|n| {
         oxide_js::vm::PropertyDescriptor::data(

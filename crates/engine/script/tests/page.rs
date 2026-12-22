@@ -576,6 +576,33 @@ fn window_named_properties_follow_dom_changes() {
     );
 }
 
+/// Pages that follow each other on a thread do not see each other's names
+/// and base URL, even when their documents went through the same number of
+/// changes.
+#[test]
+fn lookup_caches_belong_to_their_page() {
+    let mut out = Vec::new();
+    for (tag, id) in [("meta", "one"), ("base", "two")] {
+        let mut p = page_with(&[]);
+        p.load(
+            &format!(
+                "<head><{tag} href='http://{id}/'></head><body><img id=i{id} name=n{id}><a id=l href=x></a><script>\
+                 console.log(typeof window.i{id}, typeof document.n{id}, document.getElementById('l').href);\
+                 </script></body>"
+            ),
+            1000.0,
+        );
+        out.extend(log(&mut p));
+    }
+    assert_eq!(
+        out,
+        [
+            "object object http://test/dir/x",
+            "object object http://two/x"
+        ]
+    );
+}
+
 /// The document base URL follows `base` elements as they are added,
 /// changed and removed (it is cached across unrelated DOM changes).
 #[test]
