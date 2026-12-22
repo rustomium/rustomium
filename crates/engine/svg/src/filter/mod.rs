@@ -9,6 +9,7 @@
 //! drawn back as an image. Clipping, masking and opacity apply to the
 //! result. Elements without `filter` pay nothing.
 
+mod blur;
 pub(crate) mod ops;
 
 use std::collections::HashMap;
@@ -239,7 +240,21 @@ impl Renderer<'_> {
         let Some(grid) = Grid::new(region, st.ctm, scale) else {
             return;
         };
-        let mut source = rasterize(&content, &grid);
+        let mut drawn = rasterize(&content, &grid);
+        // A blur alone (most backdrop filters) works on the bytes.
+        if let [Step::Function(FilterFunction::Blur(s))] = steps[..]
+            && blur::blur_bytes(
+                &mut drawn.data,
+                grid.w,
+                s * grid.sx(),
+                s * grid.sy(),
+                threads(grid.w * grid.h),
+            )
+        {
+            self.filtered(drawn, &grid, st);
+            return;
+        }
+        let mut source = to_buffer(drawn, &grid);
         let mut tainted = false;
         for step in &steps {
             let out = match step {
@@ -263,7 +278,11 @@ impl Renderer<'_> {
                 None => return,
             }
         }
-        let image = to_image(source.into_space(false));
+        self.filtered(to_image(source.into_space(false)), &grid, st);
+    }
+
+    /// Draws the result of a filter.
+    fn filtered(&mut self, image: RgbaImage, grid: &Grid, st: &State) {
         let mut image = rustomium_gfx::Image::from_rgba(image);
         if st.lum {
             // Luminance must be taken of the composited mask content:
@@ -963,7 +982,7 @@ impl Renderer<'_> {
             list.pop();
             list.pop();
         }
-        let mut b = rasterize(&list, grid).into_space(linear);
+        let mut b = to_buffer(rasterize(&list, grid), grid).into_space(linear);
         b.clip(sub);
         b
     }
@@ -1482,18 +1501,57 @@ fn run_function(f: &FilterFunction, style: &Style, grid: &Grid, src: Buffer) -> 
 
 /// Rasterizes a user space display list onto the grid (sRGB,
 /// premultiplied).
-fn rasterize(list: &DisplayList, grid: &Grid) -> Buffer {
+fn rasterize(list: &DisplayList, grid: &Grid) -> RgbaImage {
     let mut wrapped = DisplayList::new();
     wrapped.push_transform(grid.m);
     wrapped.append(list);
     wrapped.pop();
-    let img = CpuRenderer::new().render(
-        &wrapped,
-        grid.w as u32,
-        grid.h as u32,
-        1.0,
-        rustomium_gfx::Color::TRANSPARENT,
-    );
+    let (w, h) = (grid.w as u32, grid.h as u32);
+    let mut out = RgbaImage::new(w, h);
+    let band = h.div_ceil(threads(grid.w * grid.h) as u32).max(1);
+    let parts = out.data.chunks_mut((band * w * 4).max(1) as usize);
+    run_all(parts.enumerate().map(|(i, part)| {
+        let wrapped = &wrapped;
+        move || {
+            let y = i as u32 * band;
+            let drawn = CpuRenderer::new().render_region(
+                wrapped,
+                w,
+                h,
+                1.0,
+                rustomium_gfx::Color::TRANSPARENT,
+                &rustomium_gfx::NoVideo,
+                rustomium_gfx::DamageRect::new(0, y, w, band.min(h - y)),
+            );
+            part.copy_from_slice(&drawn.data);
+        }
+    }));
+    out
+}
+
+/// On how many threads to work on a raster of `pixels`: more than one for
+/// large ones only (the backdrop of a whole window, filtered again as the
+/// page behind it scrolls).
+fn threads(pixels: usize) -> usize {
+    const PIXELS_PER_THREAD: usize = 128 * 1024;
+    let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+    (pixels / PIXELS_PER_THREAD).min(cores / 2).clamp(1, 4)
+}
+
+/// Runs the parts of a work, at the same time if there is more than one.
+fn run_all<F: FnOnce() + Send>(parts: impl Iterator<Item = F>) {
+    let mut parts = parts;
+    let Some(first) = parts.next() else { return };
+    std::thread::scope(|s| {
+        for part in parts {
+            s.spawn(part);
+        }
+        first();
+    });
+}
+
+/// The pixels of a raster for the filter primitives.
+fn to_buffer(img: RgbaImage, grid: &Grid) -> Buffer {
     let px = premultiplied(&img.data);
     if px.len() != grid.w * grid.h {
         return Buffer::new(grid.w, grid.h, false);

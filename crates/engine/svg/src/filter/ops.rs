@@ -720,21 +720,27 @@ fn blur_axis(buf: &mut Buffer, horizontal: bool, sigma: f32) {
         return;
     }
     let len = if horizontal { buf.w } else { buf.h };
-    if sigma < 2.0 {
+    if sigma < MIN_BOX_SIGMA {
         gauss_pass(buf, horizontal, sigma);
         return;
     }
-    // Three box blurs (Filter Effects 1 §9.15).
+    for (d, left) in box_sizes(sigma, len) {
+        box_pass(buf, horizontal, d, left);
+    }
+}
+
+/// The deviation from which three box blurs stand for a Gaussian.
+pub(crate) const MIN_BOX_SIGMA: f32 = 2.0;
+
+/// The three box blurs along an axis with `len` pixels (Filter Effects 1
+/// §9.15): the size of each, and its pixels before the output pixel.
+pub(crate) fn box_sizes(sigma: f32, len: usize) -> [(usize, usize); 3] {
     let d = ((sigma * 3.0 * (2.0 * std::f32::consts::PI).sqrt() / 4.0 + 0.5).floor() as usize)
         .clamp(1, 2 * len + 1);
     if d % 2 == 1 {
-        for _ in 0..3 {
-            box_pass(buf, horizontal, d, d / 2);
-        }
+        [(d, d / 2); 3]
     } else {
-        box_pass(buf, horizontal, d, d / 2);
-        box_pass(buf, horizontal, d, d / 2 - 1);
-        box_pass(buf, horizontal, d + 1, d / 2);
+        [(d, d / 2), (d, d / 2 - 1), (d + 1, d / 2)]
     }
 }
 
