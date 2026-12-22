@@ -728,7 +728,9 @@ const SCREEN_TOP: &str = r#"<!doctype html><title>top</title>
 </script>"#;
 
 const SCREEN_FRAME: &str = r#"<!doctype html><script>
-  parent.postMessage([screen.width, screen.availHeight, outerWidth, outerHeight, screenX, screenY, innerWidth, Notification.permission].join(','), '*');
+  const tell = () => parent.postMessage([screen.width, screen.availHeight, outerWidth, outerHeight, screenX, screenY, innerWidth, Notification.permission].join(','), '*');
+  tell();
+  addEventListener('resize', tell);
 </script>"#;
 
 /// `screen`, `outerWidth`/`outerHeight` and `screenX`/`screenY` are the
@@ -781,7 +783,9 @@ fn frames_see_the_tabs_screen_and_window() {
         NavAction::Push,
         0.0,
     );
-    let title = pump_until(&mut tab, 30, |t, _| t.contains("frame"));
+    // (The frame may run before the page's first layout has sized it: it
+    // tells again when it is resized.)
+    let title = pump_until(&mut tab, 30, |t, _| t.contains(",200,"));
     assert_eq!(
         title,
         "top 1920,1040,1024,768,100,50,400,default frame 1920,1040,1024,768,100,50,200,denied"
