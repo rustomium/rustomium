@@ -1223,6 +1223,7 @@ fn run_test(root: &Path, job: &Job) -> Vec<(String, Outcome)> {
         console_to_stderr: std::env::var_os("WPT_LOG").is_some(),
         view: Some(view_host),
     });
+    page.use_real_time_timers();
     view.set_env(page.env());
     // `test_driver.get_computed_role/label` (see `wpt_serve::serve`).
     if std::env::var_os("WPT_NO_AX").is_none() {
@@ -1680,7 +1681,6 @@ pub(crate) fn drive(
     after_round: &mut dyn FnMut(&Page),
 ) -> Vec<rustomium_bindings::ConsoleMessage> {
     let mut released = false;
-    page.use_real_time_timers();
     // Animation frames run on a 16 ms grid from the last one (a vsync
     // clock): timers due all the time (`setInterval(f)`) do not hold
     // them back.
@@ -1792,10 +1792,7 @@ pub(crate) fn drive(
         }
         // A recording's data comes on its own, on real time: the clock
         // keeps to it (in 10 ms steps) until the harness reported.
-        // So does a call: its media comes without holding the clock.
-        if !reported
-            && (rustomium_bindings::mediajobs::active(page.env()) || crate::wpt_serve::rtc_live())
-        {
+        if !reported && rustomium_bindings::mediajobs::active(page.env()) {
             const STEP: f64 = 10.0;
             let next = match (timer, frame) {
                 (Some(t), Some(f)) => Some(t.min(f)),

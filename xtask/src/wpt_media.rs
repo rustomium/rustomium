@@ -20,7 +20,7 @@ use rustomium_ipc::ProcessLauncher;
 use rustomium_media::client::{ClientNotice, LoadParams};
 use rustomium_media::element::Command;
 use rustomium_media::protocol::{
-    GrabbedFrame, MediaReply, MediaToRenderer, PlayerEvent, TrackSource,
+    GrabbedFrame, MediaReply, MediaToRenderer, PlayerEvent, StreamTrack, TrackSource,
 };
 use rustomium_media::{HostConfig, LaunchMedia, MediaClient, MediaHost, RendererPort};
 use rustomium_net::{NetClient, SiteLock};
@@ -83,16 +83,20 @@ impl std::fmt::Debug for WptPlayers {
 }
 
 /// Whether a load is one this module plays: a `MediaStream` whose tracks
-/// are all remote or `playable` capture sources (and at least one).
+/// are all remote or `playable` capture sources. A stream without tracks
+/// is one too: remote tracks the transport has not named yet join it
+/// later.
 pub(crate) fn takes(cmd: &Command, params: &LoadParams, playable: impl Fn(u64) -> bool) -> bool {
+    let playable = |t: &StreamTrack| match t.source {
+        TrackSource::Remote(_) => true,
+        TrackSource::Capture(s) => playable(s),
+    };
     match cmd {
-        Command::Load { .. } => params.stream.as_ref().is_some_and(|t| {
-            !t.is_empty()
-                && t.iter().all(|t| match t.source {
-                    TrackSource::Remote(_) => true,
-                    TrackSource::Capture(s) => playable(s),
-                })
-        }),
+        Command::Load { .. } => params
+            .stream
+            .as_ref()
+            .is_some_and(|t| t.iter().all(playable)),
+        Command::StreamTracks { tracks, .. } => tracks.iter().all(playable),
         _ => true,
     }
 }
@@ -169,7 +173,13 @@ impl WptPlayers {
     /// Element `element`'s command for its player.
     pub(crate) fn command(&mut self, element: u64, cmd: Command, params: &LoadParams) {
         self.elements.insert(element);
-        if matches!(cmd, Command::Load { .. } | Command::StreamTracks { .. }) {
+        // (A stream without tracks has nothing to wait for.)
+        let waits = match &cmd {
+            Command::Load { .. } => params.stream.as_ref().is_some_and(|t| !t.is_empty()),
+            Command::StreamTracks { tracks, .. } => !tracks.is_empty(),
+            _ => false,
+        };
+        if waits {
             self.loading.insert(element, Instant::now());
         }
         if let Some(request) = self.client.command(element, cmd, params)
