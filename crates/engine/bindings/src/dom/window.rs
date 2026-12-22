@@ -865,6 +865,7 @@ fn location_navigate(vm: &mut Vm, loc: ObjRef, url: &str, handling: &'static str
         handling,
         source: "location",
         cross_document: handling == "reload",
+        initiator: crate::frames::incumbent(vm).map(|w| w.realm),
         ..Default::default()
     };
     match frame_of_location(vm, loc) {

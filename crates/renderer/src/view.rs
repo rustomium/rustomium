@@ -88,6 +88,8 @@ pub(crate) struct ScriptFetch {
     pub(crate) url: String,
     /// The origin of the document that asks for it.
     pub(crate) origin: String,
+    /// It is a JSON module.
+    pub(crate) json: bool,
     pub(crate) cors: rustomium_script::CorsSetting,
     /// Its integrity metadata (empty: none).
     pub(crate) integrity: String,
@@ -224,6 +226,15 @@ fn data_script(url: &Url, integrity: &str) -> Option<String> {
         .then(|| String::from_utf8_lossy(&d.body).into_owned())
 }
 
+/// The destination of a script, or of a JSON module.
+pub(crate) fn script_destination(json: bool) -> rustomium_net::Destination {
+    if json {
+        rustomium_net::Destination::Json
+    } else {
+        rustomium_net::Destination::Script
+    }
+}
+
 /// Marks a step of a script fetch in the performance trace (requested by
 /// the page, sent to the network, body received, delivered to the page).
 pub(crate) fn script_trace(step: &'static str, id: FetchId, url: &str) {
@@ -253,6 +264,8 @@ impl Host for ScriptHost {
             id,
             ScriptOptions {
                 origin: &origin,
+                client: &self.document.href(),
+                json: false,
                 cors: rustomium_script::CorsSetting::NoCors,
                 integrity: "",
             },
@@ -277,6 +290,7 @@ impl Host for ScriptHost {
                     id,
                     url: u.href(),
                     origin: options.origin.to_owned(),
+                    json: options.json,
                     cors: options.cors,
                     integrity: integrity.to_owned(),
                 });
@@ -292,6 +306,8 @@ impl Host for ScriptHost {
             url,
             ScriptOptions {
                 origin: &origin,
+                client: &self.document.href(),
+                json: false,
                 cors: rustomium_script::CorsSetting::Anonymous,
                 integrity: "",
             },
@@ -311,15 +327,18 @@ impl Host for ScriptHost {
             "file" => crate::renderer::local_subresource_request(&self.document, &u)?,
             _ => {
                 let mut r = rustomium_net::FetchRequest::get(u.href())
-                    .with_destination(rustomium_net::Destination::Script);
+                    .with_destination(script_destination(options.json));
                 if matches!(self.document.scheme(), "http" | "https") {
                     r.origin = Some(options.origin.to_owned());
                 }
                 crate::document::with_cors(r, options.cors).with_integrity(integrity)
             }
         };
-        let response = self.net.fetch(request).ok()?;
+        let response = crate::workers::fetch_sync(&self.net, options.client, request).ok()?;
         crate::loader::check_integrity(&response, integrity).ok()?;
+        if options.json && !crate::loader::is_json(&response) {
+            return None;
+        }
         // Module scripts are always UTF-8.
         response.ok().then(|| response.text())
     }

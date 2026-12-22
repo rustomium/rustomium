@@ -548,6 +548,9 @@ pub struct NetResponse {
     pub headers: Vec<(String, String)>,
     /// Body bytes.
     pub body: Vec<u8>,
+    /// The URL an opaque response was requested from, for the embedder: a
+    /// service worker may answer a page with it. Scripts never see it.
+    pub source: String,
 }
 
 /// Services of the embedder (see the module docs). Every method has a

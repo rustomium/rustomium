@@ -2289,6 +2289,8 @@
     }
   }
   bodyMixin(Response.prototype);
+  // Where an opaque response came from (for `N.swRespond`, not for scripts).
+  N.setHook('opaqueSource', (r) => (hidden.get(r) || {}).source || '');
   function immutable(h) {
     hidden.get(h).guard = 'immutable';
     return h;
@@ -2383,7 +2385,8 @@
               const nullBody = a.type === 'opaque' || a.type === 'opaqueredirect' || st.method === 'HEAD'
                 || [101, 103, 204, 205, 304].includes(a.status);
               hidden.set(r, { status: a.status, statusText: a.statusText, headers: immutable(headers), url: a.url,
-                type: a.type, redirected: a.redirected, used: false, body: nullBody ? null : { stream: body } });
+                type: a.type, redirected: a.redirected, used: false, body: nullBody ? null : { stream: body },
+                source: a.source });
               if (held) {
                 if (nullBody) refuse(N.integrityError(st.integrity, st.url, null));
                 else held.response = r;

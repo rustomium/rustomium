@@ -2023,8 +2023,10 @@ impl Document {
                         image_events.push((node, "error"));
                         continue;
                     };
-                    let origin = self
-                        .with_page(|p| rustomium_bindings::frames::document_origin(p.env(), doc));
+                    let origin = self.with_page(|p| {
+                        rustomium_bindings::timeline::load_started(p.env(), node);
+                        rustomium_bindings::frames::document_origin(p.env(), doc)
+                    });
                     let request = match origin {
                         Some(origin) => from_origin(request, &origin, cors),
                         None => with_cors(request, cors),
@@ -2117,6 +2119,9 @@ impl Document {
                         continue;
                     };
                     let request = with_cors(request, cors);
+                    self.with_page(|p| {
+                        rustomium_bindings::timeline::load_started(p.env(), node);
+                    });
                     let key = self.key();
                     *self.image_counts.entry(doc).or_default() += 1;
                     self.image_keys.insert(href, key);

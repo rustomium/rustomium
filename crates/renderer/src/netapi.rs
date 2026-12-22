@@ -229,6 +229,7 @@ pub(crate) fn data_response(p: &Prepared) -> Option<Result<NetResponse, String>>
             kind: "basic".into(),
             headers: vec![("content-type".into(), d.mime_type.to_string())],
             body: d.body,
+            source: String::new(),
         }),
     })
 }
@@ -268,6 +269,7 @@ pub(crate) fn finish_head(
         return NetResponse {
             status: 0,
             kind: kind.into(),
+            source: p.request.url.clone(),
             ..NetResponse::default()
         };
     }
@@ -279,6 +281,7 @@ pub(crate) fn finish_head(
         url: head.url_list.last().cloned().unwrap_or_default(),
         kind: kind.into(),
         body: Vec::new(),
+        source: String::new(),
     }
 }
 

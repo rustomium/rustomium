@@ -133,6 +133,8 @@ pub enum Destination {
     /// `fetch()`/XHR and anything else (the empty destination).
     #[default]
     Other,
+    /// A JSON module.
+    Json,
 }
 
 /// A request. <https://fetch.spec.whatwg.org/#concept-request>

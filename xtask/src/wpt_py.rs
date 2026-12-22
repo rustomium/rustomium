@@ -361,6 +361,15 @@ pub(crate) fn handle(root: &Path, client_origin: &str, request: &NetRequest) -> 
             Some(served(url, 200, headers, body))
         }
         "/reporting/resources/report.py" => Some(report(url, request, &p)),
+        "/html/semantics/scripting-1/the-script-element/json-module/http-accept-header-checker.py" => {
+            let accept = header(request, "accept").unwrap_or("");
+            let headers = vec![
+                ("Content-Type", "application/json".to_owned()),
+                ("Access-Control-Allow-Origin", "*".to_owned()),
+            ];
+            let body = format!("{{\"accept\": \"{accept}\"}}");
+            Some(served(url, 200, headers, body.into_bytes()))
+        }
         "/common/redirect.py" => redirect(root, client_origin, request, &p),
         "/xhr/resources/content-in-chunks.py" => {
             let mut body = Vec::new();

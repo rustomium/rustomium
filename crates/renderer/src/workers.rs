@@ -144,15 +144,19 @@ impl WorkerEnvironment for RendererWorkerEnvironment {
                     .ok_or_else(|| format!("{s}: scripts need a {s}: client"))?
             }
             _ => {
-                let mut r = FetchRequest::get(url.href()).with_destination(Destination::Script);
+                let mut r =
+                    FetchRequest::get(url.href()).with_destination(match request.destination {
+                        ScriptDestination::Json => Destination::Json,
+                        _ => Destination::Script,
+                    });
                 r.origin = Some(request.origin.clone());
                 // Worker main scripts are same-origin requests; module
                 // imports use CORS; importScripts() is no-cors.
                 r.mode = match request.destination {
                     ScriptDestination::Script if !request.module => RequestMode::NoCors,
-                    ScriptDestination::Script | ScriptDestination::AudioWorklet => {
-                        RequestMode::Cors
-                    }
+                    ScriptDestination::Script
+                    | ScriptDestination::Json
+                    | ScriptDestination::AudioWorklet => RequestMode::Cors,
                     _ => RequestMode::SameOrigin,
                 };
                 r.credentials = match request.credentials.as_str() {
@@ -431,6 +435,24 @@ impl Interception {
     }
 }
 
+impl Interception {
+    /// The controlling version and client id of the document at `client` in
+    /// the current page: the page's, or a frame's.
+    fn controller_of(&self, client: &str) -> Option<(u64, String)> {
+        let (generation, inbox, page) = lock(&self.current).clone()?;
+        if client == page {
+            return self.controller(generation);
+        }
+        match self.registry.client_of_agent_url(inbox, client) {
+            Some((id, controller)) => controller.map(|v| (v, id)),
+            None => self
+                .registry
+                .controller_for_navigation(client)
+                .map(|v| (v, String::new())),
+        }
+    }
+}
+
 /// The interception state for the loader's tasks (renderer thread).
 pub(crate) fn interception() -> Option<Arc<Interception>> {
     WORKERS.with(|w| w.borrow().as_ref().map(|w| w.interception.clone()))
@@ -588,16 +610,85 @@ pub(crate) async fn fetch(
                 let _ = tx.send(r);
             }),
         );
-        match rx.await {
-            Ok(Some(Ok(r))) => {
-                verify_worker_response(&request, &r).map_err(rustomium_net::NetError::Blocked)?;
-                return Ok(response_of(r));
-            }
-            Ok(Some(Err(e))) => return Err(rustomium_net::NetError::Http(e)),
-            _ => {}
+        if let Ok(Some(answer)) = rx.await {
+            return match use_answer(request, answer) {
+                Answer::Final(result) => result,
+                Answer::Opaque(again) => net.fetch_async(*again).await.map(opaque),
+            };
         }
     }
     net.fetch_async(request).await
+}
+
+/// How long a script of a frame waits for the frame's service worker.
+const SYNC_WORKER_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// [`fetch`], waiting, for a document at `client` (frames load their
+/// scripts synchronously).
+pub(crate) fn fetch_sync(
+    net: &NetClient,
+    client: &str,
+    request: FetchRequest,
+) -> Result<rustomium_net::Response, rustomium_net::NetError> {
+    let http = request.url.starts_with("http://") || request.url.starts_with("https://");
+    if let Some(i) = interception().filter(|_| http)
+        && let Some((version, id)) = i.controller_of(client)
+    {
+        let (tx, rx) = mpsc::channel();
+        let answer = Box::new(move |r| {
+            let _ = tx.send(r);
+        });
+        i.registry
+            .dispatch_fetch(version, net_request(&request), id, false, answer);
+        // (A worker that waits for the page, which waits here, is given up.)
+        if let Ok(Some(answer)) = rx.recv_timeout(SYNC_WORKER_WAIT) {
+            return match use_answer(request, answer) {
+                Answer::Final(result) => result,
+                Answer::Opaque(again) => net.fetch(*again).map(opaque),
+            };
+        }
+    }
+    net.fetch(request)
+}
+
+/// What to do with a service worker's answer to a subresource request.
+enum Answer {
+    /// This is the response.
+    Final(Result<rustomium_net::Response, rustomium_net::NetError>),
+    /// The answer is opaque. The network service keeps such a body from the
+    /// worker, which cannot pass it on: the page requests it, for what it
+    /// needs it for.
+    Opaque(Box<FetchRequest>),
+}
+
+fn use_answer(mut request: FetchRequest, answer: Result<NetResponse, String>) -> Answer {
+    use rustomium_net::NetError;
+    let r = match answer {
+        Ok(r) => r,
+        Err(e) => return Answer::Final(Err(NetError::Http(e))),
+    };
+    if r.kind == "opaque" {
+        if request.mode != RequestMode::NoCors {
+            let error = "the service worker answered with an opaque response";
+            return Answer::Final(Err(NetError::Blocked(error.into())));
+        }
+        // (A `fetch()` gets nothing of it anyway.)
+        if !r.source.is_empty() && request.destination != Destination::Other {
+            request.url = r.source;
+            return Answer::Opaque(Box::new(request));
+        }
+    }
+    Answer::Final(match verify_worker_response(&request, &r) {
+        Ok(()) => Ok(response_of(r)),
+        Err(e) => Err(NetError::Blocked(e)),
+    })
+}
+
+/// A response the page may use, but not look into (wherever it was
+/// redirected to).
+fn opaque(mut response: rustomium_net::Response) -> rustomium_net::Response {
+    response.response_type = rustomium_net::ResponseType::Opaque;
+    response
 }
 
 /// Hands a request of the current page to its controlling service worker,
@@ -680,6 +771,7 @@ fn preload_response(r: &rustomium_net::Response) -> NetResponse {
             .filter(|(k, _)| k != "set-cookie" && k != "set-cookie2")
             .collect(),
         body: r.body.clone(),
+        source: String::new(),
     }
 }
 

@@ -131,6 +131,22 @@ pub(crate) fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// How long the `trickle` pipe of a URL delays its response (`d` steps, in
+/// seconds; `r` repeats are not counted).
+fn trickle_delay(url: &str) -> std::time::Duration {
+    let mut seconds = 0.0;
+    for (name, args) in pipes(url) {
+        if name == "trickle" {
+            seconds += args
+                .iter()
+                .flat_map(|a| a.split(':'))
+                .filter_map(|step| step.trim().strip_prefix('d')?.parse::<f64>().ok())
+                .sum::<f64>();
+        }
+    }
+    std::time::Duration::from_secs_f64(seconds.clamp(0.0, 10.0))
+}
+
 /// The wptserve pipes of a URL (`?pipe=a(..)|b(..)`): their names and
 /// arguments. As in wptserve, a backslash escapes a character of an
 /// argument (`\(`, `\)`, `\,`), and an argument ends at `,` or `)`.
@@ -215,6 +231,7 @@ pub(crate) fn serve(root: &Path, url: &str) -> Option<Served> {
         let host = crate::wpt::WptHost {
             root: root.to_path_buf(),
             url: String::new(),
+            agent: crate::wpt::AgentSlot::default(),
         };
         let file = host.path_for(url)?;
         if !file.is_file() {
@@ -351,12 +368,14 @@ pub(crate) fn subresource(
     url: &str,
     cors: rustomium_script::CorsSetting,
     integrity: &str,
+    accept: &str,
 ) -> Option<Served> {
     use rustomium_script::CorsSetting;
     let request = NetRequest {
         method: "GET".into(),
         url: url.to_owned(),
         integrity: integrity.to_owned(),
+        headers: vec![("accept".into(), accept.to_owned())],
         ..NetRequest::default()
     };
     let served = exchange(root, client_origin, &request).ok()??;
@@ -446,6 +465,7 @@ pub(crate) fn respond(root: &Path, client_url: &str, request: &NetRequest) -> Ne
             status: 0,
             url: String::new(),
             kind: "opaque".into(),
+            source: request.url.clone(),
             ..NetResponse::default()
         },
         "cors" | "" if cors_ok(&served, &origin, request.credentials == "include") => {
@@ -532,6 +552,11 @@ struct Sheets {
     links: HashMap<NodeId, String>,
     /// The events to fire at `<link>` elements whose sheet loaded or failed.
     events: Vec<(NodeId, &'static str)>,
+    /// The `<link>` sheets the server is still sending (`trickle`): until
+    /// when, and their URL.
+    late: HashMap<NodeId, (std::time::Instant, String)>,
+    /// Those of [`Self::late`] that block rendering.
+    blocking: std::collections::HashSet<NodeId>,
     /// `<style>` texts whose `@import`s / `@font-face` rules were handled.
     styles: std::collections::HashSet<String>,
 }
@@ -1055,6 +1080,26 @@ impl WptView {
             };
             page.net_response(id, r);
         }
+        // Style sheets whose last byte arrived.
+        let arrived = {
+            let mut sheets = self.sheets.borrow_mut();
+            let now = std::time::Instant::now();
+            let arrived = sheets.late.values().any(|(due, _)| *due <= now);
+            if arrived {
+                sheets.version = None;
+            }
+            arrived
+        };
+        if arrived {
+            page.with_dom(|dom, document| {
+                self.sync(dom, document);
+                let mut sheets = self.sheets.borrow_mut();
+                let now = std::time::Instant::now();
+                sheets
+                    .late
+                    .retain(|n, (due, _)| *due > now && dom.contains(*n));
+            });
+        }
         let mut events = self.load_images(page);
         events.append(&mut self.sheets.borrow_mut().events);
         any |= !events.is_empty();
@@ -1117,10 +1162,20 @@ impl WptView {
         self.pending.get() > 0
     }
 
+    /// Whether a style sheet that blocks rendering is still loading: no
+    /// animation frame runs.
+    pub(crate) fn render_blocked(&self) -> bool {
+        let sheets = self.sheets.borrow();
+        sheets.blocking.iter().any(|n| sheets.late.contains_key(n))
+    }
+
     /// Whether requests are waiting for a service worker's answer, or
     /// WebRTC work or remote media players are in flight.
     pub(crate) fn waiting(&self) -> bool {
-        self.pending.get() > 0 || rtc_busy() || self.players.existing(|p| p.busy()).unwrap_or(false)
+        self.pending.get() > 0
+            || !self.sheets.borrow().late.is_empty()
+            || rtc_busy()
+            || self.players.existing(|p| p.busy()).unwrap_or(false)
     }
 
     /// Loads the images of `<img>` elements whose source changed (HTML
@@ -1178,6 +1233,7 @@ impl WptView {
                 self.raw.borrow_mut().insert(node, raw);
                 continue;
             }
+            rustomium_bindings::timeline::load_started(page.env(), node);
             self.seen.borrow_mut().insert(node, key);
             self.raw.borrow_mut().insert(node, raw);
             let state = self.load_image(&url, cors.as_deref());
@@ -1285,6 +1341,7 @@ impl WptView {
                         .then(|| join(&base, href))
                         .flatten();
                     let Some(wanted) = wanted else {
+                        sheets.late.remove(&n);
                         if sheets.links.remove(&n).is_some() {
                             self.layout.remove_external_stylesheet(n);
                         }
@@ -1292,6 +1349,39 @@ impl WptView {
                     };
                     if sheets.links.get(&n) == Some(&wanted) {
                         continue;
+                    }
+                    let blocking = e.attribute("blocking").is_some_and(|b| {
+                        b.split_ascii_whitespace()
+                            .any(|t| t.eq_ignore_ascii_case("render"))
+                    });
+                    if !blocking {
+                        sheets.blocking.remove(&n);
+                    }
+                    match sheets.late.get(&n) {
+                        Some((due, url)) if *url == wanted => {
+                            if std::time::Instant::now() < *due {
+                                continue;
+                            }
+                            sheets.late.remove(&n);
+                        }
+                        _ => {
+                            if let Some(env) = self.env.borrow().upgrade()
+                                && env.state.try_borrow_mut().is_ok()
+                            {
+                                rustomium_bindings::timeline::load_started(&env, n);
+                            }
+                            let delay = trickle_delay(&wanted);
+                            if !delay.is_zero() {
+                                let due = std::time::Instant::now() + delay;
+                                sheets.late.insert(n, (due, wanted));
+                                // (Not from the body: rendering has begun.)
+                                let body = |a: NodeId| dom.is_html_element(a, "body");
+                                if blocking && !dom.ancestors(n).any(body) {
+                                    sheets.blocking.insert(n);
+                                }
+                                continue;
+                            }
+                        }
                     }
                     sheets.links.insert(n, wanted.clone());
                     let sheet = self
@@ -1364,7 +1454,14 @@ impl WptView {
             return None;
         }
         let origin = rustomium_bindings::frames::document_origin(&env, document);
-        let served = subresource(&self.root, &origin, url, cors, integrity)?;
+        let served = subresource(
+            &self.root,
+            &origin,
+            url,
+            cors,
+            integrity,
+            "text/css,*/*;q=0.1",
+        )?;
         Some(sheet_text(&served))
     }
 

@@ -514,6 +514,8 @@ pub struct Vm {
     pub scripts: Vec<crate::module::ScriptRecord>,
     /// Module loader: maps (referrer path, specifier) to source text.
     pub module_loader: Option<crate::module::ModuleLoader>,
+    /// Refuses `import()` (it is not available in service workers).
+    pub no_dynamic_import: bool,
     pub(crate) gc_count: usize,
     /// Collection pause times.
     pub(crate) gc_pauses: GcPauseStats,
@@ -757,6 +759,7 @@ impl Vm {
             modules: Vec::new(),
             scripts: Vec::new(),
             module_loader: None,
+            no_dynamic_import: false,
             gc_count: 0,
             gc_pauses: GcPauseStats::default(),
             gc_phase_ns: [0; 4],

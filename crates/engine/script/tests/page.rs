@@ -994,3 +994,113 @@ fn integrity_policies_apply_to_modules_loaded_before() {
         ["dep", "http://test/dir/dep.js", "http://test/dir/static.js"]
     );
 }
+
+/// JSON modules are requested as such, apart from the script at the same
+/// URL.
+#[test]
+fn json_modules_are_requested_as_json() {
+    use rustomium_script::ScriptOptions;
+    type Seen = std::rc::Rc<std::cell::RefCell<Vec<String>>>;
+    #[derive(Debug)]
+    struct JsonHost(Seen);
+    impl JsonHost {
+        fn see(&self, url: &str, json: bool) -> String {
+            let name = url.rsplit('/').next().unwrap_or(url);
+            self.0.borrow_mut().push(format!("{name} {json}"));
+            if json {
+                "{\"a\": 1}".to_owned()
+            } else {
+                "export default 'script';".to_owned()
+            }
+        }
+    }
+    impl Host for JsonHost {
+        fn fetch(&mut self, _url: &str, _id: FetchId) -> FetchResponse {
+            FetchResponse::Failed
+        }
+        fn fetch_script(
+            &mut self,
+            url: &str,
+            _id: FetchId,
+            options: ScriptOptions<'_>,
+        ) -> FetchResponse {
+            FetchResponse::Ready(self.see(url, options.json))
+        }
+        fn fetch_script_sync(&mut self, url: &str, options: ScriptOptions<'_>) -> Option<String> {
+            Some(self.see(url, options.json))
+        }
+    }
+    let seen = Seen::default();
+    let mut p = Page::new(PageOptions {
+        url: "https://a.test/page.html".into(),
+        host: Box::new(JsonHost(seen.clone())),
+        ..PageOptions::default()
+    });
+    p.load(
+        "<script type=module>
+          import data from './x' with { type: 'json' };
+          import code from './x';
+          const late = await import('./y', { with: { type: \"json\" } });
+          console.log(data.a, code, late.default.a);
+        </script>",
+        1000.0,
+    );
+    assert_eq!(log(&mut p), ["1 script 1"]);
+    let mut seen = seen.borrow().clone();
+    seen.sort();
+    assert_eq!(seen, ["x false", "x true", "y true"]);
+}
+
+/// `about:blank` gets the origin of the script that navigates to it;
+/// `about:srcdoc` shows the frame's `srcdoc` again.
+#[test]
+fn about_blank_gets_the_origin_of_its_initiator() {
+    let mut p = Page::new(PageOptions {
+        url: "https://a.test/page.html".into(),
+        host: Box::new(FramesOfOthers),
+        ..PageOptions::default()
+    });
+    p.load(
+        "<iframe id=f src=https://b.test/outer.html></iframe><script>
+          const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+          const reach = (w) => { try { return w.document.body.textContent || 'empty'; } catch (e) { return e.name; } };
+          (async () => {
+            await wait(50);
+            const inner = f.contentWindow[0];
+            console.log(reach(inner));
+            inner.location = 'about:blank';
+            await wait(50);
+            console.log(reach(inner));
+            inner.location = 'about:srcdoc';
+            await wait(50);
+            console.log(reach(inner));
+          })();
+        </script>",
+        1000.0,
+    );
+    let out = log(&mut p);
+    assert_eq!(
+        out,
+        [
+            "inner loaded",
+            "SecurityError",
+            "inner loaded",
+            "empty",
+            "inner loaded",
+            "SecurityError"
+        ]
+    );
+}
+
+#[derive(Debug)]
+struct FramesOfOthers;
+
+impl Host for FramesOfOthers {
+    fn fetch(&mut self, _url: &str, _id: FetchId) -> FetchResponse {
+        FetchResponse::Failed
+    }
+    fn fetch_frame(&mut self, url: &str, _id: FetchId) -> FetchResponse {
+        let html = "<iframe srcdoc='text' onload=\"console.log('inner loaded')\"></iframe>";
+        FetchResponse::Document(Box::new(rustomium_script::FrameDocument::new(url, html)))
+    }
+}

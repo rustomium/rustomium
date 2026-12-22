@@ -2051,6 +2051,13 @@ pub(crate) fn n_respond(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
             let kind = get(vm, 5)?;
             let kind = string(vm, &kind)?;
             let redirected = get(vm, 6)?.to_boolean();
+            let source = if kind == "opaque" {
+                let response = get(vm, 7)?;
+                let source = crate::view::call_hook(vm, "opaqueSource", &[response])?;
+                string(vm, &source.unwrap_or(Value::Undefined))?
+            } else {
+                String::new()
+            };
             Some(Ok(NetResponse {
                 status,
                 status_text,
@@ -2059,6 +2066,7 @@ pub(crate) fn n_respond(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
                 url,
                 kind,
                 redirected,
+                source,
             }))
         }
         _ => None,

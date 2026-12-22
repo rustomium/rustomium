@@ -169,6 +169,12 @@ pub(crate) fn check_integrity(
     rustomium_bindings::integrity::check(integrity, &response.url, opaque, &response.body)
 }
 
+/// Whether a response has a JSON MIME type (JSON modules need one).
+pub(crate) fn is_json(response: &rustomium_net::Response) -> bool {
+    let mime = response.headers.get_combined("content-type");
+    mime.is_some_and(|m| rustomium_script::workers::is_json_mime(&m))
+}
+
 type Fetched = Result<rustomium_net::Response, NetError>;
 
 /// A speculative fetch: its request and (once done) its result.
@@ -350,6 +356,7 @@ impl Loader {
         // A controlled page's requests go through its service worker.
         let sw = crate::workers::interception();
         let pre = self.take_preload(&request);
+        let json = request.destination == rustomium_net::Destination::Json;
         self.runtime.spawn(async move {
             // The script, or why it was refused (`None`: another failure).
             let work = async {
@@ -362,6 +369,9 @@ impl Loader {
                     return Err(None);
                 }
                 check_integrity(&response, &integrity).map_err(Some)?;
+                if json && !is_json(&response) {
+                    return Err(Some(format!("{}: not a JSON MIME type", response.url)));
+                }
                 let charset = response
                     .mime_type()
                     .and_then(|m| m.parameter("charset").map(str::to_owned));

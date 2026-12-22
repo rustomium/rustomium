@@ -224,7 +224,7 @@ fn resource_type(d: rustomium_net::Destination) -> &'static str {
         D::Font => "Font",
         D::Audio | D::Video => "Media",
         D::Track => "TextTrack",
-        D::Other => "Fetch",
+        D::Json | D::Other => "Fetch",
     }
 }
 

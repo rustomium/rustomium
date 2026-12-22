@@ -456,7 +456,13 @@ pub(crate) struct WptHost {
     pub(crate) root: PathBuf,
     /// The page's URL.
     pub(crate) url: String,
+    /// The page's agent, once it is there (its service workers).
+    pub(crate) agent: AgentSlot,
 }
+
+/// The agent of a page that is made after its host.
+pub(crate) type AgentSlot =
+    std::rc::Rc<std::cell::OnceCell<std::rc::Rc<rustomium_bindings::workers::AgentContext>>>;
 
 /// The integrity policies of a response.
 fn policies_of(served: &crate::wpt_serve::Served) -> rustomium_bindings::integrity::Policies {
@@ -465,7 +471,71 @@ fn policies_of(served: &crate::wpt_serve::Served) -> rustomium_bindings::integri
     })
 }
 
+/// What a service worker answered to the request of a script.
+enum FromWorker {
+    /// Nothing the page may run.
+    Failed,
+    /// The script.
+    Text(String),
+    /// The opaque response to a request of this URL.
+    Opaque(String),
+}
+
 impl WptHost {
+    /// Asks the service worker that controls the document at
+    /// `options.client`, if any, for a script (as the renderer does):
+    /// `None` when the network is to be asked.
+    fn ask_worker(&self, url: &str, options: ScriptOptions<'_>) -> Option<FromWorker> {
+        use rustomium_bindings::workers::service::ServiceWorkers;
+        let agent = self.agent.get().filter(|_| url.starts_with("http"))?;
+        let registry = ServiceWorkers::of(&agent.cluster());
+        let inbox = agent.inbox.id();
+        let (version, client) = if options.client == self.url {
+            let client = registry.client_id_of_agent(inbox).unwrap_or_default();
+            (registry.controller_of_agent(inbox)?, client)
+        } else {
+            let (client, version) = registry.client_of_agent_url(inbox, options.client)?;
+            (version?, client)
+        };
+        let request = rustomium_script::NetRequest {
+            method: "GET".into(),
+            url: url.to_owned(),
+            mode: match options.cors {
+                CorsSetting::NoCors => "no-cors",
+                _ => "cors",
+            }
+            .into(),
+            credentials: match options.cors {
+                CorsSetting::Anonymous => "same-origin",
+                _ => "include",
+            }
+            .into(),
+            integrity: options.integrity.to_owned(),
+            ..Default::default()
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        let answer = Box::new(move |r| {
+            let _ = tx.send(r);
+        });
+        registry.dispatch_fetch(version, request, client, false, answer);
+        let answer = rx.recv_timeout(std::time::Duration::from_secs(5)).ok()??;
+        let Ok(r) = answer else {
+            return Some(FromWorker::Failed);
+        };
+        if r.kind == "opaque" {
+            return Some(match options.cors {
+                CorsSetting::NoCors => FromWorker::Opaque(r.source),
+                _ => FromWorker::Failed,
+            });
+        }
+        let intact = rustomium_bindings::integrity::matches(options.integrity, &r.body);
+        Some(if (200..300).contains(&r.status) && intact {
+            FromWorker::Text(String::from_utf8_lossy(&r.body).into_owned())
+        } else {
+            FromWorker::Failed
+        })
+    }
+
     pub(crate) fn path_for(&self, url: &str) -> Option<PathBuf> {
         // Every `*.web-platform.test` origin (other subdomains and ports
         // stand in for cross-origin servers) serves the checkout.
@@ -543,15 +613,33 @@ impl Host for WptHost {
         if path.ends_with("/resources/testharnessreport.js") {
             return self.fetch(url, id);
         }
+        let worker = self.ask_worker(url, options);
+        let url = match &worker {
+            None => url,
+            Some(FromWorker::Failed) => return FetchResponse::Failed,
+            Some(FromWorker::Text(text)) => return FetchResponse::Ready(text.clone()),
+            Some(FromWorker::Opaque(url)) => url,
+        };
         match crate::wpt_serve::subresource(
             &self.root,
             options.origin,
             url,
             options.cors,
             options.integrity,
+            if options.json {
+                "application/json,*/*;q=0.5"
+            } else {
+                "*/*"
+            },
         ) {
             // "Should response to request be blocked due to its MIME type?"
-            Some(s) if !blocked_script_type(&s.content_type()) => {
+            Some(s)
+                if if options.json {
+                    rustomium_script::workers::is_json_mime(&s.content_type())
+                } else {
+                    !blocked_script_type(&s.content_type())
+                } =>
+            {
                 FetchResponse::Ready(String::from_utf8_lossy(&s.body).into_owned())
             }
             _ => FetchResponse::Failed,
@@ -615,10 +703,13 @@ impl Host for WptHost {
 
     fn fetch_sync(&mut self, url: &str) -> Option<String> {
         let origin = crate::wpt_serve::origin_of(&self.url).unwrap_or_default();
+        let client = self.url.clone();
         self.fetch_script_sync(
             url,
             ScriptOptions {
                 origin: &origin,
+                client: &client,
+                json: false,
                 cors: CorsSetting::Anonymous,
                 integrity: "",
             },
@@ -1261,16 +1352,19 @@ fn run_test(root: &Path, job: &Job) -> Vec<(String, Outcome)> {
     let view = std::rc::Rc::new(crate::wpt_serve::WptView::new(root, &page_url));
     view.preload_font_faces(&job.html);
     let view_host: std::rc::Rc<dyn rustomium_script::ViewHost> = view.clone();
+    let agent = AgentSlot::default();
     let mut page = Page::new(PageOptions {
         url: format!("{origin}/{}", job.id),
         scripting: true,
         host: Box::new(WptHost {
             root: root.to_path_buf(),
             url: page_url.clone(),
+            agent: agent.clone(),
         }),
         console_to_stderr: std::env::var_os("WPT_LOG").is_some(),
         view: Some(view_host),
     });
+    let _ = agent.set(page.agent().clone());
     page.use_real_time_timers();
     view.set_env(page.env());
     if root.join(format!("{path}.headers")).is_file()
@@ -1769,6 +1863,7 @@ pub(crate) fn drive(
         }
         let busy = delivered || view.waiting();
         if busy
+            && !(last_frame.is_none() && view.render_blocked())
             && page.has_animation_frame_callbacks()
             && last_frame_real.elapsed() >= std::time::Duration::from_secs_f64(FRAME_MS / 1000.0)
             && {

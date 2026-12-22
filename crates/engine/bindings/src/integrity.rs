@@ -147,7 +147,8 @@ pub fn set_policies(env: &Env, owner: Owner, policies: Policies) {
 }
 
 /// The URL of a document, or the worker's.
-fn url_of(env: &Env, owner: Owner) -> String {
+/// The URL of the document (or worker) `owner`.
+pub fn url_of(env: &Env, owner: Owner) -> String {
     match owner {
         Some(doc) => env
             .dom

@@ -91,7 +91,7 @@ struct LoaderState {
     next_fetch: u64,
     /// The `load` event waits while this is set (subresources loading).
     load_delayed: bool,
-    /// Module prefetches in flight: fetch id → module URL.
+    /// Module prefetches in flight: fetch id → [`module_key`].
     module_fetches: Vec<(FetchId, String)>,
     /// Frame documents in flight: fetch id → (frame element, URL).
     frame_fetches: Vec<(FetchId, NodeId, String)>,
@@ -144,7 +144,7 @@ pub(crate) struct Shared {
     url: String,
     scripting: bool,
     halted: Cell<bool>,
-    /// Module sources by URL (prefetched or loaded).
+    /// Module sources by [`module_key`] (prefetched or loaded).
     modules: RefCell<std::collections::HashMap<String, Option<String>>>,
     /// The modules whose import was checked against the integrity policy of
     /// a document (and reported, if need be).
@@ -311,6 +311,7 @@ impl Shared {
         &self,
         owner: integrity::Owner,
         url: &str,
+        json: bool,
         cors: crate::CorsSetting,
         integrity: &str,
     ) -> (Option<String>, bool, Option<FetchId>) {
@@ -321,6 +322,8 @@ impl Shared {
         };
         let options = crate::ScriptOptions {
             origin: &self.origin_of(owner),
+            client: &self.client_of(owner),
+            json,
             cors,
             integrity,
         };
@@ -337,15 +340,23 @@ impl Shared {
         &self,
         owner: integrity::Owner,
         url: &str,
+        json: bool,
         cors: crate::CorsSetting,
         integrity: &str,
     ) -> Option<String> {
         let options = crate::ScriptOptions {
             origin: &self.origin_of(owner),
+            client: &self.client_of(owner),
+            json,
             cors,
             integrity,
         };
         self.host.borrow_mut().fetch_script_sync(url, options)
+    }
+
+    /// The client of [`crate::ScriptOptions`] for a script of `owner`.
+    fn client_of(&self, owner: integrity::Owner) -> String {
+        owner.map_or_else(String::new, |_| integrity::url_of(&self.env, owner))
     }
 
     /// The origin of [`crate::ScriptOptions`] for a script of `owner`.
@@ -386,7 +397,8 @@ impl Shared {
         if self.blocked(Some(owner), url, cors, metadata) {
             return (None, true, None);
         }
-        self.start_fetch_with(Some(owner), url, cors, metadata)
+        rustomium_bindings::timeline::load_started(&self.env, el);
+        self.start_fetch_with(Some(owner), url, false, cors, metadata)
     }
 
     /// Whether an inline script must not run: it has a `signature`, and no
@@ -460,13 +472,39 @@ fn resolve_module_with(
         .map_err(|_| format!("cannot resolve '{spec}' against '{referrer}'"))
 }
 
-/// Static import specifiers of a module (a lexical scan: `import … from
+/// What the [`module_key`] of a JSON module ends with (no URL does).
+const JSON_ENTRY: &str = "\0json";
+
+/// The entry of a module in the source map: its URL, and its type.
+fn module_key(url: &str, json: bool) -> String {
+    if json {
+        format!("{url}{JSON_ENTRY}")
+    } else {
+        url.to_owned()
+    }
+}
+
+/// Whether the import whose specifier ends just before `rest` asks for a
+/// JSON module (`with { type: "json" }`, or as an option of `import()`).
+fn asks_for_json(rest: &str) -> bool {
+    let rest = rest.trim_start();
+    if !rest.starts_with("with") && !rest.starts_with(',') {
+        return false;
+    }
+    let end = rest.find(['}', ';']).unwrap_or(rest.len());
+    let attributes = &rest[..end];
+    attributes.contains("type")
+        && (attributes.contains("\"json\"") || attributes.contains("'json'"))
+}
+
+/// Static import specifiers of a module, and whether they are of JSON
+/// modules (a lexical scan: `import … from
 /// "x"`, `import "x"`, `export … from "x"`, `import("x")`). False
 /// positives only cause extra prefetches.
-pub(crate) fn scan_imports(source: &str) -> Vec<String> {
+pub(crate) fn scan_imports(source: &str) -> Vec<(String, bool)> {
     let b = source.as_bytes();
     let mut out = Vec::new();
-    let quoted = |mut i: usize| -> Option<String> {
+    let quoted = |mut i: usize| -> Option<(String, bool)> {
         while i < b.len() && (b[i] as char).is_ascii_whitespace() {
             i += 1;
         }
@@ -480,7 +518,12 @@ pub(crate) fn scan_imports(source: &str) -> Vec<String> {
                 .iter()
                 .take(2048)
                 .position(|&c| c == q || c == b'\n')?;
-        (b[end] == q).then(|| source[start..end].to_owned())
+        (b[end] == q).then(|| {
+            (
+                source[start..end].to_owned(),
+                asks_for_json(&source[end + 1..]),
+            )
+        })
     };
     for (kw, len) in [("from", 4), ("import", 6)] {
         let mut from = 0;
@@ -505,7 +548,7 @@ pub(crate) fn scan_imports(source: &str) -> Vec<String> {
                 }
             }
             if let Some(s) = quoted(i)
-                && !s.is_empty()
+                && !s.0.is_empty()
                 && out.len() < 256
                 && !out.contains(&s)
             {
@@ -527,21 +570,24 @@ impl Shared {
         &self,
         referrer: &str,
         specifier: &str,
+        json: bool,
     ) -> Result<(String, String), String> {
         let url = self.resolve_module(referrer, specifier)?;
+        let entry = module_key(&url, json);
         let cors = crate::CorsSetting::Anonymous;
         let metadata = self.integrity_of_module(&url);
         let owner = integrity::owner_of_script(&self.env, referrer);
         // Checked even if it is here already: it may have been prefetched, or
         // loaded for a document with another policy.
         let key = (owner, url.clone());
-        if !self.checked_modules.borrow().contains(&key) {
+        // (Of the types, `script` covers no JSON.)
+        if !json && !self.checked_modules.borrow().contains(&key) {
             if self.blocked(owner, &url, cors, &metadata) {
                 return Err(self.module_fetch_failed(&url));
             }
             self.checked_modules.borrow_mut().insert(key);
         }
-        if let Some(entry) = self.modules.borrow().get(&url) {
+        if let Some(entry) = self.modules.borrow().get(&entry) {
             return match entry {
                 Some(src) => Ok((url.clone(), src.clone())),
                 None => Err(self.module_fetch_failed(&url)),
@@ -551,10 +597,8 @@ impl Shared {
         if let Some(realm) = rustomium_bindings::frames::script_realm(&self.env, referrer) {
             rustomium_bindings::frames::register_script_realm(&self.env, &url, realm);
         }
-        let fetched = self.fetch_now(owner, &url, cors, &metadata);
-        self.modules
-            .borrow_mut()
-            .insert(url.clone(), fetched.clone());
+        let fetched = self.fetch_now(owner, &url, json, cors, &metadata);
+        self.modules.borrow_mut().insert(entry, fetched.clone());
         match fetched {
             Some(src) => Ok((url, src)),
             None => Err(self.module_fetch_failed(&url)),
@@ -568,47 +612,49 @@ impl Shared {
 
     /// Starts prefetching the static imports of `source` (module at `url`).
     fn prefetch_imports(&self, url: &str, source: &str) {
-        for spec in scan_imports(source) {
+        for (spec, json) in scan_imports(source) {
             let Ok(dep) = self.resolve_module(url, &spec) else {
                 continue;
             };
-            let known = self.modules.borrow().contains_key(&dep)
+            let entry = module_key(&dep, json);
+            let known = self.modules.borrow().contains_key(&entry)
                 || self
                     .state
                     .borrow()
                     .module_fetches
                     .iter()
-                    .any(|(_, u)| *u == dep);
+                    .any(|(_, u)| *u == entry);
             if known {
                 continue;
             }
             let metadata = self.integrity_of_module(&dep);
             // (What the policy blocks is reported when it is imported.)
             let owner = integrity::owner_of_script(&self.env, url);
-            let blocked = integrity::would_block(
-                &self.env,
-                owner,
-                integrity::Destination::Script,
-                &dep,
-                true,
-                &metadata,
-            );
+            let blocked = !json
+                && integrity::would_block(
+                    &self.env,
+                    owner,
+                    integrity::Destination::Script,
+                    &dep,
+                    true,
+                    &metadata,
+                );
             if blocked {
                 continue;
             }
             let (src, failed, fetch) =
-                self.start_fetch_with(owner, &dep, crate::CorsSetting::Anonymous, &metadata);
+                self.start_fetch_with(owner, &dep, json, crate::CorsSetting::Anonymous, &metadata);
             match (src, fetch) {
                 (Some(src), _) => {
-                    self.modules
-                        .borrow_mut()
-                        .insert(dep.clone(), Some(src.clone()));
-                    self.prefetch_imports(&dep, &src);
+                    self.modules.borrow_mut().insert(entry, Some(src.clone()));
+                    if !json {
+                        self.prefetch_imports(&dep, &src);
+                    }
                 }
-                (None, Some(id)) => self.state.borrow_mut().module_fetches.push((id, dep)),
+                (None, Some(id)) => self.state.borrow_mut().module_fetches.push((id, entry)),
                 (None, None) => {
                     let _ = failed;
-                    self.modules.borrow_mut().insert(dep, None);
+                    self.modules.borrow_mut().insert(entry, None);
                 }
             }
         }
@@ -1032,7 +1078,8 @@ fn run_frame_script(
             let fetched = if s.blocked(Some(owner), &url, cors, &integrity) {
                 None
             } else {
-                s.fetch_now(Some(owner), &url, cors, &integrity)
+                rustomium_bindings::timeline::load_started(&s.env, el);
+                s.fetch_now(Some(owner), &url, false, cors, &integrity)
             };
             match fetched {
                 Some(body) => (body, url),
@@ -1944,7 +1991,9 @@ pub(crate) fn fetch_complete(
     };
     if let Some(url) = prefetch {
         s.modules.borrow_mut().insert(url.clone(), body.clone());
-        if let Some(src) = &body {
+        if let Some(src) = &body
+            && !url.ends_with(JSON_ENTRY)
+        {
             s.prefetch_imports(&url, src);
         }
         promote_ready_modules(s);

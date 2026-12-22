@@ -285,6 +285,7 @@ fn default_accept(destination: Destination) -> &'static str {
         Destination::Document => "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
         Destination::Image => IMAGE_ACCEPT,
         Destination::Style => "text/css,*/*;q=0.1",
+        Destination::Json => "application/json,*/*;q=0.5",
         // Media: what Chromium sends (Firefox lists audio/video types).
         Destination::Script
         | Destination::Font

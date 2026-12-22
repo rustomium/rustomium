@@ -220,7 +220,7 @@ struct WorkerScripts {
 }
 
 impl WorkerScripts {
-    fn get(&self, url: &str, module: bool) -> Option<String> {
+    fn get(&self, url: &str, destination: ScriptDestination, module: bool) -> Option<String> {
         let r = self
             .environment
             .fetch_script(&ScriptRequest {
@@ -229,10 +229,14 @@ impl WorkerScripts {
                 origin: self.origin.clone(),
                 module,
                 credentials: self.credentials.clone(),
-                destination: ScriptDestination::Script,
+                destination,
             })
             .ok()?;
-        if module && !r.content_type.is_empty() && !w::is_javascript_mime(&r.content_type) {
+        let expected = match destination {
+            ScriptDestination::Json => is_json_mime(&r.content_type),
+            _ => r.content_type.is_empty() || w::is_javascript_mime(&r.content_type),
+        };
+        if module && !expected {
             return None;
         }
         Some(r.body)
@@ -241,15 +245,44 @@ impl WorkerScripts {
 
 impl Host for WorkerScripts {
     fn fetch(&mut self, url: &str, _id: FetchId) -> FetchResponse {
-        match self.get(url, false) {
+        match self.get(url, ScriptDestination::Script, false) {
             Some(s) => FetchResponse::Ready(s),
             None => FetchResponse::Failed,
         }
     }
 
     fn fetch_sync(&mut self, url: &str) -> Option<String> {
-        self.get(url, true)
+        self.get(url, ScriptDestination::Script, true)
     }
+
+    fn fetch_script_sync(
+        &mut self,
+        url: &str,
+        options: crate::ScriptOptions<'_>,
+    ) -> Option<String> {
+        let destination = if options.json {
+            ScriptDestination::Json
+        } else {
+            ScriptDestination::Script
+        };
+        self.get(url, destination, true)
+            .filter(|s| rustomium_bindings::integrity::matches(options.integrity, s.as_bytes()))
+    }
+}
+
+/// Whether `mime` (without parameters) is a JSON MIME type.
+/// <https://mimesniff.spec.whatwg.org/#json-mime-type>
+pub fn is_json_mime(mime: &str) -> bool {
+    let mime = mime.split(';').next().unwrap_or("").trim();
+    let mime = mime.to_ascii_lowercase();
+    matches!(mime.as_str(), "application/json" | "text/json")
+        || (mime.contains('/') && mime.ends_with("+json"))
+}
+
+/// Whether `import()` is refused in agents of this kind (service workers
+/// and worklets).
+fn forbids_import(kind: AgentKind) -> bool {
+    matches!(kind, AgentKind::Service | AgentKind::AudioWorklet)
 }
 
 /// The label of a worker's console messages.
@@ -417,6 +450,8 @@ fn run_worker_inner(start: &WorkerStart, busy: &mut Busy<'_>) {
         console_to_stderr: false,
         view: Some(Rc::new(view)),
     });
+    // https://html.spec.whatwg.org/#hostloadimportedmodule
+    page.rt.vm_mut().no_dynamic_import = forbids_import(start.kind);
     page.use_real_time_timers();
     if start.control.attach(page.rt.interrupt_handle()) {
         return;
@@ -608,6 +643,8 @@ fn run_audio_worklet(
         console_to_stderr: false,
         view: None,
     });
+    // https://html.spec.whatwg.org/#hostloadimportedmodule
+    page.rt.vm_mut().no_dynamic_import = forbids_import(start.kind);
     page.use_real_time_timers();
     if start.control.attach(page.rt.interrupt_handle()) {
         bridge.scope_ended("The AudioWorklet was stopped.");

@@ -377,6 +377,7 @@ fn head_object(vm: &mut Vm, r: &NetResponse) -> Value {
     set(vm, o, "url", Value::str(&r.url));
     set(vm, o, "redirected", Value::Bool(r.redirected));
     set(vm, o, "type", Value::str(&r.kind));
+    set(vm, o, "source", Value::str(&r.source));
     let mut flat = Vec::with_capacity(r.headers.len() * 2);
     for (k, v) in &r.headers {
         flat.push(Value::str(k));

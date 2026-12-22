@@ -288,3 +288,58 @@ new Worker('data:text/javascript,' + encodeURIComponent(src)).onmessage = done('
     storage.shutdown();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A service worker that passes requests on (`respondWith(fetch(request))`)
+/// does not break the scripts of other sites, whose responses it only sees
+/// opaquely; and the scripts of a frame go through the worker too.
+#[test]
+fn scripts_of_other_sites_work_through_a_service_worker() {
+    let online = Arc::new(AtomicBool::new(true));
+    let js = "text/javascript";
+    let other = serve(
+        HashMap::from([("/lib.js", (js, "window.lib = 'lib';"))]),
+        online.clone(),
+    );
+    let page = "<!doctype html><title>waiting</title><script>
+const busy = setInterval(() => {}, 10);
+onmessage = (e) => { document.title = window.lib + ' ' + e.data; clearInterval(busy); };
+const append = (name, o) => document.documentElement.append(Object.assign(document.createElement(name), o));
+navigator.serviceWorker.oncontrollerchange = () => append('script', {
+  src: 'OTHERlib.js',
+  onload: () => append('iframe', { src: 'frame.html' }),
+  onerror: () => { document.title = 'the script failed'; },
+});
+navigator.serviceWorker.register('sw.js');
+</script>"
+        .replace("OTHER", &other);
+    let frame = "<!doctype html><script src='OTHERlib.js'></script><script src='made.js'></script>
+<script crossorigin src='OTHERlib.js?cors' onerror='window.refused = true'></script>
+<script>parent.postMessage([window.lib, window.made, window.refused].join(' '), '*');</script>"
+        .replace("OTHER", &other);
+    let url = serve(
+        HashMap::from([
+            ("/page.html", ("text/html", &*page.leak())),
+            ("/frame.html", ("text/html", &*frame.leak())),
+            (
+                "/sw.js",
+                (
+                    js,
+                    "oninstall = () => skipWaiting();
+onactivate = (e) => e.waitUntil(clients.claim());
+onfetch = (e) => e.respondWith(e.request.url.endsWith('/made.js')
+  ? new Response('window.made = \"made\";', { headers: { 'content-type': 'text/javascript' } })
+  : fetch(e.request));",
+                ),
+            ),
+        ]),
+        online,
+    ) + "page.html";
+    let dir = temp_profile("opaque");
+    let storage = StorageHandle::launch_in_process(Config::new(Some(dir.join("Site Storage"))))
+        .expect("storage");
+    let want = "lib lib made true";
+    let title = title_of(&storage, &url, want);
+    storage.shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(title, want);
+}

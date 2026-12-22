@@ -39,6 +39,9 @@ pub struct NavParams {
     pub cross_document: bool,
     /// Started by the user (a trusted click on a link).
     pub user_initiated: bool,
+    /// The realm of the script that navigates a frame: `about:blank` gets
+    /// its origin (without one, the frame's parent's).
+    pub initiator: Option<oxide_js::vm::RealmId>,
 }
 
 impl Default for NavParams {
@@ -49,6 +52,7 @@ impl Default for NavParams {
             source_element: None,
             post: false,
             hook: true,
+            initiator: None,
             cross_document: false,
             user_initiated: false,
         }

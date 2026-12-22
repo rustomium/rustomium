@@ -197,6 +197,10 @@ pub struct ScriptOptions<'a> {
     /// The origin of the document that asks for it (`null`: an opaque one;
     /// empty: a worker, whose embedder knows it).
     pub origin: &'a str,
+    /// The URL of that document (empty: a worker).
+    pub client: &'a str,
+    /// It is a JSON module.
+    pub json: bool,
     /// The CORS setting.
     pub cors: CorsSetting,
     /// The integrity metadata (empty: none).
@@ -656,8 +660,12 @@ impl Page {
         let shared = Shared::new(env.clone(), document, options);
         let weak = Rc::downgrade(&shared);
         rt.vm_mut().module_loader = Some(Box::new(
-            move |referrer: &str, specifier: &str| match weak.upgrade() {
-                Some(s) => s.load_module(referrer, specifier),
+            move |referrer: &str, specifier: &str, kind: u8| match weak.upgrade() {
+                Some(s) => s.load_module(
+                    referrer,
+                    specifier,
+                    kind == oxide_js::vm::module::MODULE_JSON,
+                ),
                 None => Err("the page is gone".into()),
             },
         ));

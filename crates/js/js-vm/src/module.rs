@@ -37,8 +37,9 @@ pub fn script_ref(id: u32) -> u32 {
     id | 0x8000_0000
 }
 
-/// Host module loader: `(referrer path, specifier)` → `(resolved path, source)`.
-pub type ModuleLoader = Box<dyn FnMut(&str, &str) -> Result<(String, String), String>>;
+/// Host module loader: `(referrer path, specifier, type)` → `(resolved path,
+/// source)`. The type is [`MODULE_JS`], [`MODULE_JSON`] or [`MODULE_TEXT`].
+pub type ModuleLoader = Box<dyn FnMut(&str, &str, u8) -> Result<(String, String), String>>;
 
 /// Module status.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -128,10 +129,12 @@ impl ModuleRecord {
     }
 }
 
-/// Module types (the `type` import attribute).
-const MODULE_JS: u8 = 0;
-const MODULE_JSON: u8 = 1;
-const MODULE_TEXT: u8 = 2;
+/// A JavaScript module (no `type` import attribute).
+pub const MODULE_JS: u8 = 0;
+/// A JSON module (`with { type: "json" }`).
+pub const MODULE_JSON: u8 = 1;
+/// A text module (`with { type: "text" }`).
+pub const MODULE_TEXT: u8 = 2;
 
 fn module_kind(t: &JsStr) -> Option<u8> {
     if t.eq_str("json") {
@@ -177,18 +180,18 @@ impl Vm {
         let Some(loader) = self.module_loader.as_mut() else {
             return Err(self.type_error("no module loader"));
         };
-        let (path, source) = match loader(referrer, specifier) {
+        let (path, source) = match loader(referrer, specifier, kind) {
             Ok(r) => r,
             Err(e) => {
                 return Err(self.type_error(&format!("Cannot load module '{specifier}': {e}")));
             }
         };
-        // A text module is a different module than the JavaScript module
-        // of the same file.
-        let path = if kind == MODULE_TEXT {
-            format!("{path}\0text")
-        } else {
-            path
+        // A JSON or text module is a different module than the JavaScript
+        // module of the same file.
+        let path = match kind {
+            MODULE_JSON => format!("{path}\0json"),
+            MODULE_TEXT => format!("{path}\0text"),
+            _ => path,
         };
         // The module map is per realm: another window (a frame's next
         // document) imports its own instance of the same URL.
@@ -1183,6 +1186,9 @@ fn dynamic_import_job(vm: &mut Vm, ctx: &CallCtx<'_>) -> JsResult<Value> {
         _ => 0,
     };
     let r = (|| -> JsResult<(Value, ObjRef)> {
+        if vm.no_dynamic_import {
+            return Err(vm.throw_error(ErrorType::Type, "import() is not allowed here"));
+        }
         let m = vm.load_module(&referrer, &spec, kind)?;
         if phase == 1 {
             // import.source(): GetModuleSource of a Source Text Module

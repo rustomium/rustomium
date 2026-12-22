@@ -38,7 +38,7 @@ pub trait ModuleLoader {
 pub(crate) fn into_vm_loader(
     mut loader: Box<dyn ModuleLoader>,
 ) -> oxide_js_vm::module::ModuleLoader {
-    Box::new(move |referrer: &str, specifier: &str| {
+    Box::new(move |referrer: &str, specifier: &str, _type: u8| {
         let name = loader.resolve(referrer, specifier)?;
         let source = loader.load(&name)?;
         Ok((name, source))

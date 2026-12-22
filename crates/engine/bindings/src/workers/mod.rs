@@ -93,6 +93,8 @@ impl AgentKind {
 /// What a worker script is fetched for (the request destination).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScriptDestination {
+    /// A JSON module.
+    Json,
     /// A dedicated worker's main script.
     Worker,
     /// A shared worker's main script.

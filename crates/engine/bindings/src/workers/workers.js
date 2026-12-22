@@ -1440,7 +1440,7 @@
             if (r.bodyUsed) throw new TypeError('The response body is already used.');
             return r.arrayBuffer().then((body) => {
               N.swRespond(id, [r.status, r.statusText, flatHeaders(r.headers), body, r.url || request.url,
-                r.type === 'default' ? 'basic' : r.type, r.redirected]);
+                r.type === 'default' ? 'basic' : r.type, r.redirected, r]);
               s.handledResolve();
             });
           }).catch((e) => {

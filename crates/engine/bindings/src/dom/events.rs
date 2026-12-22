@@ -180,7 +180,11 @@ pub fn now(vm: &Vm) -> f64 {
 /// The shared high-resolution clock of the event loop (ms, monotonic): its
 /// clock plus the real time elapsed since it was last set.
 pub fn clock(vm: &Vm) -> f64 {
-    let env = env(vm);
+    env_clock(&env(vm))
+}
+
+/// [`clock`] of an environment.
+pub fn env_clock(env: &crate::state::Env) -> f64 {
     let mut st = env.state.borrow_mut();
     // Without a host clock, real time counts from the first reading.
     let set_at = *st.now_set_at.get_or_insert_with(std::time::Instant::now);

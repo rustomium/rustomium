@@ -682,6 +682,18 @@ fn set_frame_document(
 /// synchronous one): installs it (its origin from `url`, or opaque when
 /// sandboxed), then runs its scripts and load events through the hooks.
 pub fn navigate_frame(vm: &mut Vm, frame: NodeId, doc: NodeId, url: &str) {
+    navigate_frame_as(vm, frame, doc, url, None);
+}
+
+/// [`navigate_frame`]; an `about:blank` document gets `initiator`, the
+/// origin of who navigated the frame, or without one its parent's.
+fn navigate_frame_as(
+    vm: &mut Vm,
+    frame: NodeId,
+    doc: NodeId,
+    url: &str,
+    initiator: Option<String>,
+) {
     let env = env(vm);
     let Some(mut w) = window_for_frame(&env, frame) else {
         return;
@@ -698,8 +710,8 @@ pub fn navigate_frame(vm: &mut Vm, frame: NodeId, doc: NodeId, url: &str) {
     let origin = if sandbox.active && !sandbox.same_origin {
         opaque_origin()
     } else {
-        let parent = w.parent.map(|p| window_origin(&env, p));
-        origin_of_url(url, parent.as_deref())
+        let creator = initiator.or_else(|| w.parent.map(|p| window_origin(&env, p)));
+        origin_of_url(url, creator.as_deref())
     };
     crate::dom::node::with_dom_mut(vm, |d| {
         if let Some(data) = d.document_data_mut(doc) {
@@ -1220,7 +1232,18 @@ pub fn navigate_frame_with(
         return;
     }
     if href == "about:blank" {
-        show_error_document(vm, frame, "about:blank");
+        let initiator = params.initiator.and_then(|r| window_for_realm(&env, r));
+        let origin = initiator.map(|w| w.origin.borrow().clone());
+        let doc = about_blank(vm);
+        navigate_frame_as(vm, frame, doc, &href, origin);
+        return;
+    }
+    // The document of the frame's `srcdoc`, again.
+    if href == "about:srcdoc"
+        && env.dom.borrow().is_html_element(frame, "iframe")
+        && env.dom.borrow().get_attribute(frame, "srcdoc").is_some()
+    {
+        process_frame_attributes(vm, frame, false);
         return;
     }
     let result = match env.hooks() {
@@ -1482,6 +1505,25 @@ fn child_window(env: &Env, global: ObjRef, i: usize) -> Option<ObjRef> {
         .map(|w| w.global)
 }
 
+/// `N.frameOf(win)`: the frame element of a window, as an opaque
+/// string (`undefined`: a top-level window).
+fn n_frame_of(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let window = global_arg(vm, &c.arg(0)).and_then(|g| window_for_global(&env(vm), g));
+    Ok(match window.and_then(|w| w.frame) {
+        Some(frame) => Value::str(&frame.to_bits().to_string()),
+        None => Value::Undefined,
+    })
+}
+
+/// `N.windowOf(frame, win)`: the window the frame element shows now, or
+/// `win` when it shows none.
+fn n_window_of(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let bits = vm.to_string(&c.arg(0))?.to_rust_string();
+    let frame = bits.parse().map(NodeId::from_bits);
+    let window = frame.ok().and_then(|f| window_for_frame(&env(vm), f));
+    Ok(window.map_or_else(|| c.arg(1), |w| Value::Object(w.global)))
+}
+
 /// `N.registerRealmHook(name, fn)`.
 pub(crate) fn n_register_realm_hook(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     let name = vm.to_string(&c.arg(0))?.to_rust_string();
@@ -1706,7 +1748,13 @@ fn n_navigate(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     let url = vm.to_string(&c.arg(1))?.to_rust_string();
     let w = window_for_global(&env(vm), g);
     match w.and_then(|w| w.frame) {
-        Some(frame) => navigate_frame_to(vm, frame, &url),
+        Some(frame) => {
+            let params = crate::navigation::NavParams {
+                initiator: incumbent_window(vm).map(|w| w.realm),
+                ..Default::default()
+            };
+            navigate_frame_with(vm, frame, &url, &params);
+        }
         None => crate::view::navigate_top(vm, &url),
     }
     Ok(Value::Undefined)
@@ -1863,6 +1911,8 @@ fn incumbent_window(vm: &Vm) -> Option<WindowInfo> {
 
 const NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
     ("registerRealmHook", 2, n_register_realm_hook),
+    ("frameOf", 1, n_frame_of),
+    ("windowOf", 2, n_window_of),
     ("child", 2, n_child),
     ("childNamed", 2, n_child_named),
     ("count", 1, n_count),

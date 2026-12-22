@@ -218,6 +218,9 @@ pub struct LoopState {
     /// by container element: the container's `name` attribute when it was
     /// set, and the name. A later change of the attribute takes over.
     pub frame_names: std::collections::HashMap<NodeId, (Option<String>, String)>,
+    /// When the resource each element is loading was requested, on the
+    /// high-resolution clock (resource timing).
+    pub load_starts: std::collections::HashMap<NodeId, f64>,
     /// Current host time in ms (set by the event loop).
     pub now: f64,
     /// The last value of the high-resolution clock (`performance.now()`,
