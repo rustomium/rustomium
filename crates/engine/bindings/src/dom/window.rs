@@ -114,7 +114,7 @@ fn push_timer(
     if nesting > 5 && t < 4.0 {
         t = 4.0;
     }
-    let due = st.now + t;
+    let due = st.timer_due(t);
     let seq = st.timer_seq;
     st.timers.push(Timer {
         id,

@@ -459,6 +459,7 @@ impl Document {
                 console_to_stderr: false,
                 view: Some(Rc::new(view)),
             });
+            page.use_real_time_timers();
             if let Some(storage) = &ctx.storage {
                 let backend: Rc<dyn rustomium_storage::StorageBackend> = Rc::new(storage.clone());
                 rustomium_bindings::storage::set_backend(page.env(), Some(backend));

@@ -961,6 +961,12 @@ impl Page {
         }
     }
 
+    /// Lets timers count from when they are set, in real time (see
+    /// `LoopState::real_time_timers`).
+    pub fn use_real_time_timers(&mut self) {
+        self.env.state.borrow_mut().real_time_timers = true;
+    }
+
     /// The current clock value.
     pub fn time(&self) -> f64 {
         self.env.state.borrow().now

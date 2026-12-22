@@ -247,3 +247,27 @@ fn interrupt_handle_stops_a_wasm_loop() {
     assert!(start.elapsed() < Duration::from_secs(10));
     assert!(p.is_halted());
 }
+
+/// A timer counts from the call that sets it, not from the start of the
+/// task it is set in.
+#[test]
+fn timers_count_from_when_they_are_set() {
+    let due = |real: bool| {
+        let mut page = page();
+        if real {
+            page.use_real_time_timers();
+        }
+        // (The tasks of a new page run first.)
+        page.run_virtual(1000.0);
+        page.set_time(1000.0);
+        page.eval(
+            "const t = performance.now(); while (performance.now() - t < 30); setTimeout(() => {}, 10);",
+        )
+        .expect("runs");
+        page.next_timer_due().expect("a timer")
+    };
+    // (`performance.now()` is coarse.)
+    let d = due(true);
+    assert!(d >= 1039.0, "{d}");
+    assert_eq!(due(false), 1010.0);
+}

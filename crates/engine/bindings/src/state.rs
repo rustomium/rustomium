@@ -227,6 +227,10 @@ pub struct LoopState {
     /// time from there (scripts measure their own work, also on a
     /// virtual clock).
     pub now_set_at: Option<std::time::Instant>,
+    /// Timers count from when they are set, in real time, and not from the
+    /// start of the task that sets them (`now`): browsers. Off, timers
+    /// only depend on the times the host sets (tests).
+    pub real_time_timers: bool,
     /// Unix time in ms (fractional) of the high-resolution clock's zero,
     /// fixed at its first reading (`performance.timeOrigin` is this plus
     /// the realm's time origin; see `events::time_origin`).
@@ -513,5 +517,17 @@ impl NodeMarks {
                     .filter(move |b| w & (1 << b) != 0)
                     .map(move |b| base + b)
             })
+    }
+}
+
+impl LoopState {
+    /// When a timer of `delay` ms set now is due.
+    pub(crate) fn timer_due(&self, delay: f64) -> f64 {
+        // (Timers without a delay are due at once, in order.)
+        let worked = match self.now_set_at {
+            Some(at) if self.real_time_timers && delay > 0.0 => at.elapsed().as_secs_f64() * 1000.0,
+            _ => 0.0,
+        };
+        self.now + worked + delay
     }
 }

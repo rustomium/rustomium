@@ -417,6 +417,7 @@ fn run_worker_inner(start: &WorkerStart, busy: &mut Busy<'_>) {
         console_to_stderr: false,
         view: Some(Rc::new(view)),
     });
+    page.use_real_time_timers();
     if start.control.attach(page.rt.interrupt_handle()) {
         return;
     }
@@ -601,6 +602,7 @@ fn run_audio_worklet(
         console_to_stderr: false,
         view: None,
     });
+    page.use_real_time_timers();
     if start.control.attach(page.rt.interrupt_handle()) {
         bridge.scope_ended("The AudioWorklet was stopped.");
         return;

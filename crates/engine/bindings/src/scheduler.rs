@@ -57,7 +57,7 @@ fn n_post(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     let mut st = env.state.borrow_mut();
     st.next_timer_id = st.next_timer_id.wrapping_add(1).max(1);
     st.timer_seq += 1;
-    let (id, seq, due) = (st.next_timer_id, st.timer_seq, st.now + delay);
+    let (id, seq, due) = (st.next_timer_id, st.timer_seq, st.timer_due(delay));
     st.timers.push(Timer {
         id,
         due,
