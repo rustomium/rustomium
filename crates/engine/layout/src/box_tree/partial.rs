@@ -43,6 +43,7 @@ use std::sync::Arc;
 use rustomium_dom::{Dom, DomChange, NodeData, NodeId, NodeMap, NodeSet};
 use rustomium_style::computed::{ComputedValues, ElementStyles, StyleLookup};
 
+use super::counters::CounterValues;
 use super::{
     BoxId, BoxKind, BoxTree, IntrinsicSizes, Item, Items, ListStep, Slot, TextDecoration,
     describe_node, replaced_of, root_element_of,
@@ -84,7 +85,8 @@ fn same_values(a: &Option<Arc<ComputedValues>>, b: &Option<Arc<ComputedValues>>)
     }
 }
 
-/// Whether the builder reads the same values from both.
+/// Whether the builder reads the same values from both. (`::backdrop` is
+/// read for the elements of the top layer, and there are no memos then.)
 fn same_styles(a: Option<&ElementStyles>, b: Option<&ElementStyles>) -> bool {
     match (a, b) {
         (None, None) => true,
@@ -93,7 +95,6 @@ fn same_styles(a: Option<&ElementStyles>, b: Option<&ElementStyles>) -> bool {
                 && same_values(&a.before, &b.before)
                 && same_values(&a.after, &b.after)
                 && same_values(&a.marker, &b.marker)
-                && same_values(&a.backdrop, &b.backdrop)
         }
         _ => false,
     }
@@ -186,9 +187,16 @@ pub(crate) struct Dirty {
     /// The elements whose memos are dirty by themselves (styles, replaced
     /// sizes, volatile), for [`BoxTree::note_styles`].
     memo_dirty: Vec<NodeId>,
+    /// The document's counters, when they were computed again.
+    counters: Option<Arc<CounterValues>>,
 }
 
 impl Dirty {
+    /// The new counter values, if the changes may have changed any.
+    pub(super) fn counters(&self) -> Option<&Arc<CounterValues>> {
+        self.counters.as_ref()
+    }
+
     pub(super) fn contains(&self, node: NodeId) -> bool {
         self.nodes.contains(&node)
     }
@@ -348,9 +356,6 @@ impl BoxTree {
         if self.rebuild {
             return Plan::Full("requested");
         }
-        if self.uses_counters {
-            return Plan::Full("counters");
-        }
         if !self.has_memos {
             return Plan::Full("no memos");
         }
@@ -496,24 +501,64 @@ impl BoxTree {
         for &node in &found {
             dirty.touch(dom, node, false, shadows, root);
         }
-        // Counters starting to be used: their values depend on the whole
-        // document before an element.
-        let counters_in = |n: NodeId| {
-            dom.descendants(n).any(|d| {
-                styles
-                    .element_styles(d)
-                    .is_some_and(|es| super::counters::uses_counters(dom, d, es))
-            })
-        };
-        if found.iter().any(|&n| {
-            styles
-                .element_styles(n)
-                .is_some_and(|es| super::counters::uses_counters(dom, n, es))
-        }) || changes.iter().any(|&(_, change)| match change {
-            DomChange::Inserted(n) => dom.contains(n) && counters_in(n),
-            _ => false,
-        }) {
-            return Plan::Full("counters");
+        match &self.counters {
+            // Counters starting to be used: they number the list items
+            // from now on.
+            None => {
+                let counters_in = |n: NodeId| {
+                    dom.descendants(n).any(|d| {
+                        styles
+                            .element_styles(d)
+                            .is_some_and(|es| super::counters::uses_counters(dom, d, es))
+                    })
+                };
+                if found.iter().any(|&n| {
+                    styles
+                        .element_styles(n)
+                        .is_some_and(|es| super::counters::uses_counters(dom, n, es))
+                }) || changes.iter().any(|&(_, change)| match change {
+                    DomChange::Inserted(n) => dom.contains(n) && counters_in(n),
+                    _ => false,
+                }) {
+                    return Plan::Full("counters");
+                }
+            }
+            // A counter's value depends on everything before the element
+            // that reads it: when a change may have changed one, all are
+            // computed again, and the elements that show another value are
+            // dirty.
+            Some(old) => {
+                let was = |n: NodeId| self.memo.get(&n).and_then(|m| m.styles.as_ref());
+                if found
+                    .iter()
+                    .any(|&n| super::counters::styles_differ(was(n), styles.element_styles(n)))
+                    || super::counters::changes_matter(dom, styles, was, changes)
+                {
+                    let Some(new) = super::counters::compute(dom, root, styles) else {
+                        // No longer used: the builder numbers the items.
+                        return Plan::Full("counters");
+                    };
+                    let shows_ordinal = |n: NodeId| {
+                        self.memo
+                            .get(&n)
+                            .and_then(|m| m.list_step)
+                            .is_none_or(|s| s.numbered)
+                    };
+                    if new != **old {
+                        for node in new.differences(old, shows_ordinal) {
+                            if dom.contains(node) {
+                                dirty.touch(dom, node, false, shadows, root);
+                            }
+                        }
+                        // (The new values are kept by a build, also when
+                        // no box shows one that changed.)
+                        if let Some(r) = root {
+                            dirty.nodes.insert(r);
+                        }
+                        dirty.counters = Some(Arc::new(new));
+                    }
+                }
+            }
         }
         dirty.memo_dirty = found;
         if dirty.nodes.is_empty() {
@@ -565,8 +610,12 @@ impl BoxTree {
         if self.slots.get(i).is_none_or(|s| !s.live || s.born != *born) {
             return (false, false);
         }
+        // (The only box of a `display: contents` element may be its
+        // child's: the child is watched.)
         match &self.boxes[i].kind {
-            BoxKind::Replaced(r) => (true, r.kind == super::ReplacedKind::Widget),
+            BoxKind::Replaced(r) if self.boxes[i].node == Some(node) => {
+                (true, r.kind == super::ReplacedKind::Widget)
+            }
             _ => (false, false),
         }
     }
@@ -590,8 +639,11 @@ impl BoxTree {
         if !slot.live || slot.born != *born {
             return false;
         }
-        match &self.boxes[id.index()].kind {
-            BoxKind::Replaced(old) => {
+        let b = &self.boxes[id.index()];
+        match &b.kind {
+            // (The only box of a `display: contents` element may be its
+            // child's.)
+            BoxKind::Replaced(old) if b.node == Some(node) => {
                 queried.set(queried.get() + 1);
                 replaced_of(dom, intrinsic, node) != Some(*old)
             }

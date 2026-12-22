@@ -407,8 +407,8 @@ pub struct BoxTree {
     has_memos: bool,
     /// The embedder asked for a full build.
     rebuild: bool,
-    /// The last full build found counters (every build is a full one).
-    uses_counters: bool,
+    /// The document's counters, when it uses any, as of the last build.
+    counters: Option<Arc<counters::CounterValues>>,
     /// What the tree was built from: the document, its root element, the
     /// version of the DOM, and whether the top layer had elements.
     document: Option<NodeId>,
@@ -481,13 +481,15 @@ impl BoxTree {
         }
         let memos = self.has_memos;
         let root_element = root_element_of(dom, document);
-        let counters = if dirty.is_none() {
-            let c = counters::compute(dom, root_element, styles);
-            self.uses_counters = c.is_some();
-            c
-        } else {
-            None
-        };
+        match dirty {
+            None => self.counters = counters::compute(dom, root_element, styles).map(Arc::new),
+            Some(d) => {
+                if let Some(c) = d.counters() {
+                    self.counters = Some(c.clone());
+                }
+            }
+        }
+        let counters = self.counters.clone();
         let mut builder = Builder {
             dom,
             styles,
@@ -1063,7 +1065,8 @@ impl ListCounter {
 struct ListStep {
     /// The `value` attribute.
     value: Option<i64>,
-    /// The marker shows the ordinal counted on from the preceding items.
+    /// The marker shows the ordinal counted on from the preceding items
+    /// (or, in a document with counters, any ordinal).
     numbered: bool,
 }
 
@@ -1085,8 +1088,8 @@ struct Builder<'a> {
     volatile: bool,
     /// The element being built is a list item: how it counted.
     list_step: Option<ListStep>,
-    /// The document's counters, when it uses any (full builds only).
-    counters: Option<counters::CounterValues>,
+    /// The document's counters, when it uses any.
+    counters: Option<Arc<counters::CounterValues>>,
 }
 
 /// The root element of `document` (which may be an element itself).
@@ -1993,7 +1996,7 @@ impl Builder<'_> {
             .or_else(|| content_text(&style.content));
         self.list_step = Some(ListStep {
             value,
-            numbered: value.is_none()
+            numbered: (value.is_none() || self.counters.is_some())
                 && content.is_none()
                 && !matches!(
                     es.primary.list_style_type,

@@ -10,14 +10,16 @@
 //! of a reversed counter without one depends on what follows it, so the
 //! walk is done twice then (the first one records the increments).
 //!
-//! Without counters the builder numbers list items itself (and partial
-//! builds stay possible); with them every build is a full one, the values
-//! depending on everything before an element in tree order.
+//! Without counters the builder numbers list items itself. With them, a
+//! partial build (see the `partial` module) keeps the values when no change
+//! can have changed one ([`styles_differ`], [`changes_matter`]); else the
+//! walk is done again, a value depending on everything before the element in
+//! tree order, and the elements whose values differ are built.
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
-use rustomium_dom::{Dom, NodeData, NodeId};
+use rustomium_dom::{Dom, DomChange, NodeData, NodeId, NodeMap, NodeSet};
 use rustomium_style::computed::{
     ComputedValues, Content, ContentItem, Display, ElementStyles, StyleLookup,
 };
@@ -31,24 +33,149 @@ pub(crate) const AFTER: u8 = 2;
 pub(crate) const MARKER: u8 = 3;
 
 /// The counter values of a document's elements, for the builder.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, PartialEq)]
 pub(crate) struct CounterValues {
-    /// The text of `content` with counters, by (element, slot).
-    content: HashMap<(NodeId, u8), String>,
+    /// The text of `content` with counters, by element and slot
+    /// ([`BEFORE`], [`AFTER`], [`MARKER`]).
+    content: NodeMap<[Option<String>; 3]>,
     /// The `list-item` counter of each list item.
-    list_item: HashMap<NodeId, i64>,
+    list_item: NodeMap<i64>,
 }
 
 impl CounterValues {
     /// The resolved `content` text of `node`'s pseudo-element `slot`.
     pub(crate) fn content(&self, node: NodeId, slot: u8) -> Option<&str> {
-        self.content.get(&(node, slot)).map(String::as_str)
+        self.content.get(&node)?[usize::from(slot) - 1].as_deref()
     }
 
     /// The `list-item` counter value of list item `node`.
     pub(crate) fn list_item(&self, node: NodeId) -> Option<i64> {
         self.list_item.get(&node).copied()
     }
+
+    /// The elements with other values in `old`. List items whose ordinal
+    /// alone differs only count if `shows_ordinal`.
+    pub(crate) fn differences(
+        &self,
+        old: &CounterValues,
+        shows_ordinal: impl Fn(NodeId) -> bool,
+    ) -> NodeSet {
+        fn differing<'a, V: PartialEq>(
+            a: &'a NodeMap<V>,
+            b: &'a NodeMap<V>,
+        ) -> impl Iterator<Item = NodeId> + 'a {
+            a.iter()
+                .filter(|(n, v)| b.get(n) != Some(v))
+                .map(|(&n, _)| n)
+                .chain(b.keys().filter(|n| !a.contains_key(n)).copied())
+        }
+        differing(&self.list_item, &old.list_item)
+            .filter(|&n| shows_ordinal(n))
+            .chain(differing(&self.content, &old.content))
+            .collect()
+    }
+}
+
+/// Whether an element with styles `new` instead of `old` may change the
+/// counters of the document.
+pub(crate) fn styles_differ(old: Option<&ElementStyles>, new: Option<&ElementStyles>) -> bool {
+    fn one(a: &ComputedValues, b: &ComputedValues) -> bool {
+        a.display != b.display
+            || a.counter_reset != b.counter_reset
+            || a.counter_increment != b.counter_increment
+            || a.counter_set != b.counter_set
+            || a.container.ty != b.container.ty
+            || a.contain != b.contain
+            || a.content_visibility != b.content_visibility
+            || a.content != b.content
+                && (content_uses_counters(&a.content)
+                    || content_uses_counters(&b.content)
+                    // (A pseudo-element without content does not count.)
+                    || !matches!((&a.content, &b.content), (Content::Items(_), Content::Items(_))))
+    }
+    let pseudo = |a: &Option<Arc<ComputedValues>>, b: &Option<Arc<ComputedValues>>| match (a, b) {
+        (None, None) => false,
+        (Some(a), Some(b)) => !Arc::ptr_eq(a, b) && one(a, b),
+        (Some(s), None) | (None, Some(s)) => style_uses_counters(s),
+    };
+    match (old, new) {
+        (None, None) => false,
+        (Some(a), Some(b)) => {
+            !Arc::ptr_eq(&a.primary, &b.primary) && one(&a.primary, &b.primary)
+                || pseudo(&a.before, &b.before)
+                || pseudo(&a.after, &b.after)
+                || pseudo(&a.marker, &b.marker)
+        }
+        _ => true,
+    }
+}
+
+/// Whether the DOM changes `changes` may change the counters of the
+/// document: list attributes, and elements that take part coming or going
+/// (with shadow trees, whatever may move a slotted one). `was` gives the
+/// styles an element had when the counters were computed.
+pub(crate) fn changes_matter<'a>(
+    dom: &Dom,
+    styles: &'a dyn StyleLookup,
+    was: impl Fn(NodeId) -> Option<&'a ElementStyles>,
+    changes: &[(u64, DomChange)],
+) -> bool {
+    let list = |n: NodeId| {
+        ["ol", "ul", "menu", "li"]
+            .iter()
+            .any(|t| dom.is_html_element(n, t))
+    };
+    let takes_part = |n: NodeId, es: Option<&ElementStyles>| {
+        es.is_some_and(|es| {
+            list(n)
+                || matches!(
+                    es.primary.display,
+                    Display::Normal {
+                        list_item: true,
+                        ..
+                    }
+                )
+                || uses_counters(dom, n, es)
+        })
+    };
+    let shadows = dom.has_shadow_roots();
+    let mut previous_children = None;
+    for &(_, change) in changes {
+        let children = previous_children.take();
+        let matters = match change {
+            DomChange::Data(n) => {
+                dom.contains(n) && dom.element(n).is_some() && (shadows || list(n))
+            }
+            // Logged before `Inserted` and `Removed`, which are judged.
+            DomChange::Children(p) => {
+                previous_children = Some(p);
+                false
+            }
+            DomChange::Inserted(n) => {
+                dom.contains(n)
+                    && dom.element(n).is_some()
+                    && (shadows
+                        || std::iter::once(n)
+                            .chain(dom.descendants(n))
+                            .any(|d| takes_part(d, styles.element_styles(d))))
+            }
+            // (What was taken out of the removed subtree since has a change
+            // of its own.)
+            DomChange::Removed { node, .. } => {
+                !dom.contains(node)
+                    || dom.element(node).is_some()
+                        && (shadows
+                            || std::iter::once(node)
+                                .chain(dom.descendants(node))
+                                .any(|d| takes_part(d, was(d))))
+            }
+        };
+        let explained = matches!(change, DomChange::Inserted(_) | DomChange::Removed { .. });
+        if matters || children.is_some() && !explained {
+            return true;
+        }
+    }
+    previous_children.is_some()
 }
 
 fn content_uses_counters(content: &Content) -> bool {
@@ -237,7 +364,17 @@ impl Walk {
         html_set: Option<i64>,
         list_item: bool,
     ) {
-        let list_item_name: Arc<str> = Arc::from("list-item");
+        if html_reset.is_none()
+            && html_set.is_none()
+            && !list_item
+            && style.counter_reset.is_none()
+            && style.counter_increment.is_none()
+            && style.counter_set.is_none()
+        {
+            return;
+        }
+        static LIST_ITEM: LazyLock<Arc<str>> = LazyLock::new(|| Arc::from("list-item"));
+        let list_item_name: Arc<str> = LIST_ITEM.clone();
         // The HTML attributes (`start`, `reversed`) are presentational
         // hints: they win over the UA style sheet's plain `list-item`
         // reset, not over an author's `list-item` with a value.
@@ -383,7 +520,7 @@ impl Walk {
         self.apply(style, node, None, None, false);
         if content_uses_counters(&style.content) {
             let text = self.content_text(&style.content, node);
-            self.out.content.insert((node, slot), text);
+            self.out.content.entry(node).or_default()[usize::from(slot) - 1] = Some(text);
         }
     }
 

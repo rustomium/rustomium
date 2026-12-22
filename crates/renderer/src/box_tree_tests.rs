@@ -61,6 +61,17 @@ body { margin: 8px; font: 14px sans-serif }
 table { border-spacing: 2px } td, th { padding: 1px }
 </style>";
 
+/// Added to the pages of the seeds from [`COUNTER_SEEDS`] on: the classes
+/// use counters too.
+const COUNTER_CSS: &str = "<style>
+.red { counter-increment: a } .bg { counter-reset: a 3 } .w { counter-set: a 7 }
+.pad { counter-reset: list-item 4 } .roman { counter-reset: reversed(list-item) } h3 { counter-increment: list-item 2 b }
+.ov { contain: style } .rel { content-visibility: auto }
+p::before { content: counter(a) ' ' } .big::after { content: counters(a, '.') ' ' counter(b); counter-increment: b }
+.ib::before { counter-reset: a; content: 'reset' } .mk::marker { content: counter(list-item) ') ' }
+</style>";
+const COUNTER_SEEDS: u64 = 10_000;
+
 const CLASSES: &[&str] = &[
     "blk", "inl", "ib", "none", "cont", "li", "flex", "grid", "tbl", "tr", "td", "trg", "cap",
     "itbl", "fl", "fr", "abs", "fix", "rel", "ul", "lt", "pre", "wrap", "inside", "roman",
@@ -396,7 +407,10 @@ fn run_with(
     styles: bool,
 ) -> (usize, usize, usize) {
     let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
-    let html = page(&mut rng, 12);
+    let mut html = page(&mut rng, 12);
+    if seed >= COUNTER_SEEDS {
+        html = html.replacen("<body>", &format!("{COUNTER_CSS}<body>"), 1);
+    }
     let mut p = Page::new(&html);
     p.engine.partial_box_trees = partial;
     let host = p.id("host");
@@ -565,6 +579,64 @@ fn random_edits_in_batches_with_partial_builds() {
     for seed in 100..=105 {
         run(seed, 60, 4, true);
     }
+}
+
+#[test]
+fn random_edits_with_counters() {
+    let (mut partials, mut built, mut boxes) = (0, 0, 0);
+    for (steps, batch) in [(120, 1), (60, 4)] {
+        for seed in COUNTER_SEEDS..COUNTER_SEEDS + 8 {
+            let (p, b, n) = run(seed, steps, batch, true);
+            partials += p;
+            built += b;
+            boxes += n;
+        }
+    }
+    eprintln!("{partials} partial builds built {built} boxes of {boxes}");
+    assert!(partials > 300, "{partials} partial builds");
+    assert!(built * 2 < boxes, "{built} of {boxes}");
+}
+
+/// In a document with counters, a change that cannot change one builds what
+/// it changed; one that does, also the elements showing another value.
+#[test]
+fn counters_build_what_shows_another_value() {
+    let items: String = (0..100)
+        .map(|i| format!("<h2 class=n id=h{i}>title {i}</h2><p id=p{i}>text {i}</p>"))
+        .collect();
+    let mut p = Page::new(&format!(
+        "<!doctype html><style>body {{ counter-reset: n }} .n {{ counter-increment: n }}
+         .n::before {{ content: counter(n) '. ' }}</style><body>{items}<ul id=ul><li>a<li>b<li>c</ul></body>"
+    ));
+    p.engine.partial_box_trees = true;
+    let built = |p: &mut Page, what: &str| {
+        p.check(what);
+        let stats = p.engine.layout_stats();
+        assert!(
+            !stats.full_build && stats.box_tree_checked,
+            "{what}: {stats:?}"
+        );
+        stats.built_elements
+    };
+    let t = p.text_of("p50");
+    p.dom.replace_data(t, 0, 4, "other");
+    assert_eq!(built(&mut p, "text"), 3);
+    let new = p.element("div", "new");
+    let (body, first) = (p.dom.parent(p.id("h0")).expect("body"), p.id("h0"));
+    p.dom.insert_before(body, new, Some(first)).expect("insert");
+    assert_eq!(built(&mut p, "an element inserted before all counters"), 3);
+    p.dom.remove(new);
+    assert_eq!(built(&mut p, "and removed"), 2);
+    let h = p.id("h90");
+    p.dom.set_attribute(h, "class", "");
+    assert_eq!(built(&mut p, "one title does not count"), 12);
+    let h = p.id("h95");
+    p.dom.remove(h);
+    assert_eq!(built(&mut p, "a title removed"), 6);
+    // Bullets do not show their number.
+    let li = p.dom.first_child(p.id("ul")).expect("item");
+    p.dom.remove(li);
+    assert_eq!(built(&mut p, "a list item removed"), 3);
 }
 
 /// Many seeds of the three runs above (ignored: minutes). The seeds come
