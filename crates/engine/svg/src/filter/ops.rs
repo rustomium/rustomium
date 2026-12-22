@@ -739,8 +739,7 @@ fn blur_axis(buf: &mut Buffer, horizontal: bool, sigma: f32) {
 }
 
 /// `feGaussianBlur` with standard deviations in pixels.
-pub(crate) fn gaussian_blur(src: &Buffer, sx: f32, sy: f32, r: IRect) -> Buffer {
-    let mut out = src.clone();
+pub(crate) fn gaussian_blur(mut out: Buffer, sx: f32, sy: f32, r: IRect) -> Buffer {
     blur_axis(&mut out, true, sx);
     blur_axis(&mut out, false, sy);
     out.clip(r);
@@ -1327,14 +1326,15 @@ mod tests {
     #[test]
     fn blur_spreads_and_conserves() {
         let b = dot_buffer();
-        let out = gaussian_blur(&b, 1.0, 1.0, b.bounds());
+        let out = gaussian_blur(b.clone(), 1.0, 1.0, b.bounds());
         let total: f32 = out.px.iter().map(|p| p[3]).sum();
         assert!((total - 1.0).abs() < 0.02, "{total}");
         assert!(out.px[4 * 9 + 3][3] > 0.0);
         // Box approximation for larger deviations.
         let mut big = Buffer::new(64, 1, false);
         big.px[32] = [1.0; 4];
-        let out = gaussian_blur(&big, 4.0, 0.0, big.bounds());
+        let bounds = big.bounds();
+        let out = gaussian_blur(big, 4.0, 0.0, bounds);
         let total: f32 = out.px.iter().map(|p| p[3]).sum();
         assert!((total - 1.0).abs() < 1e-3, "{total}");
         let peak = out.px.iter().map(|p| p[3]).fold(0.0, f32::max);

@@ -649,7 +649,7 @@ impl Renderer<'_> {
                 };
                 let (a, b) = cx.user_vec(a.max(0.0), b.max(0.0));
                 let src = buf_in(cx, &in1);
-                ops::gaussian_blur(&src, a * grid.sx(), b * grid.sy(), sub)
+                ops::gaussian_blur(src, a * grid.sx(), b * grid.sy(), sub)
             }
             "feDropShadow" => {
                 let v = nums("stdDeviation").unwrap_or_else(|| vec![2.0]);
@@ -669,7 +669,7 @@ impl Renderer<'_> {
                     *o = [color[0] * k, color[1] * k, color[2] * k, k];
                 }
                 let blurred =
-                    ops::gaussian_blur(&shadow, a * grid.sx(), b * grid.sy(), src.bounds());
+                    ops::gaussian_blur(shadow, a * grid.sx(), b * grid.sy(), src.bounds());
                 let mut out = ops::offset(&blurred, dx.round() as i32, dy.round() as i32, sub);
                 ops::merge_over(&mut out, &src, sub);
                 out
@@ -1410,7 +1410,7 @@ fn run_function(f: &FilterFunction, style: &Style, grid: &Grid, src: Buffer) -> 
     let linear_fn = |slope: f32, intercept: f32| ops::Transfer::Linear(slope, intercept);
     match *f {
         FilterFunction::Url(_) => src,
-        FilterFunction::Blur(s) => ops::gaussian_blur(&src, s * grid.sx(), s * grid.sy(), all),
+        FilterFunction::Blur(s) => ops::gaussian_blur(src, s * grid.sx(), s * grid.sy(), all),
         FilterFunction::Brightness(a) => ops::component_transfer(
             &src,
             &[
@@ -1471,7 +1471,7 @@ fn run_function(f: &FilterFunction, style: &Style, grid: &Grid, src: Buffer) -> 
                 let k = s[3] * c.a;
                 *o = [c.r * k, c.g * k, c.b * k, k];
             }
-            let blurred = ops::gaussian_blur(&shadow, blur * grid.sx(), blur * grid.sy(), all);
+            let blurred = ops::gaussian_blur(shadow, blur * grid.sx(), blur * grid.sy(), all);
             let (dx, dy) = grid.vec(dx, dy);
             let mut out = ops::offset(&blurred, dx.round() as i32, dy.round() as i32, all);
             ops::merge_over(&mut out, &src, all);
@@ -1494,17 +1494,27 @@ fn rasterize(list: &DisplayList, grid: &Grid) -> Buffer {
         1.0,
         rustomium_gfx::Color::TRANSPARENT,
     );
-    let mut out = Buffer::new(grid.w, grid.h, false);
-    for (o, p) in out.px.iter_mut().zip(img.data.as_chunks::<4>().0) {
-        let a = f32::from(p[3]) / 255.0;
-        *o = [
-            f32::from(p[0]) / 255.0 * a,
-            f32::from(p[1]) / 255.0 * a,
-            f32::from(p[2]) / 255.0 * a,
-            a,
-        ];
+    let px = premultiplied(&img.data);
+    if px.len() != grid.w * grid.h {
+        return Buffer::new(grid.w, grid.h, false);
     }
-    out
+    Buffer {
+        w: grid.w,
+        h: grid.h,
+        px,
+        linear: false,
+    }
+}
+
+/// Straight RGBA8 pixels as premultiplied ones.
+fn premultiplied(data: &[u8]) -> Vec<[f32; 4]> {
+    let unit: [f32; 256] = std::array::from_fn(|i| i as f32 / 255.0);
+    let pixel = |&[r, g, b, a]: &[u8; 4]| {
+        let a = unit[usize::from(a)];
+        let ch = |v: u8| unit[usize::from(v)] * a;
+        [ch(r), ch(g), ch(b), a]
+    };
+    data.as_chunks::<4>().0.iter().map(pixel).collect()
 }
 
 /// A premultiplied buffer as a straight RGBA8 image.
@@ -1512,6 +1522,12 @@ fn to_image(b: Buffer) -> RgbaImage {
     let mut img = RgbaImage::new(b.w as u32, b.h as u32);
     for (d, p) in img.data.as_chunks_mut::<4>().0.iter_mut().zip(&b.px) {
         let a = p[3].clamp(0.0, 1.0);
+        if a >= 1.0 {
+            // The usual case (a page's backdrop), without divisions and
+            // branches per channel.
+            *d = p.map(|v| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as i32 as u8);
+            continue;
+        }
         if a <= 0.0 {
             *d = [0; 4];
             continue;
@@ -1603,3 +1619,44 @@ pub(crate) fn list_bounds(list: &DisplayList) -> Option<Rect> {
 pub(crate) use rustomium_gfx::canvas_filter::{
     grayscale_matrix, hue_rotate_matrix, saturate_matrix, sepia_matrix,
 };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The pixel conversions give exactly what their definitions do.
+    #[test]
+    fn conversions_match_their_definitions() {
+        let data: Vec<u8> = (0..=255u8)
+            .flat_map(|a| (0..=255u8).flat_map(move |v| [v, 255 - v, v / 3, a]))
+            .collect();
+        let px = premultiplied(&data);
+        for (p, got) in data.as_chunks::<4>().0.iter().zip(&px) {
+            let a = f32::from(p[3]) / 255.0;
+            let ch = |v: u8| f32::from(v) / 255.0 * a;
+            assert_eq!(*got, [ch(p[0]), ch(p[1]), ch(p[2]), a]);
+        }
+        // (Blurs leave values between bytes, a little out of range too.)
+        let steps = (-20..1100).map(|i| i as f32 / 1000.0);
+        let px: Vec<[f32; 4]> = steps
+            .flat_map(|v| [1.0, 1.000_01, 0.999_9, 0.5, 0.0].map(|a| [v, v * 0.7, 1.0 - v, a]))
+            .collect();
+        let image = to_image(Buffer {
+            w: px.len(),
+            h: 1,
+            px: px.clone(),
+            linear: false,
+        });
+        for (p, got) in px.iter().zip(image.data.as_chunks::<4>().0) {
+            let a = p[3].clamp(0.0, 1.0);
+            let byte = |v: f32| (v * 255.0 + 0.5) as u8;
+            let ch = |v: f32| byte((v / a).clamp(0.0, 1.0));
+            let want = if a <= 0.0 {
+                [0; 4]
+            } else {
+                [ch(p[0]), ch(p[1]), ch(p[2]), byte(a)]
+            };
+            assert_eq!(*got, want, "{p:?}");
+        }
+    }
+}
