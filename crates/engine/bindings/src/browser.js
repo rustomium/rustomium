@@ -96,18 +96,21 @@
     });
     // https://html.spec.whatwg.org/multipage/input.html#dom-input-showpicker
     const prevShowPicker = P.showPicker;
+    const NO_READONLY = new Set(['button', 'checkbox', 'color', 'file', 'hidden', 'image', 'radio', 'range', 'reset', 'submit']);
     method(P, 'showPicker', function showPicker() {
-      if (!isFile(this)) {
-        if (typeof prevShowPicker === 'function') return prevShowPicker.call(this);
-        return undefined;
-      }
-      if (this.disabled || this.readOnly) {
+      const file = isFile(this);
+      if (!file && typeof prevShowPicker === 'function') return prevShowPicker.call(this);
+      // `readonly` applies to the text and date types only.
+      const readonly = this.readOnly && !NO_READONLY.has(this.type);
+      if (this.disabled || readonly) {
         throw new DOMException('HTMLInputElement::showPicker() cannot be used on immutable controls.', 'InvalidStateError');
       }
       if (!N.activation(false)) {
         throw new DOMException('HTMLInputElement::showPicker() requires a user gesture.', 'NotAllowedError');
       }
-      N.pickFiles(this);
+      // (Showing a picker consumes the activation.)
+      if (file) N.pickFiles(this);
+      else N.activation(true);
       return undefined;
     });
     // `webkitdirectory` (reflects the content attribute).
@@ -532,27 +535,61 @@
     const EP = Element.prototype;
     const DP = Document.prototype;
     let pending = null;
+    // At the element if it is still in the document, else the document.
     const fire = (target, type) => {
-      const doc = target.ownerDocument || target;
-      const e = new Event(type, { bubbles: true, composed: true });
-      if (target.isConnected) target.dispatchEvent(e);
-      else doc.dispatchEvent(e);
+      const at = target.isConnected && target.ownerDocument === G.document ? target : G.document;
+      at.dispatchEvent(new Event(type, { bubbles: true, composed: true }));
       // The legacy prefixed event, for older scripts.
-      const w = new Event('webkit' + type, { bubbles: true, composed: true });
-      if (target.isConnected) target.dispatchEvent(w);
-      else doc.dispatchEvent(w);
+      at.dispatchEvent(new Event('webkit' + type, { bubbles: true, composed: true }));
     };
     // The top-level document, or a frame's that the `fullscreen'
     // permissions policy allows (see `N.fullscreenAllowed`).
     const enabled = (doc) => doc === G.document && N.fullscreenAllowed(doc);
-    function requestFullscreen(options) {
+    // An element removed from the document leaves fullscreen: seen by
+    // observers of its tree (and of the hosts' trees around it) while it
+    // is the fullscreen element.
+    let shown = null;
+    let watcher = null;
+    const watch = (el) => {
+      if (watcher) watcher.disconnect();
+      watcher = null;
+      shown = el;
+      if (!el || typeof G.MutationObserver !== 'function') return;
+      watcher = new MutationObserver(() => {
+        if (!shown || (shown.isConnected && shown.ownerDocument === G.document)) return;
+        N.request('fullscreen', false, () => {});
+        leave();
+      });
+      for (let root = el.getRootNode(); root; root = root.host ? root.host.getRootNode() : null) {
+        watcher.observe(root, { childList: true, subtree: true });
+      }
+    };
+    const checkOptions = (options) => {
+      if (options === undefined || options === null) return;
+      if (typeof options !== 'object' && typeof options !== 'function') {
+        throw new TypeError("Failed to execute 'requestFullscreen' on 'Element': The provided value is not of type 'FullscreenOptions'.");
+      }
+      const ui = options.navigationUI;
+      if (ui !== undefined && !['auto', 'show', 'hide'].includes(String(ui))) {
+        throw new TypeError(`Failed to execute 'requestFullscreen' on 'Element': The provided value '${ui}' is not a valid enum value of type FullscreenNavigationUI.`);
+      }
+    };
+    function requestFullscreen(...args) {
       const el = this;
       return new Promise((resolve, reject) => {
+        checkOptions(args[0]);
         const fail = (msg) => {
           setTimeout(() => fire(el, 'fullscreenerror'), 0);
           reject(new TypeError(msg));
         };
         if (!el.isConnected || el.ownerDocument !== G.document) return fail('The element is not connected to the top-level document.');
+        // HTML elements, <svg> and <math> only.
+        const ns = el.namespaceURI;
+        if (ns !== 'http://www.w3.org/1999/xhtml'
+          && !(ns === 'http://www.w3.org/2000/svg' && el.localName === 'svg')
+          && !(ns === 'http://www.w3.org/1998/Math/MathML' && el.localName === 'math')) {
+          return fail('The element cannot be made fullscreen.');
+        }
         if (el.localName === 'dialog' && el.hasAttribute('open') && el.matches(':modal')) return fail('A modal dialog cannot be made fullscreen.');
         if (el.matches(':popover-open')) return fail('A showing popover cannot be made fullscreen.');
         if (N.fullscreenElement() === el) { resolve(); return; }
@@ -568,6 +605,7 @@
           }
           const old = N.fullscreenElement();
           N.setFullscreen(el);
+          watch(el);
           if (old && old !== el) fire(old, 'fullscreenchange');
           fire(el, 'fullscreenchange');
           resolve();
@@ -579,7 +617,8 @@
     method(EP, 'webkitRequestFullscreen', function webkitRequestFullscreen() { requestFullscreen.call(this).catch(() => {}); });
     method(EP, 'webkitRequestFullScreen', function webkitRequestFullScreen() { requestFullscreen.call(this).catch(() => {}); });
     const leave = () => {
-      const old = N.fullscreenElement();
+      const old = N.fullscreenElement() || shown;
+      watch(null);
       N.setFullscreen(null);
       if (old) fire(old, 'fullscreenchange');
     };

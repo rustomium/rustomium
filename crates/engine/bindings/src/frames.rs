@@ -845,6 +845,7 @@ fn discard_window(vm: &mut Vm, w: &WindowInfo, detached: bool) {
         }
         vm.realm = saved;
     }
+    crate::browser::refuse_fullscreen_requests(vm, w.realm);
     // Its Web Locks are released, its lock requests dropped.
     crate::locks::release_realm(vm, w.realm);
     // Its screen wake locks too.

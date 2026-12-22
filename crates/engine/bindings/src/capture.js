@@ -61,12 +61,16 @@
   // ------------------------------------------------------------ canvas capture
   // https://w3c.github.io/mediacapture-fromelement/#the-canvascapturemediastreamtrack
   const CAP = new WeakMap();
+  const captureOf = (track) => {
+    const c = CAP.get(track);
+    if (!c) throw new TypeError('Illegal invocation');
+    return c;
+  };
   class CanvasCaptureMediaStreamTrack extends MST {
     constructor() { throw illegal(); }
-    get canvas() { const c = CAP.get(this); return c ? c.canvas : null; }
+    get canvas() { return captureOf(this).canvas; }
     requestFrame() {
-      const c = CAP.get(this);
-      if (!c) return;
+      const c = captureOf(this);
       c.requested = true;
       schedule();
     }
@@ -75,8 +79,10 @@
   global('CanvasCaptureMediaStreamTrack', CanvasCaptureMediaStreamTrack);
 
   if (G.HTMLCanvasElement) {
-    method(G.HTMLCanvasElement.prototype, 'captureStream', function captureStream(frameRequestRate) {
+    method(G.HTMLCanvasElement.prototype, 'captureStream', function captureStream(...args) {
       if (!(this instanceof G.HTMLCanvasElement)) throw new TypeError("Illegal invocation");
+      // (Optional: not counted in `length`.)
+      const frameRequestRate = args[0];
       let rate;
       if (frameRequestRate !== undefined) {
         rate = Number(frameRequestRate);

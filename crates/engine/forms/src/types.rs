@@ -287,6 +287,20 @@ pub fn html_name(dom: &Dom, el: NodeId) -> Option<&str> {
     (e.namespace == Some(Namespace::Html)).then_some(&*e.local_name)
 }
 
+/// Whether activating a control of this type shows a picker (dates, times
+/// and colours; files have their own chooser).
+pub fn has_picker(t: InputType) -> bool {
+    matches!(
+        t,
+        InputType::Date
+            | InputType::Month
+            | InputType::Week
+            | InputType::Time
+            | InputType::DatetimeLocal
+            | InputType::Color
+    )
+}
+
 /// The `type` state of an `input`.
 pub fn input_type(dom: &Dom, el: NodeId) -> InputType {
     InputType::parse(dom.get_attribute(el, "type"))

@@ -2026,6 +2026,7 @@ pub mod activation {
                     InputType::Reset => "reset",
                     InputType::Checkbox | InputType::Radio => "toggle",
                     InputType::File => "file",
+                    t if ftypes::has_picker(t) => "picker",
                     _ => "",
                 },
                 "button" => match ftypes::button_type(d, el) {
@@ -2117,6 +2118,13 @@ pub mod activation {
             Some("file") => {
                 if !disabled {
                     crate::browser::show_file_picker(vm, el);
+                }
+                return Ok(());
+            }
+            // Showing the picker consumes the user activation.
+            Some("picker") => {
+                if !disabled && let Some(h) = crate::view::host_of(vm) {
+                    h.consume_user_activation();
                 }
                 return Ok(());
             }

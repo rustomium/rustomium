@@ -618,6 +618,7 @@ pub(crate) fn substitute(source: &str, url: &str) -> String {
         ("{{hosts[][]}}", "web-platform.test".to_owned()),
         ("{{domains[]}}", "web-platform.test".to_owned()),
         ("{{ports[http][0]}}", "8000".to_owned()),
+        ("{{ports[http][1]}}", "8001".to_owned()),
         ("{{ports[https][0]}}", "8443".to_owned()),
     ];
     let mut out = source.to_owned();

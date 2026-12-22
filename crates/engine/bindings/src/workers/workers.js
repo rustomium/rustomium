@@ -799,12 +799,13 @@
     const nav = G.navigator || {};
     const navValues = {};
     for (const k of ['userAgent', 'appCodeName', 'appName', 'appVersion', 'platform', 'product', 'language',
-      'languages', 'onLine', 'hardwareConcurrency', 'deviceMemory', 'locks', 'userAgentData', 'connection', 'gpu']) {
+      'languages', 'onLine', 'hardwareConcurrency', 'deviceMemory', 'locks', 'connection', 'gpu']) {
       try { navValues[k] = nav[k]; } catch (e) { /* missing */ }
     }
     // `navigator.storage` comes with the storage prelude, which a worker
-    // loads on first use: read it when asked.
-    const lazyNav = ['storage'].filter((k) => k in nav);
+    // loads on first use: read it when asked. `userAgentData` depends on
+    // the context being secure, which is not known yet here.
+    const lazyNav = ['storage', 'userAgentData'].filter((k) => k in nav);
 
     // Interfaces.
     const EventTargetProto = EventTarget.prototype;

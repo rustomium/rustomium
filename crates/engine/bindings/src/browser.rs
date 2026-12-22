@@ -296,6 +296,38 @@ thread_local! {
     /// Pending file chooser requests: request id → input element.
     static PENDING_FILES: std::cell::RefCell<Vec<(u64, NodeId)>> =
         const { std::cell::RefCell::new(Vec::new()) };
+    /// The requests to enter fullscreen not answered yet.
+    static PENDING_FULLSCREEN: std::cell::RefCell<Vec<u64>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Refuses the pending fullscreen requests of the window with `realm`,
+/// which is going away (their promises are rejected).
+pub(crate) fn refuse_fullscreen_requests(vm: &mut Vm, realm: oxide_js::vm::RealmId) {
+    let ids = PENDING_FULLSCREEN.with(|p| p.borrow().clone());
+    for id in ids {
+        let cb = env(vm)
+            .state
+            .borrow()
+            .net_callbacks
+            .iter()
+            .find(|(i, _)| *i == id)
+            .map(|(_, cb)| cb.clone());
+        let Some(cb) = cb else { continue };
+        let theirs = cb
+            .as_object()
+            .is_some_and(|o| vm.get_function_realm(o).is_ok_and(|r| r == realm));
+        if theirs {
+            env(vm)
+                .state
+                .borrow_mut()
+                .net_callbacks
+                .retain(|(i, _)| *i != id);
+            if let Err(t) = vm.call(&cb, Value::Undefined, &[Value::Bool(false)]) {
+                let _ = crate::dom::events::report_exception(vm, t);
+            }
+        }
+    }
 }
 
 /// Reports the file inputs whose file chooser is open: the browser's
@@ -470,6 +502,11 @@ pub fn deliver_browser_reply(vm: &mut Vm, id: u64, reply: BrowserReply) {
         }
         return;
     }
+    let fullscreen = PENDING_FULLSCREEN.with(|p| {
+        let mut p = p.borrow_mut();
+        let i = p.iter().position(|&i| i == id);
+        i.map(|i| p.remove(i)).is_some()
+    });
     let file_input = PENDING_FILES.with(|p| {
         let mut p = p.borrow_mut();
         let i = p.iter().position(|&(i, _)| i == id)?;
@@ -491,7 +528,13 @@ pub fn deliver_browser_reply(vm: &mut Vm, id: u64, reply: BrowserReply) {
         let i = st.net_callbacks.iter().position(|(i, _)| *i == id);
         i.map(|i| st.net_callbacks.remove(i).1)
     };
-    let Some(cb) = cb else { return };
+    let Some(cb) = cb else {
+        // Fullscreen granted to a window that is gone: leave it.
+        if fullscreen && matches!(reply, BrowserReply::Fullscreen(true)) {
+            notify_browser(vm, BrowserRequest::Fullscreen { enter: false });
+        }
+        return;
+    };
     let arg = match reply {
         BrowserReply::Permission(s) => Value::str(&s),
         BrowserReply::Fullscreen(b) | BrowserReply::Shared(b) | BrowserReply::PointerLock(b) => {
@@ -735,8 +778,12 @@ pub(crate) fn n_request(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     };
     let id = next_id(vm);
     let env = env(vm);
+    if matches!(request, BrowserRequest::Fullscreen { enter: true }) {
+        PENDING_FULLSCREEN.with(|p| p.borrow_mut().push(id));
+    }
     env.state.borrow_mut().net_callbacks.push((id, cb));
     if !host.browser_request(id, request) {
+        PENDING_FULLSCREEN.with(|p| p.borrow_mut().retain(|i| *i != id));
         env.state
             .borrow_mut()
             .net_callbacks
