@@ -118,9 +118,11 @@ struct WindowTimeline {
     lcp_done: bool,
     /// LCP: the content already painted (element, background image URL).
     lcp_seen: HashSet<(NodeId, Option<String>)>,
-    /// The elements' layout positions and visible rectangles in the last
-    /// frame.
+    /// The elements' layout positions and unclipped rectangles in the
+    /// last frame.
     boxes: NodeMap<crate::view::PaintedBox>,
+    /// The viewport of the last frame (document coordinates).
+    viewport: RectF,
     /// Whether `boxes` holds a frame.
     measured: bool,
     /// The last input (realm time; `None`: none yet).
@@ -373,7 +375,7 @@ pub fn update_rendering(vm: &mut Vm) -> JsResult<()> {
         let now = realm_time(&env, realm, clock);
         let mut batch: Vec<Value> = Vec::new();
         {
-            let (key, measured) = {
+            let (key, measured, content) = {
                 let mut st = env.state.borrow_mut();
                 let w = st.timeline.window(realm);
                 if w.document.is_some_and(|d| d != document) {
@@ -385,17 +387,25 @@ pub fn update_rendering(vm: &mut Vm) -> JsResult<()> {
                     };
                 }
                 w.document = Some(document);
-                (w.key, w.measured)
+                // What shows is not looked at once the paint entries are
+                // out (a scroll then takes no scan of the page).
+                let content = !(w.first_paint && w.first_contentful_paint && w.lcp_done);
+                (w.key, w.measured, content)
             };
             let painted = host.as_ref().and_then(|h| {
                 let dom = env.dom.borrow();
                 if !dom.contains(document) {
                     return None;
                 }
-                h.painted(&dom, document, if measured { key } else { 0 }, true)
+                h.painted(&dom, document, if measured { key } else { 0 }, content)
             });
-            if let Some(frame) = painted.filter(|f| !f.unchanged) {
-                frame_entries(vm, &env, realm, now, &frame, &mut batch);
+            if let Some(frame) = painted {
+                if frame.unchanged {
+                    let mut st = env.state.borrow_mut();
+                    st.timeline.window(realm).viewport = frame.viewport;
+                } else {
+                    frame_entries(vm, &env, realm, now, &frame, &mut batch);
+                }
             }
         }
         event_entries(vm, &env, realm, now, &mut batch);
@@ -597,12 +607,14 @@ fn frame_entries(
                 if !moved(&old.layout, &b.layout) || !moved(&old.visual, &b.visual) {
                     continue;
                 }
-                if area(&old.visible) == 0.0 && area(&b.visible) == 0.0 {
+                let was = intersect(&old.visible, &w.viewport);
+                let is = intersect(&b.visible, &frame.viewport);
+                if area(&was) == 0.0 && area(&is) == 0.0 {
                     continue;
                 }
                 let dx = b.visual.x - old.visual.x;
                 let dy = b.visual.y - old.visual.y;
-                unstable.push((b.node, old.visible, b.visible, dx.abs().max(dy.abs())));
+                unstable.push((b.node, was, is, dx.abs().max(dy.abs())));
             }
             if !unstable.is_empty() {
                 let vw = frame.viewport.width;
@@ -683,6 +695,7 @@ fn frame_entries(
         }
         w.boxes.clear();
         w.boxes.extend(frame.boxes.iter().map(|b| (b.node, *b)));
+        w.viewport = frame.viewport;
         w.measured = true;
     }
     if let Some((size, node, url, image)) = lcp {

@@ -39,7 +39,7 @@ impl Engine {
         dom: &Dom,
         document: NodeId,
         key: u64,
-        boxes: bool,
+        content: bool,
         fresh: bool,
     ) -> Option<PaintedFrame> {
         if !fresh {
@@ -56,14 +56,14 @@ impl Engine {
                 } else {
                     self
                 };
-                return engine.painted_here(dom, document, key, boxes, false);
+                return engine.painted_here(dom, document, key, content, false);
             }
         }
         // A frame document is laid out by its frame's engine (never by
         // this one: that would replace the page's layout and styles, and
         // with them the before-change styles of its transitions).
         self.engine_for_document(dom, document)
-            .painted_here(dom, document, key, boxes, true)
+            .painted_here(dom, document, key, content, true)
     }
 
     /// [`Engine::painted`] for this engine's own document.
@@ -72,7 +72,7 @@ impl Engine {
         dom: &Dom,
         document: NodeId,
         key: u64,
-        boxes: bool,
+        content: bool,
         fresh: bool,
     ) -> Option<PaintedFrame> {
         let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -84,31 +84,36 @@ impl Engine {
             self.hash_layout_inputs(&mut h);
         }
         self.layout_count.hash(&mut h);
-        self.scroll.0.to_bits().hash(&mut h);
-        self.scroll.1.to_bits().hash(&mut h);
-        self.viewport.width.to_bits().hash(&mut h);
-        self.viewport.height.to_bits().hash(&mut h);
-        self.images.len().hash(&mut h);
-        self.broken_images.len().hash(&mut h);
-        self.css_images.len().hash(&mut h);
-        self.canvas_images.borrow().len().hash(&mut h);
-        self.webgl_surfaces.borrow().len().hash(&mut h);
+        content.hash(&mut h);
+        if content {
+            // (The boxes only depend on the layout.)
+            self.scroll.0.to_bits().hash(&mut h);
+            self.scroll.1.to_bits().hash(&mut h);
+            self.viewport.width.to_bits().hash(&mut h);
+            self.viewport.height.to_bits().hash(&mut h);
+            self.images.len().hash(&mut h);
+            self.broken_images.len().hash(&mut h);
+            self.css_images.len().hash(&mut h);
+            self.canvas_images.borrow().len().hash(&mut h);
+            self.webgl_surfaces.borrow().len().hash(&mut h);
+        }
         // Never 0 (the key of "no frame yet").
         let new_key = h.finish() | 1;
-        if new_key == key {
-            return Some(PaintedFrame {
-                key,
-                unchanged: true,
-                ..Default::default()
-            });
-        }
         let viewport = Rect::new(
             self.scroll.0,
             self.scroll.1,
             self.viewport.width,
             self.viewport.height,
         );
-        let scan = self.last_layout()?.paint_scan(viewport, boxes);
+        if new_key == key {
+            return Some(PaintedFrame {
+                key,
+                unchanged: true,
+                viewport: rect_f(viewport),
+                ..Default::default()
+            });
+        }
+        let scan = self.last_layout()?.paint_scan(content.then_some(viewport));
         // A layout older than the DOM (the frame painted before the last
         // changes) has boxes of nodes removed since: they are not in the
         // frame's document any more.

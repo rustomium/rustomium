@@ -3,10 +3,10 @@
 //! Layout Instability.
 //!
 //! [`FragmentTree::paint_scan`] walks the fragment tree once and reports
-//! the content the frame paints inside the viewport ([`PaintedItem`]s:
-//! text, replaced elements, background images and other decorations,
-//! each with the part of it that is visible) and, on request, the layout
-//! position of every element's box (for layout shifts). The embedder
+//! the layout position of every element's box (for layout shifts) and, on
+//! request, the content the frame paints inside the viewport
+//! ([`PaintedItem`]s: text, replaced elements, background images and other
+//! decorations, each with the part of it that is visible). The embedder
 //! decides which replaced elements and images are contentful (an `<img>`
 //! whose image has loaded, a `<canvas>` with a context, …).
 //!
@@ -70,18 +70,18 @@ pub struct ShiftBox {
     pub layout: Rect,
     /// Its border box as it shows: transformed, not clipped.
     pub visual: Rect,
-    /// The part of it that is visible (transformed, clipped by overflow
-    /// clips and the viewport; may be empty).
+    /// The part of it the overflow clips around it leave (transformed;
+    /// may be empty). Not clipped by the viewport: the boxes of a layout
+    /// do not depend on the scroll position.
     pub visible: Rect,
 }
 
 /// The result of [`FragmentTree::paint_scan`].
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct PaintScan {
-    /// The painted content, in painting tree order.
+    /// The painted content, in painting tree order, when asked for.
     pub items: Vec<PaintedItem>,
-    /// The boxes of the elements (pseudo-element boxes excluded), when
-    /// asked for.
+    /// The boxes of the elements (pseudo-element boxes excluded).
     pub boxes: Vec<ShiftBox>,
 }
 
@@ -111,15 +111,25 @@ fn area(r: &Rect) -> f32 {
     }
 }
 
+/// No clip: a rectangle around everything (finite, so that intersections
+/// stay exact).
+const EVERYTHING: Rect = Rect {
+    x: -1e30,
+    y: -1e30,
+    width: 2e30,
+    height: 2e30,
+};
+
 impl FragmentTree {
-    /// What the tree paints inside `viewport` (document coordinates; see
-    /// the module docs). With `boxes`, also the position of every
-    /// element's box. Subtrees of zero opacity and content whose
+    /// The position of every element's box and, with a `viewport`
+    /// (document coordinates), what the tree paints inside it (see the
+    /// module docs). Subtrees of zero opacity and content whose
     /// `visibility` is not `visible` paint nothing; one walk of the tree.
-    pub fn paint_scan(&self, viewport: Rect, boxes: bool) -> PaintScan {
+    pub fn paint_scan(&self, viewport: Option<Rect>) -> PaintScan {
         let mut out = PaintScan::default();
         // The canvas background (the root's or the body's background).
-        if self.canvas_background.a > 0.0
+        if let Some(viewport) = viewport
+            && self.canvas_background.a > 0.0
             && let Some(root) = self.root.children.iter().find_map(|c| match c {
                 Fragment::Box(b) => b.node,
                 _ => None,
@@ -140,7 +150,7 @@ impl FragmentTree {
                 frag: c,
                 origin: Point::ZERO,
                 acc: None,
-                clip: viewport,
+                clip: EVERYTHING,
                 owner: None,
                 stuck: false,
             });
@@ -157,13 +167,14 @@ impl FragmentTree {
             let abs = frag.rect().translate(origin.x, origin.y);
             match frag {
                 Fragment::Text(t) => {
+                    let Some(viewport) = viewport else { continue };
                     // (Transparent text counts: it is painted.)
                     let shows = t.style.visibility == Visibility::Visible
                         && t.text.chars().any(|c| !c.is_whitespace());
                     let node = owner.or(t.node);
                     if shows && let Some(node) = node {
                         let rect = mapped(&acc, abs);
-                        let visible = rect.intersect(&clip);
+                        let visible = rect.intersect(&clip).intersect(&viewport);
                         if area(&visible) > 0.0 {
                             out.items.push(PaintedItem {
                                 node,
@@ -206,8 +217,7 @@ impl FragmentTree {
                     // moves are not layout shifts (nor their contents').
                     let stuck =
                         stuck || matches!(b.style.position, Position::Fixed | Position::Sticky);
-                    if boxes
-                        && !stuck
+                    if !stuck
                         && let Some(n) = element
                         && seen_boxes.insert(n)
                     {
@@ -226,10 +236,13 @@ impl FragmentTree {
                     }
                     let shows = b.style.visibility == Visibility::Visible;
                     // Generated content belongs to its originating element.
-                    if shows && let Some(node) = b.node {
+                    if shows
+                        && let Some(viewport) = viewport
+                        && let Some(node) = b.node
+                    {
                         let padding = abs.deflate(b.border);
                         let mut push = |kind: PaintedKind, rect: Rect| {
-                            let visible = rect.intersect(&clip);
+                            let visible = rect.intersect(&clip).intersect(&viewport);
                             if area(&visible) > 0.0 {
                                 out.items.push(PaintedItem {
                                     node,

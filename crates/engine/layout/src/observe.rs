@@ -1,6 +1,7 @@
 //! Geometry for intersection and resize observers.
 //!
-//! [`FragmentTree::observed_boxes`] walks the fragment tree once and
+//! [`FragmentTree::observed_boxes`] walks the fragment tree once (going
+//! down the paths to the elements, [`crate::FragmentPaths`]) and
 //! reports, for each requested element, what the observers need: its
 //! border box as `getBoundingClientRect()` sees it (transforms applied),
 //! its untransformed layout sizes (ResizeObserver), and the boxes of its
@@ -15,13 +16,14 @@
 
 use std::collections::{HashMap, HashSet};
 
-use rustomium_dom::NodeId;
+use rustomium_dom::{Dom, NodeId};
 use rustomium_style::computed::{Overflow, Visibility};
 use rustomium_style::timeline::Holds;
 
 use crate::PseudoElement;
 use crate::fragment::{BoxFragmentKind, Fragment, FragmentTree};
 use crate::geom::{Point, Rect, Size};
+use crate::paths::FragmentPaths;
 use crate::transform::{self, Affine};
 
 /// One observed element's geometry (see the module docs).
@@ -113,12 +115,18 @@ impl FragmentTree {
     /// The geometry of each element of `nodes` that generates a box
     /// (pseudo-element boxes excluded); one walk of the tree. Elements
     /// without a box (`display: none`, `display: contents`, not
-    /// connected) are missing from the result.
-    pub fn observed_boxes(&self, nodes: &HashSet<NodeId>) -> HashMap<NodeId, ObservedBox> {
+    /// connected) are missing from the result. `dom` is the one laid out.
+    pub fn observed_boxes(
+        &self,
+        dom: &Dom,
+        nodes: &HashSet<NodeId>,
+    ) -> HashMap<NodeId, ObservedBox> {
         let mut out: HashMap<NodeId, ObservedBox> = HashMap::new();
         if nodes.is_empty() {
             return out;
         }
+        let paths = FragmentPaths::to(dom, nodes.iter().copied());
+        debug_assert!(paths.complete(self), "fragments off their paths");
         let mut chain: Vec<ObservedAncestor> = Vec::new();
         let mut stack: Vec<Step<'_>> = Vec::new();
         for c in self.root.children.iter().rev() {
@@ -204,7 +212,7 @@ impl FragmentTree {
                     }
                 }
             }
-            if b.children.is_empty() {
+            if b.children.is_empty() || !paths.below(frag) {
                 continue;
             }
             let tracked = b.node.is_some() && b.pseudo.is_none() || clips;
@@ -241,9 +249,16 @@ impl FragmentTree {
     /// zero opacity and subtrees flattened by a transform (`scale(0)`)
     /// paint nothing; for the boxes of `keys` themselves only if their
     /// [`Holds`] say the value holds (otherwise their animation may
-    /// change it any moment). One walk of the tree (animation
-    /// throttling).
-    pub fn paints_within(&self, keys: &HashMap<BoxKey, Holds>, area: Rect, ink: f32) -> bool {
+    /// change it any moment). One walk of the paths to the boxes and of
+    /// what is inside them (animation throttling). `dom` is the one laid
+    /// out.
+    pub fn paints_within(
+        &self,
+        dom: &Dom,
+        keys: &HashMap<BoxKey, Holds>,
+        area: Rect,
+        ink: f32,
+    ) -> bool {
         struct Enter<'a> {
             frag: &'a Fragment,
             origin: Point,
@@ -254,6 +269,8 @@ impl FragmentTree {
         if keys.is_empty() || area.is_empty() {
             return false;
         }
+        let paths = FragmentPaths::to(dom, keys.keys().map(|k| k.0));
+        debug_assert!(paths.complete(self), "fragments off their paths");
         let meets = |r: Rect, clip: Option<Rect>| {
             let r = Rect::new(
                 r.x - ink,
@@ -333,6 +350,9 @@ impl FragmentTree {
                 }
                 _ => (acc, clip, inside),
             };
+            if !inside && !paths.below(frag) {
+                continue;
+            }
             for c in frag.children().iter().rev() {
                 stack.push(Enter {
                     frag: c,

@@ -101,3 +101,40 @@ fn fixed_boxes_in_positioned_ancestors_stay_in_the_viewport() {
     assert_eq!(d.rect("f").y, 305.0);
     assert_eq!(d.rect("abs").y, 100.0);
 }
+
+/// The passes that go down the paths to an element find its boxes
+/// wherever layout puts them (checked against the whole tree by
+/// `FragmentTree::bounding_box`).
+#[test]
+fn paths_lead_to_every_box() {
+    let doc = run(r#"<div id=rel style="position: relative; overflow: hidden">
+          <div><div><p id=abs style="position: absolute; top: 5px">out of <b id=b>flow</b></p></div></div>
+          text <span id=span>inline <div id=split>block</div> after</span>
+        </div>
+        <div style="transform: translateX(3px)"><div id=fixed style="position: fixed; top: 0">x</div></div>
+        <div style="display: flex"><div><div id=item style="position: fixed; top: 9px">y</div></div></div>
+        <div style="column-count: 2"><p id=c1>one</p><p id=c2>two</p></div>
+        <table><tr><td id=cell><i id=i>cell</i></td></tr></table>
+        <fieldset><legend id=legend>l</legend><span id=fs>f</span></fieldset>"#);
+    let mut found = 0;
+    for n in doc.dom.all_nodes() {
+        if doc.dom.element(n).is_none() {
+            continue;
+        }
+        let boxes = doc
+            .tree
+            .observed_boxes(&doc.dom, &[n].into_iter().collect());
+        assert_eq!(boxes.contains_key(&n), doc.tree.bounding_box(n).is_some());
+        found += boxes.len();
+    }
+    for id in [
+        "abs", "b", "span", "split", "fixed", "item", "c2", "i", "legend", "fs",
+    ] {
+        let n = doc.node(id);
+        let boxes = doc
+            .tree
+            .observed_boxes(&doc.dom, &[n].into_iter().collect());
+        assert!(boxes.contains_key(&n), "#{id}");
+    }
+    assert!(found > 15, "{found}");
+}

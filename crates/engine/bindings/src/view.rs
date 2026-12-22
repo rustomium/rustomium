@@ -427,23 +427,24 @@ pub struct PaintedBox {
     pub layout: RectF,
     /// Its border box as it shows (transformed, not clipped).
     pub visual: RectF,
-    /// The part of it that shows in the viewport (may be empty).
+    /// The part of it the overflow clips around it leave (may be empty;
+    /// not clipped by the viewport).
     pub visible: RectF,
 }
 
 /// What the last frame of a document painted (see [`ViewHost::painted`]).
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct PaintedFrame {
-    /// Identifies the frame's layout, scroll position and loaded images:
-    /// the same key, the same content.
+    /// Identifies the frame's layout and, with its content, the scroll
+    /// position and loaded images: the same key, the same frame.
     pub key: u64,
-    /// The key is the one asked about: nothing else is filled in.
+    /// The key is the one asked about: only the viewport is filled in.
     pub unchanged: bool,
     /// The viewport (document coordinates).
     pub viewport: RectF,
-    /// The painted content, in painting order.
+    /// The painted content, in painting order (when asked for).
     pub content: Vec<PaintedContent>,
-    /// The elements' boxes (when asked for).
+    /// The elements' boxes.
     pub boxes: Vec<PaintedBox>,
 }
 /// One element's ResizeObserver box sizes, in CSS px.
@@ -668,9 +669,9 @@ pub trait ViewHost: std::fmt::Debug {
     }
     /// What the last frame of `document` painted, for the performance
     /// timeline (paint timing, largest contentful paint, layout shifts;
-    /// see [`crate::timeline`]), with the elements' boxes when `boxes`.
-    /// When `key` is the key of the current frame, only that is said
-    /// ([`PaintedFrame::unchanged`]). A host that paints answers with the
+    /// see [`crate::timeline`]): the elements' boxes and, with `content`,
+    /// what shows in the viewport. When `key` is the key of the current
+    /// frame, only that is said ([`PaintedFrame::unchanged`]). A host that paints answers with the
     /// layout of its last paint (DOM changes since are the next frame's);
     /// one that does not lays out first if the layout is stale. `None`:
     /// nothing is rendered.
@@ -679,7 +680,7 @@ pub trait ViewHost: std::fmt::Debug {
         _dom: &Dom,
         _document: NodeId,
         _key: u64,
-        _boxes: bool,
+        _content: bool,
     ) -> Option<PaintedFrame> {
         None
     }

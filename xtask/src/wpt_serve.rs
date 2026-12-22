@@ -1809,14 +1809,14 @@ impl ViewHost for WptView {
         dom: &Dom,
         document: NodeId,
         key: u64,
-        boxes: bool,
+        content: bool,
     ) -> Option<rustomium_bindings::view::PaintedFrame> {
         self.sync(dom, document);
-        let frame = self.layout.painted(dom, document, key, boxes);
+        let frame = self.layout.painted(dom, document, key, content);
         // The CSS images that layout used load at once (as `<img>`
         // images do here), and the frame shows them.
         if self.load_css_images() {
-            return self.layout.painted(dom, document, key, boxes);
+            return self.layout.painted(dom, document, key, content);
         }
         frame
     }

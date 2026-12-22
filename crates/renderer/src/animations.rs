@@ -35,7 +35,7 @@ use std::sync::Arc;
 
 use rustomium_base::trace::{self, Category};
 use rustomium_dom::{Dom, NodeId};
-use rustomium_layout::PseudoElement as LayoutPseudo;
+use rustomium_layout::{FragmentPaths, PseudoElement as LayoutPseudo};
 use rustomium_style::computed::{ComputedValues, StyleLookup};
 use rustomium_style::selectors::PseudoElement;
 use rustomium_style::timeline::{AnimKey, AnimationEvent};
@@ -229,7 +229,7 @@ impl Engine {
             h * (1.0 + 2.0 * THROTTLE_MARGIN),
         );
         self.ensure_layout(dom, document)
-            .paints_within(&boxes, area, THROTTLE_INK)
+            .paints_within(dom, &boxes, area, THROTTLE_INK)
     }
 
     /// Makes the next tick wait for the next keyframe (or iteration, or
@@ -311,12 +311,18 @@ impl Engine {
         // Text fragments holding the element's values follow too (later
         // in-place patches find fragments by the values they hold).
         let mut patched = 0;
-        rustomium_layout::restyle_fragments(layout, dom, &mut |node, pseudo, _text, current| {
-            let (old, new) = changed.get(&(node, style_pseudo(pseudo)?))?;
-            let hit = Arc::ptr_eq(old, current);
-            patched += usize::from(hit);
-            hit.then(|| new.clone())
-        });
+        let paths = FragmentPaths::to(dom, changed.keys().map(|k| k.0));
+        rustomium_layout::restyle_fragments(
+            layout,
+            dom,
+            Some(&paths),
+            &mut |node, pseudo, _text, current| {
+                let (old, new) = changed.get(&(node, style_pseudo(pseudo)?))?;
+                let hit = Arc::ptr_eq(old, current);
+                patched += usize::from(hit);
+                hit.then(|| new.clone())
+            },
+        );
         patched
     }
 
@@ -331,16 +337,21 @@ impl Engine {
         let Some((old, layout)) = self.styles_and_layout_mut() else {
             return;
         };
-        rustomium_layout::restyle_fragments(layout, dom, &mut |node, pseudo, text, current| {
-            let pseudo = style_pseudo(pseudo)?;
-            let was = style_for(old, node, pseudo)?;
-            if !Arc::ptr_eq(was, current) {
-                // Text inside anonymous boxes or derived styles: keep.
-                return None;
-            }
-            let _ = text;
-            style_for(&new, node, pseudo).cloned()
-        });
+        rustomium_layout::restyle_fragments(
+            layout,
+            dom,
+            None,
+            &mut |node, pseudo, text, current| {
+                let pseudo = style_pseudo(pseudo)?;
+                let was = style_for(old, node, pseudo)?;
+                if !Arc::ptr_eq(was, current) {
+                    // Text inside anonymous boxes or derived styles: keep.
+                    return None;
+                }
+                let _ = text;
+                style_for(&new, node, pseudo).cloned()
+            },
+        );
         *old = new;
     }
 

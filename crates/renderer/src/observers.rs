@@ -67,7 +67,9 @@ fn observe(engine: &mut Engine, dom: &Dom, document: NodeId, nodes: &[NodeId]) -
             }
         }
     }
-    let boxes = engine.ensure_layout(dom, document).observed_boxes(&mine);
+    let boxes = engine
+        .ensure_layout(dom, document)
+        .observed_boxes(dom, &mine);
     let mut frames = Vec::new();
     for (frame, list) in per_frame {
         if let Some(child) = engine.children.get_mut(&frame) {

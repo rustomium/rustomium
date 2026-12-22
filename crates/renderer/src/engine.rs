@@ -1354,7 +1354,7 @@ impl Engine {
             let mut full = self.full_layout_pass(dom, document, styles);
             let fragment_styles = |tree: &mut FragmentTree| {
                 let mut out: Vec<(NodeId, Arc<ComputedValues>)> = Vec::new();
-                rustomium_layout::restyle_fragments(tree, dom, &mut |node, _, _, current| {
+                rustomium_layout::restyle_fragments(tree, dom, None, &mut |node, _, _, current| {
                     out.push((node, current.clone()));
                     None
                 });
@@ -4482,6 +4482,33 @@ mod tests {
     }
 
     #[test]
+    fn scrolls_keep_the_painted_boxes() {
+        let (mut engine, dom, document) =
+            engine_for("<p id=a>one</p><div style='height: 5000px'></div><p id=b>two</p>");
+        engine.ensure_layout(&dom, document);
+        let full = engine
+            .painted(&dom, document, 0, true, false)
+            .expect("a frame");
+        let boxes = engine
+            .painted(&dom, document, 0, false, false)
+            .expect("a frame");
+        assert!(boxes.content.is_empty() && !full.content.is_empty());
+        assert_eq!(boxes.boxes, full.boxes);
+        engine.scroll = (0.0, 4000.0);
+        let same = engine
+            .painted(&dom, document, boxes.key, false, false)
+            .expect("a frame");
+        assert!(same.unchanged);
+        assert_eq!(same.viewport.y, 4000.0);
+        // With what shows, it is another frame.
+        let moved = engine
+            .painted(&dom, document, full.key, true, false)
+            .expect("a frame");
+        assert!(!moved.unchanged);
+        assert_eq!(moved.boxes, full.boxes);
+    }
+
+    #[test]
     fn layout_is_redone_when_styles_or_text_change() {
         let (mut engine, mut dom, document) = engine_for(PAGE);
         engine.ensure_layout(&dom, document);
@@ -4510,7 +4537,7 @@ mod tests {
         assert_eq!(engine.layout_count, 1, "kept");
         let mut background = None;
         let tree = engine.layout.as_mut().expect("layout");
-        rustomium_layout::restyle_fragments(tree, &dom, &mut |node, _, text, current| {
+        rustomium_layout::restyle_fragments(tree, &dom, None, &mut |node, _, text, current| {
             if node == a && !text {
                 background = Some(current.background_color);
             }
@@ -4520,7 +4547,7 @@ mod tests {
         assert!(bg.r > 0.9 && bg.g > 0.9 && bg.b < 0.1, "{bg:?}");
         let mut kept = None;
         let tree = engine.layout.as_mut().expect("layout");
-        rustomium_layout::restyle_fragments(tree, &dom, &mut |node, _, text, current| {
+        rustomium_layout::restyle_fragments(tree, &dom, None, &mut |node, _, text, current| {
             if node == a && !text && kept.is_none() {
                 kept = Some(current.clone());
             }

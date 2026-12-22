@@ -321,11 +321,11 @@ impl ViewHost for LayoutHost {
         dom: &Dom,
         document: NodeId,
         key: u64,
-        boxes: bool,
+        content: bool,
     ) -> Option<rustomium_bindings::view::PaintedFrame> {
         self.engine
             .borrow_mut()
-            .painted(dom, document, key, boxes, true)
+            .painted(dom, document, key, content, true)
     }
 
     fn hit_test(&self, dom: &Dom, document: NodeId, x: f64, y: f64) -> Option<NodeId> {
