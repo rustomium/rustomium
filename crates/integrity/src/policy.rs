@@ -154,7 +154,7 @@ impl Policies {
 
 /// Parses `Reporting-Endpoints` of the response for `url`. Insecure
 /// responses define none, and insecure endpoints are left out.
-fn reporting_endpoints(url: &str, header: &str) -> Vec<(String, String)> {
+pub fn reporting_endpoints(url: &str, header: &str) -> Vec<(String, String)> {
     let (Ok(base), Some(members)) = (Url::parse(url), parse_dictionary(header)) else {
         return Vec::new();
     };
@@ -174,7 +174,7 @@ fn reporting_endpoints(url: &str, header: &str) -> Vec<(String, String)> {
 }
 
 /// Whether the origin of `url` is potentially trustworthy.
-fn trustworthy(url: &Url) -> bool {
+pub fn trustworthy(url: &Url) -> bool {
     let host = url.hostname();
     match url.scheme() {
         "https" | "wss" => true,

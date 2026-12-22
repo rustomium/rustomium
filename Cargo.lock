@@ -5126,6 +5126,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustomium-csp"
+version = "0.0.0"
+dependencies = [
+ "rustomium-integrity",
+ "rustomium-url",
+ "serde",
+]
+
+[[package]]
 name = "rustomium-css-parser"
 version = "0.0.0"
 

@@ -1,0 +1,73 @@
+//! Violations found by whoever followed the redirects of a request, waiting
+//! for the document that made it.
+//!
+//! The network client puts them here as the response (or the failure)
+//! arrives, on its own threads; the document takes them in the task that
+//! delivers its reports. A page without a policy only pays for one atomic
+//! load.
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, PoisonError};
+
+use crate::{Effective, Guard, GuardOwner};
+
+/// More than this many are dropped: their document is gone.
+const MAX_PENDING: usize = 1000;
+
+/// A violation by a redirect.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Redirected {
+    /// Who made the request.
+    pub owner: GuardOwner,
+    /// Its directive.
+    pub effective: Effective,
+    /// Its URL (never the one it was redirected to).
+    pub url: String,
+    /// The indices of the violated policies.
+    pub policies: Vec<u32>,
+}
+
+static COUNT: AtomicUsize = AtomicUsize::new(0);
+static PENDING: Mutex<Vec<Redirected>> = Mutex::new(Vec::new());
+
+/// Adds the violations of the request for `url` that `guard` belongs to.
+pub fn push(guard: &Guard, url: &str, policies: &[u32]) {
+    if policies.is_empty() {
+        return;
+    }
+    let mut list = PENDING.lock().unwrap_or_else(PoisonError::into_inner);
+    if list.len() >= MAX_PENDING {
+        list.remove(0);
+    }
+    list.push(Redirected {
+        owner: guard.owner,
+        effective: guard.effective,
+        url: url.to_owned(),
+        policies: policies.to_vec(),
+    });
+    COUNT.store(list.len(), Ordering::Release);
+}
+
+/// Whether the script environment `environment` has violations here.
+pub fn any(environment: u64) -> bool {
+    COUNT.load(Ordering::Acquire) != 0
+        && PENDING
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .any(|r| r.owner.environment == environment)
+}
+
+/// Takes the violations of `environment`.
+pub fn take(environment: u64) -> Vec<Redirected> {
+    if COUNT.load(Ordering::Acquire) == 0 {
+        return Vec::new();
+    }
+    let mut list = PENDING.lock().unwrap_or_else(PoisonError::into_inner);
+    let (mine, rest) = std::mem::take(&mut *list)
+        .into_iter()
+        .partition(|r| r.owner.environment == environment);
+    *list = rest;
+    COUNT.store(list.len(), Ordering::Release);
+    mine
+}
