@@ -30,7 +30,7 @@ use std::sync::Arc;
 use rustomium_dom::NodeId;
 
 use crate::animation::{AnimationDirection, AnimationFillMode, AnimationPlayState, EasingFunction};
-use crate::computed::ComputedValues;
+use crate::computed::{ComputedValues, Display};
 use crate::interpolate;
 use crate::properties::{DeclarationBlock, LonghandId, PropertyDeclaration};
 use crate::selectors::PseudoElement;
@@ -315,6 +315,31 @@ struct ElementAnimations {
 impl ElementAnimations {
     fn is_empty(&self) -> bool {
         self.css.is_empty() && self.transitions.is_empty()
+    }
+
+    /// Removes the animations and transitions, with the cancel events of
+    /// those that had started.
+    fn cancel(&mut self, key: AnimKey, now: f64, events: &mut Vec<AnimationEvent>) {
+        for a in self.css.drain(..) {
+            if matches!(a.last_phase, Phase::Before | Phase::Active) {
+                events.push(AnimationEvent {
+                    target: key,
+                    kind: AnimationEventKind::AnimationCancel,
+                    name: a.name.to_string(),
+                    elapsed: cancel_elapsed(&a.timing, a.local(now)),
+                });
+            }
+        }
+        for t in self.transitions.drain(..) {
+            if matches!(t.last_phase, Phase::Before | Phase::Active) {
+                events.push(AnimationEvent {
+                    target: key,
+                    kind: AnimationEventKind::TransitionCancel,
+                    name: t.prop.name().to_owned(),
+                    elapsed: cancel_elapsed(&t.timing, now - t.start),
+                });
+            }
+        }
     }
 }
 
@@ -730,7 +755,7 @@ impl Timeline {
         self.end_resolve();
     }
 
-    /// The DOM version at which every element in [`Timeline::elements`]
+    /// The DOM version at which every element in `Timeline::elements`
     /// was last known to be connected (set by the resolver at the end of a
     /// resolve): while no node was removed since, the elements a partial
     /// resolve did not style still are.
@@ -753,26 +778,7 @@ impl Timeline {
             if e.seen == generation {
                 return true;
             }
-            for a in &e.css {
-                if matches!(a.last_phase, Phase::Before | Phase::Active) {
-                    events.push(AnimationEvent {
-                        target: *key,
-                        kind: AnimationEventKind::AnimationCancel,
-                        name: a.name.to_string(),
-                        elapsed: cancel_elapsed(&a.timing, a.local(now)),
-                    });
-                }
-            }
-            for t in &e.transitions {
-                if matches!(t.last_phase, Phase::Before | Phase::Active) {
-                    events.push(AnimationEvent {
-                        target: *key,
-                        kind: AnimationEventKind::TransitionCancel,
-                        name: t.prop.name().to_owned(),
-                        elapsed: cancel_elapsed(&t.timing, now - t.start),
-                    });
-                }
-            }
+            e.cancel(*key, now, &mut events);
             false
         });
         self.structure_dirty.extend(events.iter().map(|e| e.target));
@@ -826,6 +832,7 @@ impl Timeline {
         let mut events = Vec::new();
         let entry = self.elements.entry(key).or_default();
         entry.seen = generation;
+        let had_animations = !entry.is_empty();
 
         // CSS animations.
         let desired = base.animations.animations();
@@ -898,8 +905,22 @@ impl Timeline {
         }
         entry.css = css;
 
-        // Transitions.
-        let prev_base = entry.base.replace(base.clone()).or(before_change);
+        // Script animation keyframes.
+        for s in &mut self.script {
+            let Some(a) = &s.anim else { continue };
+            if a.target != key || same_style(&s.keyframes.base, base) {
+                continue;
+            }
+            s.keyframes = build_script_keyframes(&a.keyframes, base, compute);
+        }
+
+        // Transitions. An element that was not rendered has no
+        // before-change style (unless a transition of `display` kept it).
+        let prev_base = entry
+            .base
+            .replace(base.clone())
+            .or(before_change)
+            .filter(|p| p.display != Display::None || !entry.transitions.is_empty());
         if let Some(prev) = prev_base.filter(|p| !Arc::ptr_eq(p, base) && **p != **base)
             && (base.animations.has_transitions() || !entry.transitions.is_empty())
         {
@@ -940,6 +961,23 @@ impl Timeline {
                 }
                 v
             };
+            // Animations override the values of their properties before and
+            // after the change: no transition starts for these.
+            let mut covered: Vec<LonghandId> = Vec::new();
+            for a in &entry.css {
+                if a.timing.sample(a.local(now), false).progress.is_some() {
+                    covered.extend(&a.keyframes.props);
+                }
+            }
+            for s in &self.script {
+                if let Some(a) = &s.anim
+                    && a.target == key
+                    && let Some(local) = a.local(now)
+                    && a.timing.sample(local, a.rate < 0.0).progress.is_some()
+                {
+                    covered.extend(&s.keyframes.props);
+                }
+            }
             // The candidates that may start a transition, with whether
             // their value changed (asked together: see
             // `interpolate::differing_values`).
@@ -948,6 +986,7 @@ impl Timeline {
                 .copied()
                 .filter(|&prop| {
                     !entry.transitions.iter().any(|t| t.prop == prop)
+                        && !covered.contains(&prop)
                         && anims
                             .transition_for(prop)
                             .is_some_and(|(duration, delay, ..)| duration + delay > 0.0)
@@ -1055,20 +1094,22 @@ impl Timeline {
                 ));
             }
         }
+        let mut out = self.sample(key, base);
+        // An element that is not rendered has no CSS animations and no
+        // transitions (one of `display` keeps it rendered while it runs).
+        if base.display == Display::None
+            && out.display == Display::None
+            && let Some(entry) = self.elements.get_mut(&key)
+            && !entry.is_empty()
+        {
+            entry.cancel(key, now, &mut events);
+            structure = had_animations;
+            out = self.sample(key, base);
+        }
         if structure {
             self.structure_dirty.insert(key);
         }
         self.events.extend(events);
-
-        // Script animation keyframes.
-        for s in &mut self.script {
-            let Some(a) = &s.anim else { continue };
-            if a.target != key || same_style(&s.keyframes.base, base) {
-                continue;
-            }
-            s.keyframes = build_script_keyframes(&a.keyframes, base, compute);
-        }
-        let out = self.sample(key, base);
         let entry = self.elements.get(&key);
         if entry.is_some_and(|e| e.is_empty() && !base.animations.has_transitions())
             && !self.has_script_for(key)

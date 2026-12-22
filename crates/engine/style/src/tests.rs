@@ -2230,6 +2230,49 @@ mod timeline {
     }
 
     #[test]
+    fn unrendered_elements_do_not_transition() {
+        let (mut dom, d) = doc("<style>#a { transition: opacity 1s linear; opacity: 0 }
+             #a.on { opacity: 1 } #a.off { opacity: 1; display: none }</style><p id=a>");
+        let a = by_id(&dom, d, "a");
+        let tl = RefCell::new(Timeline::new());
+        let mut st = Stylist::new();
+        resolve_at(&mut st, &dom, d, &tl, 0.0);
+        dom.set_attribute(a, "class", "on");
+        resolve_at(&mut st, &dom, d, &tl, 0.0);
+        let s = resolve_at(&mut st, &dom, d, &tl, 500.0);
+        assert!((primary(&s, a).opacity - 0.5).abs() < 1e-4);
+        // `display: none` cancels the transition.
+        dom.set_attribute(a, "class", "off");
+        let s = resolve_at(&mut st, &dom, d, &tl, 600.0);
+        assert_eq!(primary(&s, a).opacity, 1.0);
+        let last = tl.borrow_mut().take_events().last().map(|e| e.kind);
+        assert_eq!(last, Some(AnimationEventKind::TransitionCancel));
+        assert!(tl.borrow().next_frame_time().is_none());
+        // Rendered again: the new values apply at once.
+        dom.set_attribute(a, "class", "");
+        let s = resolve_at(&mut st, &dom, d, &tl, 700.0);
+        assert_eq!(primary(&s, a).opacity, 0.0);
+        assert!(tl.borrow_mut().take_events().is_empty());
+    }
+
+    #[test]
+    fn animated_properties_do_not_transition() {
+        let (mut dom, d) = doc(
+            "<style>@keyframes f { from { opacity: .2 } to { opacity: .4 } }
+             #a { transition: opacity 1s linear }
+             #a.on { opacity: .5; animation: f 10s linear }</style><p id=a>",
+        );
+        let a = by_id(&dom, d, "a");
+        let tl = RefCell::new(Timeline::new());
+        let mut st = Stylist::new();
+        resolve_at(&mut st, &dom, d, &tl, 0.0);
+        dom.set_attribute(a, "class", "on");
+        resolve_at(&mut st, &dom, d, &tl, 100.0);
+        let events = tl.borrow_mut().take_events();
+        assert!(events.iter().all(|e| !e.kind.is_transition()), "{events:?}");
+    }
+
+    #[test]
     fn discrete_and_auto_do_not_transition() {
         let (mut dom, d) = doc(
             "<style>#a { transition: all 1s; width: auto } #a.on { width: 100px; display: inline }</style><div id=a></div>",
