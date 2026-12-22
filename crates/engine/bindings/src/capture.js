@@ -19,9 +19,11 @@
   const fail = (message, name) => new DOMException(message, name);
   const TOKEN = {};
   // https://html.spec.whatwg.org/multipage/webappapis.html#event-handler-attributes
-  const handler = (P, type) => {
+  // (`brand` throws for a `this` that is no such object.)
+  const handler = (P, type, brand) => {
     const slot = new WeakMap();
-    getter(P, 'on' + type, function () { const h = slot.get(this); return h ? h.fn : null; }, function (v) {
+    getter(P, 'on' + type, function () { brand(this); const h = slot.get(this); return h ? h.fn : null; }, function (v) {
+      brand(this);
       const old = slot.get(this);
       if (old) this.removeEventListener(type, old.listener);
       if (typeof v === 'function' || (v !== null && typeof v === 'object')) {
@@ -256,8 +258,11 @@
   const DEFAULT_VIDEO_BPS = 2500000;
   const DEFAULT_AUDIO_BPS = 128000;
 
+  const recorder = (o) => {
+    if (!MR.has(o)) throw new TypeError('Illegal invocation');
+  };
   class MediaRecorder extends EventTarget {
-    constructor(stream, options) {
+    constructor(stream, options = undefined) {
       const where = "Failed to construct 'MediaRecorder'";
       if (arguments.length < 1) throw new TypeError(`${where}: 1 argument required, but only 0 present.`);
       if (!N.fullyActive()) throw fail(`${where}: Execution context is detached.`, 'NotSupportedError');
@@ -291,9 +296,10 @@
     get state() { return MR.get(this).state; }
     get videoBitsPerSecond() { return MR.get(this).videoBps; }
     get audioBitsPerSecond() { return MR.get(this).audioBps; }
-    get audioBitrateMode() { return 'variable'; }
+    get audioBitrateMode() { recorder(this); return 'variable'; }
 
-    start(timeslice) {
+    start(timeslice = undefined) {
+      recorder(this);
       const where = "Failed to execute 'start' on 'MediaRecorder'";
       const s = MR.get(this);
       const slice = timeslice === undefined ? undefined : Number(timeslice) >>> 0;
@@ -467,7 +473,8 @@
       return t === '' || supported(t);
     }
   }
-  for (const e of ['start', 'stop', 'dataavailable', 'pause', 'resume', 'error']) handler(MediaRecorder.prototype, e);
+  for (const e of ['start', 'stop', 'dataavailable', 'pause', 'resume', 'error']) handler(MediaRecorder.prototype, e, recorder);
+  Object.defineProperty(MediaRecorder, 'isTypeSupported', { enumerable: true });
   tag(MediaRecorder, 'MediaRecorder');
   global('MediaRecorder', MediaRecorder);
   // encodingInfo({type: 'record'}) (media.js) asks the recorder.

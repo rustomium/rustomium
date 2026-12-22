@@ -583,6 +583,7 @@ pub(crate) fn compute_with(
         cv.letter_spacing *= rezoom;
         cv.word_spacing *= rezoom;
         cv.text_indent.px *= rezoom;
+        cv.text_stroke_width *= rezoom;
         cv.border_spacing = (cv.border_spacing.0 * rezoom, cv.border_spacing.1 * rezoom);
         if let crate::computed::LineHeight::Length(l) = cv.line_height {
             cv.line_height = crate::computed::LineHeight::Length(l * rezoom);

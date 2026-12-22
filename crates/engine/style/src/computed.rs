@@ -2483,6 +2483,7 @@ impl ComputedValues {
         if f == 1.0 {
             return c;
         }
+        c.text_stroke_width *= f;
         let lp = |l: &mut LengthPercentage| l.px *= f;
         let lpa = |l: &mut LengthPercentageAuto| {
             if let LengthPercentageAuto::LengthPercentage(l) = l {
