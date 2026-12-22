@@ -1250,8 +1250,11 @@ pub enum LoadState {
     Loading,
     /// Parsed; subresources may still be loading.
     Interactive,
-    /// Everything loaded (or failed, or was stopped).
+    /// Everything loaded (or failed, or was stopped): `load` fired.
     Complete,
+    /// After [`LoadState::Complete`]: the page's scripts came to rest too,
+    /// or a second passed (for screenshots and automation).
+    Settled,
 }
 
 /// A page icon: non-premultiplied RGBA8 pixels, row-major.

@@ -174,6 +174,11 @@ pub enum TabEvent {
         /// The navigation id.
         loader: u64,
     },
+    /// After `load`: the page's scripts and requests came to rest.
+    Settled {
+        /// The navigation id.
+        loader: u64,
+    },
     /// The title changed.
     Title(String),
     /// The page rendered a new frame (screencasts).
@@ -1897,9 +1902,6 @@ impl Hub {
                     false,
                 );
                 self.lifecycle(tab, loader, "load");
-                // No network idle tracking: report idle with `load`.
-                self.lifecycle(tab, loader, "networkAlmostIdle");
-                self.lifecycle(tab, loader, "networkIdle");
                 if was_loading {
                     self.page_event(
                         tab,
@@ -1908,6 +1910,10 @@ impl Hub {
                         false,
                     );
                 }
+            }
+            TabEvent::Settled { loader } => {
+                self.lifecycle(tab, loader, "networkAlmostIdle");
+                self.lifecycle(tab, loader, "networkIdle");
             }
             TabEvent::Frame => {
                 let casting: Vec<u64> = self

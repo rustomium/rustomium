@@ -71,10 +71,7 @@ impl Renderer {
             suggested_name: None,
             referrer,
         });
-        self.send(FromRenderer::LoadState {
-            id,
-            state: crate::protocol::LoadState::Complete,
-        });
+        self.send_complete(id);
         // The current document's loads continue under its generation.
         if let Some(doc) = self.doc.as_ref() {
             self.loader.set_generation(doc.loads);
