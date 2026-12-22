@@ -714,7 +714,10 @@ impl GpuHost {
             videos: new_videos,
             gl,
         };
-        let bytes = match rustomium_ipc::wire::encode(&frame) {
+        let bytes = match rustomium_ipc::wire::encode_sized(
+            &frame,
+            frame.list.resource_bytes() + 64 * 1024,
+        ) {
             Ok(b) => b,
             Err(e) => {
                 // Too large for any buffer: the resources start over.

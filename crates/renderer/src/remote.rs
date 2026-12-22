@@ -187,6 +187,7 @@ impl RemoteFrames {
             }
             *last = Some(shown);
         }
+        let size = list.resource_bytes() + 64 * 1024;
         let packet = FramePacket {
             id: frame.id,
             navigation: frame.navigation,
@@ -200,7 +201,7 @@ impl RemoteFrames {
             scroll_seq: frame.scroll_seq,
             encode_micros: start.elapsed().as_micros() as u64,
         };
-        let Ok(bytes) = rustomium_ipc::wire::encode(&packet) else {
+        let Ok(bytes) = rustomium_ipc::wire::encode_sized(&packet, size) else {
             // Too large for any message: start the caches over.
             *encoder = ListEncoder::new();
             let _ = self.out.send(FromRenderer::Frame(FrameData::Reset));

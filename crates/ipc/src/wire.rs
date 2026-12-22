@@ -57,7 +57,15 @@ impl std::error::Error for DecodeError {}
 
 /// Encodes `msg` for transmission.
 pub fn encode<T: Serialize>(msg: &T) -> Result<Vec<u8>, EncodeError> {
-    let bytes = postcard::to_allocvec(msg).map_err(|e| EncodeError(e.to_string()))?;
+    encode_sized(msg, 0)
+}
+
+/// [`encode`] for a message of about `size` bytes: a large one is not
+/// copied from buffer to buffer as it grows.
+pub fn encode_sized<T: Serialize>(msg: &T, size: usize) -> Result<Vec<u8>, EncodeError> {
+    let buffer = Buffer(Vec::with_capacity(size.min(MAX_MESSAGE_SIZE)));
+    let bytes =
+        postcard::serialize_with_flavor(msg, buffer).map_err(|e| EncodeError(e.to_string()))?;
     if bytes.len() > MAX_MESSAGE_SIZE {
         return Err(EncodeError(format!(
             "{} bytes exceeds the size limit",
@@ -65,6 +73,29 @@ pub fn encode<T: Serialize>(msg: &T) -> Result<Vec<u8>, EncodeError> {
         )));
     }
     Ok(bytes)
+}
+
+/// Where an encoded message is written.
+struct Buffer(Vec<u8>);
+
+impl postcard::ser_flavors::Flavor for Buffer {
+    type Output = Vec<u8>;
+
+    #[inline]
+    fn try_push(&mut self, byte: u8) -> postcard::Result<()> {
+        self.0.push(byte);
+        Ok(())
+    }
+
+    #[inline]
+    fn try_extend(&mut self, bytes: &[u8]) -> postcard::Result<()> {
+        self.0.extend_from_slice(bytes);
+        Ok(())
+    }
+
+    fn finalize(self) -> postcard::Result<Vec<u8>> {
+        Ok(self.0)
+    }
 }
 
 /// Decodes a message received from another process.
@@ -149,6 +180,8 @@ mod tests {
     #[test]
     fn round_trips_and_rejects_trailing_bytes() {
         let bytes = encode(&(7u32, String::from("hi"))).unwrap();
+        assert_eq!(bytes, postcard::to_allocvec(&(7u32, "hi")).unwrap());
+        assert_eq!(encode_sized(&(7u32, "hi"), 100).unwrap(), bytes);
         assert_eq!(decode::<(u32, String)>(&bytes).unwrap(), (7, "hi".into()));
 
         let mut longer = bytes.clone();
