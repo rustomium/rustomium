@@ -435,7 +435,11 @@ fn find_in_page_counts_and_highlights() {
         forward: true,
         next: true,
     });
-    let (msgs, frame) = wait_for(&r, Duration::from_secs(10), |m| {
+    // (The frame of the first search may come before the second result.)
+    let (msgs, _) = wait_for(&r, Duration::from_secs(10), |m| {
+        matches!(m, FromRenderer::FindResult { .. })
+    });
+    let (_, frame) = wait_for(&r, Duration::from_secs(10), |m| {
         matches!(m, FromRenderer::FrameReady { .. })
     });
     let result = msgs.iter().find_map(|m| match m {
