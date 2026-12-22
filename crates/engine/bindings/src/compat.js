@@ -352,7 +352,7 @@
         return [cs.fontStyle, cs.fontWeight, size, cs.fontFamily || 'sans-serif'].filter(Boolean).join(' ');
       };
       const context = (el) => {
-        if (!ctx) ctx = document.createElement('canvas').getContext('2d');
+        if (!ctx) ctx = document.createElementNS('http://www.w3.org/1999/xhtml', 'canvas').getContext('2d');
         if (ctx) ctx.font = font(el);
         return ctx;
       };
@@ -421,12 +421,90 @@
       });
     }
     if (G.SVGGeometryElement) {
-      method(SVGGeometryElement.prototype, 'getTotalLength', function getTotalLength() {
-        const r = this.getBoundingClientRect();
-        return 2 * (r.width + r.height);
+      // https://www.w3.org/TR/SVG2/types.html#InterfaceSVGGeometryElement
+      // Path data equivalent to the shape in its user space (the
+      // geometry properties, else the attributes).
+      const pathOf = (el) => {
+        const cs = el.isConnected ? getComputedStyle(el) : null;
+        const num = (name) => {
+          const v = cs ? cs.getPropertyValue(name) : '';
+          if (/^-?[\d.]+(e[+-]?\d+)?px$/i.test(v)) return parseFloat(v);
+          const a = el[name];
+          return a && a.baseVal ? Number(a.baseVal.value) || 0 : 0;
+        };
+        // `rx`/`ry`: one alone gives both.
+        const radii = () => {
+          const auto = (n) => !/\d/.test((cs && cs.getPropertyValue(n)) || el.getAttribute(n) || '');
+          const ax = auto('rx'), ay = auto('ry');
+          const rx = ax ? (ay ? 0 : num('ry')) : num('rx');
+          return [Math.max(0, rx), Math.max(0, ay ? rx : num('ry'))];
+        };
+        const oval = (cx, cy, rx, ry) => (rx > 0 && ry > 0
+          ? `M${cx + rx} ${cy}A${rx} ${ry} 0 0 1 ${cx} ${cy + ry}A${rx} ${ry} 0 0 1 ${cx - rx} ${cy}A${rx} ${ry} 0 0 1 ${cx} ${cy - ry}A${rx} ${ry} 0 0 1 ${cx + rx} ${cy}Z` : '');
+        switch (el.localName) {
+          case 'path': {
+            const m = cs && /^path\(\s*(["'])(.*)\1\s*\)$/.exec(cs.getPropertyValue('d'));
+            return m ? m[2] : el.getAttribute('d') || '';
+          }
+          case 'rect': {
+            const x = num('x'), y = num('y'), w = num('width'), h = num('height');
+            if (!(w > 0 && h > 0)) return '';
+            let [rx, ry] = radii();
+            rx = Math.min(rx, w / 2);
+            ry = Math.min(ry, h / 2);
+            if (!(rx > 0 && ry > 0)) return `M${x} ${y}H${x + w}V${y + h}H${x}Z`;
+            const arc = (px, py) => `A${rx} ${ry} 0 0 1 ${px} ${py}`;
+            return `M${x + rx} ${y}H${x + w - rx}${arc(x + w, y + ry)}V${y + h - ry}${arc(x + w - rx, y + h)}H${x + rx}${arc(x, y + h - ry)}V${y + ry}${arc(x + rx, y)}Z`;
+          }
+          case 'circle': { const r = num('r'); return oval(num('cx'), num('cy'), r, r); }
+          case 'ellipse': return oval(num('cx'), num('cy'), ...radii());
+          case 'line': return `M${num('x1')} ${num('y1')}L${num('x2')} ${num('y2')}`;
+          case 'polyline': case 'polygon': {
+            const pts = (el.getAttribute('points') || '').match(/[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?/g) || [];
+            if (pts.length < 2) return '';
+            return 'M' + pts.slice(0, pts.length & ~1).join(' ') + (el.localName === 'polygon' ? 'Z' : '');
+          }
+          default: return '';
+        }
+      };
+      const GEO = SVGGeometryElement.prototype;
+      const shape = (el, name) => {
+        if (!(el instanceof SVGGeometryElement)) throw new TypeError(`Failed to execute '${name}' on 'SVGGeometryElement': Illegal invocation`);
+        return pathOf(el);
+      };
+      method(GEO, 'getTotalLength', function getTotalLength() { return N.svgPath(shape(this, 'getTotalLength'), 0, 0); });
+      method(GEO, 'getPointAtLength', function getPointAtLength(distance) {
+        const d = shape(this, 'getPointAtLength');
+        const at = Number(distance);
+        if (!Number.isFinite(at)) throw new TypeError("Failed to execute 'getPointAtLength' on 'SVGGeometryElement': The provided float value is non-finite.");
+        const x = N.svgPath(d, at, 1);
+        if (x === null) throw new DOMException("Failed to execute 'getPointAtLength' on 'SVGGeometryElement': The element's path is empty.", 'InvalidStateError');
+        return new G.DOMPoint(x, N.svgPath(d, at, 2));
       });
-      method(SVGGeometryElement.prototype, 'isPointInFill', function isPointInFill() { return false; });
-      method(SVGGeometryElement.prototype, 'isPointInStroke', function isPointInStroke() { return false; });
+      let hits = null;
+      const hit = (el, name, p, test) => {
+        const d = shape(el, name);
+        const at = (v) => (v === undefined ? 0 : Number(v));
+        const x = p ? at(p.x) : 0, y = p ? at(p.y) : 0;
+        if (!d || !Number.isFinite(x) || !Number.isFinite(y)) return false;
+        if (!hits) hits = document.createElementNS('http://www.w3.org/1999/xhtml', 'canvas').getContext('2d');
+        return !!hits && test(hits, new G.Path2D(d), x, y, getComputedStyle(el));
+      };
+      method(GEO, 'isPointInFill', function isPointInFill(...args) {
+        return hit(this, 'isPointInFill', args[0], (c, path, x, y, cs) =>
+          c.isPointInPath(path, x, y, cs.getPropertyValue('fill-rule') === 'evenodd' ? 'evenodd' : 'nonzero'));
+      });
+      method(GEO, 'isPointInStroke', function isPointInStroke(...args) {
+        return hit(this, 'isPointInStroke', args[0], (c, path, x, y, cs) => {
+          const w = parseFloat(cs.getPropertyValue('stroke-width'));
+          if (w === 0) return false;
+          c.lineWidth = Number.isFinite(w) ? w : 1;
+          c.lineCap = cs.getPropertyValue('stroke-linecap') || 'butt';
+          c.lineJoin = cs.getPropertyValue('stroke-linejoin') || 'miter';
+          c.miterLimit = parseFloat(cs.getPropertyValue('stroke-miterlimit')) || 4;
+          return c.isPointInStroke(path, x, y);
+        });
+      });
     }
     if (G.SVGSVGElement) {
       const VP = SVGSVGElement.prototype;
@@ -3043,7 +3121,16 @@
       get finished() { return this._finished; }
       get ready() { return this._ready; }
       get startTime() { return this._start; }
-      set startTime(v) { this._start = v === null ? null : Number(v); this._sync(); }
+      set startTime(v) {
+        this._start = v === null ? null : Number(v);
+        // An idle animation runs from its new start time.
+        if (this._state === 'idle' && v !== null) {
+          this._state = 'running';
+          running.add(this);
+          this._schedule();
+        }
+        this._sync();
+      }
       _endTime() {
         const t = this._effect && this._effect._timing;
         if (!t) return 0;
@@ -3057,6 +3144,14 @@
       }
       set currentTime(v) {
         if (v === null) return;
+        // An idle animation holds its new time until played.
+        if (this._state === 'idle') {
+          this._hold = Number(v);
+          this._state = 'paused';
+          running.add(this);
+          this._sync();
+          return;
+        }
         if (this._hold !== null) this._hold = Number(v);
         this._start = animationNow() - Number(v) / (this._rate || 1);
         if (this._state === 'finished' && Number(v) < this._endTime()) { this._state = 'running'; this._hold = null; }

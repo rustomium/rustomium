@@ -60,6 +60,8 @@ impl<'a> Lexer<'a> {
         }
         if i < s.len() && s[i] == b'.' {
             i += 1;
+            // Digits must follow the point ("23." is an error).
+            digits = false;
             while i < s.len() && s[i].is_ascii_digit() {
                 i += 1;
                 digits = true;

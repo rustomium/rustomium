@@ -57,7 +57,7 @@ pub enum Lazy {
     /// `webcodecs.js` (window and dedicated worker realms).
     WebCodecs,
     /// `svganimated.js` (window realms; installed by the compatibility
-    /// prelude where it ran that part, see [`Lazy::in_place`]).
+    /// prelude where it ran that part, see `Lazy::in_place`).
     SvgAnimated,
 }
 
@@ -1728,6 +1728,7 @@ const SVG_ANIMATED_MEMBERS: &[Member] = &[
         false,
     ),
     member("SVGMarkerElement", "orientType", On::Prototype, false),
+    member("SVGGeometryElement", "pathLength", On::Prototype, false),
     member("SVGRectElement", "x", On::Prototype, false),
     member("SVGRectElement", "y", On::Prototype, false),
     member("SVGRectElement", "width", On::Prototype, false),

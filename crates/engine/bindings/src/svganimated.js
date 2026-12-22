@@ -424,6 +424,7 @@
       });
     }
     const lengths = (names, dflt = '0') => Object.fromEntries(names.map((n) => [n, ['length', n, dflt]]));
+    reflectAll('SVGGeometryElement', { pathLength: ['number', 'pathLength', 0] });
     reflectAll('SVGRectElement', lengths(['x', 'y', 'width', 'height', 'rx', 'ry']));
     reflectAll('SVGCircleElement', lengths(['cx', 'cy', 'r']));
     reflectAll('SVGEllipseElement', lengths(['cx', 'cy', 'rx', 'ry']));

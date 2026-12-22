@@ -657,14 +657,14 @@ fn run_rect(layout: &Layout, run: &Run) -> Rect {
 }
 
 /// Distances along a flattened path.
-struct PathMeasure {
+pub(crate) struct PathMeasure {
     /// Line segments: start, end and the distance at the start.
     segs: Vec<(Point, Point, f32)>,
-    length: f32,
+    pub(crate) length: f32,
 }
 
 impl PathMeasure {
-    fn new(path: &Path) -> PathMeasure {
+    pub(crate) fn new(path: &Path) -> PathMeasure {
         let mut segs = Vec::new();
         let mut len = 0.0f32;
         let mut cur = Point::new(0.0, 0.0);
@@ -747,7 +747,7 @@ impl PathMeasure {
 
     /// The point at distance `d` and the direction there (radians);
     /// `None` off the path.
-    fn at(&self, d: f32) -> Option<(Point, f32)> {
+    pub(crate) fn at(&self, d: f32) -> Option<(Point, f32)> {
         if !(d >= 0.0 && d <= self.length) || self.segs.is_empty() {
             return None;
         }

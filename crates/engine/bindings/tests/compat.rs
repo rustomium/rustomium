@@ -59,6 +59,36 @@ fn legacy_factories_and_aliases() {
 }
 
 #[test]
+fn svg_path_geometry() {
+    let out = run(&format!(
+        "{LOG}
+        const el = (n, a) => {{ const e = document.createElementNS('http://www.w3.org/2000/svg', n); for (const k in a) e.setAttribute(k, a[k]); return e; }};
+        const at = (e, d) => {{ const p = e.getPointAtLength(d); return p.x.toFixed(1) + ',' + p.y.toFixed(1); }};
+        const path = el('path', {{ d: 'M10 10H50V40' }});
+        log(path.getTotalLength(), at(path, -5), at(path, 50), at(path, 1000));
+        const rect = el('rect', {{ x: 50, y: 50, width: 200, height: 100, pathLength: 6 }});
+        log(rect.getTotalLength(), at(rect, 210), rect.pathLength.baseVal);
+        log(Math.round(el('circle', {{ r: 10 }}).getTotalLength()), el('line', {{ x2: 3, y2: 4 }}).getTotalLength());
+        log(el('polygon', {{ points: '0,0 10,0 10,10 0,10' }}).getTotalLength());
+        // A number may not end in a point: the path stops there.
+        log(el('path', {{ d: 'M0 0L10 0L20. 0' }}).getTotalLength());
+        try {{ el('path', {{}}).getPointAtLength(0); }} catch (e) {{ log(e.name); }}
+        "
+    ));
+    assert_eq!(
+        out,
+        [
+            "70 10.0,10.0 50.0,20.0 50.0,40.0",
+            "600 250.0,60.0 6",
+            "63 5",
+            "40",
+            "10",
+            "InvalidStateError",
+        ]
+    );
+}
+
+#[test]
 fn svg_interfaces() {
     let out = run(&format!(
         "{LOG}

@@ -74,6 +74,21 @@ fn n_link_sheet_text(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     Ok(text.map_or(Value::Null, |t| Value::str(&t)))
 }
 
+/// `N.svgPath(d, distance, what)`: of SVG path data, the length (`what` 0)
+/// or the x (1) or y (2) of the point at `distance` (`null`: no path).
+fn n_svg_path(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let d = vm.to_string(&c.arg(0))?.to_rust_string();
+    let distance = vm.to_number(&c.arg(1))?;
+    let what = vm.to_number(&c.arg(2))?;
+    let (length, at) = rustomium_canvas::svg_path_measure(&d, distance);
+    Ok(match (what as u8, at) {
+        (0, _) => Value::Number(length),
+        (_, None) => Value::Null,
+        (1, Some((x, _))) => Value::Number(x),
+        (_, Some((_, y))) => Value::Number(y),
+    })
+}
+
 /// `N.domVersion()`: the DOM version (changes with every mutation), for
 /// caches in the compat layer.
 fn n_dom_version(vm: &mut Vm, _c: &CallCtx<'_>) -> JsResult<Value> {
@@ -285,6 +300,7 @@ const NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
     ("cssSelector", 3, crate::cssom_text::n_css_selector),
     ("cssMediaList", 1, crate::cssom_text::n_css_media_list),
     ("domVersion", 0, n_dom_version),
+    ("svgPath", 3, n_svg_path),
     ("linkSheetEpoch", 0, n_link_sheet_epoch),
     ("linkSheetText", 1, n_link_sheet_text),
     ("setAnimation", 8, n_set_animation),

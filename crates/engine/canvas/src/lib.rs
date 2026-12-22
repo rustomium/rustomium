@@ -780,6 +780,16 @@ pub fn encode_image(
         _ => encode_png(width, height, rgba).map(|b| (b, "image/png")),
     }
 }
+/// The length of SVG path data, and the point at `distance` along it.
+pub fn svg_path_measure(d: &str, distance: f64) -> (f64, Option<(f64, f64)>) {
+    let p = rustomium_svg::parse_path(d);
+    let at = rustomium_svg::path_point(&p, distance as f32);
+    (
+        f64::from(rustomium_svg::path_length(&p)),
+        at.map(|q| (f64::from(q.x), f64::from(q.y))),
+    )
+}
+
 /// Parses SVG path data (the `Path2D(string)` constructor).
 pub fn parse_svg_path(d: &str) -> CanvasPath {
     use rustomium_gfx::PathEl as G;

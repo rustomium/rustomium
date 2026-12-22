@@ -303,6 +303,23 @@ pub fn partial_filter_reach(
     .then(|| filter::reach(filters))
 }
 
+/// The length of a path (`SVGGeometryElement.getTotalLength()`).
+pub fn path_length(path: &rustomium_gfx::Path) -> f32 {
+    text::PathMeasure::new(path).length
+}
+
+/// The point at `distance` along a path, clamped to its ends
+/// (`SVGGeometryElement.getPointAtLength()`); `None` for an empty path.
+pub fn path_point(path: &rustomium_gfx::Path, distance: f32) -> Option<rustomium_gfx::Point> {
+    let m = text::PathMeasure::new(path);
+    m.at(distance.clamp(0.0, m.length))
+        .map(|(p, _)| p)
+        .or_else(|| match path.elements().first() {
+            Some(rustomium_gfx::PathEl::MoveTo(p)) => Some(*p),
+            _ => None,
+        })
+}
+
 /// The bounding boxes (in the root's coordinate space, i.e. relative to the
 /// box the root is rendered into) of the rendered shape elements of an
 /// inline `<svg>`, topmost last; for hit testing individual shapes.
