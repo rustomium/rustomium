@@ -85,7 +85,8 @@ options:
   --compare <exe>     loadtime: also measure this rustomium binary (interleaved); repeatable;
                       <exe>@NAME=VALUE sets environment variables (empty <exe>: the current one)
   --latency <ms>      loadtime: delay every response of the local server by this much
-  --page <id>         loadtime, memory: only this corpus page (e.g. ansa); repeatable
+  --page <id>         pageload, loadtime, memory: only this corpus page (e.g. ansa); repeatable;
+                      pageload then writes pageload-pages.json instead of results.json
   --log-dir <dir>     loadtime: keep each run's stderr in <dir>/<page>-<binary>-<run>.log
 ";
 
@@ -394,6 +395,17 @@ impl Bench {
         }
         if all || cmd == "pageload" {
             let v = self.pageload();
+            if !self.opts.pages.is_empty() {
+                // Part of the corpus: its own file, not results.json.
+                let path = self.dir.join("pageload-pages.json");
+                let text = serde_json::to_string_pretty(&v).expect("serializes");
+                if let Err(e) = std::fs::write(&path, text) {
+                    eprintln!("xtask bench: cannot write {}: {e}", path.display());
+                    return ExitCode::FAILURE;
+                }
+                eprintln!("xtask bench: wrote {}", path.display());
+                return ExitCode::SUCCESS;
+            }
             self.save("pageload", v);
         }
         if all || cmd == "memory" {
@@ -742,10 +754,19 @@ impl Bench {
     /// (id, name, path under the server root, original URL).
     fn corpus(&mut self, include_stress: bool) -> (Vec<(String, String, String, String)>, Value) {
         let dir = self.dir.join("corpus");
-        let recorded = corpus::record_all(&dir, corpus::REAL_PAGES, self.opts.rerecord);
+        // `--page` picks pages by id, the heavy ones included.
+        let picked = &self.opts.pages;
+        let real: Vec<corpus::RealPage> = corpus::REAL_PAGES
+            .iter()
+            .chain(corpus::HEAVY_PAGES.iter().filter(|_| !picked.is_empty()))
+            .filter(|p| picked.is_empty() || picked.iter().any(|f| f == p.id))
+            .copied()
+            .collect();
+        let include_stress = include_stress && picked.is_empty();
+        let recorded = corpus::record_all(&dir, &real, self.opts.rerecord);
         let mut pages = Vec::new();
         let mut log = Vec::new();
-        for (page, rec) in corpus::REAL_PAGES.iter().zip(&recorded) {
+        for (page, rec) in real.iter().zip(&recorded) {
             log.push(json!({ "id": rec.id, "ok": rec.ok, "message": rec.message }));
             if rec.ok {
                 pages.push((

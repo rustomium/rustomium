@@ -321,6 +321,9 @@ const MAX_FILTER_CACHE: usize = 64;
 /// Most bytes of filter result pixels kept in all (results are images of
 /// up to twice the viewport each).
 const MAX_FILTER_CACHE_BYTES: usize = 64 << 20;
+/// The largest part of a backdrop filtered again alone when it changed (it
+/// is little next to the whole then, and made every frame).
+const MAX_REFILTERED_PART: f32 = 0.25;
 
 /// Bytes of the images (pixels) `list` draws, nested lists included.
 fn image_bytes(list: &DisplayList) -> usize {
@@ -348,6 +351,9 @@ struct FilterEntry {
     filters: Arc<[rustomium_style::svg::FilterFunction]>,
     content: DisplayList,
     output: DisplayList,
+    /// The backdrop after small changes, and its result (made from
+    /// `output`, see [`Provider::refilter_part`]).
+    patched: Option<(DisplayList, DisplayList)>,
     /// [`image_bytes`] of `output`.
     bytes: usize,
 }
@@ -355,6 +361,12 @@ struct FilterEntry {
 fn filter_cache() -> std::sync::MutexGuard<'static, VecDeque<FilterEntry>> {
     static CACHE: Mutex<VecDeque<FilterEntry>> = Mutex::new(VecDeque::new());
     CACHE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Empties the cache of filter results.
+#[cfg(test)]
+pub(crate) fn forget_filter_results() {
+    filter_cache().clear();
 }
 
 /// Loads `data:` URL images for `<image>` elements.
@@ -681,6 +693,13 @@ impl Provider<'_> {
             document_url: None,
             raster_scale: self.scale,
         };
+        if backdrop
+            && let Some(out) = self.refilter_part(
+                node, &filters, content, border_box, transform, viewport, ids, &options,
+            )
+        {
+            return Some(out);
+        }
         let out = if backdrop {
             rustomium_svg::filter_html_with(
                 self.dom,
@@ -692,6 +711,7 @@ impl Provider<'_> {
                 border_box,
                 transform,
                 Some(viewport),
+                None,
                 &options,
             )?
         } else {
@@ -731,8 +751,135 @@ impl Provider<'_> {
             filters,
             content: content.clone(),
             output: out.clone(),
+            patched: None,
             bytes,
         });
+        Some(out)
+    }
+
+    /// The backdrop filter's result for `content` made from the cached one
+    /// of the same element, when only a small part of the backdrop changed
+    /// since (an animation under a dialog's blurred, page-sized overlay):
+    /// the cached result, with that part filtered again over it. `None`
+    /// when everything has to be filtered.
+    #[allow(clippy::too_many_arguments)]
+    fn refilter_part(
+        &self,
+        node: NodeId,
+        filters: &Arc<[rustomium_style::svg::FilterFunction]>,
+        content: &DisplayList,
+        border_box: rustomium_gfx::Rect,
+        transform: rustomium_gfx::Affine,
+        viewport: rustomium_gfx::Rect,
+        ids: &IdMap,
+        options: &RenderOptions<'_>,
+    ) -> Option<DisplayList> {
+        use rustomium_gfx::{Difference, Rect};
+        let reach =
+            rustomium_svg::partial_filter_reach(filters, border_box, transform, self.scale)?;
+        let is_base = |e: &FilterEntry| {
+            e.node == node
+                && e.version == 0
+                && e.scale == self.scale
+                && e.border_box == border_box
+                && e.transform == transform
+                && e.viewport.is_none()
+                && *e.filters == **filters
+        };
+        let (base, old) = {
+            let mut cache = filter_cache();
+            let i = cache.iter().position(is_base)?;
+            // Most recently used last.
+            let e = cache.remove(i)?;
+            let found = (e.output.clone(), e.content.clone());
+            let patched = e
+                .patched
+                .as_ref()
+                .filter(|(c, _)| c.same_as(content))
+                .map(|(_, out)| out.clone());
+            cache.push_back(e);
+            if patched.is_some() {
+                return patched;
+            }
+            found
+        };
+        let inflate = |r: Rect, by: f32| Rect::new(r.x0 - by, r.y0 - by, r.x1 + by, r.y1 + by);
+        let changed = match rustomium_gfx::difference(&old, content, inflate(border_box, reach)) {
+            Difference::Anywhere => return None,
+            Difference::Within(r) if r.is_empty() => return Some(base),
+            Difference::Within(r) => r,
+        };
+        // The changed output, on whole device pixels (one more for
+        // antialiased edges).
+        let [a, _, _, d, e, f] = transform.0.map(|v| v * f64::from(self.scale));
+        let axis = |lo: f32, hi: f32, k: f64, o: f64| {
+            let (p, q) = (f64::from(lo) * k + o, f64::from(hi) * k + o);
+            let (p, q) = (p.min(q).floor() - 1.0, p.max(q).ceil() + 1.0);
+            let (p, q) = ((p - o) / k, (q - o) / k);
+            (p.min(q) as f32, p.max(q) as f32)
+        };
+        let mut parts: Vec<Rect> = Vec::new();
+        for r in changed {
+            let r = inflate(r, reach);
+            let (x0, x1) = axis(r.x0, r.x1, a, e);
+            let (y0, y1) = axis(r.y0, r.y1, d, f);
+            let mut part = Rect::new(x0, y0, x1, y1);
+            // Parts that touch become one.
+            while let Some(i) = parts.iter().position(|p| {
+                p.x0 <= part.x1 && part.x0 <= p.x1 && p.y0 <= part.y1 && part.y0 <= p.y1
+            }) {
+                let p = parts.swap_remove(i);
+                part = Rect::new(
+                    part.x0.min(p.x0),
+                    part.y0.min(p.y0),
+                    part.x1.max(p.x1),
+                    part.y1.max(p.y1),
+                );
+            }
+            parts.push(part);
+        }
+        let area = |r: Rect| r.width() * r.height();
+        // (The pixels filtered: what the parts read around them, too.)
+        let filtered: f32 = parts.iter().map(|&p| area(inflate(p, reach))).sum();
+        if filtered.is_nan() || filtered > area(inflate(border_box, reach)) * MAX_REFILTERED_PART {
+            return None;
+        }
+        // The old result around the parts, the new ones in them.
+        let mut around = rustomium_gfx::Path::rect(inflate(border_box, reach + 2.0));
+        for part in &parts {
+            around.extend(&rustomium_gfx::Path::rect(*part));
+        }
+        let mut out = DisplayList::new();
+        out.push_clip_with_rule(
+            rustomium_gfx::Shape::Path(around),
+            rustomium_gfx::FillRule::EvenOdd,
+        );
+        out.append(&base);
+        out.pop();
+        for part in parts {
+            let (patch, limited) = rustomium_svg::filter_html_with(
+                self.dom,
+                node,
+                self.styles?,
+                ids,
+                filters,
+                content,
+                border_box,
+                transform,
+                Some(viewport),
+                Some(part),
+                options,
+            )?;
+            if limited {
+                return None;
+            }
+            out.push_clip(rustomium_gfx::Shape::Rect(part));
+            out.append(&patch);
+            out.pop();
+        }
+        if let Some(e) = filter_cache().iter_mut().find(|e| is_base(e)) {
+            e.patched = Some((content.clone(), out.clone()));
+        }
         Some(out)
     }
 }

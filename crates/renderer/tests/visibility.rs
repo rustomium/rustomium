@@ -224,3 +224,41 @@ fn fast_pages_report_interactive_before_complete() {
         ]
     );
 }
+
+/// The load of a page whose scripts never rest is complete with its `load`
+/// event: only [`LoadState::Settled`] waits for them (a second at most).
+#[test]
+fn busy_pages_complete_with_their_load_event() {
+    let r = renderer();
+    assert!(r.send(ToRenderer::Resize(VIEWPORT)));
+    assert!(r.send(ToRenderer::Navigate {
+        id: NavigationId(1),
+        url: PAGE.into(),
+    }));
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let mut states = Vec::new();
+    while Instant::now() < deadline
+        && states
+            .last()
+            .is_none_or(|s: &(_, _)| s.0 != LoadState::Settled)
+    {
+        match r.recv_timeout(Duration::from_millis(100)) {
+            Ok(Some(FromRenderer::LoadState { state, .. })) => states.push((state, Instant::now())),
+            Ok(_) => {}
+            Err(_) => break,
+        }
+    }
+    let order: Vec<LoadState> = states.iter().map(|s| s.0).collect();
+    assert_eq!(
+        order,
+        [
+            LoadState::Loading,
+            LoadState::Interactive,
+            LoadState::Complete,
+            LoadState::Settled
+        ]
+    );
+    let waited = states[3].1 - states[2].1;
+    assert!(waited > Duration::from_millis(500), "{waited:?}");
+    let _ = r.shutdown();
+}

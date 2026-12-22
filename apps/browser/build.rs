@@ -88,9 +88,12 @@ fn main() {
 
 /// The imports that load `user32.dll` or `gdi32.dll` at process start:
 /// themselves, and system DLLs that load them (`dxgi.dll`, imported by
-/// wgpu, loads both from its `DllMain`). Only the browser process uses
+/// wgpu, loads both from its `DllMain`; `d3d11.dll`, imported by the screen
+/// capture, loads `dxgi.dll`). `packaging/windows/check-imports.ps1` fails
+/// when one is imported normally. Only the browser process uses
 /// them. `crates/sandbox/build.rs` has the same list for its tests.
 const WIN32K_DLLS: &[&str] = &[
+    "d3d11.dll",
     "dxgi.dll",
     "user32.dll",
     "gdi32.dll",

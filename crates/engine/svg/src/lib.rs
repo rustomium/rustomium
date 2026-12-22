@@ -264,7 +264,9 @@ pub fn filter_html(
 }
 
 /// [`filter_html`] with the filter functions `filters` instead of `node`'s
-/// `filter` (its `backdrop-filter`, run on its backdrop `content`).
+/// `filter` (its `backdrop-filter`, run on its backdrop `content`), or
+/// only the `part` of it (in document coordinates) that is needed: what is
+/// drawn outside the part is then wrong, to be clipped away.
 #[allow(clippy::too_many_arguments)]
 pub fn filter_html_with(
     dom: &Dom,
@@ -276,12 +278,29 @@ pub fn filter_html_with(
     border_box: rustomium_gfx::Rect,
     transform: rustomium_gfx::Affine,
     visible: Option<rustomium_gfx::Rect>,
+    part: Option<rustomium_gfx::Rect>,
     options: &RenderOptions<'_>,
 ) -> Option<(DisplayList, bool)> {
     let mut r = render::Renderer::new(dom, styles, ids, options);
     r.filter_limit = visible;
-    let out = r.filter_html_with(node, filters, content, border_box, transform, true)?;
+    let out = r.filter_html_with(node, filters, content, border_box, transform, true, part)?;
     Some((out, r.filter_limited))
+}
+
+/// How far around a pixel `filters` read, in the units of the element, if
+/// a part of a backdrop filtered alone gives the same pixels as the whole
+/// (see [`filter_html_with`]); `None` if it may not (`url()` filters, a
+/// rotated element, a raster at a reduced resolution).
+pub fn partial_filter_reach(
+    filters: &[rustomium_style::svg::FilterFunction],
+    border_box: rustomium_gfx::Rect,
+    transform: rustomium_gfx::Affine,
+    raster_scale: f32,
+) -> Option<f32> {
+    let url = |f| matches!(f, &rustomium_style::svg::FilterFunction::Url(_));
+    (!filters.iter().any(url)
+        && filter::on_device_grid(border_box, filters, transform, raster_scale))
+    .then(|| filter::reach(filters))
 }
 
 /// The bounding boxes (in the root's coordinate space, i.e. relative to the

@@ -296,6 +296,7 @@ pub(crate) struct Document {
     pub(crate) anim_dirty: bool,
     pub(crate) next_render_at: Instant,
     pub(crate) complete_sent: bool,
+    pub(crate) settled_sent: bool,
     pub(crate) interactive_sent: bool,
     pub(crate) fragment_scrolled: bool,
     pub(crate) stopped: bool,
@@ -537,6 +538,7 @@ impl Document {
             anim_dirty: false,
             next_render_at: now,
             complete_sent: false,
+            settled_sent: false,
             interactive_sent: false,
             fragment_scrolled: false,
             stopped: false,
@@ -1581,15 +1583,28 @@ impl Document {
         });
     }
 
-    /// Whether loading is complete: parsed, subresources loaded, `load`
-    /// fired, and the page's scripts settled (no task or request pending
-    /// and no timer due within 50 ms, or 1 s after `load`).
+    /// Whether the load is complete: parsed and `load` fired (what scripts
+    /// load after it does not count), or stopped.
     pub(crate) fn is_complete(&self) -> bool {
-        if !(self.parse_done()
+        let fired = matches!(&self.tree, Tree::Scripted(p) if p.load_fired());
+        self.parse_done() && fired
+            || self.nothing_loading() && (self.stopped || self.page_load_fired())
+    }
+
+    /// Whether the document is parsed and nothing it asked for is on its
+    /// way.
+    fn nothing_loading(&self) -> bool {
+        self.parse_done()
             && self.pending.is_empty()
             && self.script_fetches.is_empty()
-            && self.frame_fetches.is_empty())
-        {
+            && self.frame_fetches.is_empty()
+    }
+
+    /// Whether the page came to rest after its load: nothing loading, no
+    /// task or request pending and no timer due within 50 ms, or 1 s after
+    /// `load`.
+    pub(crate) fn is_settled(&self) -> bool {
+        if !self.nothing_loading() {
             return false;
         }
         if self.stopped {

@@ -1707,6 +1707,7 @@ impl ImageProvider for Images<'_> {
             border_box,
             transform,
             Some(viewport),
+            None,
             &options,
         )
         .map(|(list, _)| list)

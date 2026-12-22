@@ -398,6 +398,7 @@ fn browser_connection_targets_and_sessions() {
     host.tabs[0].url = "https://b.example/".into();
     hub.tab_event(&mut host, 1, TabEvent::DomContentLoaded { loader });
     hub.tab_event(&mut host, 1, TabEvent::Load { loader });
+    hub.tab_event(&mut host, 1, TabEvent::Settled { loader });
     c.pump(&mut hub, &mut host, Duration::from_millis(100));
     let nav = c.take_event("Page.frameNavigated").unwrap();
     assert_eq!(nav["params"]["frame"]["url"], "https://b.example/");
@@ -410,7 +411,10 @@ fn browser_connection_targets_and_sessions() {
         .filter(|e| e["method"] == "Page.lifecycleEvent")
         .map(|e| e["params"]["name"].as_str().unwrap().to_owned())
         .collect();
-    assert!(names.contains(&"load".to_owned()), "{names:?}");
+    assert!(
+        names.ends_with(&["load", "networkAlmostIdle", "networkIdle"].map(String::from)),
+        "{names:?}"
+    );
     assert!(c.take_event("Target.targetInfoChanged").is_some());
 
     let r = c.call(

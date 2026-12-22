@@ -58,6 +58,7 @@ pub use display_list::{
 };
 #[cfg(feature = "gpu")]
 pub use dx12::{default_backends, dx12_fxc_fallback, dx12_shader_compiler};
+pub use encode::{Difference, difference, items_showing_in};
 pub use encode::{SceneStats, scene_stats};
 pub use encode::{ScrollerPort, scroller_chain_at, scroller_ports};
 pub use geom::{Affine, Color, CornerRadii, Insets, Point, Rect, Size, Vec2};

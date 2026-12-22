@@ -285,13 +285,17 @@ impl Renderer<'_> {
         transform: Affine,
     ) -> Option<DisplayList> {
         let filters = self.style_for(node, None, false).svg.filter.clone()?;
-        self.filter_html_with(node, &filters, content, border_box, transform, false)
+        self.filter_html_with(
+            node, &filters, content, border_box, transform, false, None,
+        )
     }
 
     /// [`Self::filter_html`] with the filter functions `filters` (a
     /// `backdrop-filter` when `backdrop`: `content` is then clipped to the
     /// border box and its mirror images around it, and the filter region
-    /// keeps to that, see [`backdrop_clip`]).
+    /// keeps to that, see [`backdrop_clip`]). `part` (in the coordinates of
+    /// `border_box`): the part of a backdrop's result that is needed.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn filter_html_with(
         &mut self,
         node: NodeId,
@@ -300,6 +304,7 @@ impl Renderer<'_> {
         border_box: Rect,
         transform: Affine,
         backdrop: bool,
+        part: Option<Rect>,
     ) -> Option<DisplayList> {
         let style = self.style_for(node, None, false);
         let (w, h) = (border_box.width(), border_box.height());
@@ -323,7 +328,23 @@ impl Renderer<'_> {
         local.pop();
         let bbox = (w > 0.0 && h > 0.0).then(|| Rect::new(0.0, 0.0, w, h));
         self.filter_clip = if backdrop {
-            Some(bbox.map_or(Rect::new(0.0, 0.0, 0.0, 0.0), |b| backdrop_clip(b, filters)))
+            Some(bbox.map_or(Rect::new(0.0, 0.0, 0.0, 0.0), |b| {
+                let clip = backdrop_clip(b, filters);
+                match part {
+                    Some(p) => {
+                        // What the filters read around the part, too.
+                        let reach = reach(filters);
+                        let p = Rect::new(
+                            p.x0 - border_box.x0,
+                            p.y0 - border_box.y0,
+                            p.x1 - border_box.x0,
+                            p.y1 - border_box.y0,
+                        );
+                        clip.intersect(&p.inflate(reach, reach))
+                    }
+                    None => clip,
+                }
+            }))
         } else {
             None
         };
@@ -1350,14 +1371,36 @@ pub(crate) fn backdrop_clip(bbox: Rect, filters: &[FilterFunction]) -> Rect {
     if filters.iter().any(|f| matches!(f, FilterFunction::Url(_))) {
         return mirrored;
     }
-    let reach: f32 = filters
+    let reach = reach(filters);
+    bbox.inflate(reach, reach).intersect(&mirrored)
+}
+
+/// How far around a pixel the filter functions read (`url()` filters:
+/// unknown, not counted).
+pub(crate) fn reach(filters: &[FilterFunction]) -> f32 {
+    filters
         .iter()
         .map(|f| {
             let (grow, (dx, dy)) = function_extent(f);
             grow.abs() + dx.abs().max(dy.abs())
         })
-        .sum();
-    bbox.inflate(reach, reach).intersect(&mirrored)
+        .sum()
+}
+
+/// Whether a filter over `border_box` is rasterized at full resolution,
+/// on the device pixel grid: a part filtered alone then has the pixels of
+/// the whole.
+pub(crate) fn on_device_grid(
+    border_box: Rect,
+    filters: &[FilterFunction],
+    ctm: Affine,
+    raster_scale: f32,
+) -> bool {
+    let [_, b, c, ..] = ctm.0;
+    let r = backdrop_clip(border_box, filters);
+    // (Two pixels: `Grid::new` rounds the region out.)
+    let r = r.inflate(2.0, 2.0);
+    b.abs() < 1e-9 && c.abs() < 1e-9 && !Grid::too_large(r, ctm, raster_scale)
 }
 
 /// Applies a CSS filter function (in sRGB) to `src`.
@@ -1473,8 +1516,10 @@ fn to_image(b: Buffer) -> RgbaImage {
             *d = [0; 4];
             continue;
         }
-        let ch = |v: f32| ((v / a).clamp(0.0, 1.0) * 255.0).round() as u8;
-        *d = [ch(p[0]), ch(p[1]), ch(p[2]), (a * 255.0).round() as u8];
+        // (Rounded so, not with `round()`: a call per channel.)
+        let byte = |v: f32| (v * 255.0 + 0.5) as u8;
+        let ch = |v: f32| byte((v / a).clamp(0.0, 1.0));
+        *d = [ch(p[0]), ch(p[1]), ch(p[2]), byte(a)];
     }
     img
 }

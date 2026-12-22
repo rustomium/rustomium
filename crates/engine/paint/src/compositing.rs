@@ -132,11 +132,26 @@ pub(crate) fn backdrop(
         return None;
     }
     // From the root's coordinates to the current ones.
-    let rel = invert(ctm)? * root.ctm;
+    let to_current = invert(ctm)?;
+    let rel = to_current * root.ctm;
+    // Only what can show in the box: the filter's result is kept while its
+    // backdrop stays the same, so a change elsewhere on the page must not
+    // be part of it. (A few device pixels of margin.)
+    let [a, b, c, d, ..] = to_current.0;
+    let margin = 4.0 * (a.abs() + b.abs() + c.abs() + d.abs()).max(1.0) as f32;
+    let area = GRect::new(
+        border_box.x0 - margin,
+        border_box.y0 - margin,
+        border_box.x1 + margin,
+        border_box.y1 + margin,
+    );
+    let keep = rustomium_gfx::items_showing_in(items, rel, area);
     let mut content = DisplayList::new();
     content.push_transform(rel);
-    for i in items {
-        content.push(i.clone());
+    for (i, keep) in items.iter().zip(keep) {
+        if keep {
+            content.push(i.clone());
+        }
     }
     for _ in root.depth..depth {
         content.pop();

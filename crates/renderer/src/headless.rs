@@ -232,7 +232,7 @@ pub fn load_blocking_with(
             }
             FromRenderer::LoadState {
                 id: nav,
-                state: LoadState::Complete,
+                state: LoadState::Settled,
             } if nav == current(&out) => {
                 out.complete = true;
                 out.load_time = Some(start.elapsed());
@@ -333,7 +333,7 @@ pub fn settle_after_load_with(
             }
             Ok(Some(FromRenderer::LoadState {
                 id: nav,
-                state: LoadState::Complete,
+                state: LoadState::Settled,
             })) if nav == current(outcome) => outcome.complete = true,
             Ok(Some(other)) => services(renderer, other),
             Ok(None) => {}

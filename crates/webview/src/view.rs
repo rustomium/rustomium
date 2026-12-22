@@ -947,6 +947,7 @@ impl WebView {
                     self.scroll_to(0.0, y);
                 }
             }
+            RLoadState::Settled => {}
         }
     }
 

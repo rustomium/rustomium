@@ -782,7 +782,7 @@ impl Renderer {
         if let Some(t) = self.forms_deadline() {
             at(t);
         }
-        if (doc.first_paint_done || self.hidden) && !doc.complete_sent && doc.parse_done() {
+        if (doc.first_paint_done || self.hidden) && !doc.settled_sent && doc.parse_done() {
             at(now + SETTLE_POLL);
         }
         if let Some(t) = self.trim_at {
@@ -2128,31 +2128,38 @@ impl Renderer {
     fn stop_loading(&mut self) {
         let generation = self.new_generation();
         if let Some(p) = self.pending.take() {
-            self.send(FromRenderer::LoadState {
-                id: p.id,
-                state: LoadState::Complete,
-            });
+            self.send_complete(p.id);
         }
         let Some(doc) = self.doc.as_mut() else { return };
         crate::workers::loads_restamped(doc.loads, generation);
         doc.loads = generation;
-        if doc.is_complete() {
+        if doc.is_settled() {
             // Nothing of the load left, but requests the page made since
             // were cancelled with it.
             doc.fail_loads_in_flight();
         } else {
             doc.stop();
         }
-        if !doc.complete_sent {
-            doc.complete_sent = true;
-            doc.interactive_sent = true;
-            let navigation = doc.navigation;
+        let navigation = doc.navigation;
+        let complete = std::mem::replace(&mut doc.complete_sent, true);
+        let settled = std::mem::replace(&mut doc.settled_sent, true);
+        doc.interactive_sent = true;
+        if !complete {
+            self.send_complete(navigation);
+        } else if !settled {
             self.send(FromRenderer::LoadState {
                 id: navigation,
-                state: LoadState::Complete,
+                state: LoadState::Settled,
             });
         }
         self.process_outbox();
+    }
+
+    /// Reports a load as over, with nothing to wait for.
+    fn send_complete(&mut self, id: NavigationId) {
+        for state in [LoadState::Complete, LoadState::Settled] {
+            self.send(FromRenderer::LoadState { id, state });
+        }
     }
 
     fn new_generation(&mut self) -> u64 {
@@ -2198,10 +2205,7 @@ impl Renderer {
             if let Some(y) = offset {
                 self.send(FromRenderer::ScrollTo { x: 0.0, y });
             }
-            self.send(FromRenderer::LoadState {
-                id,
-                state: LoadState::Complete,
-            });
+            self.send_complete(id);
             return;
         }
         let generation = self.new_generation();
@@ -2263,7 +2267,7 @@ impl Renderer {
             // Hidden for a while: give back what can be rebuilt.
             self.trim_at = Some(Instant::now() + TRIM_WHEN_HIDDEN);
             self.trim_full = true;
-        } else if self.trim_full && self.doc.as_ref().is_some_and(|d| d.complete_sent) {
+        } else if self.trim_full && self.doc.as_ref().is_some_and(|d| d.settled_sent) {
             // Shown again before that: only the periodic trim remains.
             self.trim_full = false;
         }
@@ -2681,7 +2685,7 @@ impl Renderer {
     fn maybe_trim_memory(&mut self) {
         let now = Instant::now();
         let Some(doc) = self.doc.as_mut() else { return };
-        if !doc.complete_sent {
+        if !doc.settled_sent {
             return;
         }
         match self.trim_at {
@@ -3002,31 +3006,25 @@ impl Renderer {
         self.update_hover();
     }
 
-    /// Sends `Interactive` / `Complete` once the first frame is out.
+    /// Sends `Interactive`, `Complete` and `Settled` once the first frame is
+    /// out.
     fn report_load_state(&mut self) {
         // Whatever ended the parsing since the last discovery in this turn
         // (rendering, the outbox), the icon is decided before the load
         // state that says the document is parsed goes out.
         self.update_favicon();
         let Some(doc) = self.doc.as_mut() else { return };
-        if !doc.complete_sent && doc.parse_done() {
+        if !doc.settled_sent && doc.parse_done() {
             crate::stats::parse_done();
         }
         // Visible pages report progress once the frame showing it is out;
         // hidden ones render nothing until shown.
-        if doc.complete_sent || !self.hidden && (!doc.first_paint_done || doc.dirty) {
+        if doc.settled_sent || !self.hidden && (!doc.first_paint_done || doc.dirty) {
             return;
         }
         let navigation = doc.navigation;
-        if doc.is_complete() {
-            crate::stats::print_complete();
-            if crate::memstats::enabled() {
-                eprintln!(
-                    "rustomium-mem-stats {}",
-                    doc.mem_stats_json("complete", false, false)
-                );
-            }
-            doc.complete_sent = true;
+        let settled = doc.is_settled();
+        if (settled || doc.is_complete()) && !std::mem::replace(&mut doc.complete_sent, true) {
             // A document that finished before its parse was reported
             // (fast pages, hidden tabs) still reports `DOMContentLoaded`
             // first: DevTools clients wait for it.
@@ -3039,6 +3037,21 @@ impl Renderer {
             self.send(FromRenderer::LoadState {
                 id: navigation,
                 state: LoadState::Complete,
+            });
+        }
+        let Some(doc) = self.doc.as_mut() else { return };
+        if settled {
+            doc.settled_sent = true;
+            crate::stats::print_complete();
+            if crate::memstats::enabled() {
+                eprintln!(
+                    "rustomium-mem-stats {}",
+                    doc.mem_stats_json("complete", false, false)
+                );
+            }
+            self.send(FromRenderer::LoadState {
+                id: navigation,
+                state: LoadState::Settled,
             });
             self.report_login_forms();
         } else if doc.parse_done() && !doc.interactive_sent {

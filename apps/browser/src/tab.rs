@@ -1208,13 +1208,14 @@ impl Tab {
                         rustomium_devtools::TabEvent::DomContentLoaded { loader: id.0 }
                     }
                     LoadState::Complete => rustomium_devtools::TabEvent::Load { loader: id.0 },
+                    LoadState::Settled => rustomium_devtools::TabEvent::Settled { loader: id.0 },
                 });
                 match state {
                     LoadState::Loading => {
                         self.loading = true;
                         out.push(TabUpdate::Loading(true));
                     }
-                    LoadState::Interactive => {}
+                    LoadState::Interactive | LoadState::Settled => {}
                     LoadState::Complete => {
                         if self.pending.as_ref().is_some_and(|p| p.0 == id) {
                             self.pending = None;
