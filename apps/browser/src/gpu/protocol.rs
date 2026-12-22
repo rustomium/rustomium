@@ -83,7 +83,7 @@ pub(crate) enum FrameData {
     },
     /// In the message (a frame larger than any buffer the browser could
     /// make).
-    Inline(Vec<u8>),
+    Inline(#[serde(with = "rustomium_base::bulk")] Vec<u8>),
 }
 
 /// One frame of a window: its composited display list and what the list
@@ -127,6 +127,7 @@ pub(crate) struct WireVideoFrame {
     pub(crate) offset: [f32; 3],
     /// `(offset, stride)` per plane.
     pub(crate) planes: Vec<(u64, u64)>,
+    #[serde(with = "rustomium_base::bulk")]
     pub(crate) data: Vec<u8>,
 }
 
@@ -222,6 +223,7 @@ pub(crate) struct WireGlImage {
     pub(crate) width: u32,
     pub(crate) height: u32,
     /// Premultiplied RGBA8, top row first.
+    #[serde(with = "rustomium_base::bulk")]
     pub(crate) rgba: Vec<u8>,
 }
 

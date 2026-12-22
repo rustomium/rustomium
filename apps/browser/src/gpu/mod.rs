@@ -648,7 +648,7 @@ impl GpuHost {
     pub(crate) fn send_frame(
         &mut self,
         surface: &mut RemoteSurface,
-        list: &DisplayList,
+        list: &std::sync::Arc<DisplayList>,
         scale: f32,
         background: Color,
         size: (u32, u32),
@@ -664,7 +664,7 @@ impl GpuHost {
             rustomium_base::trace::Category::Gpu,
             "Encode for GPU process",
         );
-        let wire = surface.encoder.encode(list);
+        let wire = surface.encoder.encode_shared(list);
         let fonts = wire
             .system_files
             .iter()

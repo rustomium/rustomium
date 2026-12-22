@@ -65,7 +65,7 @@ pub enum FrameData {
         len: u64,
     },
     /// In the message.
-    Inline(Vec<u8>),
+    Inline(#[serde(with = "rustomium_base::bulk")] Vec<u8>),
     /// A frame could not be sent; resource caches start over.
     Reset,
 }
@@ -166,7 +166,7 @@ impl RemoteFrames {
         let list = if new_document {
             encoder.encode_new_document(&frame.list)
         } else {
-            encoder.encode(&frame.list)
+            encoder.encode_shared(&frame.list)
         };
         {
             let shown = Shown {

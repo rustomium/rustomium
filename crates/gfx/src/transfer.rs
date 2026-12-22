@@ -123,6 +123,19 @@ pub enum WireItem {
     PushScrollerOffsets(Vec<(u64, Vec2)>),
     Pop,
     List(Vec<WireItem>),
+    /// Items `from..from + len` of the same list in the previous frame.
+    /// Within a list these ranges (and `Patch`) go forward: no item of the
+    /// previous frame is used twice.
+    Keep {
+        from: u32,
+        len: u32,
+    },
+    /// The list at `from` in the previous frame with changes: `items` may
+    /// keep items of it.
+    Patch {
+        from: u32,
+        items: Vec<WireItem>,
+    },
 }
 
 /// A font face: which font file and how to instance it.
@@ -154,6 +167,7 @@ pub struct WireImage {
     /// Height in pixels.
     pub height: u32,
     /// RGBA8, `width * height * 4` bytes.
+    #[serde(with = "rustomium_base::bulk")]
     pub rgba: Vec<u8>,
     /// Whether `rgba` is premultiplied by alpha (canvas bitmaps), else
     /// straight.
@@ -177,6 +191,7 @@ pub struct WireBlob {
     /// Content hash.
     pub key: ResourceKey,
     /// The bytes.
+    #[serde(with = "rustomium_base::bulk")]
     pub data: Vec<u8>,
 }
 
@@ -203,7 +218,8 @@ pub struct WireSystemFile {
 /// An encoded display list plus the resources it introduces.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct WireList {
-    /// The items.
+    /// The items: those of the previous frame are named, not sent
+    /// ([`WireItem::Keep`], [`WireItem::Patch`]).
     pub items: Vec<WireItem>,
     /// Font files the decoder has not seen.
     pub blobs: Vec<WireBlob>,
@@ -215,10 +231,6 @@ pub struct WireList {
     pub images: Vec<WireImage>,
     /// Keys the decoder may forget (fonts, images, then font files).
     pub released: Vec<ResourceKey>,
-    /// `(prefix, suffix)`: the list is the previous frame's first `prefix`
-    /// and last `suffix` top-level items with [`WireList::items`] between
-    /// them (frames usually change a small part of the document).
-    pub reuse: Option<(u32, u32)>,
 }
 
 impl WireList {
@@ -267,8 +279,13 @@ pub struct ListEncoder {
     font_blob: HashMap<ResourceKey, ResourceKey>,
     /// Pixel bytes of the images the decoder holds.
     image_bytes: HashMap<ResourceKey, u64>,
-    /// The previous frame's top-level items (the base of the next delta).
-    last_items: Vec<WireItem>,
+    /// The previous frame (the base of the next delta), if the decoder has
+    /// all of it.
+    last: Option<Arc<DisplayList>>,
+    /// The frame being encoded left out items (images not sent).
+    omitted: bool,
+    /// Fonts the frame being encoded used already.
+    frame_fonts: HashSet<u64>,
     /// The last frame's items equal the previous frame's.
     unchanged: bool,
     /// Bytes of new image pixels the frame being encoded carries.
@@ -294,35 +311,46 @@ impl ListEncoder {
 
     /// Encodes `list` as the next frame.
     pub fn encode(&mut self, list: &DisplayList) -> WireList {
+        self.encode_shared(&Arc::new(list.clone()))
+    }
+
+    /// [`ListEncoder::encode`] without copying the list (the encoder keeps
+    /// it for the next frame's delta).
+    pub fn encode_shared(&mut self, list: &Arc<DisplayList>) -> WireList {
         self.encode_with(list, false)
     }
 
     /// Encodes `list`, the first frame of a new document: everything the
     /// decoder holds that this frame does not use is released at once (the
     /// previous document's images and fonts).
-    pub fn encode_new_document(&mut self, list: &DisplayList) -> WireList {
+    pub fn encode_new_document(&mut self, list: &Arc<DisplayList>) -> WireList {
         self.encode_with(list, true)
     }
 
-    fn encode_with(&mut self, list: &DisplayList, new_document: bool) -> WireList {
+    fn encode_with(&mut self, list: &Arc<DisplayList>, new_document: bool) -> WireList {
         self.frame += 1;
         self.frame_image_bytes = 0;
         self.deferred = false;
+        self.omitted = false;
+        self.frame_fonts.clear();
         let mut out = WireList::default();
-        let items = self.items(list, &mut out);
         // Send only what changed since the previous frame.
-        let (prefix, suffix) = common_ends(&self.last_items, &items);
-        self.unchanged = prefix == items.len() && items.len() == self.last_items.len();
-        if prefix + suffix > 0 {
-            out.items = items[prefix..items.len() - suffix].to_vec();
-            out.reuse = Some((
-                u32::try_from(prefix).unwrap_or(u32::MAX),
-                u32::try_from(suffix).unwrap_or(u32::MAX),
-            ));
-        } else {
-            out.items = items.clone();
-        }
-        self.last_items = items;
+        let last = self.last.take();
+        out.items = match &last {
+            Some(last) => self.changes(last.items(), list.items(), &mut out),
+            None => self.items(list, &mut out),
+        };
+        self.unchanged = last.is_some_and(|last| {
+            last.len() == list.len()
+                && !self.omitted
+                && match out.items[..] {
+                    [] => true,
+                    [WireItem::Keep { from: 0, len }] => len as usize == list.len(),
+                    _ => false,
+                }
+        });
+        // (The next frame's positions are those of this list.)
+        self.last = (!self.omitted).then(|| list.clone());
         // Release what the decoder holds but recent frames did not use.
         let frame = self.frame;
         let mut stale: HashSet<ResourceKey> = self
@@ -394,84 +422,248 @@ impl ListEncoder {
         self.deferred
     }
 
-    fn items(&mut self, list: &DisplayList, out: &mut WireList) -> Vec<WireItem> {
-        list.items()
-            .iter()
-            .filter_map(|item| {
-                Some(match item {
-                    DisplayItem::Fill { shape, brush, rule } => WireItem::Fill {
-                        shape: shape.clone(),
-                        brush: brush.clone(),
-                        rule: *rule,
-                    },
-                    DisplayItem::Stroke {
-                        shape,
-                        brush,
-                        style,
-                    } => WireItem::Stroke {
-                        shape: shape.clone(),
-                        brush: brush.clone(),
-                        style: style.clone(),
-                    },
-                    DisplayItem::Border(b) => WireItem::Border(b.clone()),
-                    DisplayItem::BoxShadow(s) => WireItem::BoxShadow(s.clone()),
-                    DisplayItem::Glyphs(run) => WireItem::Glyphs {
-                        font: self.font(&run.font, out),
-                        size: run.size,
-                        origin: run.origin,
-                        glyphs: run.glyphs.clone(),
-                        brush: run.brush.clone(),
-                    },
-                    // Images not sent in this frame are left out of it.
-                    DisplayItem::Image { image, dest } => WireItem::Image {
-                        image: self.image(image, out)?,
-                        dest: *dest,
-                    },
-                    DisplayItem::TiledImage {
-                        image,
-                        tile,
-                        area,
-                        smoothing,
-                    } => WireItem::TiledImage {
-                        image: self.image(image, out)?,
-                        tile: *tile,
-                        area: *area,
-                        smoothing: *smoothing,
-                    },
-                    DisplayItem::Video {
-                        player,
-                        dest,
-                        src,
-                        natural,
-                        smoothing,
-                    } => WireItem::Video {
-                        player: *player,
-                        dest: *dest,
-                        src: *src,
-                        natural: *natural,
-                        smoothing: *smoothing,
-                    },
-                    DisplayItem::RemoteFrame { frame, rect } => WireItem::RemoteFrame {
-                        frame: *frame,
-                        rect: *rect,
-                    },
-                    DisplayItem::PushClip(s, r) => WireItem::PushClip(s.clone(), *r),
-                    DisplayItem::PushMask(s) => WireItem::PushMask(s.clone()),
-                    DisplayItem::PushOpacity(o) => WireItem::PushOpacity(*o),
-                    DisplayItem::PushBlend(m) => WireItem::PushBlend(*m),
-                    DisplayItem::PushTransform(t) => WireItem::PushTransform(*t),
-                    DisplayItem::PushScrollOffset(v) => WireItem::PushScrollOffset(*v),
-                    DisplayItem::PushSticky(c) => WireItem::PushSticky(c.clone()),
-                    DisplayItem::PushFixed(v) => WireItem::PushFixed(*v),
-                    DisplayItem::PushScroller(g) => WireItem::PushScroller(*g),
-                    DisplayItem::PushScrollerOffsets(o) => {
-                        WireItem::PushScrollerOffsets(o.entries().to_vec())
+    /// `new` as changes of `old`, the list in its place in the previous
+    /// frame.
+    fn changes(
+        &mut self,
+        old: &[DisplayItem],
+        new: &[DisplayItem],
+        out: &mut WireList,
+    ) -> Vec<WireItem> {
+        let mut items = Vec::new();
+        let (mut i, mut j) = (0, 0);
+        let mut suffix = None;
+        let mut searches = 0;
+        loop {
+            let kept = old[i..]
+                .iter()
+                .zip(&new[j..])
+                .take_while(|(a, b)| self.same(a, b))
+                .count();
+            if kept > 0 {
+                items.push(keep(i, kept));
+                for item in &new[j..j + kept] {
+                    self.keep_resources(item, out);
+                }
+                i += kept;
+                j += kept;
+            }
+            if j == new.len() {
+                return items;
+            }
+            // The end that did not change, once: what was inserted or
+            // removed before it may be of any length.
+            let suffix = *suffix.get_or_insert_with(|| {
+                old[i..]
+                    .iter()
+                    .rev()
+                    .zip(new[j..].iter().rev())
+                    .take_while(|(a, b)| self.same(a, b))
+                    .count()
+            });
+            let (old_end, new_end) = (old.len() - suffix, new.len() - suffix);
+            if i >= old_end || j >= new_end || searches == MAX_RESYNCS {
+                // (Repeated items can match on both sides of a change:
+                // the end starts after what was kept.)
+                let end = suffix.min(old.len() - i).min(new.len() - j);
+                for item in &new[j..new.len() - end] {
+                    items.extend(self.item(item, out));
+                }
+                if end > 0 {
+                    items.push(keep(old.len() - end, end));
+                    for item in &new[new.len() - end..] {
+                        self.keep_resources(item, out);
                     }
-                    DisplayItem::Pop => WireItem::Pop,
-                    DisplayItem::List(inner) => WireItem::List(self.items(inner, out)),
-                })
-            })
-            .collect()
+                }
+                return items;
+            }
+            if let (DisplayItem::List(a), DisplayItem::List(b)) = (&old[i], &new[j]) {
+                let inner = self.changes(a.items(), b.items(), out);
+                items.push(WireItem::Patch {
+                    from: position(i),
+                    items: inner,
+                });
+                i += 1;
+                j += 1;
+                continue;
+            }
+            searches += 1;
+            let (removed, added) = self.resync(&old[i..old_end], &new[j..new_end]);
+            for item in &new[j..j + added] {
+                items.extend(self.item(item, out));
+            }
+            i += removed;
+            j += added;
+        }
+    }
+
+    /// Where two lists that differ at their start meet again: the number of
+    /// items to skip in each (the fewest, one of each if there is no such
+    /// place near).
+    fn resync(&mut self, old: &[DisplayItem], new: &[DisplayItem]) -> (usize, usize) {
+        for skipped in 1..=2 * RESYNC_REACH {
+            // An item changed in place is the usual case: both sides first.
+            for d in 0..=skipped / 2 {
+                let (less, more) = (skipped / 2 - d, skipped - skipped / 2 + d);
+                for (a, b) in [(less, more), (more, less)] {
+                    if a > RESYNC_REACH || b > RESYNC_REACH || a > old.len() || b > new.len() {
+                        continue;
+                    }
+                    // Two items in a row, or the end: single ones (`Pop`)
+                    // match by chance.
+                    let met = (0..2).all(|k| match (old.get(a + k), new.get(b + k)) {
+                        (Some(x), Some(y)) => self.same(x, y),
+                        (None, None) => true,
+                        _ => false,
+                    });
+                    if met {
+                        return (a, b);
+                    }
+                }
+            }
+        }
+        (1, 1)
+    }
+
+    /// Whether two items are drawn the same, images compared by content.
+    fn same(&mut self, a: &DisplayItem, b: &DisplayItem) -> bool {
+        match (a, b) {
+            (DisplayItem::List(a), DisplayItem::List(b)) => {
+                Arc::ptr_eq(a, b)
+                    || a.len() == b.len()
+                        && a.items()
+                            .iter()
+                            .zip(b.items())
+                            .all(|(a, b)| self.same(a, b))
+            }
+            (
+                DisplayItem::Image { image: x, dest: a },
+                DisplayItem::Image { image: y, dest: b },
+            ) => a == b && self.same_image(x, y),
+            (
+                DisplayItem::TiledImage {
+                    image: x,
+                    tile: t,
+                    area: a,
+                    smoothing: s,
+                },
+                DisplayItem::TiledImage {
+                    image: y,
+                    tile: u,
+                    area: b,
+                    smoothing: r,
+                },
+            ) => t == u && a == b && s == r && self.same_image(x, y),
+            _ => a == b,
+        }
+    }
+
+    fn same_image(&mut self, a: &Image, b: &Image) -> bool {
+        a == b
+            || (a.width(), a.height()) == (b.width(), b.height())
+                && self.image_key(a) == self.image_key(b)
+    }
+
+    /// Marks the fonts and images of an item kept from the previous frame
+    /// as used.
+    fn keep_resources(&mut self, item: &DisplayItem, out: &mut WireList) {
+        match item {
+            DisplayItem::Glyphs(run) => {
+                if self.frame_fonts.insert(run.font.id()) {
+                    self.font(&run.font, out);
+                }
+            }
+            DisplayItem::Image { image, .. } | DisplayItem::TiledImage { image, .. } => {
+                self.image(image, out);
+            }
+            DisplayItem::List(l) => {
+                for item in l.items() {
+                    self.keep_resources(item, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn items(&mut self, list: &DisplayList, out: &mut WireList) -> Vec<WireItem> {
+        let items = list.items().iter();
+        items.filter_map(|item| self.item(item, out)).collect()
+    }
+
+    /// `None`: left out of this frame.
+    fn item(&mut self, item: &DisplayItem, out: &mut WireList) -> Option<WireItem> {
+        Some(match item {
+            DisplayItem::Fill { shape, brush, rule } => WireItem::Fill {
+                shape: shape.clone(),
+                brush: brush.clone(),
+                rule: *rule,
+            },
+            DisplayItem::Stroke {
+                shape,
+                brush,
+                style,
+            } => WireItem::Stroke {
+                shape: shape.clone(),
+                brush: brush.clone(),
+                style: style.clone(),
+            },
+            DisplayItem::Border(b) => WireItem::Border(b.clone()),
+            DisplayItem::BoxShadow(s) => WireItem::BoxShadow(s.clone()),
+            DisplayItem::Glyphs(run) => WireItem::Glyphs {
+                font: self.font(&run.font, out),
+                size: run.size,
+                origin: run.origin,
+                glyphs: run.glyphs.clone(),
+                brush: run.brush.clone(),
+            },
+            // Images not sent in this frame are left out of it.
+            DisplayItem::Image { image, dest } => WireItem::Image {
+                image: self.image(image, out)?,
+                dest: *dest,
+            },
+            DisplayItem::TiledImage {
+                image,
+                tile,
+                area,
+                smoothing,
+            } => WireItem::TiledImage {
+                image: self.image(image, out)?,
+                tile: *tile,
+                area: *area,
+                smoothing: *smoothing,
+            },
+            DisplayItem::Video {
+                player,
+                dest,
+                src,
+                natural,
+                smoothing,
+            } => WireItem::Video {
+                player: *player,
+                dest: *dest,
+                src: *src,
+                natural: *natural,
+                smoothing: *smoothing,
+            },
+            DisplayItem::RemoteFrame { frame, rect } => WireItem::RemoteFrame {
+                frame: *frame,
+                rect: *rect,
+            },
+            DisplayItem::PushClip(s, r) => WireItem::PushClip(s.clone(), *r),
+            DisplayItem::PushMask(s) => WireItem::PushMask(s.clone()),
+            DisplayItem::PushOpacity(o) => WireItem::PushOpacity(*o),
+            DisplayItem::PushBlend(m) => WireItem::PushBlend(*m),
+            DisplayItem::PushTransform(t) => WireItem::PushTransform(*t),
+            DisplayItem::PushScrollOffset(v) => WireItem::PushScrollOffset(*v),
+            DisplayItem::PushSticky(c) => WireItem::PushSticky(c.clone()),
+            DisplayItem::PushFixed(v) => WireItem::PushFixed(*v),
+            DisplayItem::PushScroller(g) => WireItem::PushScroller(*g),
+            DisplayItem::PushScrollerOffsets(o) => {
+                WireItem::PushScrollerOffsets(o.entries().to_vec())
+            }
+            DisplayItem::Pop => WireItem::Pop,
+            DisplayItem::List(inner) => WireItem::List(self.items(inner, out)),
+        })
     }
 
     fn touch(&mut self, key: ResourceKey) -> bool {
@@ -538,26 +730,33 @@ impl ListEncoder {
         key
     }
 
+    fn image_key(&mut self, image: &Image) -> ResourceKey {
+        *self.image_keys.entry(image.id()).or_insert_with(|| {
+            let tag = if image.is_premultiplied() { b'p' } else { b'i' };
+            hash_bytes(tag, image.data.data.data())
+        })
+    }
+
     /// The key of `image`, adding its pixels to `out` if the decoder does
     /// not hold them. `None`: not sent in this frame (over the frame's
     /// budget, or too large to send at all).
     fn image(&mut self, image: &Image, out: &mut WireList) -> Option<ResourceKey> {
         let pixels = image.data.data.data();
-        let key = *self.image_keys.entry(image.id()).or_insert_with(|| {
-            hash_bytes(if image.is_premultiplied() { b'p' } else { b'i' }, pixels)
-        });
+        let key = self.image_key(image);
         if self.sent.contains_key(&key) {
             self.touch(key);
             return Some(key);
         }
         let bytes = pixels.len() as u64;
         if bytes > MAX_SENT_IMAGE_BYTES {
+            self.omitted = true;
             return None;
         }
         // The first new image of a frame always goes, so every frame makes
         // progress.
         if self.frame_image_bytes > 0 && self.frame_image_bytes + bytes > MAX_FRAME_IMAGE_BYTES {
             self.deferred = true;
+            self.omitted = true;
             return None;
         }
         self.frame_image_bytes += bytes;
@@ -574,8 +773,24 @@ impl ListEncoder {
     }
 }
 
-/// Lengths of the longest common prefix and suffix of `a` and `b` (not
-/// overlapping in either).
+/// How far apart (in items) two frames' lists may meet again after a change
+/// ([`ListEncoder::resync`]).
+const RESYNC_REACH: usize = 16;
+/// Most changes sent apart in one list: the rest is sent as one.
+const MAX_RESYNCS: usize = 256;
+
+fn position(i: usize) -> u32 {
+    // (Lists have at most `MAX_ITEMS`: the decoder refuses others.)
+    u32::try_from(i).unwrap_or(u32::MAX)
+}
+
+fn keep(from: usize, len: usize) -> WireItem {
+    WireItem::Keep {
+        from: position(from),
+        len: position(len),
+    }
+}
+
 /// Appends an item of a previous (valid) list, refusing a `Pop` that has
 /// nothing to close here.
 fn push_checked(list: &mut DisplayList, item: DisplayItem) -> Result<(), TransferError> {
@@ -586,17 +801,11 @@ fn push_checked(list: &mut DisplayList, item: DisplayItem) -> Result<(), Transfe
     Ok(())
 }
 
-fn common_ends(a: &[WireItem], b: &[WireItem]) -> (usize, usize) {
-    let prefix = a.iter().zip(b).take_while(|(x, y)| x == y).count();
-    let room = a.len().min(b.len()) - prefix;
-    let suffix = a
-        .iter()
-        .rev()
-        .zip(b.iter().rev())
-        .take(room)
-        .take_while(|(x, y)| x == y)
-        .count();
-    (prefix, suffix)
+fn spend(budget: &mut usize, items: usize) -> Result<(), TransferError> {
+    *budget = budget
+        .checked_sub(items)
+        .ok_or_else(|| TransferError::new("too many items"))?;
+    Ok(())
 }
 
 /// Why a [`WireList`] was rejected.
@@ -670,7 +879,7 @@ pub struct ListDecoder {
     held_bytes: u64,
     resent: u64,
     resent_bytes: u64,
-    /// The last decoded list (the base of [`WireList::reuse`]).
+    /// The last decoded list (the base of the next delta).
     last: Option<Arc<DisplayList>>,
     /// Font file key -> installed file content key (faces made from those
     /// files are named again, not copied, when the list is encoded once
@@ -822,36 +1031,8 @@ impl ListDecoder {
             self.received(img.key, old.is_some(), len);
         }
         let mut budget = MAX_ITEMS;
-        let list = match wire.reuse {
-            None => self.list(wire.items, 0, &mut budget)?,
-            Some((prefix, suffix)) => {
-                let base = self
-                    .last
-                    .as_ref()
-                    .ok_or_else(|| TransferError::new("no previous list"))?;
-                let (prefix, suffix) = (prefix as usize, suffix as usize);
-                let old = base.items();
-                if prefix.saturating_add(suffix) > old.len() {
-                    return Err(TransferError::new("bad list reuse"));
-                }
-                if prefix + suffix > budget {
-                    return Err(TransferError::new("too many items"));
-                }
-                budget -= prefix + suffix;
-                let mut list = DisplayList::new();
-                for item in &old[..prefix] {
-                    push_checked(&mut list, item.clone())?;
-                }
-                self.fill(&mut list, wire.items, 0, &mut budget)?;
-                for item in &old[old.len() - suffix..] {
-                    push_checked(&mut list, item.clone())?;
-                }
-                if list.depth() != 0 {
-                    return Err(TransferError::new("unbalanced push"));
-                }
-                list
-            }
-        };
+        let base = self.last.take();
+        let list = self.list(wire.items, base.as_deref(), 0, &mut budget)?;
         let list = Arc::new(list);
         self.last = Some(list.clone());
         for key in wire.released {
@@ -864,50 +1045,60 @@ impl ListDecoder {
         Ok(list)
     }
 
+    /// `base`: the list in this one's place in the previous frame.
     fn list(
         &self,
         items: Vec<WireItem>,
+        base: Option<&DisplayList>,
         depth: usize,
         budget: &mut usize,
     ) -> Result<DisplayList, TransferError> {
         if depth > MAX_NESTING {
             return Err(TransferError::new("lists nested too deeply"));
         }
-        if items.len() > *budget {
-            return Err(TransferError::new("too many items"));
-        }
+        spend(budget, items.len())?;
+        let old = base.map_or(&[][..], DisplayList::items);
+        // Where the unused part of `old` starts.
+        let mut next = 0;
+        let mut take = |from: u32, len: u32| {
+            let (from, len) = (from as usize, len as usize);
+            let end = from.saturating_add(len);
+            if from < next || end > old.len() {
+                return Err(TransferError::new("bad list reuse"));
+            }
+            next = end;
+            Ok(&old[from..end])
+        };
         let mut list = DisplayList::new();
-        self.fill(&mut list, items, depth, budget)?;
+        for item in items {
+            match item {
+                WireItem::Keep { from, len } => {
+                    let kept = take(from, len)?;
+                    spend(budget, kept.len())?;
+                    for item in kept {
+                        push_checked(&mut list, item.clone())?;
+                    }
+                }
+                WireItem::Patch { from, items } => {
+                    let [DisplayItem::List(base)] = take(from, 1)? else {
+                        return Err(TransferError::new("not a list to change"));
+                    };
+                    let inner = self.list(items, Some(base), depth + 1, budget)?;
+                    list.push_list(Arc::new(inner));
+                }
+                WireItem::List(inner) => {
+                    list.push_list(Arc::new(self.list(inner, None, depth + 1, budget)?));
+                }
+                item => {
+                    let item = self.item(item)?;
+                    push_checked(&mut list, item)?;
+                }
+            }
+        }
         if list.depth() != 0 {
             return Err(TransferError::new("unbalanced push"));
         }
         Ok(list)
-    }
-
-    /// Appends `items` to `list` (its depth is not checked at the end).
-    fn fill(
-        &self,
-        list: &mut DisplayList,
-        items: Vec<WireItem>,
-        depth: usize,
-        budget: &mut usize,
-    ) -> Result<(), TransferError> {
-        if items.len() > *budget {
-            return Err(TransferError::new("too many items"));
-        }
-        *budget -= items.len();
-        for item in items {
-            match item {
-                WireItem::Pop if list.depth() == 0 => {
-                    return Err(TransferError::new("unbalanced pop"));
-                }
-                WireItem::List(inner) => {
-                    list.push_list(Arc::new(self.list(inner, depth + 1, budget)?));
-                }
-                item => list.push(self.item(item)?),
-            }
-        }
-        Ok(())
     }
 
     fn item(&self, item: WireItem) -> Result<DisplayItem, TransferError> {
@@ -1001,7 +1192,9 @@ impl ListDecoder {
                 DisplayItem::PushScrollerOffsets(Arc::new(ScrollerOffsets::new(o)))
             }
             WireItem::Pop => DisplayItem::Pop,
-            WireItem::List(_) => return Err(TransferError::new("misplaced list")),
+            WireItem::List(_) | WireItem::Keep { .. } | WireItem::Patch { .. } => {
+                return Err(TransferError::new("misplaced list"));
+            }
         })
     }
 }
@@ -1178,6 +1371,21 @@ mod tests {
     }
 
     #[test]
+    fn bulk_bytes_are_encoded_like_any_others() {
+        let data: Vec<u8> = (0..300).map(|i| i as u8).collect();
+        let key = ResourceKey(7);
+        let blob = WireBlob {
+            key,
+            data: data.clone(),
+        };
+        let bytes = postcard::to_allocvec(&blob).unwrap();
+        assert_eq!(bytes, postcard::to_allocvec(&(key, data)).unwrap());
+        assert!(postcard::from_bytes::<WireBlob>(&bytes).unwrap() == blob);
+        // A length beyond the message.
+        assert!(postcard::from_bytes::<WireBlob>(&bytes[..200]).is_err());
+    }
+
+    #[test]
     fn frames_send_only_the_items_that_changed() {
         let page = |middle: Color| {
             let mut list = DisplayList::new();
@@ -1193,28 +1401,134 @@ mod tests {
         let mut enc = ListEncoder::new();
         let mut dec = ListDecoder::new();
         let first = round_trip(&enc.encode(&page(Color::BLACK)));
-        assert_eq!((first.items.len(), first.reuse), (12, None));
+        assert_eq!(first.items.len(), 12);
         dec.decode(first).unwrap();
         let second = round_trip(&enc.encode(&page(red)));
-        assert_eq!((second.items.len(), second.reuse), (1, Some((6, 5))));
+        assert!(
+            matches!(
+                second.items[..],
+                [
+                    WireItem::Keep { from: 0, len: 6 },
+                    WireItem::Fill { .. },
+                    WireItem::Keep { from: 7, len: 5 }
+                ]
+            ),
+            "{second:?}"
+        );
         assert!(!enc.unchanged());
         let decoded = dec.decode(second).unwrap();
         assert_eq!(decoded.items(), page(red).items());
         let third = enc.encode(&page(red));
-        assert!(enc.unchanged() && third.items.is_empty());
+        assert!(enc.unchanged() && third.items.len() == 1);
         assert_eq!(dec.decode(third).unwrap().items(), page(red).items());
 
-        // A delta must fit the previous list and keep it balanced.
-        let bad = |reuse, items| WireList {
-            items,
-            reuse: Some(reuse),
+        // A delta must fit the previous list, go forward in it and keep it
+        // balanced.
+        let with = |ranges: &[(u32, u32)]| WireList {
+            items: ranges
+                .iter()
+                .map(|&(from, len)| WireItem::Keep { from, len })
+                .collect(),
             ..WireList::default()
         };
-        assert!(ListDecoder::new().decode(bad((1, 0), vec![])).is_err());
-        assert!(dec.decode(bad((10, 10), vec![])).is_err());
-        assert!(dec.decode(bad((0, 1), vec![])).is_err(), "a lone pop");
-        assert!(dec.decode(bad((1, 0), vec![])).is_err(), "an open clip");
-        assert!(dec.decode(bad((1, 1), vec![])).is_ok());
+        assert!(ListDecoder::new().decode(with(&[(0, 1)])).is_err());
+        for bad in [
+            &[(0, 13)][..],
+            &[(u32::MAX, u32::MAX)],
+            &[(0, 12), (0, 12)],
+            &[(0, 8), (7, 5)],
+            &[(11, 1)],
+            &[(0, 1)],
+        ] {
+            let mut dec = ListDecoder::new();
+            dec.decode(ListEncoder::new().encode(&page(red))).unwrap();
+            assert!(dec.decode(with(bad)).is_err(), "{bad:?}");
+        }
+        assert!(dec.decode(with(&[(0, 1), (11, 1)])).is_ok());
+    }
+
+    /// Changes in several places, in nested lists too, are sent apart, and
+    /// the decoder has the encoder's list after each frame.
+    #[test]
+    fn deltas_rebuild_every_frame() {
+        let (font, image) = (font(), image());
+        let mut seed = 7u32;
+        let mut random = move |n: u32| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 16) % n
+        };
+        let item = |v: u32| {
+            let mut l = DisplayList::new();
+            let at = Rect::new(v as f32, 0.0, v as f32 + 1.0, 1.0);
+            match v % 5 {
+                0 => l.image(image.clone(), at),
+                1 => l.append(&sample(&font, &image)),
+                2 => {
+                    l.push_clip(Shape::Rect(at));
+                    l.pop();
+                }
+                _ => l.fill_rect(at, Color::BLACK),
+            }
+            l
+        };
+        let build = |values: &[u32], inner: &[u32]| {
+            let mut nested = DisplayList::new();
+            for &v in inner {
+                nested.append(&item(v));
+            }
+            let mut l = DisplayList::new();
+            l.push_opacity(0.5);
+            for (i, &v) in values.iter().enumerate() {
+                if i == values.len() / 2 {
+                    l.push_list(Arc::new(nested.clone()));
+                }
+                l.append(&item(v));
+            }
+            l.pop();
+            l
+        };
+        let mut lists = [(0..200).collect::<Vec<u32>>(), (0..300).collect()];
+        let (mut enc, mut dec) = (ListEncoder::new(), ListDecoder::new());
+        for frame in 0..200 {
+            for values in &mut lists {
+                for _ in 0..random(4) {
+                    let at = random(values.len() as u32 + 1) as usize;
+                    let n = [1, 3, 40][random(3) as usize];
+                    match random(3) {
+                        0 => values
+                            .splice(at..at, (0..n).map(|_| random(1000)))
+                            .for_each(drop),
+                        1 => drop(values.drain(at..(at + n as usize).min(values.len()))),
+                        _ => values
+                            .iter_mut()
+                            .skip(at)
+                            .take(n as usize)
+                            .for_each(|v| *v += 1),
+                    }
+                }
+            }
+            let list = build(&lists[0], &lists[1]);
+            let wire = round_trip(&enc.encode(&list));
+            let got = dec.decode(wire).unwrap();
+            assert_eq!(got.len(), list.len(), "frame {frame}");
+            // (Images and fonts of the two sides have their own ids.)
+            let mut check = ListEncoder::new();
+            let mut expect = ListEncoder::new();
+            assert_eq!(check.encode(&got), expect.encode(&list), "frame {frame}");
+        }
+        // Two dots far apart in a nested page: two items.
+        let mut inner = lists[1].clone();
+        inner.extend([3, 3, 3]);
+        let page = build(&lists[0], &inner);
+        enc.encode(&page);
+        inner[1] = 1003;
+        let last = inner.len() - 2;
+        inner[last] = 1004;
+        let wire = enc.encode(&build(&lists[0], &inner));
+        assert!(
+            postcard::to_allocvec(&wire).unwrap().len() < 400,
+            "{wire:?}"
+        );
     }
 
     #[test]
@@ -1224,7 +1538,7 @@ mod tests {
         let mut dec = ListDecoder::new();
         dec.decode(enc.encode(&image_list(&a))).unwrap();
         assert_eq!(dec.stats().held_bytes, 64);
-        let next = enc.encode_new_document(&image_list(&b));
+        let next = enc.encode_new_document(&Arc::new(image_list(&b)));
         assert_eq!((next.images.len(), next.released.len()), (1, 1));
         dec.decode(next).unwrap();
         let s = dec.stats();
@@ -1405,6 +1719,17 @@ mod tests {
             deep = WireItem::List(vec![deep]);
         }
         assert!(dec.decode(bad(vec![deep])).is_err());
+        // Changes of what is no list, or was never sent.
+        let patch = |from| WireItem::Patch {
+            from,
+            items: Vec::new(),
+        };
+        assert!(dec.decode(bad(vec![patch(0)])).is_err());
+        let mut opacity = DisplayList::new();
+        opacity.push_opacity(0.5);
+        opacity.pop();
+        dec.decode(ListEncoder::new().encode(&opacity)).unwrap();
+        assert!(dec.decode(bad(vec![patch(0)])).is_err());
         let wrong_size = WireList {
             images: vec![WireImage {
                 key: ResourceKey(1),

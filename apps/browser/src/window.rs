@@ -652,7 +652,7 @@ impl App {
         let paint_span =
             rustomium_base::trace::span(rustomium_base::trace::Category::Paint, "Shell paint");
         state.shell.set_device_scale(scale);
-        let list = state.shell.paint();
+        let list = std::sync::Arc::new(state.shell.paint());
         drop(paint_span);
         let background = state.shell.background();
         // Report the composited scroll offset so scripts see it.
