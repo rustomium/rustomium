@@ -834,7 +834,7 @@ impl Engine {
     }
 
     /// Resolves every element's styles.
-    fn resolve_all_styles(&mut self, dom: &Dom, document: NodeId) -> ComputedStyles {
+    pub(crate) fn resolve_all_styles(&mut self, dom: &Dom, document: NodeId) -> ComputedStyles {
         let device = crate::document::device(self.viewport);
         self.stylist.resolve_with(
             dom,
@@ -966,19 +966,22 @@ impl Engine {
         }
     }
 
-    /// [`Engine::resolve_styles`] for an animation frame: everything, as
-    /// the animated values change with time.
+    /// [`Engine::resolve_styles`] for an animation frame: the elements
+    /// `animated`, whose values change with time, and what inherits from
+    /// them (everything when that cannot be told exactly).
     pub(crate) fn resolve_styles_for_animation(
         &mut self,
         dom: &Dom,
         document: NodeId,
+        animated: Vec<NodeId>,
     ) -> ComputedStyles {
-        self.check.restyled = true;
-        let _span = trace::span(Category::Style, "Restyle (animations)");
+        let mut span = trace::span(Category::Style, "Restyle (animations)");
         let t = std::time::Instant::now();
-        let styles = self.resolve_all_styles(dom, document);
+        self.anim_restyle.extend(animated);
+        let (styles, incremental) = self.resolve_styles_inner(dom, document);
+        span.arg("incremental", incremental);
         crate::stats::add_engine(crate::stats::Kind::Style, !self.painting, t.elapsed());
-        crate::stats::count_restyle(false);
+        crate::stats::count_restyle(incremental);
         styles
     }
 

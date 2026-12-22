@@ -517,6 +517,297 @@ fn covers(r: kurbo::Rect, transform: kurbo::Affine, view: kurbo::Rect) -> bool {
     d.x0 <= view.x0 && d.y0 <= view.y0 && d.x1 >= view.x1 && d.y1 >= view.y1
 }
 
+/// Which of `items` (whose coordinates `root` maps to those of `area`) can
+/// show in `area`: an item that draws only outside it is left out, and so
+/// is a group with nothing left inside. Pushes left open at the end and
+/// their `Pop`s stay matched: a group is kept or left out as a whole.
+/// Conservative: a group that moves with a scroll offset is kept whole.
+pub fn items_showing_in(items: &[DisplayItem], root: Affine, area: Rect) -> Vec<bool> {
+    let mut keep = vec![true; items.len()];
+    showing(items, to_kurbo_affine(root), kr(area), 0, Some(&mut keep));
+    keep
+}
+
+/// A group open in [`showing`].
+struct ShowingGroup {
+    start: usize,
+    /// The transform and view to go back to at its `Pop`.
+    transform: kurbo::Affine,
+    view: kurbo::Rect,
+    /// Whether something in it can show.
+    shows: bool,
+    mask: bool,
+}
+
+/// Whether any of `items` can show in `view`; `keep` gets which.
+fn showing(
+    items: &[DisplayItem],
+    root: kurbo::Affine,
+    view: kurbo::Rect,
+    nesting: usize,
+    mut keep: Option<&mut Vec<bool>>,
+) -> bool {
+    let (mut transform, mut view) = (root, view);
+    let mut stack: Vec<ShowingGroup> = Vec::new();
+    let mut any = false;
+    // Groups open that move with a scroll offset: all in them is kept.
+    let mut moving: Vec<usize> = Vec::new();
+    for (i, item) in items.iter().enumerate() {
+        if *item == DisplayItem::Pop {
+            let Some(g) = stack.pop() else { continue };
+            (transform, view) = (g.transform, g.view);
+            if moving.last() == Some(&stack.len()) {
+                moving.pop();
+            }
+            if g.mask {
+                // It only takes away from its group: kept if that is.
+                continue;
+            }
+            if g.shows {
+                match stack.last_mut() {
+                    Some(outer) => outer.shows = true,
+                    None => any = true,
+                }
+            } else if let Some(keep) = keep.as_deref_mut() {
+                keep[g.start..=i].fill(false);
+            }
+            continue;
+        }
+        if item.is_push() {
+            let moves = matches!(
+                item,
+                DisplayItem::PushSticky(_)
+                    | DisplayItem::PushFixed(_)
+                    | DisplayItem::PushScroller(_)
+                    | DisplayItem::PushScrollOffset(_)
+                    | DisplayItem::PushScrollerOffsets(_)
+            );
+            if moves {
+                moving.push(stack.len());
+            }
+            stack.push(ShowingGroup {
+                start: i,
+                transform,
+                view,
+                shows: moves,
+                mask: matches!(item, DisplayItem::PushMask(_)),
+            });
+            match item {
+                DisplayItem::PushTransform(t) => transform *= to_kurbo_affine(*t),
+                DisplayItem::PushClip(shape, _) => {
+                    let clip = shape_bez(shape).bounding_box();
+                    view = narrow(view, clip, transform);
+                }
+                _ => {}
+            }
+            continue;
+        }
+        // (An empty view: clipped away.)
+        let clipped = view.x1 <= view.x0 || view.y1 <= view.y0;
+        let shows = !moving.is_empty()
+            || !clipped
+                && match item {
+                    DisplayItem::List(l) if nesting < MAX_LIST_NESTING => {
+                        showing(l.items(), transform, view, nesting + 1, None)
+                    }
+                    DisplayItem::RemoteFrame { rect, .. } => may_show(kr(*rect), transform, view),
+                    other => item_bounds(other).is_none_or(|b| may_show(b, transform, view)),
+                };
+        if shows {
+            match stack.last_mut() {
+                Some(g) => g.shows = true,
+                None => any = true,
+            }
+        } else if let Some(keep) = keep.as_deref_mut() {
+            keep[i] = false;
+        }
+        if any && keep.is_none() {
+            return true;
+        }
+    }
+    // Groups the list leaves open (their `Pop`s come from the caller).
+    any || stack.iter().any(|g| g.shows)
+}
+
+/// Where two display lists can draw differently within `area` (both in
+/// the coordinates `area` is in).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Difference {
+    /// Nowhere in the area.
+    None,
+    /// Only inside this rectangle.
+    Within(Rect),
+    /// The lists are built differently: anywhere.
+    Anywhere,
+}
+
+/// Compares two display lists that mostly hold the same items (a page
+/// before and after an animation frame), see [`Difference`].
+pub fn difference(a: &DisplayList, b: &DisplayList, area: Rect) -> Difference {
+    let mut bounds = None;
+    let view = kr(area);
+    if !differing(
+        a.items(),
+        b.items(),
+        kurbo::Affine::IDENTITY,
+        view,
+        0,
+        &mut bounds,
+    ) {
+        return Difference::Anywhere;
+    }
+    match bounds {
+        None => Difference::None,
+        Some(r) => {
+            // (Outwards when rounding to f32.)
+            let r = r.inflate(0.01, 0.01).intersect(view);
+            Difference::Within(Rect::new(
+                r.x0 as f32,
+                r.y0 as f32,
+                r.x1 as f32,
+                r.y1 as f32,
+            ))
+        }
+    }
+}
+
+/// Adds where `items` draw within `view` to `bounds`; false if unknown.
+fn add_drawn(
+    items: &[DisplayItem],
+    root: kurbo::Affine,
+    view: kurbo::Rect,
+    nesting: usize,
+    bounds: &mut Option<kurbo::Rect>,
+) -> bool {
+    let mut transform = root;
+    let mut stack: Vec<kurbo::Affine> = Vec::new();
+    for item in items {
+        let local = match item {
+            DisplayItem::Pop => {
+                transform = stack.pop().unwrap_or(root);
+                continue;
+            }
+            DisplayItem::PushTransform(t) => {
+                stack.push(transform);
+                transform *= to_kurbo_affine(*t);
+                continue;
+            }
+            DisplayItem::PushClip(..)
+            | DisplayItem::PushOpacity(_)
+            | DisplayItem::PushBlend(_)
+            | DisplayItem::PushMask(_) => {
+                stack.push(transform);
+                continue;
+            }
+            DisplayItem::List(l) if nesting < MAX_LIST_NESTING => {
+                if !add_drawn(l.items(), transform, view, nesting + 1, bounds) {
+                    return false;
+                }
+                continue;
+            }
+            other => item_bounds(other),
+        };
+        let Some(local) = local else { return false };
+        let d = transform.transform_rect_bbox(local);
+        if !(d.x0.is_finite() && d.y0.is_finite() && d.x1.is_finite() && d.y1.is_finite()) {
+            return false;
+        }
+        let d = d.intersect(view);
+        if d.width() > 0.0 && d.height() > 0.0 {
+            *bounds = Some(bounds.map_or(d, |u| u.union(d)));
+        }
+    }
+    true
+}
+
+/// The index of the `Pop` that ends the group starting at `start`.
+fn group_end(items: &[DisplayItem], start: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    for (i, item) in items.iter().enumerate().skip(start) {
+        if item.is_push() {
+            depth += 1;
+        } else if *item == DisplayItem::Pop {
+            depth = depth.checked_sub(1)?;
+            if depth == 0 {
+                return Some(i);
+            }
+        }
+    }
+    None
+}
+
+/// Adds where `a` and `b` draw differently to `bounds`; false when they
+/// are built differently.
+fn differing(
+    a: &[DisplayItem],
+    b: &[DisplayItem],
+    root: kurbo::Affine,
+    view: kurbo::Rect,
+    nesting: usize,
+    bounds: &mut Option<kurbo::Rect>,
+) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut transform = root;
+    let mut stack: Vec<kurbo::Affine> = Vec::new();
+    let mut i = 0;
+    while i < a.len() {
+        let (x, y) = (&a[i], &b[i]);
+        i += 1;
+        if let (DisplayItem::List(p), DisplayItem::List(q)) = (x, y) {
+            if !std::sync::Arc::ptr_eq(p, q)
+                && !(nesting < MAX_LIST_NESTING
+                    && differing(p.items(), q.items(), transform, view, nesting + 1, bounds))
+            {
+                return false;
+            }
+            continue;
+        }
+        if x == y {
+            if *x == DisplayItem::Pop {
+                transform = stack.pop().unwrap_or(root);
+            } else if x.is_push() {
+                stack.push(transform);
+                if let DisplayItem::PushTransform(t) = x {
+                    transform *= to_kurbo_affine(*t);
+                }
+            }
+            continue;
+        }
+        // A group drawn otherwise: where it draws in either list. (A mask
+        // changes what is around it.)
+        let same_group = match (x, y) {
+            (DisplayItem::PushTransform(_), DisplayItem::PushTransform(_))
+            | (DisplayItem::PushClip(..), DisplayItem::PushClip(..))
+            | (DisplayItem::PushOpacity(_), DisplayItem::PushOpacity(_)) => true,
+            _ if x.is_push()
+                || y.is_push()
+                || *x == DisplayItem::Pop
+                || *y == DisplayItem::Pop =>
+            {
+                return false;
+            }
+            _ => false,
+        };
+        let end = if same_group {
+            match (group_end(a, i - 1), group_end(b, i - 1)) {
+                (Some(p), Some(q)) if p == q => p + 1,
+                _ => return false,
+            }
+        } else {
+            i
+        };
+        if !(add_drawn(&a[i - 1..end], transform, view, nesting, bounds)
+            && add_drawn(&b[i - 1..end], transform, view, nesting, bounds))
+        {
+            return false;
+        }
+        i = end;
+    }
+    true
+}
+
 /// The part of `view` (device space) that the group starting after a push
 /// draws into: the bounds of its items up to the matching `Pop`, or `None`
 /// if it draws nothing there. Nested lists count as covering the view.
@@ -1825,6 +2116,110 @@ fn hit_bounds(item: &DisplayItem) -> Option<kurbo::Rect> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn items_showing_in_an_area() {
+        let area = Rect::new(0.0, 0.0, 10.0, 10.0);
+        let near = Rect::new(5.0, 5.0, 20.0, 20.0);
+        let far = Rect::new(100.0, 100.0, 120.0, 120.0);
+        let shows = |l: &DisplayList| items_showing_in(l.items(), Affine::IDENTITY, area);
+        let mut l = DisplayList::new();
+        l.fill_rect(far, Color::BLACK);
+        l.fill_rect(near, Color::BLACK);
+        assert_eq!(shows(&l), [false, true]);
+        // A group with nothing left goes with its push and pop; a
+        // transform counts.
+        let mut l = DisplayList::new();
+        l.push_transform(Affine::translate(200.0, 0.0));
+        l.fill_rect(near, Color::BLACK);
+        l.pop();
+        l.push_transform(Affine::translate(-100.0, -100.0));
+        l.fill_rect(far, Color::BLACK);
+        l.fill_rect(near, Color::BLACK);
+        l.pop();
+        assert_eq!(shows(&l), [false, false, false, true, true, false, true]);
+        // Clipped away.
+        let mut l = DisplayList::new();
+        l.push_clip(Shape::Rect(far));
+        l.fill_rect(Rect::new(0.0, 0.0, 200.0, 200.0), Color::BLACK);
+        l.pop();
+        assert_eq!(shows(&l), [false; 3]);
+        // A mask stays while its group does, though it draws elsewhere.
+        let mask = |inside: Rect| {
+            let mut l = DisplayList::new();
+            l.push_opacity(0.5);
+            l.fill_rect(inside, Color::BLACK);
+            l.push(DisplayItem::PushMask(Shape::Rect(near)));
+            l.fill_rect(far, Color::BLACK);
+            l.pop();
+            l.pop();
+            l
+        };
+        assert_eq!(shows(&mask(near)), [true, true, true, false, true, true]);
+        assert_eq!(shows(&mask(far)), [false; 6]);
+        // What moves with the scroll offset is kept.
+        let mut l = DisplayList::new();
+        l.push(DisplayItem::PushFixed(crate::Vec2::new(0.0, 0.0)));
+        l.fill_rect(far, Color::BLACK);
+        l.pop();
+        assert_eq!(shows(&l), [true; 3]);
+        // Nested lists by what they draw.
+        let mut sub = DisplayList::new();
+        sub.fill_rect(far, Color::BLACK);
+        let mut l = DisplayList::new();
+        l.push_list(std::sync::Arc::new(sub));
+        assert_eq!(shows(&l), [false]);
+    }
+
+    #[test]
+    fn differences_between_lists() {
+        let area = Rect::new(0.0, 0.0, 100.0, 100.0);
+        let page = |scale: f32, dot: Color, extra: bool| {
+            let mut inner = DisplayList::new();
+            inner.fill_rect(Rect::new(0.0, 0.0, 90.0, 90.0), Color::BLACK);
+            inner.push_transform(Affine::translate(20.0, 30.0));
+            inner.push_transform(Affine::scale(scale));
+            inner.fill_rect(Rect::new(0.0, 0.0, 10.0, 10.0), dot);
+            inner.pop();
+            inner.pop();
+            if extra {
+                inner.fill_rect(Rect::new(0.0, 0.0, 1.0, 1.0), dot);
+            }
+            let mut l = DisplayList::new();
+            l.push_clip(Shape::Rect(area));
+            l.push_list(std::sync::Arc::new(inner));
+            l.pop();
+            l
+        };
+        let base = page(1.0, Color::WHITE, false);
+        assert_eq!(difference(&base, &base.clone(), area), Difference::None);
+        let within = |other: &DisplayList| match difference(&base, other, area) {
+            Difference::Within(r) => [r.x0, r.y0, r.x1, r.y1].map(f32::round),
+            d => panic!("{d:?}"),
+        };
+        assert_eq!(
+            within(&page(1.0, Color::BLACK, false)),
+            [20.0, 30.0, 30.0, 40.0]
+        );
+        // A transform: where the group was and is.
+        assert_eq!(
+            within(&page(2.0, Color::WHITE, false)),
+            [20.0, 30.0, 40.0, 50.0]
+        );
+        assert_eq!(
+            difference(&base, &page(1.0, Color::WHITE, true), area),
+            Difference::Anywhere
+        );
+        // Outside the area.
+        assert_eq!(
+            difference(
+                &base,
+                &page(1.0, Color::BLACK, false),
+                Rect::new(50.0, 50.0, 60.0, 60.0)
+            ),
+            Difference::None
+        );
+    }
 
     /// Counts what reaches the backend.
     #[derive(Default)]

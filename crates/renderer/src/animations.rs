@@ -189,7 +189,7 @@ impl Engine {
         }
         if update.inherited {
             self.anim_throttle = None;
-            self.restyle_without_layout(dom, document);
+            self.restyle_without_layout(dom, document, &update.changing);
             return Tick::Repaint;
         }
         // Elements without boxes (inside `display: none`) or outside the
@@ -320,10 +320,14 @@ impl Engine {
         patched
     }
 
-    /// Restyles the whole document (with the animations at the current
-    /// time) and patches the fragments, without relayout.
-    fn restyle_without_layout(&mut self, dom: &Dom, document: NodeId) {
-        let new = self.resolve_styles_for_animation(dom, document);
+    /// Restyles the elements of `keys` and what inherits from them (with
+    /// the animations at the current time) and patches the fragments,
+    /// without relayout. The other elements keep their styles, and with
+    /// them their painting (see `rustomium_paint::PaintCache`).
+    fn restyle_without_layout(&mut self, dom: &Dom, document: NodeId, keys: &[AnimKey]) {
+        let mut nodes: Vec<NodeId> = keys.iter().map(|k| k.0).collect();
+        nodes.dedup();
+        let new = self.resolve_styles_for_animation(dom, document, nodes);
         let Some((old, layout)) = self.styles_and_layout_mut() else {
             return;
         };
@@ -461,6 +465,11 @@ pub(crate) fn script_animation(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
+    use rustomium_gfx::{Color, CpuRenderer, DisplayItem, DisplayList};
+    use rustomium_style::computed::StyleLookup as _;
+
     use super::Tick;
     use crate::incremental_tests::Page;
 
@@ -516,6 +525,100 @@ mod tests {
             // animations).
             let next = p.engine.animation_deadline();
             assert!(next.is_none_or(|t| t == 1000.0), "{what}: {next:?}");
+        }
+    }
+
+    /// A page-sized `backdrop-filter` over a small animation: only the part
+    /// of the backdrop that changed is filtered again, and the page looks
+    /// the same as with everything filtered.
+    #[test]
+    fn a_blurred_overlay_filters_only_what_changed_under_it() {
+        fn images(list: &DisplayList, out: &mut Vec<u32>) {
+            for item in list.items() {
+                match item {
+                    DisplayItem::Image { image, .. } => out.push(image.width() * image.height()),
+                    DisplayItem::List(l) => images(l, out),
+                    _ => {}
+                }
+            }
+        }
+        for filter in ["blur(3px)", "blur(5px) saturate(1.5) brightness(.8)", "invert(1)"] {
+            for scale in [1.0, 1.5] {
+                let mut p = Page::new(&format!(
+                    "{STYLE}<style>body {{ margin: 0 }}
+                     .o {{ position: fixed; inset: 0; background: rgba(0, 0, 0, .3);
+                           backdrop-filter: {filter} }}</style>
+                     <p>Some text around it, some text around it</p>
+                     <div style='margin: 40.3px 0 0 60.7px'><div class=a></div></div>
+                     <p style='color: green'>More text under it</p><div class=o></div>"
+                ));
+                p.engine.viewport.scale = scale;
+                p.engine.tick_animations(&p.dom, p.document, 0.0);
+                p.engine.paint(&p.dom, p.document);
+                for now in [100.0, 350.0, 900.0] {
+                    let what = format!("{filter} at {scale}, {now} ms");
+                    p.engine.tick_animations(&p.dom, p.document, now);
+                    let part = p.engine.paint(&p.dom, p.document);
+                    let mut sizes = Vec::new();
+                    images(&part.list, &mut sizes);
+                    assert_eq!(sizes.len(), 2, "{what}: the old result and a part");
+                    assert!(sizes[1] * 4 < sizes[0], "{what}: {sizes:?}");
+                    crate::svg::forget_filter_results();
+                    let whole = p.engine.paint(&p.dom, p.document);
+                    let mut sizes = Vec::new();
+                    images(&whole.list, &mut sizes);
+                    assert_eq!(sizes.len(), 1, "{what}: filtered as a whole");
+                    let draw = |list: &DisplayList| {
+                        let (w, h) = ((800.0 * scale) as u32, (600.0 * scale) as u32);
+                        CpuRenderer::new().render(list, w, h, scale, Color::WHITE).data
+                    };
+                    let (a, b) = (draw(&part.list), draw(&whole.list));
+                    let worst = a.iter().zip(&b).map(|(a, b)| a.abs_diff(*b)).max();
+                    assert!(worst <= Some(1), "{what}: off by {worst:?}");
+                    p.engine.tick_animations(&p.dom, p.document, now + 1.0);
+                    p.engine.paint(&p.dom, p.document);
+                }
+            }
+        }
+    }
+
+    /// The colour of a link animates: only it and what inherits from it
+    /// get new styles, the same as a restyle of everything gives.
+    #[test]
+    fn inherited_animations_restyle_only_their_subtree() {
+        let (mut p, tick) = running(
+            "<style>@keyframes c { from { color: rgb(200, 0, 0) } to { color: rgb(0, 0, 200) } }
+             #a { animation: c 1s linear infinite }</style>
+             <p id=before>x</p><div id=a><span id=in>y</span></div><p id=after>z</p>",
+        );
+        assert_eq!(tick, Tick::Repaint);
+        let find = |p: &Page, id: &str| {
+            p.dom
+                .descendants(p.document)
+                .find(|&n| {
+                    p.dom
+                        .element(n)
+                        .is_some_and(|e| e.attribute_ns(None, "id") == Some(id))
+                })
+                .expect("in the page")
+        };
+        let ids = ["before", "after", "a", "in"].map(|id| find(&p, id));
+        let styles = |p: &mut Page| {
+            let (s, _) = p.engine.styles_and_layout_mut().expect("styled");
+            ids.map(|n| s.element_styles(n).expect("styled").primary.clone())
+        };
+        let old = styles(&mut p);
+        let tick = p.engine.tick_animations(&p.dom, p.document, 500.0);
+        assert_eq!(tick, Tick::Repaint);
+        let new = styles(&mut p);
+        let same = |i: usize| Arc::ptr_eq(&old[i], &new[i]);
+        assert!(same(0) && same(1), "the others keep their styles");
+        assert!(!same(2) && !same(3), "the subtree is restyled");
+        assert_eq!(new[2].color, new[3].color);
+        let full = p.engine.resolve_all_styles(&p.dom, p.document);
+        for (n, new) in ids.iter().zip(&new) {
+            let full = &full.element_styles(*n).expect("styled").primary;
+            assert_eq!(full.color, new.color);
         }
     }
 
