@@ -2019,7 +2019,7 @@ pub(crate) fn document_base(vm: &Vm) -> String {
     }
 }
 
-fn bytes_of(vm: &mut Vm, v: &Value) -> JsResult<Option<Vec<u8>>> {
+pub(crate) fn bytes_of(vm: &mut Vm, v: &Value) -> JsResult<Option<Vec<u8>>> {
     match v {
         Value::Undefined | Value::Null => Ok(None),
         Value::Object(o) => {
@@ -2612,6 +2612,7 @@ const NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
     ("net", 7, n_net),
     ("netSync", 6, n_net_sync),
     ("netAbort", 1, n_net_abort),
+    ("integrityError", 3, crate::integrity::n_integrity_error),
     ("netStream", 10, crate::netstream::n_net_stream),
     ("netStreamAck", 2, crate::netstream::n_net_stream_ack),
     ("netStreamAbort", 1, crate::netstream::n_net_stream_abort),

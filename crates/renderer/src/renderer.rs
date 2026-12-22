@@ -839,8 +839,7 @@ impl Renderer {
                 {
                     let requests = doc.resource_loaded(key, payload);
                     for r in requests {
-                        self.loader
-                            .fetch_resource(generation, r.key, r.request, r.kind);
+                        self.loader.fetch_resource(generation, r);
                     }
                 }
             }
@@ -865,10 +864,14 @@ impl Renderer {
                 generation,
                 id,
                 body,
+                refused,
             } => {
                 if let Some(doc) = self.doc.as_mut()
                     && doc.loads == generation
                 {
+                    if let Some(why) = refused {
+                        doc.with_page(|p| p.console_error(&why));
+                    }
                     crate::view::script_trace("Script delivered", id, "");
                     doc.script_loaded(id, body);
                     self.process_outbox();
@@ -2531,7 +2534,13 @@ impl Renderer {
                     None => doc.frame_loaded(id, None),
                 }
             }
-            for (id, url, cors) in scripts {
+            for script in scripts {
+                let crate::view::ScriptFetch {
+                    id,
+                    url,
+                    cors,
+                    integrity,
+                } = script;
                 let request = Url::parse(&url)
                     .ok()
                     .and_then(|u| doc.request_for(&u, Destination::Script))
@@ -2540,7 +2549,8 @@ impl Renderer {
                     Some(r) => {
                         crate::view::script_trace("Script fetch sent", id, &url);
                         doc.script_fetches.insert(id);
-                        self.loader.fetch_script(generation, id, r, doc.encoding);
+                        self.loader
+                            .fetch_script(generation, id, r, doc.encoding, integrity);
                     }
                     None => {
                         doc.with_page(|p| p.fetch_complete(id, None));
@@ -2772,8 +2782,7 @@ impl Renderer {
             self.discovered_dom = doc.mark_discovered();
             let generation = doc.loads;
             for r in doc.discover(viewport) {
-                self.loader
-                    .fetch_resource(generation, r.key, r.request, r.kind);
+                self.loader.fetch_resource(generation, r);
             }
         }
         self.update_favicon();
@@ -2817,8 +2826,7 @@ impl Renderer {
         {
             let generation = doc.loads;
             for r in doc.discover_fonts() {
-                self.loader
-                    .fetch_resource(generation, r.key, r.request, r.kind);
+                self.loader.fetch_resource(generation, r);
             }
         }
         let Some(doc) = self.doc.as_mut() else { return };
@@ -2834,8 +2842,7 @@ impl Renderer {
         if doc.first_paint_done && doc.dirty {
             let generation = doc.loads;
             for r in doc.discover_fonts() {
-                self.loader
-                    .fetch_resource(generation, r.key, r.request, r.kind);
+                self.loader.fetch_resource(generation, r);
             }
         }
         if doc.wants_animation_frame() {
@@ -2908,8 +2915,7 @@ impl Renderer {
         doc.dispatch_animation_events();
         let generation = doc.loads;
         for r in doc.discover_css_images() {
-            self.loader
-                .fetch_resource(generation, r.key, r.request, r.kind);
+            self.loader.fetch_resource(generation, r);
         }
         let Some(doc) = self.doc.as_mut() else { return };
         doc.next_render_at = next_frame_after(cadence, Instant::now(), cost, parse_done);

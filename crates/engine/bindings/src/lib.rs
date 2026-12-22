@@ -44,6 +44,7 @@ pub mod gamepad;
 pub mod host_bridge;
 mod images;
 pub mod inspector;
+pub mod integrity;
 pub mod locks;
 pub mod media;
 pub mod mediajobs;

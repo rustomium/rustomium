@@ -2190,7 +2190,7 @@
         const url = N.resolve(String(input));
         if (url === null) throw new TypeError(`Failed to construct 'Request': Invalid URL '${input}'`);
         st = { url, method: 'GET', headers: new Headers(), body: null, mode: 'cors', credentials: 'same-origin',
-          cache: 'default', redirect: 'follow', referrer: 'about:client', signal: null, used: false };
+          cache: 'default', redirect: 'follow', referrer: 'about:client', integrity: '', signal: null, used: false };
       }
       if (init.method !== undefined) {
         const m = String(init.method);
@@ -2199,7 +2199,7 @@
         if (/^(CONNECT|TRACE|TRACK)$/i.test(m)) throw new TypeError(`'${m}' HTTP method is unsupported.`);
       }
       if (init.headers !== undefined) st.headers = new Headers(init.headers);
-      for (const k of ['mode', 'credentials', 'cache', 'redirect']) if (init[k] !== undefined) st[k] = String(init[k]);
+      for (const k of ['mode', 'credentials', 'cache', 'redirect', 'integrity']) if (init[k] !== undefined) st[k] = String(init[k]);
       if (!['default', 'no-store', 'reload', 'no-cache', 'force-cache', 'only-if-cached'].includes(st.cache)) {
         throw new TypeError(`Failed to construct 'Request': The provided value '${st.cache}' is not a valid enum value of type RequestCache.`);
       }
@@ -2222,6 +2222,7 @@
     get cache() { return hidden.get(this).cache; }
     get redirect() { return hidden.get(this).redirect; }
     get referrer() { return hidden.get(this).referrer; }
+    get integrity() { return hidden.get(this).integrity; }
     get destination() { return ''; }
     get signal() {
       const st = hidden.get(this);
@@ -2332,6 +2333,10 @@
       let controller = null;
       let finished = false; // the body ended, failed or was cancelled
       let unacked = 0;
+      // With integrity metadata nothing of the response is shown before
+      // the whole body arrived and matched: until then the response and
+      // the chunks wait here.
+      let held = st.integrity ? { response: null, chunks: [], size: 0 } : null;
       const stop = () => {
         finished = true;
         if (id) N.netStreamAbort(id);
@@ -2361,6 +2366,12 @@
           try { controller.error(reason); } catch (e) { /* closed meanwhile */ }
         }
       };
+      const refuse = (error) => {
+        stop();
+        held = null;
+        N.log('error', error);
+        reject(new TypeError('Failed to fetch'));
+      };
       id = N.netStream(st.method, st.url, flattenHeaders(st.headers), st.body, st.mode, st.credentials, st.cache,
         (kind, a, n) => {
           if (finished) return;
@@ -2368,19 +2379,48 @@
             case 'head': {
               const headers = new Headers();
               for (let i = 0; i + 1 < a.headers.length; i += 2) hidden.get(headers).list.push([a.headers[i].toLowerCase(), a.headers[i + 1]]);
-              response = Object.create(Response.prototype);
+              const r = Object.create(Response.prototype);
               const nullBody = a.type === 'opaque' || a.type === 'opaqueredirect' || st.method === 'HEAD'
                 || [101, 103, 204, 205, 304].includes(a.status);
-              hidden.set(response, { status: a.status, statusText: a.statusText, headers: immutable(headers), url: a.url,
+              hidden.set(r, { status: a.status, statusText: a.statusText, headers: immutable(headers), url: a.url,
                 type: a.type, redirected: a.redirected, used: false, body: nullBody ? null : { stream: body } });
+              if (held) {
+                if (nullBody) refuse(N.integrityError(st.integrity, st.url, null));
+                else held.response = r;
+                return;
+              }
+              response = r;
               resolve(response);
               return;
             }
             case 'chunk':
+              if (held) {
+                held.chunks[held.chunks.length] = new Uint8Array(a);
+                held.size += n;
+                N.netStreamAck(id, n);
+                return;
+              }
               unacked += n;
               try { controller.enqueue(new Uint8Array(a)); } catch (e) { /* cancelled */ }
               return;
             case 'end':
+              if (held) {
+                const whole = new Uint8Array(held.size);
+                let at = 0;
+                for (let i = 0; i < held.chunks.length; i++) {
+                  whole.set(held.chunks[i], at);
+                  at += held.chunks[i].length;
+                }
+                const error = N.integrityError(st.integrity, st.url, whole.buffer);
+                if (error !== undefined) {
+                  refuse(error);
+                  return;
+                }
+                response = held.response;
+                held = null;
+                if (at) controller.enqueue(whole);
+                resolve(response);
+              }
               finished = true;
               id = 0;
               if (signal) signal.removeEventListener('abort', onAbort);

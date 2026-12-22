@@ -343,7 +343,7 @@ fn hex(b: u8) -> Option<u8> {
 }
 
 /// Infra "forgiving-base64 decode".
-fn forgiving_base64(input: &[u8]) -> Option<Vec<u8>> {
+pub(crate) fn forgiving_base64(input: &[u8]) -> Option<Vec<u8>> {
     let mut s: Vec<u8> = input
         .iter()
         .copied()

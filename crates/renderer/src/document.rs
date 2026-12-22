@@ -194,6 +194,8 @@ pub(crate) struct ResourceRequest {
     pub(crate) key: u64,
     pub(crate) request: FetchRequest,
     pub(crate) kind: ResourceKind,
+    /// Its integrity metadata (empty: none).
+    pub(crate) integrity: String,
 }
 
 struct SheetEntry {
@@ -1682,6 +1684,7 @@ impl Document {
                 href: String,
                 blocking: bool,
                 cors: rustomium_script::CorsSetting,
+                integrity: String,
             },
             Image {
                 node: NodeId,
@@ -1802,6 +1805,10 @@ impl Document {
                                     cors: rustomium_script::CorsSetting::from_attribute(
                                         e.attribute("crossorigin"),
                                     ),
+                                    integrity: e
+                                        .attribute("integrity")
+                                        .unwrap_or_default()
+                                        .to_owned(),
                                 });
                                 seen_now.push((n, href));
                             }
@@ -1959,6 +1966,7 @@ impl Document {
                     href,
                     blocking,
                     cors,
+                    integrity,
                 } => {
                     let count = self.sheet_counts.entry(doc).or_default();
                     if *count >= MAX_STYLESHEETS {
@@ -1999,6 +2007,7 @@ impl Document {
                         key,
                         request,
                         kind: ResourceKind::Stylesheet(self.encoding),
+                        integrity,
                     });
                 }
                 Found::Image {
@@ -2072,6 +2081,7 @@ impl Document {
                         key,
                         request,
                         kind: ResourceKind::Image,
+                        integrity: String::new(),
                     });
                 }
             }
@@ -2127,6 +2137,7 @@ impl Document {
                 key,
                 request,
                 kind: ResourceKind::Image,
+                integrity: String::new(),
             });
             Some(key)
         });
@@ -2197,6 +2208,9 @@ impl Document {
             }
         }
         let payload = self.check_stylesheet_type(key, payload);
+        if let Payload::Refused(why) = &payload {
+            self.with_page(|p| p.console_error(why));
+        }
         let mut requests = Vec::new();
         // The `<link>` a stylesheet (or one of its imports) belongs to:
         // `load` or `error` fires at it once the whole tree is done.
@@ -2290,6 +2304,7 @@ impl Document {
                             key: child,
                             request,
                             kind: ResourceKind::Stylesheet(self.encoding),
+                            integrity: String::new(),
                         });
                     }
                 }
@@ -2349,7 +2364,7 @@ impl Document {
                 }
             }
             Payload::Font(_) => {}
-            Payload::Failed(reason) => {
+            Payload::Failed(reason) | Payload::Refused(reason) => {
                 if std::env::var_os("RUSTOMIUM_TRACE_RENDERER").is_some() {
                     eprintln!("rustomium-renderer: subresource {key} failed: {reason}");
                 }
@@ -2623,6 +2638,7 @@ impl Document {
             key,
             request,
             kind: ResourceKind::Font,
+            integrity: String::new(),
         })
     }
 

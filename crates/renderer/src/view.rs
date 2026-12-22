@@ -30,7 +30,7 @@ const ACTIVATION_DURATION: Duration = Duration::from_secs(5);
 pub(crate) struct Outbox {
     /// Script fetches (`<script src>`, module imports) with their CORS
     /// setting.
-    pub(crate) scripts: Vec<(FetchId, String, rustomium_script::CorsSetting)>,
+    pub(crate) scripts: Vec<ScriptFetch>,
     /// `fetch()` / XHR requests.
     pub(crate) net: Vec<(u64, NetRequest)>,
     /// Navigations, history traversals, popups and URL changes.
@@ -79,6 +79,16 @@ impl Outbox {
     pub(crate) fn has_fetches(&self) -> bool {
         !self.scripts.is_empty() || !self.net.is_empty() || !self.frames.is_empty()
     }
+}
+
+/// A script the page asked for.
+#[derive(Debug)]
+pub(crate) struct ScriptFetch {
+    pub(crate) id: FetchId,
+    pub(crate) url: String,
+    pub(crate) cors: rustomium_script::CorsSetting,
+    /// Its integrity metadata (empty: none).
+    pub(crate) integrity: String,
 }
 
 /// A media element's request for its player.
@@ -204,8 +214,11 @@ fn script_allowed(document: &Url, url: &Url) -> bool {
 /// The source of a `data:` script, decoded here: it needs no network, and
 /// the network protocol caps URLs at 2 MiB, which the `data:` URL of a
 /// large `Blob` (`URL.createObjectURL`) exceeds.
-fn data_script(url: &Url) -> Option<String> {
+///
+/// `None` also if it does not match its integrity metadata (if not empty).
+fn data_script(url: &Url, integrity: &str) -> Option<String> {
     let d = rustomium_net::data_url::process(url)?;
+    rustomium_bindings::integrity::check(integrity, "data:", false, &d.body).ok()?;
     Some(String::from_utf8_lossy(&d.body).into_owned())
 }
 
@@ -232,7 +245,7 @@ pub(crate) struct ScriptHost {
 
 impl Host for ScriptHost {
     fn fetch(&mut self, url: &str, id: FetchId) -> FetchResponse {
-        self.fetch_script(url, id, rustomium_script::CorsSetting::NoCors)
+        self.fetch_script(url, id, rustomium_script::CorsSetting::NoCors, "")
     }
 
     fn fetch_script(
@@ -240,15 +253,21 @@ impl Host for ScriptHost {
         url: &str,
         id: FetchId,
         cors: rustomium_script::CorsSetting,
+        integrity: &str,
     ) -> FetchResponse {
         match Url::parse(url) {
-            Ok(u) if u.scheme() == "data" => match data_script(&u) {
+            Ok(u) if u.scheme() == "data" => match data_script(&u, integrity) {
                 Some(src) => FetchResponse::Ready(src),
                 None => FetchResponse::Failed,
             },
             Ok(u) if script_allowed(&self.document, &u) => {
                 script_trace("Script requested", id, &u.href());
-                self.outbox.borrow_mut().scripts.push((id, u.href(), cors));
+                self.outbox.borrow_mut().scripts.push(ScriptFetch {
+                    id,
+                    url: u.href(),
+                    cors,
+                    integrity: integrity.to_owned(),
+                });
                 FetchResponse::Pending(id)
             }
             _ => FetchResponse::Failed,
@@ -256,9 +275,13 @@ impl Host for ScriptHost {
     }
 
     fn fetch_sync(&mut self, url: &str) -> Option<String> {
+        self.fetch_sync_with_integrity(url, "")
+    }
+
+    fn fetch_sync_with_integrity(&mut self, url: &str, integrity: &str) -> Option<String> {
         let u = Url::parse(url).ok()?;
         if u.scheme() == "data" {
-            return data_script(&u);
+            return data_script(&u, integrity);
         }
         if !script_allowed(&self.document, &u) {
             return None;
@@ -278,6 +301,7 @@ impl Host for ScriptHost {
             }
         };
         let response = self.net.fetch(request).ok()?;
+        crate::loader::check_integrity(&response, integrity).ok()?;
         // Module scripts are always UTF-8.
         response.ok().then(|| response.text())
     }
@@ -940,8 +964,8 @@ mod tests {
         let url = format!("data:text/javascript,{body}");
         assert!(url.len() > rustomium_net::protocol::MAX_URL_LENGTH);
         let u = Url::parse(&url).expect("parses");
-        assert_eq!(data_script(&u).as_deref(), Some(body.as_str()));
+        assert_eq!(data_script(&u, "").as_deref(), Some(body.as_str()));
         let b64 = Url::parse("data:text/javascript;base64,dmFyIHkgPSAyOw==").expect("parses");
-        assert_eq!(data_script(&b64).as_deref(), Some("var y = 2;"));
+        assert_eq!(data_script(&b64, "").as_deref(), Some("var y = 2;"));
     }
 }

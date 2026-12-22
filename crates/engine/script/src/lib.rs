@@ -185,10 +185,29 @@ impl CorsSetting {
 pub trait Host: std::fmt::Debug {
     /// Fetches `url` (an absolute URL) for a script element.
     fn fetch(&mut self, url: &str, id: FetchId) -> FetchResponse;
-    /// Fetches a script with its CORS setting (the default ignores it).
-    fn fetch_script(&mut self, url: &str, id: FetchId, cors: CorsSetting) -> FetchResponse {
+    /// Fetches a script with its CORS setting and its integrity metadata
+    /// (empty: none). A response that does not match the metadata is
+    /// [`FetchResponse::Failed`], or completes with no body later.
+    ///
+    /// The default ignores the CORS setting and checks the text it gets; it
+    /// fails a script it would have to check later.
+    fn fetch_script(
+        &mut self,
+        url: &str,
+        id: FetchId,
+        cors: CorsSetting,
+        integrity: &str,
+    ) -> FetchResponse {
         let _ = cors;
-        self.fetch(url, id)
+        match self.fetch(url, id) {
+            r if integrity.is_empty() => r,
+            FetchResponse::Ready(s)
+                if rustomium_bindings::integrity::matches(integrity, s.as_bytes()) =>
+            {
+                FetchResponse::Ready(s)
+            }
+            _ => FetchResponse::Failed,
+        }
     }
     /// Fetches the document of an `iframe`: a [`FetchResponse::Ready`] body
     /// is used right away; a [`FetchResponse::Pending`] one is delivered
@@ -201,6 +220,13 @@ pub trait Host: std::fmt::Debug {
     /// prefetched, dynamic `import()`); `None` if it failed.
     fn fetch_sync(&mut self, _url: &str) -> Option<String> {
         None
+    }
+    /// [`Host::fetch_sync`] of a script with integrity metadata (not
+    /// empty): `None` also if the response does not match it. The default
+    /// checks the text.
+    fn fetch_sync_with_integrity(&mut self, url: &str, integrity: &str) -> Option<String> {
+        self.fetch_sync(url)
+            .filter(|s| rustomium_bindings::integrity::matches(integrity, s.as_bytes()))
     }
 }
 
@@ -895,7 +921,8 @@ impl Page {
         }
     }
 
-    fn console_error(&mut self, text: &str) {
+    /// Reports an error to the page's console.
+    pub fn console_error(&mut self, text: &str) {
         let vm = self.rt.vm_mut();
         rustomium_bindings::dom::window::console_message(vm, "error", text);
     }

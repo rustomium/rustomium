@@ -150,6 +150,8 @@ pub(crate) struct Shared {
     module_unfetched: Cell<bool>,
     /// The import map's `imports` (specifier or prefix, URL).
     import_map: RefCell<Vec<(String, String)>>,
+    /// The import map's `integrity` (module URL, integrity metadata).
+    module_integrity: RefCell<Vec<(String, String)>>,
     /// Script-created parsers of same-origin frame documents
     /// (`frameDocument.open()` / `write()`), by document.
     frame_parsers: RefCell<std::collections::HashMap<NodeId, Parser>>,
@@ -196,6 +198,7 @@ impl Shared {
             modules: RefCell::new(std::collections::HashMap::new()),
             module_unfetched: Cell::new(false),
             import_map: RefCell::new(Vec::new()),
+            module_integrity: RefCell::new(Vec::new()),
             frame_parsers: RefCell::new(std::collections::HashMap::new()),
             frame_writes: RefCell::new(std::collections::HashMap::new()),
         })
@@ -298,26 +301,48 @@ impl Shared {
         }
     }
 
-    fn start_fetch(&self, url: &str) -> (Option<String>, bool, Option<FetchId>) {
-        self.start_fetch_with(url, crate::CorsSetting::NoCors)
-    }
-
     fn start_fetch_with(
         &self,
         url: &str,
         cors: crate::CorsSetting,
+        integrity: &str,
     ) -> (Option<String>, bool, Option<FetchId>) {
         let id = {
             let mut st = self.state.borrow_mut();
             st.next_fetch += 1;
             FetchId(st.next_fetch)
         };
-        match self.host.borrow_mut().fetch_script(url, id, cors) {
+        match self
+            .host
+            .borrow_mut()
+            .fetch_script(url, id, cors, integrity)
+        {
             FetchResponse::Ready(s) => (Some(s), false, None),
             FetchResponse::Document(d) => (Some(d.source), false, None),
             FetchResponse::Failed => (None, true, None),
             FetchResponse::Pending(id) => (None, false, Some(id)),
         }
+    }
+
+    /// Fetches a script now, checking its integrity metadata (if not empty).
+    fn fetch_now(&self, url: &str, integrity: &str) -> Option<String> {
+        let mut host = self.host.borrow_mut();
+        if integrity.is_empty() {
+            host.fetch_sync(url)
+        } else {
+            host.fetch_sync_with_integrity(url, integrity)
+        }
+    }
+
+    /// The integrity metadata the import map has for the module at `url`
+    /// (empty: none).
+    fn integrity_of_module(&self, url: &str) -> String {
+        self.module_integrity
+            .borrow()
+            .iter()
+            .find(|(u, _)| u == url)
+            .map(|(_, i)| i.clone())
+            .unwrap_or_default()
     }
 }
 
@@ -434,7 +459,7 @@ impl Shared {
                 None => Err(self.module_fetch_failed(&url)),
             };
         }
-        let fetched = self.host.borrow_mut().fetch_sync(&url);
+        let fetched = self.fetch_now(&url, &self.integrity_of_module(&url));
         self.modules
             .borrow_mut()
             .insert(url.clone(), fetched.clone());
@@ -465,7 +490,11 @@ impl Shared {
             if known {
                 continue;
             }
-            let (src, failed, fetch) = self.start_fetch_with(&dep, crate::CorsSetting::Anonymous);
+            let (src, failed, fetch) = self.start_fetch_with(
+                &dep,
+                crate::CorsSetting::Anonymous,
+                &self.integrity_of_module(&dep),
+            );
             match (src, fetch) {
                 (Some(src), _) => {
                     self.modules
@@ -860,7 +889,7 @@ fn run_frame_script(
     doc_url: &str,
     realm: oxide_js::vm::RealmId,
 ) -> JsResult<()> {
-    let (src, text, kind) = {
+    let (src, text, kind, integrity) = {
         let dom = s.env.dom.borrow();
         if !dom.contains(el) || !dom.is_connected(el) {
             return Ok(());
@@ -869,6 +898,7 @@ fn run_frame_script(
             dom.get_attribute(el, "src").map(str::to_owned),
             script_text(&dom, el),
             script_kind(&dom, el),
+            integrity_attribute(&dom, el).unwrap_or_default(),
         )
     };
     let Some(module) = kind else {
@@ -888,7 +918,7 @@ fn run_frame_script(
             let Some(url) = resolve(src) else {
                 return fire_element_event(vm, el, "error");
             };
-            match s.host.borrow_mut().fetch_sync(&url) {
+            match s.fetch_now(&url, &integrity) {
                 Some(body) => (body, url),
                 None => return fire_element_event(vm, el, "error"),
             }
@@ -1110,8 +1140,9 @@ fn open_document(vm: &mut Vm, s: &Rc<Shared>) {
 }
 
 /// Registers an import map (`<script type="importmap">`): its `imports`
-/// entries, with addresses resolved against the document URL. `scopes` are
-/// ignored.
+/// entries, with addresses resolved against the document URL, and its
+/// `integrity` metadata by module URL (an earlier map's entry for a URL
+/// stays). `scopes` are ignored.
 fn register_import_map(vm: &mut Vm, s: &Rc<Shared>, text: &str) -> JsResult<()> {
     use oxide_js::vm::PropertyKey;
     let global = Value::Object(vm.current_realm().global);
@@ -1122,20 +1153,39 @@ fn register_import_map(vm: &mut Vm, s: &Rc<Shared>, text: &str) -> JsResult<()> 
         Err(Throw::Halt(h)) => return Err(Throw::Halt(h)),
         Err(t) => return events::report_exception(vm, t),
     };
-    let imports = vm.get_v(&map, &PropertyKey::from_static("imports"))?;
-    let Value::Object(o) = imports else {
-        return Ok(());
+    let mut strings = |name: &'static str| -> JsResult<Vec<(String, String)>> {
+        let list = vm.get_v(&map, &PropertyKey::from_static(name))?;
+        let Value::Object(o) = list else {
+            return Ok(Vec::new());
+        };
+        let mut entries = Vec::new();
+        for k in vm.own_property_keys(o)? {
+            if let Value::String(v) = vm.get(o, &k, &list)? {
+                entries.push((k.to_js_string().to_rust_string(), v.to_rust_string()));
+            }
+        }
+        Ok(entries)
     };
-    let mut entries = Vec::new();
-    for k in vm.own_property_keys(o)? {
-        let v = vm.get(o, &k, &imports)?;
-        let Value::String(addr) = v else { continue };
-        let key = k.to_js_string().to_rust_string();
-        let addr = s.resolve(addr.to_rust_string().trim());
-        entries.push((key, addr));
+    let imports = strings("imports")?;
+    let integrity = strings("integrity")?;
+    s.import_map
+        .borrow_mut()
+        .extend(imports.into_iter().map(|(k, v)| (k, s.resolve(v.trim()))));
+    let mut known = s.module_integrity.borrow_mut();
+    for (key, metadata) in integrity {
+        // (A bare specifier is no URL: such an entry means nothing.)
+        if let Ok(url) = resolve_module_with(&[], &s.url, &key)
+            && !known.iter().any(|(u, _)| *u == url)
+        {
+            known.push((url, metadata));
+        }
     }
-    s.import_map.borrow_mut().extend(entries);
     Ok(())
+}
+
+/// The `integrity` attribute of a script element.
+fn integrity_attribute(dom: &Dom, el: NodeId) -> Option<String> {
+    dom.get_attribute(el, "integrity").map(str::to_owned)
 }
 
 /// `Some(false)` for classic scripts, `Some(true)` for module scripts,
@@ -1216,7 +1266,7 @@ fn prepare_script(vm: &mut Vm, s: &Rc<Shared>, el: NodeId, parser_inserted: bool
         };
         return register_import_map(vm, s, &text);
     }
-    let (eligible, src, text, is_async, is_defer, module, cors) = {
+    let (eligible, src, text, is_async, is_defer, module, cors, integrity) = {
         let dom = s.env.dom.borrow();
         if !dom.contains(el) || !dom.is_connected(el) {
             return Ok(());
@@ -1241,6 +1291,7 @@ fn prepare_script(vm: &mut Vm, s: &Rc<Shared>, el: NodeId, parser_inserted: bool
             dom.get_attribute(el, "defer").is_some(),
             kind == Some(true),
             crate::CorsSetting::from_attribute(dom.get_attribute(el, "crossorigin")),
+            integrity_attribute(&dom, el),
         )
     };
     {
@@ -1268,6 +1319,7 @@ fn prepare_script(vm: &mut Vm, s: &Rc<Shared>, el: NodeId, parser_inserted: bool
                     crate::CorsSetting::UseCredentials => crate::CorsSetting::UseCredentials,
                     _ => crate::CorsSetting::Anonymous,
                 },
+                &integrity.unwrap_or_else(|| s.integrity_of_module(&url)),
             ),
             None => (Some(text), false, None),
         };
@@ -1301,7 +1353,7 @@ fn prepare_script(vm: &mut Vm, s: &Rc<Shared>, el: NodeId, parser_inserted: bool
         return Ok(());
     }
     let url = s.resolve(src.trim());
-    let (source, failed, fetch) = s.start_fetch_with(&url, cors);
+    let (source, failed, fetch) = s.start_fetch_with(&url, cors, &integrity.unwrap_or_default());
     let pending = PendingScript {
         element: el,
         url,
@@ -2054,7 +2106,7 @@ pub(crate) fn load_xml(
 }
 
 fn prepare_script_xml(vm: &mut Vm, s: &Rc<Shared>, el: NodeId) -> JsResult<()> {
-    let (src, text) = {
+    let (src, text, integrity) = {
         let dom = s.env.dom.borrow();
         if !dom.contains(el) || !dom.is_connected(el) {
             return Ok(());
@@ -2066,7 +2118,8 @@ fn prepare_script_xml(vm: &mut Vm, s: &Rc<Shared>, el: NodeId) -> JsResult<()> {
                     .and_then(|e| e.attribute_ns(Some(&rustomium_dom::Namespace::XLink), "href"))
             })
             .map(str::to_owned);
-        (src, script_text(&dom, el))
+        let integrity = integrity_attribute(&dom, el).unwrap_or_default();
+        (src, script_text(&dom, el), integrity)
     };
     if !s.env.state.borrow_mut().started_scripts.insert(el) {
         return Ok(());
@@ -2074,7 +2127,8 @@ fn prepare_script_xml(vm: &mut Vm, s: &Rc<Shared>, el: NodeId) -> JsResult<()> {
     match src {
         Some(src) => {
             let url = s.resolve(src.trim());
-            let (source, failed, fetch) = s.start_fetch(&url);
+            let (source, failed, fetch) =
+                s.start_fetch_with(&url, crate::CorsSetting::NoCors, &integrity);
             run_pending(
                 vm,
                 s,

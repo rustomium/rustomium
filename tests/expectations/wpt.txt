@@ -86138,18 +86138,6 @@ fetch/api/basic/http-response-code.any.html#Fetch on 425 response should not be 
 fetch/api/basic/http-response-code.any.serviceworker.html#Fetch on 425 response should not be retried for non TLS early data.
 fetch/api/basic/http-response-code.any.sharedworker.html#Fetch on 425 response should not be retried for non TLS early data.
 fetch/api/basic/http-response-code.any.worker.html#Fetch on 425 response should not be retried for non TLS early data.
-fetch/api/basic/integrity.sub.any.html#Invalid integrity
-fetch/api/basic/integrity.sub.any.html#Multiple integrities: both are invalid
-fetch/api/basic/integrity.sub.any.html#Multiple integrities: invalid stronger than valid
-fetch/api/basic/integrity.sub.any.html#SHA-* integrity for opaque response
-fetch/api/basic/integrity.sub.any.sharedworker.html#Invalid integrity
-fetch/api/basic/integrity.sub.any.sharedworker.html#Multiple integrities: both are invalid
-fetch/api/basic/integrity.sub.any.sharedworker.html#Multiple integrities: invalid stronger than valid
-fetch/api/basic/integrity.sub.any.sharedworker.html#SHA-* integrity for opaque response
-fetch/api/basic/integrity.sub.any.worker.html#Invalid integrity
-fetch/api/basic/integrity.sub.any.worker.html#Multiple integrities: both are invalid
-fetch/api/basic/integrity.sub.any.worker.html#Multiple integrities: invalid stronger than valid
-fetch/api/basic/integrity.sub.any.worker.html#SHA-* integrity for opaque response
 fetch/api/basic/keepalive.any.html
 fetch/api/basic/keepalive.any.html#[keepalive] simple GET request on 'load' [no payload]
 fetch/api/basic/keepalive.any.html#[keepalive] simple GET request on 'pagehide' [no payload]
@@ -95138,7 +95126,6 @@ html/semantics/scripting-1/the-script-element/json-module/cors-crossorigin-reque
 html/semantics/scripting-1/the-script-element/json-module/cors-crossorigin-requests.html#Imported JSON module, cross-origin, missing CORS ACAO header
 html/semantics/scripting-1/the-script-element/json-module/credentials.sub.html#JSON Modules should be loaded with or without the credentials based on the same-origin-ness and the crossOrigin attribute
 html/semantics/scripting-1/the-script-element/json-module/http-accept-header.sub.html
-html/semantics/scripting-1/the-script-element/json-module/integrity.html#The integrity attribute must be verified on the top-level of a module loading a JSON module and not allow it to execute when there's a mismatch
 html/semantics/scripting-1/the-script-element/json-module/invalid-content-type.any.html#Try importing JSON module as JavaScript with MIME type application/ecmascript
 html/semantics/scripting-1/the-script-element/json-module/invalid-content-type.any.html#Try importing JSON module as JavaScript with MIME type application/javascript
 html/semantics/scripting-1/the-script-element/json-module/invalid-content-type.any.html#Try importing JSON module as JavaScript with MIME type application/x-ecmascript

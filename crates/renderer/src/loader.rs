@@ -15,6 +15,7 @@ use rustomium_gfx::Image;
 use rustomium_net::{FetchEvent, FetchRequest, NetClient, NetError, ResponseHead};
 use tokio::sync::{Semaphore, watch};
 
+use crate::document::ResourceRequest;
 use crate::encoding;
 use crate::image_decode;
 use crate::protocol::ToRenderer;
@@ -65,6 +66,9 @@ pub(crate) enum Payload {
     /// A decoded web font (OpenType data).
     Font(std::sync::Arc<Vec<u8>>),
     Failed(String),
+    /// It does not match its integrity metadata: failed, and why, for the
+    /// page's console.
+    Refused(String),
 }
 
 /// Everything the renderer's main loop reacts to.
@@ -101,6 +105,9 @@ pub(crate) enum Event {
         generation: u64,
         id: rustomium_script::FetchId,
         body: Option<String>,
+        /// Why it was refused, if it does not match its integrity
+        /// metadata (for the page's console).
+        refused: Option<String>,
     },
     /// A frame's response is a PDF (shown by the viewer, see
     /// `Document::frame_pdf_loaded`).
@@ -146,6 +153,20 @@ pub(crate) struct Loader {
     /// documents, `fetch()` / XHR responses) sent so far: the page's run of
     /// tasks ends early once it moves on (see [`Loader::task_results`]).
     task_results: Arc<std::sync::atomic::AtomicU64>,
+}
+
+/// Checks a response against the integrity metadata of its request (empty:
+/// none); `Err` is the reason for the page's console.
+pub(crate) fn check_integrity(
+    response: &rustomium_net::Response,
+    integrity: &str,
+) -> Result<(), String> {
+    use rustomium_net::ResponseType;
+    let opaque = matches!(
+        response.response_type,
+        ResponseType::Opaque | ResponseType::OpaqueRedirect
+    );
+    rustomium_bindings::integrity::check(integrity, &response.url, opaque, &response.body)
 }
 
 type Fetched = Result<rustomium_net::Response, NetError>;
@@ -312,13 +333,15 @@ impl Loader {
     }
 
     /// Fetches a classic script; the body is decoded with the BOM, the
-    /// `charset` parameter or the document's encoding.
+    /// `charset` parameter or the document's encoding. A response that does
+    /// not match the `integrity` metadata (if not empty) is a failure.
     pub(crate) fn fetch_script(
         &self,
         generation: u64,
         id: rustomium_script::FetchId,
         request: FetchRequest,
         fallback: &'static Encoding,
+        integrity: String,
     ) {
         let net = self.net.clone();
         let events = self.events.clone();
@@ -328,26 +351,31 @@ impl Loader {
         let sw = crate::workers::interception();
         let pre = self.take_preload(&request);
         self.runtime.spawn(async move {
+            // The script, or why it was refused (`None`: another failure).
             let work = async {
                 let response = match pre {
                     Some(rx) => preloaded(rx).await,
                     None => crate::workers::fetch(&net, sw.as_deref(), generation, request).await,
                 }
-                .ok()?;
+                .map_err(|_| None)?;
                 if !response.ok() {
-                    return None;
+                    return Err(None);
                 }
+                check_integrity(&response, &integrity).map_err(Some)?;
                 let charset = response
                     .mime_type()
                     .and_then(|m| m.parameter("charset").map(str::to_owned));
-                Some(encoding::decode_script(
+                Ok(encoding::decode_script(
                     &response.body,
                     charset.as_deref(),
                     fallback,
                 ))
             };
-            let body = tokio::select! {
-                b = work => b,
+            let (body, refused) = tokio::select! {
+                r = work => match r {
+                    Ok(body) => (Some(body), None),
+                    Err(refused) => (None, refused),
+                },
                 () = cancelled(cancel, generation) => return,
             };
             crate::view::script_trace("Script body received", id, "");
@@ -355,6 +383,7 @@ impl Loader {
                 generation,
                 id,
                 body,
+                refused,
             });
             results.fetch_add(1, std::sync::atomic::Ordering::Release);
         });
@@ -524,13 +553,13 @@ impl Loader {
     }
 
     /// Fetches (and for images, decodes) a subresource.
-    pub(crate) fn fetch_resource(
-        &self,
-        generation: u64,
-        key: u64,
-        request: FetchRequest,
-        kind: ResourceKind,
-    ) {
+    pub(crate) fn fetch_resource(&self, generation: u64, resource: ResourceRequest) {
+        let ResourceRequest {
+            key,
+            request,
+            kind,
+            integrity,
+        } = resource;
         let net = self.net.clone();
         let events = self.events.clone();
         let cancel = self.generation.subscribe();
@@ -568,6 +597,9 @@ impl Loader {
                 // next download may start meanwhile.)
                 if !response.ok() {
                     return Payload::Failed(format!("HTTP {}", response.status));
+                }
+                if let Err(why) = check_integrity(&response, &integrity) {
+                    return Payload::Refused(why);
                 }
                 match kind {
                     ResourceKind::Stylesheet(environment) => {

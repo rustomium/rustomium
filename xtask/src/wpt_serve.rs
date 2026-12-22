@@ -1181,7 +1181,29 @@ impl WptView {
                         continue;
                     }
                     sheets.links.insert(n, url.clone());
-                    match self.load_sheet(&url, None, 0, faces) {
+                    // (The text of a sheet with integrity metadata is
+                    // checked first, as the renderer's loader does.)
+                    let integrity = e.attribute("integrity").unwrap_or_default();
+                    let intact = integrity.is_empty() || {
+                        let mode = match e.attribute("crossorigin") {
+                            Some(_) => "cors",
+                            None => "no-cors",
+                        };
+                        let request = NetRequest {
+                            method: "GET".into(),
+                            url: url.clone(),
+                            mode: mode.into(),
+                            ..NetRequest::default()
+                        };
+                        let r = respond(&self.root, &self.url, &request);
+                        let opaque = matches!(r.kind.as_str(), "opaque" | "error");
+                        rustomium_bindings::integrity::check(integrity, &url, opaque, &r.body)
+                            .is_ok()
+                    };
+                    let sheet = intact
+                        .then(|| self.load_sheet(&url, None, 0, faces))
+                        .flatten();
+                    match sheet {
                         Some(sheet) => self.layout.set_external_stylesheet(n, Arc::new(sheet)),
                         None => self.layout.remove_external_stylesheet(n),
                     }

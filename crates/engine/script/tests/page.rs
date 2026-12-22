@@ -753,3 +753,53 @@ fn inline_style_and_style_attribute_stay_in_sync() {
         ]
     );
 }
+
+/// Scripts with `integrity` metadata run only if they match it: classic
+/// ones, modules, imports the import map has metadata for, and scripts of
+/// frame documents.
+#[test]
+fn scripts_run_only_if_they_match_their_integrity() {
+    const A: &str = "console.log('a');";
+    const A_DIGEST: &str = "sha256-QJJcQK34rjFk0UdgeQE9PuJZrZ6J/G1S25Vzk9HRKdU=";
+    const WRONG: &str = "sha256-DA60MzBixCYjqVk0k/qdi/IBsFekns6En1L2q5wvNCs=";
+    let mut p = page_with(&[
+        ("a.js", A),
+        ("m.js", "import './dep.js'; console.log('m');"),
+        ("dep.js", "console.log('dep');"),
+        ("other.js", "import './free.js'; console.log('other');"),
+        ("free.js", "console.log('free');"),
+        ("lazy.js", "console.log('lazy');"),
+    ]);
+    let html = r#"
+        <script type=importmap>{"integrity": {"./dep.js": "WRONG", "./lazy.js": "WRONG", "free.js": "WRONG"}}</script>
+        <script src=a.js integrity="GOOD" onload="console.log('good load')"></script>
+        <script src=a.js integrity="WRONG" onerror="console.log('bad error')"></script>
+        <script src=a.js integrity="md5-x" onload="console.log('unknown load')"></script>
+        <script type=module src=m.js onerror="console.log('m error')"></script>
+        <script type=module src=other.js onload="console.log('other load')"></script>
+        <script type=module>import('./lazy.js').catch(() => console.log('lazy refused'));</script>
+        <iframe srcdoc="<script>console.log = parent.console.log</script>
+          <script src=a.js integrity='WRONG' onerror=&quot;console.log('frame error')&quot;></script>"></iframe>"#;
+    p.load(
+        &html.replace("GOOD", A_DIGEST).replace("WRONG", WRONG),
+        1000.0,
+    );
+    let mut out = log(&mut p);
+    let classic: Vec<String> = out.drain(..5).collect();
+    assert_eq!(
+        classic,
+        ["a", "good load", "bad error", "a", "unknown load"]
+    );
+    out.sort();
+    assert_eq!(
+        out,
+        [
+            "frame error",
+            "free",
+            "lazy refused",
+            "m error",
+            "other",
+            "other load"
+        ]
+    );
+}
