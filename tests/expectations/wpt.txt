@@ -266,24 +266,8 @@ clipboard-apis/idlharness.https.window.html#ClipboardItem interface: operation s
 clipboard-apis/idlharness.https.window.html#Navigator interface: attribute clipboard
 clipboard-apis/idlharness.https.window.html#Stringification of navigator.clipboard
 clipboard-apis/idlharness.https.window.html#Stringification of new ClipboardEvent("x")
-clipboard-apis/permissions-policy/clipboard-read/clipboard-read-disabled-by-permissions-policy.tentative.https.sub.html#Permissions-Policy header clipboard-read=() disallows cross-origin iframes.
-clipboard-apis/permissions-policy/clipboard-read/clipboard-read-disabled-by-permissions-policy.tentative.https.sub.html#Permissions-Policy header clipboard-read=() disallows same-origin iframes.
 clipboard-apis/permissions-policy/clipboard-read/clipboard-read-disabled-by-permissions-policy.tentative.https.sub.html#Permissions-Policy header clipboard-read=() disallows the top-level document.
-clipboard-apis/permissions-policy/clipboard-read/clipboard-read-enabled-by-permissions-policy-attribute-cross-origin-tentative.https.sub.html#Permissions policy "clipboard-read" can be enabled in cross-origin iframe using allow="clipboard-read" attribute
-clipboard-apis/permissions-policy/clipboard-read/clipboard-read-enabled-by-permissions-policy-attribute-tentative.https.sub.html#Permissions policy "clipboard-read" can be enabled in same-origin iframe using allow="clipboard-read" attribute
-clipboard-apis/permissions-policy/clipboard-read/clipboard-read-enabled-by-permissions-policy-cross-origin-tentative.https.sub.html#Permissions-Policy header clipboard-read=* allows cross-origin iframes.
-clipboard-apis/permissions-policy/clipboard-read/clipboard-read-enabled-by-permissions-policy.tentative.https.sub.html#Permissions-Policy header clipboard-read=* allows same-origin iframes.
-clipboard-apis/permissions-policy/clipboard-read/clipboard-read-enabled-on-self-origin-by-permissions-policy.tentative.https.sub.html#Permissions-Policy header clipboard-read=self allows same-origin iframes.
-clipboard-apis/permissions-policy/clipboard-read/clipboard-read-enabled-on-self-origin-by-permissions-policy.tentative.https.sub.html#Permissions-Policy header clipboard-read=self disallows cross-origin iframes.
-clipboard-apis/permissions-policy/clipboard-write/clipboard-write-disabled-by-permissions-policy.tentative.https.sub.html#Permissions-Policy header clipboard-write=() disallows cross-origin iframes.
-clipboard-apis/permissions-policy/clipboard-write/clipboard-write-disabled-by-permissions-policy.tentative.https.sub.html#Permissions-Policy header clipboard-write=() disallows same-origin iframes.
 clipboard-apis/permissions-policy/clipboard-write/clipboard-write-disabled-by-permissions-policy.tentative.https.sub.html#Permissions-Policy header clipboard-write=() disallows the top-level document.
-clipboard-apis/permissions-policy/clipboard-write/clipboard-write-enabled-by-permissions-policy-attribute-cross-origin-tentative.https.sub.html#Permissions policy "clipboard-write" can be enabled in cross-origin iframe using allow="clipboard-write" attribute
-clipboard-apis/permissions-policy/clipboard-write/clipboard-write-enabled-by-permissions-policy-attribute-tentative.https.sub.html#Permissions policy "clipboard-write" can be enabled in same-origin iframe using allow="clipboard-write" attribute
-clipboard-apis/permissions-policy/clipboard-write/clipboard-write-enabled-by-permissions-policy-cross-origin-tentative.https.sub.html#Permissions-Policy header clipboard-write=* allows cross-origin iframes.
-clipboard-apis/permissions-policy/clipboard-write/clipboard-write-enabled-by-permissions-policy.tentative.https.sub.html#Permissions-Policy header clipboard-write=* allows same-origin iframes.
-clipboard-apis/permissions-policy/clipboard-write/clipboard-write-enabled-on-self-origin-by-permissions-policy.tentative.https.sub.html#Permissions-Policy header clipboard-write=self allows same-origin iframes.
-clipboard-apis/permissions-policy/clipboard-write/clipboard-write-enabled-on-self-origin-by-permissions-policy.tentative.https.sub.html#Permissions-Policy header clipboard-write=self disallows cross-origin iframes.
 close-watcher/iframes/dialog-cross-origin-nn.html#dialog-cross-origin-nn
 close-watcher/iframes/dialog-cross-origin-ynn.html#dialog-cross-origin-ynn
 close-watcher/iframes/dialog-cross-origin-ynyn.html#dialog-cross-origin-ynyn
@@ -3375,11 +3359,8 @@ css/css-animations/animation-in-offscreen-iframe.html
 css/css-animations/animation-in-offscreen-iframe.html#An animation continues after its iframe subtree moves offscreen and back onscreen
 css/css-animations/animation-iteration-count-calc.html#calc() should be accepted in animation-iteration-count.
 css/css-animations/animation-iteration-event-001.html
-css/css-animations/animation-iteration-event-001.html#Got the expected elapsedTime in the correct order
 css/css-animations/animation-iteration-event-002.html
-css/css-animations/animation-iteration-event-002.html#By the time the finite animation ends, the infinite one had identical elapsedTime
 css/css-animations/animation-play-state-005.tentative.html
-css/css-animations/animation-play-state-005.tentative.html#CSS animation should not restart after resetting its animation-play-state
 css/css-animations/animation-restarted-after-changing-iteration-count-after-completion.html#Setting 'animation-iteration-count: infinite' after a CSS Animation is completed restarts the animation.
 css/css-animations/animationevent-interface.html#animationName set to [1, 2, 3]
 css/css-animations/animationevent-interface.html#animationName set to []
@@ -3405,15 +3386,11 @@ css/css-animations/animationevent-interface.html#elapsedTime set to true
 css/css-animations/animationevent-marker-pseudoelement.html
 css/css-animations/animationevent-marker-pseudoelement.html#AnimationEvent should have the correct pseudoElement memeber
 css/css-animations/animationevent-pseudoelement.html
-css/css-animations/animationevent-pseudoelement.html#AnimationEvent should have the correct pseudoElement memeber
 css/css-animations/animationevent-types.html
 css/css-animations/animationevent-types.html#animationend event is instanceof AnimationEvent
 css/css-animations/animationevent-types.html#animationiteration event is instanceof AnimationEvent
 css/css-animations/animationevent-types.html#animationstart event is instanceof AnimationEvent
 css/css-animations/cancel-events-on-remove.html
-css/css-animations/cancel-events-on-remove.html#Ancestor removal: animationcancel and transitioncancel are fired asynchronously
-css/css-animations/cancel-events-on-remove.html#CSS animation: animationcancel event is fired asynchronously on element remove
-css/css-animations/cancel-events-on-remove.html#CSS transition: transitioncancel event is fired asynchronously on element remove
 css/css-animations/cancel-events-on-remove.html#Re-parenting: animationcancel is fired asynchronously
 css/css-animations/cancel-events-on-remove.html#Web Animations: cancel event on Animation object is fired asynchronously on element remove
 css/css-animations/computed-style-animation-parsing.html#Test a non-conflicting animation name.
@@ -3425,17 +3402,10 @@ css/css-animations/computed-style-animation-parsing.html#Test an animation name 
 css/css-animations/computed-style-animation-parsing.html#Test animation name being empty.
 css/css-animations/dialog-animation.html#CSS Animations tied to <dialog open> are canceled and restarted as the dialog is hidden and shown
 css/css-animations/dialog-backdrop-animation.html#CSS Animations on a <dialog> ::backdrop are canceled and restarted as the dialog is hidden and shown
-css/css-animations/display-contents-animates.html#Animations inside of display:contents should work properly.
 css/css-animations/display-interpolation.html#CSS Animations: property <display> from [block] to [none] at (0.9) should be [block]
 css/css-animations/display-interpolation.html#CSS Animations: property <display> from [none] to [block] at (0.1) should be [block]
 css/css-animations/display-interpolation.html#CSS Transitions with transition: all: property <display> from [block] to [none] at (0.9) should be [block]
-css/css-animations/display-interpolation.html#CSS Transitions with transition: all: property <display> from [none] to [block] at (-1) should be [block]
-css/css-animations/display-interpolation.html#CSS Transitions with transition: all: property <display> from [none] to [block] at (0) should be [block]
-css/css-animations/display-interpolation.html#CSS Transitions with transition: all: property <display> from [none] to [block] at (0.1) should be [block]
 css/css-animations/display-interpolation.html#CSS Transitions: property <display> from [block] to [none] at (0.9) should be [block]
-css/css-animations/display-interpolation.html#CSS Transitions: property <display> from [none] to [block] at (-1) should be [block]
-css/css-animations/display-interpolation.html#CSS Transitions: property <display> from [none] to [block] at (0) should be [block]
-css/css-animations/display-interpolation.html#CSS Transitions: property <display> from [none] to [block] at (0.1) should be [block]
 css/css-animations/display-interpolation.html#Web Animations: property <display> from [block] to [none] at (0.9) should be [block]
 css/css-animations/display-interpolation.html#Web Animations: property <display> from [none] to [block] at (0.1) should be [block]
 css/css-animations/display-none-animation-finished.html#CSS animation keeping display:none element visible finishes without canceling
@@ -3443,8 +3413,6 @@ css/css-animations/display-none-animation-finished.html#On-demand style flush to
 css/css-animations/display-none-dont-cancel-pseudo.tentative.html#A CSS Animation on a pseudo-element animating to "display: none" with "fill: forwards" remains active after animation completion.
 css/css-animations/display-none-dont-cancel.tentative.html#A CSS variable of display:none animating to display:inline should be inline for the whole animation.
 css/css-animations/display-none-dont-cancel.tentative.html#Animating a variable of "none" which gets set to display elsewhere should not cancel the animation.
-css/css-animations/display-none-dont-cancel.tentative.html#Animating from display:none to display:none should not cancel the animation.
-css/css-animations/display-none-dont-cancel.tentative.html#Animating from display:none to display:none with an intermediate variable should not cancel the animation.
 css/css-animations/display-none-dont-cancel.tentative.html#display:none animating to display:inline should be inline for the whole animation.
 css/css-animations/display-none-prevents-starting-in-subtree.html#Elements in a "display: none" tree cannot start CSS Animations.
 css/css-animations/display-none-to-display-block-dont-cancel.tentative.html#display:none animating to display:block should be block for the whole animation.
@@ -7299,7 +7267,6 @@ css/css-borders/border-shape/border-shape-overflow-clip-margin-hit-test-ref-boxe
 css/css-borders/border-shape/border-shape-overflow-clip-margin-hit-test-ref-boxes.html#overflow-clip-margin with padding-box reference (inside)
 css/css-borders/border-shape/border-shape-overflow-clip-margin-hit-test.html#Hit testing child with border-shape circle + overflow-clip-margin
 css/css-borders/border-shape/border-shape-replaced-hit-test.html#CSS Borders Test: hit testing border-shape on replaced element
-css/css-borders/border-shape/border-shape-stacking-context-hit-test.html#:hover triggered at circle centre
 css/css-borders/border-shape/border-shape-stacking-context-hit-test.html#bottom-right corner outside circle does not hit target
 css/css-borders/border-shape/border-shape-stacking-context-hit-test.html#point inside child bounds but outside circle does not hit child or target
 css/css-borders/border-shorthand-keyword.html#border related properties with var()
@@ -11471,14 +11438,8 @@ css/css-contain/content-visibility/content-visibility-svg-path.html#checkEnclosu
 css/css-contain/content-visibility/content-visibility-svg-path.html#checkIntersection() should return true in a c-v:hidden subtree.
 css/css-contain/content-visibility/content-visibility-svg-path.html#getEnclosureList() should return items in a c-v:hidden subtree.
 css/css-contain/content-visibility/content-visibility-svg-path.html#getIntersectionList() should return items in a c-v:hidden subtree.
-css/css-contain/content-visibility/content-visibility-svg-path.html#getPointAtLength() should return nonzero values in a c-v:hidden subtree.
-css/css-contain/content-visibility/content-visibility-svg-path.html#getTotalLength() should return nonzero value in a c-v:hidden subtree.
-css/css-contain/content-visibility/content-visibility-svg-path.html#isPointInFill() should return true in a c-v:hidden subtree.
 css/css-contain/content-visibility/content-visibility-svg-path.html#isPointInStroke() should return true in a c-v:hidden subtree.
 css/css-contain/content-visibility/content-visibility-svg-path.html#path getBBox() should return nonzero values in a c-v:hidden subtree.
-css/css-contain/content-visibility/content-visibility-svg-rect.html#getPointAtLength() should return nonzero values in a c-v:hidden subtree.
-css/css-contain/content-visibility/content-visibility-svg-rect.html#getTotalLength() should return nonzero value in a c-v:hidden subtree.
-css/css-contain/content-visibility/content-visibility-svg-rect.html#isPointInFill() should return true in a c-v:hidden subtree.
 css/css-contain/content-visibility/content-visibility-svg-rect.html#isPointInStroke() should return true in a c-v:hidden subtree.
 css/css-contain/content-visibility/content-visibility-svg-text.html#getCTM() should return nonzero values in a c-v:hidden subtree.
 css/css-contain/content-visibility/content-visibility-svg-text.html#getCharNumAtPosition() should return nonzero values in a c-v:hidden subtree.
@@ -11812,9 +11773,6 @@ css/css-display/accessibility/display-contents-widget-container-roles.html#Role:
 css/css-display/animations/display-interpolation-none.html#CSS Animations: property <display> from [none] to [flex] at (0.3) should be [flex]
 css/css-display/animations/display-interpolation-none.html#CSS Transitions: property <display> from [flex] to [none] at (0.5) should be [flex]
 css/css-display/animations/display-interpolation-none.html#CSS Transitions: property <display> from [flex] to [none] at (0.7) should be [flex]
-css/css-display/animations/display-interpolation-none.html#CSS Transitions: property <display> from [none] to [flex] at (-0.3) should be [flex]
-css/css-display/animations/display-interpolation-none.html#CSS Transitions: property <display> from [none] to [flex] at (0) should be [flex]
-css/css-display/animations/display-interpolation-none.html#CSS Transitions: property <display> from [none] to [flex] at (0.3) should be [flex]
 css/css-display/animations/display-interpolation-none.html#Web Animations: property <display> from [none] to [flex] at (0.3) should be [flex]
 css/css-display/display-contents-blockify-dynamic.html#Dynamic changes to `display` from `block` to `grid` should cause children to get blockified despite being children of `display: contents` elements
 css/css-display/display-contents-blockify-dynamic.html#Dynamic changes to `display` from `grid` to `block` should cause children to get de-blockified despite being children of `display: contents` elements
@@ -12007,7 +11965,6 @@ css/css-display/reading-flow/reading-order-valid.html#e.style['reading-order'] =
 css/css-display/reading-flow/reading-order-valid.html#e.style['reading-order'] = "123" should set the property value
 css/css-display/reading-flow/reading-order-valid.html#e.style['reading-order'] = "calc(34.1)" should set the property value
 css/css-easing/cubic-bezier-timing-functions-output.html#cubic-bezier easing with input progress greater than 1
-css/css-easing/cubic-bezier-timing-functions-output.html#cubic-bezier easing with input progress greater than 1 and where the tangent on the upper boundary is infinity
 css/css-easing/cubic-bezier-timing-functions-output.html#cubic-bezier easing with input progress less than 0
 css/css-easing/linear-timing-functions-output.html#linear function easing with output greater than 1
 css/css-easing/linear-timing-functions-output.html#linear function easing with output less than 1
@@ -16795,7 +16752,6 @@ css/css-forms/appearance-base-cursor.html#cursor for base appearance <input type
 css/css-forms/appearance-base-cursor.html#cursor for base appearance <select multiple>
 css/css-forms/appearance-base-cursor.html#cursor for base appearance <select>
 css/css-forms/appearance-base-cursor.html#cursor for base appearance <textarea>
-css/css-forms/checkbox-checkmark-animation.html#::checkmark pseudo-element animates
 css/css-forms/input-file-base-appearance-computed.html#Basic appearance stylesheet properties for input type=file
 css/css-forms/input-text-base-appearance-computed-style.html#UA styles of base appearance <input type=text>.
 css/css-forms/parsing/checkmark-pseudo-element.html#"::part(foo)::checkmark" should be a valid selector
@@ -16812,7 +16768,6 @@ css/css-forms/parsing/picker-select-pseudo-element.html#"::picker(select)::marke
 css/css-forms/parsing/picker-select-pseudo-element.html#"::picker(select)::picker(select)" should be a valid selector
 css/css-forms/parsing/picker-select-pseudo-element.html#"::picker(select)::placeholder" should be a valid selector
 css/css-forms/parsing/picker-select-pseudo-element.html#"::slotted(*)::picker(select)" should be a valid selector
-css/css-forms/radio-checkmark-animation.html#::checkmark pseudo-element animates
 css/css-gaps/animation/column-rule-inset-interpolation.html#CSS Animations: property <column-rule-inset-cap-end> from [-100%] to [1px] at (-0.3) should be [calc(-130% - 0.3px)]
 css/css-gaps/animation/column-rule-inset-interpolation.html#CSS Animations: property <column-rule-inset-cap-end> from [-100%] to [1px] at (0) should be [-100%]
 css/css-gaps/animation/column-rule-inset-interpolation.html#CSS Animations: property <column-rule-inset-cap-end> from [-100%] to [1px] at (0.3) should be [calc(-70% + 0.3px)]
@@ -26881,32 +26836,12 @@ css/css-lists/parsing/list-style-valid.html#e.style['list-style'] = "symbols(\"a
 css/css-lists/parsing/list-style-valid.html#e.style['list-style'] = "symbols(symbolic \"a\")" should set the property value
 css/css-lists/parsing/list-style-valid.html#e.style['list-style'] = "url(\"https://example.com/\") disc outside" should set the property value
 css/css-lists/parsing/list-style-valid.html#e.style['list-style'] = "url(\"https://example.com/\") disc" should set the property value
-css/css-logical/animation-001.html#Animations update when the direction is changed
-css/css-logical/animation-001.html#Animations update when the writing-mode is changed
-css/css-logical/animation-001.html#Animations update when the writing-mode is changed through a CSS variable
-css/css-logical/animation-001.html#Animations with implicit from values update when the writing-mode is changed
 css/css-logical/animation-001.html#Animations with overlapping physical and logical properties update when the writing-mode is changed
-css/css-logical/animation-001.html#Filling animations update when the writing-mode is changed
 css/css-logical/animation-001.html#Logical longhands win over physical shorthands
-css/css-logical/animation-001.html#Logical properties are NOT stored as physical properties
-css/css-logical/animation-001.html#Logical properties can be animated using array notation
-css/css-logical/animation-001.html#Logical properties can be animated using object notation
-css/css-logical/animation-001.html#Logical properties in animations respect the direction
-css/css-logical/animation-001.html#Logical properties in animations respect the writing-mode
-css/css-logical/animation-001.html#Logical shorthand with variable references animates correctly
-css/css-logical/animation-001.html#Physical longhands win over logical shorthands
-css/css-logical/animation-001.html#Physical properties and logical properties can be mixed
-css/css-logical/animation-001.html#Physical properties win over logical properties even when some keyframes only have logical properties
 css/css-logical/animation-001.html#Physical properties win over logical properties in array notation
-css/css-logical/animation-001.html#Physical properties win over logical properties in object notation
-css/css-logical/animation-001.html#Physical properties with variables win over logical properties
-css/css-logical/animation-001.html#Physical shorthands and logical shorthands can be mixed
-css/css-logical/animation-001.html#Physical shorthands using variables win over logical shorthands
-css/css-logical/animation-001.html#Physical shorthands win over logical shorthands
 css/css-logical/animation-001.html#direction is not animatable
 css/css-logical/animation-001.html#writing-mode is not animatable
 css/css-logical/animation-002.html
-css/css-logical/animation-002.html#Filling animations update when the writing-mode is changed
 css/css-logical/animation-003.tentative.html#Logical properties are represented as physical properties in keyframes
 css/css-logical/animation-004.html
 css/css-logical/animation-004.html#Filling transitions update when the writing-mode is changed
@@ -31379,7 +31314,6 @@ css/css-nesting/serialize-group-rules-with-decls.html#Implicit rule is serialize
 css/css-nesting/serialize-group-rules-with-decls.html#Implicit-like rule in style rule
 css/css-nesting/serialize-group-rules-with-decls.html#Mixed declarations/rules are on two lines.
 css/css-nesting/serialize-group-rules-with-decls.html#Two implicit-like rules
-css/css-nesting/set-selector-text.html#Outer selectorText text mutation with inner @scope rule
 css/css-nesting/top-level-parent-pseudo-specificity.html#CSS Nesting: Specificity of top-level '&'
 css/css-overflow/abspos-relayout-with-scrollable-descendant-vertical-lr.html#A vertical scrollbar appears inside the flex container during its layout
 css/css-overflow/abspos-relayout-with-scrollable-descendant.html#A horizontal scrollbar appears inside the flex container during its layout
@@ -32665,7 +32599,6 @@ css/css-position/parsing/inset-valid.html#e.style['inset-inline'] = "auto auto" 
 css/css-position/parsing/inset-valid.html#e.style['inset-inline-end'] = "0" should set the property value
 css/css-position/parsing/inset-valid.html#e.style['inset-inline-start'] = "0" should set the property value
 css/css-position/position-absolute-crash-chrome-005.html
-css/css-position/position-absolute-crash-chrome-005.html#Test passes if it does not crash
 css/css-position/position-absolute-in-inline-002.html#absolute inside inline container location should be correct.
 css/css-position/position-absolute-in-inline-dynamic.html#content inserted before the inline box; absolutely positioned box 'left: 0; top: 0'
 css/css-position/position-absolute-in-inline-dynamic.html#content inserted before the inline box; absolutely positioned box 'left: 0; width: 100%; top: 0; height: 100%'
@@ -34410,9 +34343,7 @@ css/css-scroll-snap/snap-events/snapevents-at-document-bubble-to-window.html
 css/css-scroll-snap/snap-events/snapevents-at-document-bubble-to-window.html#scrollsnapchange bubbles when fired at the document (addEventListener).
 css/css-scroll-snap/snap-events/snapevents-at-document-bubble-to-window.html#scrollsnapchange bubbles when fired at the document (onscrollsnapchange).
 css/css-scroll-snap/snap-fling-in-large-area.html
-css/css-scroll-snap/snap-fling-in-large-area.html#fling within a large area is not interrupted by scroll snap
 css/css-scroll-snap/snap-fling-past-furthest-area.html
-css/css-scroll-snap/snap-fling-past-furthest-area.html#Touch fling past snap areas snaps to diagonal target
 css/css-scroll-snap/snap-inline-block.html#Snaps correctly for 'direction: rtl' with 'scroll-snap-align: end start' alignment
 css/css-scroll-snap/snap-inline-block.html#Snaps correctly for 'direction: rtl' with 'scroll-snap-align: start end' alignment
 css/css-scroll-snap/snap-inline-block.html#Snaps correctly for horizontal-tb writing mode with 'scroll-snap-align: start end' alignment
@@ -50841,7 +50772,6 @@ css/css-transitions/custom-property-and-allow-discrete.html#It is possible to tr
 css/css-transitions/disconnected-element-001.html
 css/css-transitions/disconnected-element-001.html#Transitions are canceled when an element is re-parented
 css/css-transitions/disconnected-element-001.html#Transitions are canceled when an element is re-parented to the same node
-css/css-transitions/disconnected-element-001.html#Transitions are canceled when an element is removed from the document
 css/css-transitions/display-none-transition-finished.html#Closing dialog allow-discrete transitions finish cleanly without canceling
 css/css-transitions/display-none-transition-finished.html#Completed display transition finishes while still-running sibling transition cancels
 css/css-transitions/display-none-transition-finished.html#Hiding popover allow-discrete transitions finish cleanly without canceling
@@ -50870,7 +50800,6 @@ css/css-transitions/event-dispatch.tentative.html#Call Animation.cancel after re
 css/css-transitions/event-dispatch.tentative.html#Cancel the transition after clearing the target effect
 css/css-transitions/event-dispatch.tentative.html#Cancel the transition after it finishes
 css/css-transitions/event-dispatch.tentative.html#Idle -> Before
-css/css-transitions/event-dispatch.tentative.html#Idle -> Pending or Before
 css/css-transitions/event-dispatch.tentative.html#Idle or Pending -> Active
 css/css-transitions/event-dispatch.tentative.html#Idle or Pending -> After
 css/css-transitions/event-dispatch.tentative.html#Replacing a running transition and forcing to flush the style together should get the correct event order
@@ -50880,30 +50809,13 @@ css/css-transitions/event-dispatch.tentative.html#Restart transition after cance
 css/css-transitions/event-dispatch.tentative.html#Set null target effect after canceling the transition
 css/css-transitions/event-dispatch.tentative.html#Set timeline and play transition after clear the timeline
 css/css-transitions/events-001.html
-css/css-transitions/events-001.html#transition:all changing padding
-css/css-transitions/events-001.html#transition:all changing padding but not padding-bottom
-css/css-transitions/events-001.html#transition:all changing padding-left
-css/css-transitions/events-001.html#transition:padding changing padding
-css/css-transitions/events-001.html#transition:padding changing padding but not padding-bottom
-css/css-transitions/events-001.html#transition:padding changing padding-left
-css/css-transitions/events-001.html#transition:padding-left changing padding
-css/css-transitions/events-001.html#transition:padding-left changing padding but not padding-bottom
-css/css-transitions/events-001.html#transition:padding-left changing padding-left
 css/css-transitions/events-002.html
-css/css-transitions/events-002.html#transition:all changing padding from nothing
-css/css-transitions/events-002.html#transition:all changing padding-left from nothing
 css/css-transitions/events-003.html
-css/css-transitions/events-003.html#duration: 0.02s, delay: -0.01s
 css/css-transitions/events-004.html
 css/css-transitions/events-004.html#repeating lists
 css/css-transitions/events-004.html#truncating lists
 css/css-transitions/events-005.html
-css/css-transitions/events-005.html#padding, padding-left
-css/css-transitions/events-005.html#padding-left, padding
-css/css-transitions/events-005.html#property repetition
 css/css-transitions/events-006.html
-css/css-transitions/events-006.html#transition padding-left on ::after
-css/css-transitions/events-006.html#transition padding-left on ::before
 css/css-transitions/events-008.html
 css/css-transitions/events-008.html#transitionend event has animation property and its value is the corresponding CSSTransition object
 css/css-transitions/events-008.html#transitionrun event has animation property and its value is the corresponding CSSTransition object
@@ -50950,7 +50862,6 @@ css/css-transitions/idlharness.html#Window interface: window must inherit proper
 css/css-transitions/idlharness.html#Window interface: window must inherit property "ontransitionstart" with the proper type
 css/css-transitions/inert-while-transitioning-to-display-none.html#Elements which are transitioning to display:none should be inert.
 css/css-transitions/inherit-height-transition.html
-css/css-transitions/inherit-height-transition.html#Transitioned height, explicitly inherited down two DOM levels, should inherit correctly
 css/css-transitions/inheritance.html#Property transition-delay does not inherit
 css/css-transitions/inheritance.html#Property transition-delay has initial value 0s
 css/css-transitions/inheritance.html#Property transition-duration does not inherit
@@ -50960,9 +50871,6 @@ css/css-transitions/inheritance.html#Property transition-property has initial va
 css/css-transitions/inheritance.html#Property transition-timing-function does not inherit
 css/css-transitions/inheritance.html#Property transition-timing-function has initial value ease
 css/css-transitions/non-rendered-element-001.html
-css/css-transitions/non-rendered-element-001.html#Transitions are canceled when an element is no longer rendered
-css/css-transitions/non-rendered-element-001.html#Transitions do not run for an element newly rendered
-css/css-transitions/non-rendered-element-001.html#Transitions do not run on an element not being rendered
 css/css-transitions/non-rendered-element-002.html
 css/css-transitions/non-rendered-element-002.html#Transitions on ::before/::after pseudo-elements are canceled when the content property is cleared
 css/css-transitions/non-rendered-element-004.tentative.html
@@ -52289,8 +52197,6 @@ css/css-transitions/transition-base-response-001.html#em units respond to font-s
 css/css-transitions/transition-base-response-001.html#ex units respond to font-size transition
 css/css-transitions/transition-base-response-002.html#Transitioning font-size on root affects rem units
 css/css-transitions/transition-base-response-003.html#Identical elements are all responsive to font-size transition
-css/css-transitions/transition-behavior-events.html#transitionrun events
-css/css-transitions/transition-behavior-events.html#transitionstart events
 css/css-transitions/transition-behavior.html#transition-behavior changed to normal should stop the running discrete transitions.
 css/css-transitions/transition-behavior.html#transition-behavior:allow-discrete overlaps the previous normal value.
 css/css-transitions/transition-behavior.html#transition-behavior:allow-discrete should animate discrete properties.
@@ -52341,7 +52247,6 @@ css/css-transitions/transition-duration-001.html#parse '9ms'
 css/css-transitions/transition-duration-001.html#parse 'foobar'
 css/css-transitions/transition-events-with-document-change.html#transition events for an element changing document
 css/css-transitions/transition-in-iframe-001.html
-css/css-transitions/transition-in-iframe-001.html#Transitions: Transition in <iframe> on page with empty rAF finishes
 css/css-transitions/transition-property-001.html#parse 'all'
 css/css-transitions/transition-property-001.html#parse 'all, width'
 css/css-transitions/transition-property-001.html#parse 'none'
@@ -52355,14 +52260,10 @@ css/css-transitions/transition-property-002.html#parse 'inherit'
 css/css-transitions/transition-property-002.html#parse 'initial'
 css/css-transitions/transition-property-002.html#parse 'none, all'
 css/css-transitions/transition-remove-and-change-immediate.html
-css/css-transitions/transition-remove-and-change-immediate.html#Removing transition and changing width applies change immediately
 css/css-transitions/transition-reparented.html#When an element is reparented, any CSS Transition on it should be cancelled
 css/css-transitions/transition-zero-duration-with-delay.html
-css/css-transitions/transition-zero-duration-with-delay.html#0-duration transition with delay applies change after delay period
 css/css-transitions/transitioncancel-001.html#transitioncancel should be fired if the element is made display:none during the transition
-css/css-transitions/transitioncancel-002.html#Removing a transitioning property from transition-property should trigger transitioncancel
 css/css-transitions/transitioncancel-003.html
-css/css-transitions/transitioncancel-003.html#Mid-transition transition changes affect subsequent transitions
 css/css-transitions/transitionevent-interface.html#elapsedTime cannot be set to 'sample'
 css/css-transitions/transitionevent-interface.html#elapsedTime cannot be set to -Infinity
 css/css-transitions/transitionevent-interface.html#elapsedTime cannot be set to Infinity
@@ -61286,18 +61187,13 @@ css/css-variables/variable-animation-over-transition.html#Verify CSS variable va
 css/css-variables/variable-animation-over-transition.html#Verify substituted color value after animation
 css/css-variables/variable-animation-over-transition.html#Verify substituted color value before animation
 css/css-variables/variable-animation-substitute-into-keyframe-shorthand.html
-css/css-variables/variable-animation-substitute-into-keyframe-shorthand.html#Verify border-bottom-color after animation
 css/css-variables/variable-animation-substitute-into-keyframe-transform.html
 css/css-variables/variable-animation-substitute-into-keyframe-transform.html#Verify transform after animation
 css/css-variables/variable-animation-substitute-into-keyframe-transform.html#Verify transform before animation
 css/css-variables/variable-animation-substitute-into-keyframe.html
-css/css-variables/variable-animation-substitute-into-keyframe.html#Verify color after animation
 css/css-variables/variable-animation-substitute-within-keyframe-fallback.html
-css/css-variables/variable-animation-substitute-within-keyframe-fallback.html#Verify color after animation
 css/css-variables/variable-animation-substitute-within-keyframe-multiple.html
-css/css-variables/variable-animation-substitute-within-keyframe-multiple.html#Verify color after animation
 css/css-variables/variable-animation-substitute-within-keyframe.html
-css/css-variables/variable-animation-substitute-within-keyframe.html#Verify color after animation
 css/css-variables/variable-animation-to-only.html
 css/css-variables/variable-animation-to-only.html#Verify CSS variable value after animation
 css/css-variables/variable-css-wide-keywords-after-substitution.html#CSS-wide keyword `inherit` after var() substitution
@@ -61543,7 +61439,6 @@ css/css-view-transitions/input-pointer-capture-while-render-blocked.html#Input w
 css/css-view-transitions/input-targets-root-while-render-blocked.html#Input in render-blocked document targets root
 css/css-view-transitions/input-targets-root-while-render-blocked.html#Input in render-blocked subframe targets subframe root
 css/css-view-transitions/input-touch-while-render-blocked.html
-css/css-view-transitions/input-touch-while-render-blocked.html#Releasing touch during render-blocking targets touched element
 css/css-view-transitions/input-touch-while-render-blocked.html#While render-blocked, new touch targets root
 css/css-view-transitions/mix-blend-mode-only-on-transition.html#Blend modes are set up on paired transitions
 css/css-view-transitions/navigation/aborted-navigation-no-stale-state-cross-origin.html#Superseding a navigation discards its captured old state, even for a cross-origin page
@@ -62251,7 +62146,6 @@ css/css-viewport/animations/zoom-interpolation.html#Web Animations: property <zo
 css/css-viewport/animations/zoom-interpolation.html#Web Animations: property <zoom> from [unset] to [2] at (1.5) should be [2.5]
 css/css-viewport/animations/zoom-interpolation.html#Web Animations: property <zoom> from neutral to [2] at (-0.3) should be [0.7]
 css/css-viewport/animations/zoom-interpolation.html#Web Animations: property <zoom> from neutral to [2] at (1.5) should be [2.5]
-css/css-viewport/animations/zoom-interpolation.html#transition: all animates zoom changes from :hover
 css/css-viewport/zoom/explicit-inherit/all-length-properties.html#background-image: linear-gradient(black 10px, white 20px); parent=linear-gradient(rgb(0, 0, 0) 10px, rgb(255, 255, 255) 20px); child=linear-gradient(rgb(0, 0, 0) 3.333px, rgb(255, 255, 255) 6.667px)
 css/css-viewport/zoom/explicit-inherit/all-length-properties.html#background-position: 10px; parent=10px 50%; child=3.333px 50%
 css/css-viewport/zoom/explicit-inherit/all-length-properties.html#background-size: 10px; parent=10px; child=3.333px
@@ -62285,10 +62179,6 @@ css/css-viewport/zoom/parsing/zoom-computed-with-sign-expression.html#Property z
 css/css-viewport/zoom/parsing/zoom-computed-with-sign-expression.html#Property zoom value 'calc(100% + (sign(1em - 30px) * 50%))'
 css/css-viewport/zoom/parsing/zoom-computed-with-sign-expression.html#Property zoom value 'calc(100% + (sign(2cqw - 10px) * 50%))'
 css/css-viewport/zoom/parsing/zoom-computed-with-sign-expression.html#Property zoom value 'calc(100% + (sign(2cqw - 1em) * 50%))'
-css/css-viewport/zoom/svg-computed-style.html#Property -webkit-text-stroke-width value '4px' no zoom
-css/css-viewport/zoom/svg-computed-style.html#Property -webkit-text-stroke-width value '4px' zoom: 2
-css/css-viewport/zoom/svg-computed-style.html#Property -webkit-text-stroke-width value 'inherit' no zoom
-css/css-viewport/zoom/svg-computed-style.html#Property -webkit-text-stroke-width value 'inherit' zoom: 2
 css/css-viewport/zoom/svg-computed-style.html#Property border-spacing value '1px 2px' no zoom
 css/css-viewport/zoom/svg-computed-style.html#Property border-spacing value '1px 2px' zoom: 2
 css/css-viewport/zoom/svg-computed-style.html#Property border-spacing value '1px' no zoom
@@ -63524,7 +63414,6 @@ css/cssom/CSSRule-type.html#CSSCounterStyleRule.type is COUNTER_STYLE_RULE (11)
 css/cssom/CSSRule-type.html#CSSKeyframeRule.type is KEYFRAME_RULE (8)
 css/cssom/CSSRule-type.html#CSSLayerBlockRule.type is 0 (no constant defined)
 css/cssom/CSSRule-type.html#CSSLayerStatementRule.type is 0 (no constant defined)
-css/cssom/CSSRule-type.html#CSSScopeRule.type is 0 (no constant defined)
 css/cssom/CSSStyleDeclaration-indexed-properties.html#in operator works for indexed properties
 css/cssom/CSSStyleDeclaration-indexed-properties.html#indexed access returns property names in insertion order
 css/cssom/CSSStyleDeclaration-indexed-properties.html#indexed access updates after removeProperty
@@ -70973,8 +70862,6 @@ css/selectors/hover-toplayer-001.html#Hovering inside a modal dialog should not 
 css/selectors/hover-toplayer-001.html#Hovering inside a popover should not propagate :hover beyond the popover.
 css/selectors/hover-toplayer-001.html#With nested top layer elements, :hover should stop at the innermost top layer boundary.
 css/selectors/invalidation/fullscreen-pseudo-class-in-has.html
-css/selectors/invalidation/fullscreen-pseudo-class-in-has.html#:fullscreen pseudo-class invalidation with requestFullscreen + exitFullscreen
-css/selectors/invalidation/fullscreen-pseudo-class-in-has.html#:fullscreen pseudo-class invalidation with requestFullscreen + remove
 css/selectors/invalidation/has-with-nesting-parent-containing-complex.html##anchor1 becomes rgb(0, 0, 255) after adding .ancestor to #grand_parent1
 css/selectors/invalidation/has-with-nesting-parent-containing-complex.html##anchor1 becomes rgb(0, 0, 255) after adding .ancestor to #parent1
 css/selectors/invalidation/has-with-nesting-parent-containing-complex.html##anchor2 becomes rgb(173, 216, 230) after adding .ancestor to #grand_parent2
@@ -71657,9 +71544,6 @@ dom/abort/abort-signal-any.any.html#Abort events for AbortSignal.any() signals f
 dom/events/Event-dispatch-click.html
 dom/events/Event-dispatch-click.html#pick the first with activation behavior <a href>
 dom/events/Event-dispatch-on-disabled-elements.html
-dom/events/Event-dispatch-on-disabled-elements.html#CSS Animation animationstart, animationiteration, animationend fire on disabled form elements
-dom/events/Event-dispatch-on-disabled-elements.html#CSS Animation's animationcancel event fires on disabled form elements
-dom/events/Event-dispatch-on-disabled-elements.html#CSS Transitions transitioncancel event fires on disabled form elements
 dom/events/Event-dispatch-on-disabled-elements.html#Real clicks on disabled elements must not dispatch events.
 dom/events/Event-dispatch-single-activation-behavior.html#When clicking child <FORM><BUTTON type=reset></BUTTON></FORM> of parent <FORM><INPUT type=reset></INPUT></FORM>, only child should be activated.
 dom/events/Event-dispatch-single-activation-behavior.html#When clicking child <FORM><BUTTON type=submit></BUTTON></FORM> of parent <FORM><INPUT type=image></INPUT></FORM>, only child should be activated.
@@ -71848,7 +71732,6 @@ dom/idlharness.window.html?exclude=Node#Document interface: xmlDoc must inherit 
 dom/idlharness.window.html?exclude=Node#Element interface: attribute onfullscreenchange
 dom/idlharness.window.html?exclude=Node#Element interface: attribute onfullscreenerror
 dom/idlharness.window.html?exclude=Node#Element interface: attribute slot
-dom/idlharness.window.html?exclude=Node#Element interface: operation requestFullscreen(optional FullscreenOptions)
 dom/idlharness.window.html?exclude=Node#NodeFilter interface object name
 dom/idlharness.window.html?exclude=Node#NodeFilter interface: constant FILTER_ACCEPT on interface object
 dom/idlharness.window.html?exclude=Node#NodeFilter interface: constant FILTER_REJECT on interface object
@@ -85976,7 +85859,6 @@ editing/run/unlink.html#[["stylewithcss","true"],["unlink",""]] "foo<a href=http
 editing/run/unlink.html#[["stylewithcss","true"],["unlink",""]] "foo<a href=https://example.com style=font-weight:bold>[bar]</a>baz" compare innerHTML
 event-timing/TapToStopFling.html
 event-timing/TapToStopFling.html#Event Timing: test that the second pointerdown event that happens during fling does not have interaction id.
-event-timing/buffered-and-duration-threshold.html#PerformanceObserver buffering independent of durationThreshold
 event-timing/crossiframe.html#Event Timing: entries should only be observable by its own frame.
 event-timing/dblclick.html
 event-timing/dblclick.html#Event Timing dblclick.
@@ -85986,7 +85868,6 @@ event-timing/event-click-visibilitychange.html#Event handlers which change visib
 event-timing/event-retarget.html
 event-timing/event-retarget.html#Event Timing: target reports the last Event Target, i.e. nothing from shadow DOM.
 event-timing/first-input-interactionid-click.html#The interactionId of the first input entry should match the same pointerdown entry of event timing when click.
-event-timing/first-input-interactionid-tap.html#The interactionId of the first input entry should match the same pointerdown entry of event timing when tap.
 event-timing/first-input-retrievable-from-timeline.html#first-input entry is available from the performance timeline
 event-timing/first-input-shadow-dom.html#Event Timing: test first input on shadow DOM.
 event-timing/idlharness.any.html#EventCounts interface object length
@@ -86257,20 +86138,14 @@ fetch/api/basic/http-response-code.any.html#Fetch on 425 response should not be 
 fetch/api/basic/http-response-code.any.serviceworker.html#Fetch on 425 response should not be retried for non TLS early data.
 fetch/api/basic/http-response-code.any.sharedworker.html#Fetch on 425 response should not be retried for non TLS early data.
 fetch/api/basic/http-response-code.any.worker.html#Fetch on 425 response should not be retried for non TLS early data.
-fetch/api/basic/integrity.sub.any.html#CORS SHA-512 integrity
-fetch/api/basic/integrity.sub.any.html#CORS empty integrity
 fetch/api/basic/integrity.sub.any.html#Invalid integrity
 fetch/api/basic/integrity.sub.any.html#Multiple integrities: both are invalid
 fetch/api/basic/integrity.sub.any.html#Multiple integrities: invalid stronger than valid
 fetch/api/basic/integrity.sub.any.html#SHA-* integrity for opaque response
-fetch/api/basic/integrity.sub.any.sharedworker.html#CORS SHA-512 integrity
-fetch/api/basic/integrity.sub.any.sharedworker.html#CORS empty integrity
 fetch/api/basic/integrity.sub.any.sharedworker.html#Invalid integrity
 fetch/api/basic/integrity.sub.any.sharedworker.html#Multiple integrities: both are invalid
 fetch/api/basic/integrity.sub.any.sharedworker.html#Multiple integrities: invalid stronger than valid
 fetch/api/basic/integrity.sub.any.sharedworker.html#SHA-* integrity for opaque response
-fetch/api/basic/integrity.sub.any.worker.html#CORS SHA-512 integrity
-fetch/api/basic/integrity.sub.any.worker.html#CORS empty integrity
 fetch/api/basic/integrity.sub.any.worker.html#Invalid integrity
 fetch/api/basic/integrity.sub.any.worker.html#Multiple integrities: both are invalid
 fetch/api/basic/integrity.sub.any.worker.html#Multiple integrities: invalid stronger than valid
@@ -87555,10 +87430,6 @@ fullscreen/api/document-exit-fullscreen-nested-in-iframe.html#Exit fullscreen fo
 fullscreen/api/document-exit-fullscreen-nested-shadow-dom.html
 fullscreen/api/document-exit-fullscreen-nested-shadow-dom.html#Exiting fullscreen from a nested shadow root works correctly.
 fullscreen/api/document-exit-fullscreen-nested.html#Exit fullscreen for nested fullscreen
-fullscreen/api/document-exit-fullscreen-timing.html#Timing of fullscreenchange and resize events
-fullscreen/api/document-exit-fullscreen-twice.html#Document#exitFullscreen() called twice
-fullscreen/api/document-exit-fullscreen.html#Checks that the fullscreenchange event is fired when exiting fullscreen
-fullscreen/api/document-fullscreen-element.html#Document#fullscreenElement
 fullscreen/api/document-fullscreen-enabled-cross-origin.sub.html
 fullscreen/api/document-fullscreen-enabled-cross-origin.sub.html#Fullscreen enabled test: 
 fullscreen/api/document-fullscreen-enabled-cross-origin.sub.html#Fullscreen enabled test:  (2)
@@ -87574,53 +87445,28 @@ fullscreen/api/document-fullscreen-keyboard-lock-escape.window.html#Tapping Esca
 fullscreen/api/document-fullscreen-keyboard-lock-escape.window.html#Tapping Escape without event.preventDefault() should not cause fullscreen exit
 fullscreen/api/document-fullscreen-keyboard-lock-multiple-elements.window.html#Requesting fullscreen with keyboard lock, then on another element without keyboard lock, then exitFullscreen()
 fullscreen/api/document-fullscreen-keyboard-lock-shadowdom.window.html#Requesting and exiting fullscreen with different keyboard lock options in Shadow DOM should work as expected
-fullscreen/api/document-onfullscreenchange.html#Checks that the fullscreenchange event is fired when entering fullscreen
 fullscreen/api/element-ready-allowed.html#Element ready check with enabled flag not set
 fullscreen/api/element-ready-check-allowed-cross-origin.sub.html#Element ready check with allowfullscreen attribute
 fullscreen/api/element-ready-check-containing-iframe.html#Element ready check for containing iframe
-fullscreen/api/element-ready-check-fullscreen-element-sibling.html#Element ready check for sibling of fullscreen element
 fullscreen/api/element-ready-check-fullscreen-iframe-child.html#Element ready check for child of a fullscreen iframe
-fullscreen/api/element-ready-check-iframe-child.html#Element ready check for child of iframe
-fullscreen/api/element-request-fullscreen-active-document.html#     Element#requestFullscreen() when the document is not the active document 
-fullscreen/api/element-request-fullscreen-after-error.html#requestFullscreen works even if previous requestFullscreen causes an error
 fullscreen/api/element-request-fullscreen-and-exit-iframe.html
 fullscreen/api/element-request-fullscreen-and-exit-iframe.html#Checks that the fullscreenchange events fire in right order when entering fullscreen
 fullscreen/api/element-request-fullscreen-and-exit-iframe.html#Checks that the fullscreenchange events fire in right order when exiting fullscreen
 fullscreen/api/element-request-fullscreen-and-move-to-iframe.html#Element#requestFullscreen() followed by moving the element into an iframe
-fullscreen/api/element-request-fullscreen-and-move.html#Element#requestFullscreen() followed by moving the element within the document
-fullscreen/api/element-request-fullscreen-consume-user-activation.html#Element#requestFullscreen() consumes user activation
 fullscreen/api/element-request-fullscreen-cross-origin.sub.html
 fullscreen/api/element-request-fullscreen-cross-origin.sub.html#Element#requestFullscreen() works properly with a tree of cross-origin iframes
-fullscreen/api/element-request-fullscreen-namespaces.html#requestFullscreen() succeed for an element in http://www.w3.org/1998/Math/MathML namespace
-fullscreen/api/element-request-fullscreen-namespaces.html#requestFullscreen() succeed for an element in http://www.w3.org/1999/xhtml namespace
-fullscreen/api/element-request-fullscreen-namespaces.html#requestFullscreen() succeed for an element in http://www.w3.org/2000/svg namespace
-fullscreen/api/element-request-fullscreen-non-top.html#     Element#requestFullscreen() for non-top element in fullscreen element stack 
 fullscreen/api/element-request-fullscreen-options.tentative.https.html#fullscreenOptions.screen getter is invoked on requestFullscreen
 fullscreen/api/element-request-fullscreen-same-element.html#Element#requestFullscreen() on the current fullscreen element
-fullscreen/api/element-request-fullscreen-screen-size.https.html#Screen size is unchanged during element fullscreen
 fullscreen/api/element-request-fullscreen-screen-size.https.html#Screen size is unchanged during tab-capture element fullscreen
-fullscreen/api/element-request-fullscreen-svg-svg.html#Element#requestFullscreen() for SVG svg element
 fullscreen/api/element-request-fullscreen-svg-text.html#Element#requestFullscreen() on SVG text element is denied
 fullscreen/api/element-request-fullscreen-timing.html#Timing of fullscreenchange and resize events
 fullscreen/api/element-request-fullscreen-timing.html#Timing of fullscreenerror event
-fullscreen/api/element-request-fullscreen-top.html#     Element#requestFullscreen() for top element in fullscreen element stack 
-fullscreen/api/element-request-fullscreen-twice.html#requestFullscreen() multiple times after going fullscreen
-fullscreen/api/element-request-fullscreen-two-elements.html#Element#requestFullscreen() on two elements in the same document
 fullscreen/api/element-request-fullscreen-without-user-activation.tentative.https.html#Element#requestFullscreen() resolves without user activation with permission
 fullscreen/api/element-request-fullscreen.html#Element#requestFullscreen()
-fullscreen/api/fullscreen-change-event-shape.html#fullscreenchange: bubbles + composed + target when element is connected
-fullscreen/api/fullscreen-change-event-shape.html#fullscreenchange: target falls back to document when element is disconnected
-fullscreen/api/fullscreen-change-event-shape.html#run-the-fullscreen-steps: pending events list is drained per invocation (no duplicate events)
 fullscreen/api/fullscreen-display-contents.html#         Test that display:contents on fullscreen elements acts like         display:block     
-fullscreen/api/fullscreen-exit-errors-and-async.html#requestFullscreen and exitFullscreen return Promises synchronously; state updates happen in parallel
-fullscreen/api/fullscreen-hides-popovers.html#fullscreen-an-element: hides auto popovers but leaves manual popovers open
-fullscreen/api/fullscreen-hides-popovers.html#fullscreen-an-element: hides open auto popover when fullscreening a non-popover element
-fullscreen/api/fullscreen-idl-getters.html#IDL getters reflect fullscreen state through enter and exit
-fullscreen/api/fullscreen-idl-getters.html#simple fullscreen document: top layer has exactly one fullscreen element while entered
 fullscreen/api/fullscreen-reordering.html
 fullscreen/api/fullscreen-reordering.html#Requesting fullscreen on A, then B, then A
 fullscreen/api/fullscreen-request-preconditions.html#requestFullscreen: rejects when the document is not allowed to use the fullscreen permission feature
-fullscreen/api/fullscreen-request-preconditions.html#requestFullscreen: succeeds when the element is a popover in hidden state
 fullscreen/api/historical.html#<video> member must not be supported: webkitRequestFullScreen (uppercase S)
 fullscreen/api/historical.html#<video> member must not be supported: webkitRequestFullscreen
 fullscreen/api/historical.html#Document member must not be supported: webkitCurrentFullScreenElement (uppercase S)
@@ -87632,7 +87478,6 @@ fullscreen/api/keyboard-lock-cross-origin-iframe.sub.html#Cross-origin iframe fu
 fullscreen/api/keyboard-lock-cross-origin-iframe.sub.html#Nested fullscreen: top-level keyboardLock:none then cross-origin iframe keyboardLock:browser — hold Escape exits iframe fullscreen
 fullscreen/api/permission.tentative.https.html#Querying "fullscreen" permission checks "allowWithoutGesture" option
 fullscreen/api/permission.tentative.https.html#Set and query "fullscreen" permission with "allowWithoutGesture" true
-fullscreen/api/promises-resolve.html#Promises#resolve
 fullscreen/api/shadowroot-fullscreen-element.html
 fullscreen/api/shadowroot-fullscreen-element.html#shadowRoot.fullscreenElement works correctly
 fullscreen/idlharness.window.html#Document interface: attribute fullscreen
@@ -87642,20 +87487,14 @@ fullscreen/idlharness.window.html#Document interface: attribute onfullscreenchan
 fullscreen/idlharness.window.html#Document interface: attribute onfullscreenerror
 fullscreen/idlharness.window.html#Element interface: attribute onfullscreenchange
 fullscreen/idlharness.window.html#Element interface: attribute onfullscreenerror
-fullscreen/idlharness.window.html#Element interface: operation requestFullscreen(optional FullscreenOptions)
 fullscreen/idlharness.window.html#ShadowRoot interface: attribute fullscreenElement
-fullscreen/model/fullscreen-exit-edges.html#exit-fullscreen: disconnected element is unfullscreened; fullscreenElement becomes null
 fullscreen/model/move-fullscreen-element.html#Moving the fullscreen element should not leave the fullscreen flag
 fullscreen/model/move-to-fullscreen-iframe.html#Moving fullscreen document's body into a fullscreen iframe
 fullscreen/model/move-to-iframe.html#Move the fullscreen element to another document
-fullscreen/model/move-to-inactive-document.html#Move the fullscreen element to an inactive document
-fullscreen/model/remove-child.html#Remove the child of the fullscreen element
 fullscreen/model/remove-first-sibling.html#Remove the first of two sibling elements in the fullscreen stack
 fullscreen/model/remove-first.html#Remove the first element on the fullscreen element stack
 fullscreen/model/remove-last-sibling.html#Remove the last of two sibling elements in the fullscreen stack
 fullscreen/model/remove-last.html#Remove the last element on the fullscreen element stack
-fullscreen/model/remove-parent.html#Remove the parent of the fullscreen element
-fullscreen/model/remove-single.html#Remove the single element on the fullscreen element stack
 gamepad/gamepad-default-permissions-policy.https.sub.html
 gamepad/gamepad-default-permissions-policy.https.sub.html#Permissions-Policy allow="gamepad" allows cross-origin by default.
 gamepad/gamepad-default-permissions-policy.https.sub.html#Permissions-Policy allow="gamepad" allows cross-origin with feature allowed.
@@ -88785,8 +88624,6 @@ html/canvas/element/layers/2d.layer.malformed-operations.html#Throws if getImage
 html/canvas/element/layers/2d.layer.malformed-operations.html#Throws if putImageData is called while layers are open.
 html/canvas/element/layers/2d.layer.malformed-operations.html#Throws if toDataURL is called while layers are open.
 html/canvas/element/line-styles/2d.line.cross.html#Canvas test: 2d.line.cross
-html/canvas/element/manual/drawing-images-to-the-canvas/desynchronized-crossorigin-snapshot-isolation.html#WebCodecs VideoFrame drawImage snapshot isolation (alpha=false)
-html/canvas/element/manual/drawing-images-to-the-canvas/desynchronized-crossorigin-snapshot-isolation.html#WebCodecs VideoFrame drawImage snapshot isolation (alpha=true)
 html/canvas/element/manual/drawing-images-to-the-canvas/drawimage_canvas.html#Test scenario 12: sx = -20, sy = -20, sw = 50, sh = 50, dx = 20, dy = 20, dw = 125, dh = 125 --- Pixel 82,82 should be blue.
 html/canvas/element/manual/drawing-images-to-the-canvas/drawimage_svg_image_1.html#Load a 100x100 image to a SVG image and draw it to a 100x100 canvas.
 html/canvas/element/manual/fill-and-stroke-styles/pattern-from-image-cross-origin-taint.https.sub.html#Tainting check for cross origin image in canvas pattern
@@ -92840,11 +92677,6 @@ html/dom/render-blocking/script-inserted-stylesheet-link.html
 html/dom/render-blocking/script-inserted-stylesheet-link.html#Render-blocking stylesheet is applied
 html/dom/render-blocking/script-inserted-stylesheet-link.html#Rendering is blocked before render-blocking resources are loaded
 html/dom/self-origin.sub.html
-html/dom/self-origin.sub.html#Should have the right origin for IDN subframe
-html/dom/self-origin.sub.html#Should have the right origin for IDN subframe after setting document.domain
-html/dom/self-origin.sub.html#Should have the right origin for cross-origin subframe
-html/dom/self-origin.sub.html#Should have the right origin for cross-origin subframe after setting document.domain
-html/dom/self-origin.sub.html#Should have the right origin for sandboxed iframe
 html/dom/self-origin.sub.html#about:blank subframe origins
 html/dom/self-origin.sub.html#srcdoc subframe origins
 html/dom/usvstring-reflection.https.html#Document URLs: unpaired surrogate codepoint should be replaced with U+FFFD
@@ -94464,61 +94296,6 @@ html/semantics/forms/the-input-element/selection-pointer.html#Selecting texts ac
 html/semantics/forms/the-input-element/selection-pointer.html#Selecting texts across <input type=week> should not cancel selection
 html/semantics/forms/the-input-element/show-picker-cross-origin-iframe.html#Test showPicker() called from cross-origin iframe 1
 html/semantics/forms/the-input-element/show-picker-cross-origin-iframe.html#Test showPicker() called from cross-origin iframe 3
-html/semantics/forms/the-input-element/show-picker-disabled-readonly.html#input[type=button] showPicker() throws when disabled
-html/semantics/forms/the-input-element/show-picker-disabled-readonly.html#input[type=checkbox] showPicker() throws when disabled
-html/semantics/forms/the-input-element/show-picker-disabled-readonly.html#input[type=color] showPicker() throws when disabled
-html/semantics/forms/the-input-element/show-picker-disabled-readonly.html#input[type=date] showPicker() throws when disabled
-html/semantics/forms/the-input-element/show-picker-disabled-readonly.html#input[type=date] showPicker() throws when readonly
-html/semantics/forms/the-input-element/show-picker-disabled-readonly.html#input[type=datetime-local] showPicker() throws when disabled
-html/semantics/forms/the-input-element/show-picker-disabled-readonly.html#input[type=datetime-local] showPicker() throws when readonly
-html/semantics/forms/the-input-element/show-picker-disabled-readonly.html#input[type=email] showPicker() throws when disabled
-html/semantics/forms/the-input-element/show-picker-disabled-readonly.html#input[type=email] showPicker() throws when readonly
-html/semantics/forms/the-input-element/show-picker-disabled-readonly.html#input[type=file] showPicker() doesn't throw when readonly
-html/semantics/forms/the-input-element/show-picker-disabled-readonly.html#input[type=hidden] showPicker() throws when disabled
-html/semantics/forms/the-input-element/show-picker-disabled-readonly.html#input[type=image] showPicker() throws when disabled
-html/semantics/forms/the-input-element/show-picker-disabled-readonly.html#input[type=month] showPicker() throws when disabled
-html/semantics/forms/the-input-element/show-picker-disabled-readonly.html#input[type=month] showPicker() throws when readonly
-html/semantics/forms/the-input-element/show-picker-disabled-readonly.html#input[type=number] showPicker() throws when disabled
-html/semantics/forms/the-input-element/show-picker-disabled-readonly.html#input[type=number] showPicker() throws when readonly
-html/semantics/forms/the-input-element/show-picker-disabled-readonly.html#input[type=password] showPicker() throws when disabled
-html/semantics/forms/the-input-element/show-picker-disabled-readonly.html#input[type=password] showPicker() throws when readonly
-html/semantics/forms/the-input-element/show-picker-disabled-readonly.html#input[type=radio] showPicker() throws when disabled
-html/semantics/forms/the-input-element/show-picker-disabled-readonly.html#input[type=range] showPicker() throws when disabled
-html/semantics/forms/the-input-element/show-picker-disabled-readonly.html#input[type=reset] showPicker() throws when disabled
-html/semantics/forms/the-input-element/show-picker-disabled-readonly.html#input[type=search] showPicker() throws when disabled
-html/semantics/forms/the-input-element/show-picker-disabled-readonly.html#input[type=search] showPicker() throws when readonly
-html/semantics/forms/the-input-element/show-picker-disabled-readonly.html#input[type=submit] showPicker() throws when disabled
-html/semantics/forms/the-input-element/show-picker-disabled-readonly.html#input[type=tel] showPicker() throws when disabled
-html/semantics/forms/the-input-element/show-picker-disabled-readonly.html#input[type=tel] showPicker() throws when readonly
-html/semantics/forms/the-input-element/show-picker-disabled-readonly.html#input[type=text] showPicker() throws when disabled
-html/semantics/forms/the-input-element/show-picker-disabled-readonly.html#input[type=text] showPicker() throws when readonly
-html/semantics/forms/the-input-element/show-picker-disabled-readonly.html#input[type=time] showPicker() throws when disabled
-html/semantics/forms/the-input-element/show-picker-disabled-readonly.html#input[type=time] showPicker() throws when readonly
-html/semantics/forms/the-input-element/show-picker-disabled-readonly.html#input[type=url] showPicker() throws when disabled
-html/semantics/forms/the-input-element/show-picker-disabled-readonly.html#input[type=url] showPicker() throws when readonly
-html/semantics/forms/the-input-element/show-picker-disabled-readonly.html#input[type=week] showPicker() throws when disabled
-html/semantics/forms/the-input-element/show-picker-disabled-readonly.html#input[type=week] showPicker() throws when readonly
-html/semantics/forms/the-input-element/show-picker-user-gesture.html#input[type=button] showPicker() requires a user gesture
-html/semantics/forms/the-input-element/show-picker-user-gesture.html#input[type=checkbox] showPicker() requires a user gesture
-html/semantics/forms/the-input-element/show-picker-user-gesture.html#input[type=color] showPicker() requires a user gesture
-html/semantics/forms/the-input-element/show-picker-user-gesture.html#input[type=date] showPicker() requires a user gesture
-html/semantics/forms/the-input-element/show-picker-user-gesture.html#input[type=datetime-local] showPicker() requires a user gesture
-html/semantics/forms/the-input-element/show-picker-user-gesture.html#input[type=email] showPicker() requires a user gesture
-html/semantics/forms/the-input-element/show-picker-user-gesture.html#input[type=hidden] showPicker() requires a user gesture
-html/semantics/forms/the-input-element/show-picker-user-gesture.html#input[type=image] showPicker() requires a user gesture
-html/semantics/forms/the-input-element/show-picker-user-gesture.html#input[type=month] showPicker() requires a user gesture
-html/semantics/forms/the-input-element/show-picker-user-gesture.html#input[type=number] showPicker() requires a user gesture
-html/semantics/forms/the-input-element/show-picker-user-gesture.html#input[type=password] showPicker() requires a user gesture
-html/semantics/forms/the-input-element/show-picker-user-gesture.html#input[type=radio] showPicker() requires a user gesture
-html/semantics/forms/the-input-element/show-picker-user-gesture.html#input[type=range] showPicker() requires a user gesture
-html/semantics/forms/the-input-element/show-picker-user-gesture.html#input[type=reset] showPicker() requires a user gesture
-html/semantics/forms/the-input-element/show-picker-user-gesture.html#input[type=search] showPicker() requires a user gesture
-html/semantics/forms/the-input-element/show-picker-user-gesture.html#input[type=submit] showPicker() requires a user gesture
-html/semantics/forms/the-input-element/show-picker-user-gesture.html#input[type=tel] showPicker() requires a user gesture
-html/semantics/forms/the-input-element/show-picker-user-gesture.html#input[type=text] showPicker() requires a user gesture
-html/semantics/forms/the-input-element/show-picker-user-gesture.html#input[type=time] showPicker() requires a user gesture
-html/semantics/forms/the-input-element/show-picker-user-gesture.html#input[type=url] showPicker() requires a user gesture
-html/semantics/forms/the-input-element/show-picker-user-gesture.html#input[type=week] showPicker() requires a user gesture
 html/semantics/forms/the-input-element/time.html#stop at border on stepDown
 html/semantics/forms/the-input-element/time.html#stop at border on stepUp
 html/semantics/forms/the-input-element/type-change-state.html#change state from button to password
@@ -95550,7 +95327,6 @@ inert/inert-canvas-fallback-content.html#       `span` in `display: none`
 inert/inert-computed-style.html#inert isn't hit-testable, but that isn't expose in the computed style
 inert/inert-focus-in-frames.html
 inert/inert-iframe-hittest.html#Hit-testing can reach contents of a no longer inert iframe
-inert/inert-iframe-hittest.html#Hit-testing doesn't reach contents of an inert iframe
 inert/inert-iframe-tabbing.html#Sequential navigation can enter a no longer inert iframe
 inert/inert-iframe-tabbing.html#Sequential navigation can leave a no longer inert iframe
 inert/inert-iframe-tabbing.html#Sequential navigation can leave an inert iframe
@@ -95572,13 +95348,11 @@ inert/inert-label-focus.html#Calling focus() on an inert label should still send
 inert/inert-node-is-uneditable.html#Can edit non-inert contenteditable
 inert/inert-node-is-unselectable.html#Inert nodes cannot be selected.
 inert/inert-on-slots.html#inert inside ShadowRoot affects slotted content
-inert/inert-pseudo-element-hittest.html#Hit-testing can reach pseudo elements of non-inert nodes
 inert/inert-resize-handle.html
 inert/inert-resize-handle.html#Resize handle should not be interactive after element becomes inert
 inert/inert-scrollbar-hittest.html
 inert/inert-scrollbar-hittest.html#Scrollbar should not be interactive when the element is inert
 inert/inert-svg-hittest.html#Hit-testing can reach contents of a no longer inert SVG
-inert/inert-svg-hittest.html#Hit-testing doesn't reach contents of an inert SVG
 inert/inert-with-fullscreen-element.html#If an ancestor of the fullscreen element has the 'inert' attribute, the fullscreen element escapes inertness
 inert/inert-with-fullscreen-element.html#If the fullscreen element has the 'inert' attribute, everything becomes inert
 inert/inert-with-fullscreen-element.html#Inner nodes with 'inert' attribute become inert anyways
@@ -95755,7 +95529,6 @@ intersection-observer/v2/z-index-changes.html#IntersectionObserver observes visi
 largest-contentful-paint/animated/observe-video.tentative.html
 largest-contentful-paint/animated/observe-video.tentative.html#Same origin animated image is observable and has a first frame.
 largest-contentful-paint/cross-origin-image.sub.html
-largest-contentful-paint/cross-origin-image.sub.html#Cross-origin image is observable, with renderTime equal to 0.
 largest-contentful-paint/element-only-when-fully-active.html#Only expose element attribute for fully active documents
 largest-contentful-paint/first-letter-background.html
 largest-contentful-paint/first-letter-background.html#Largest Contentful Paint: first-letter is observable.
@@ -95832,8 +95605,6 @@ largest-contentful-paint/web-font-styled-text-resize-swap-after-interaction.html
 largest-contentful-paint/web-font-styled-text-resize-swap-smaller.html#LCP should be not updated if the web font styled text resizes to be smaller during the swap period
 largest-contentful-paint/web-font-styled-text-resize-swap-subnode.html#LCP should be updated if the web font styled text resizes to be larger during the swap period
 largest-contentful-paint/web-font-styled-text-resize-swap.html#LCP should be updated if the web font styled text resizes to be larger during the swap period
-layout-instability/buffer-layout-shift.html#Layout shift before onload is not buffered into the performance timeline.
-layout-instability/buffered-flag.html#PerformanceObserver with buffered flag sees previous layout-shift entry.
 layout-instability/child-shift-with-parent-overflow-x-clip.html#Parent/child movement with overflow-x: clip.
 layout-instability/child-shift-with-parent.html#Parent/child movement.
 layout-instability/contain-paint-fully-clipped.html#fully clipped by contain:paint
@@ -95874,7 +95645,6 @@ layout-instability/sources-pseudo-element.html
 layout-instability/sources-pseudo-element.html#A shifted pseudo-element is reported with a null source node.
 layout-instability/sticky-descendant-move.html
 layout-instability/sticky-descendant-move.html#Movement of descendant of sticky positioned.
-layout-instability/transform-counter-layout-shift.html#no layout shift if transform change counters location change
 layout-instability/video.html
 layout-instability/video.html#No shifts from advancing video track.
 layout-instability/visibility-hidden-layout-and-visible.html#visibility:hidden change with layout
@@ -95936,7 +95706,6 @@ mediacapture-fromelement/ended.html
 mediacapture-fromelement/ended.html#ended
 mediacapture-fromelement/ended.html#ended 1
 mediacapture-fromelement/ended.html#ended 2
-mediacapture-fromelement/idlharness.window.html#idl_test setup
 mediacapture-fromelement/restart-after-ended.html
 mediacapture-fromelement/restart-after-ended.html#audio-only: captureStream() tracks end and are re-added after restart
 mediacapture-fromelement/restart-after-ended.html#video+audio: captureStream() tracks end and are re-added after restart
@@ -95968,7 +95737,6 @@ mediacapture-record/MediaRecorder-stop.html#MediaRecorder will not fire an excep
 mediacapture-record/MediaRecorder-stop.html#MediaRecorder will stop recording and fire a stop event when all tracks are ended
 mediacapture-record/MediaRecorder-stop.html#MediaRecorder will stop recording and fire a stop event when stop() is called
 mediacapture-record/MediaRecorder-stop.html#MediaRecorder will stop recording and fire a stop event when stop() is called for audio-only streams
-mediacapture-record/idlharness.window.html#idl_test setup
 mediacapture-record/passthrough/MediaRecorder-passthrough.https.html
 mediacapture-record/passthrough/MediaRecorder-passthrough.https.html#PeerConnection passthrough MediaRecorder receives VP9 after onstart with a audio/video stream.
 mediacapture-record/passthrough/MediaRecorder-passthrough.https.html#PeerConnection passthrough MediaRecorder receives VP9 after onstart with a video stream.
@@ -96036,8 +95804,6 @@ mediacapture-streams/MediaStreamTrack-applyConstraints.https.html#applyConstrain
 mediacapture-streams/MediaStreamTrack-applyConstraints.https.html#applyConstraints rejects long string groupID
 mediacapture-streams/MediaStreamTrack-applyConstraints.https.html#applyConstraints rejects long string ideal groupID
 mediacapture-streams/MediaStreamTrack-applyConstraints.https.html#applyConstraints rejects using both mandatory and specific constraints
-mediacapture-streams/MediaStreamTrack-applyConstraints.https.html#applyConstraints({"height":{"min":100,"max":10}}) for video user media must fail with OverconstrainedError
-mediacapture-streams/MediaStreamTrack-applyConstraints.https.html#applyConstraints({"width":{"min":100,"max":10}}) for video user media must fail with OverconstrainedError
 mediacapture-streams/MediaStreamTrack-getCapabilities.https.html#Video track getCapabilities() facingMode properly supported.
 mediacapture-streams/MediaStreamTrack-getCapabilities.https.html#Video track getCapabilities() facingMode property present.
 mediacapture-streams/MediaStreamTrack-iframe-audio-transfer.https.html
@@ -96084,8 +95850,6 @@ mediacapture-streams/idlharness.https.window.html#MediaStreamTrackEvent interfac
 mediacapture-streams/idlharness.https.window.html#Navigator interface: attribute mediaDevices
 mediacapture-streams/idlharness.https.window.html#OverconstrainedError interface object length
 mediacapture-streams/idlharness.https.window.html#OverconstrainedError interface: attribute constraint
-mediacapture-streams/parallel-capture-requests.https.html#getDisplayMedia() and parallel getUserMedia()
-mediacapture-streams/parallel-capture-requests.https.html#getUserMedia() and parallel getDisplayMedia()
 mediasession/idlharness.window.html#ChapterInformation interface object length
 mediasession/idlharness.window.html#ChapterInformation interface: attribute artwork
 mediasession/idlharness.window.html#ChapterInformation interface: attribute startTime
@@ -96222,7 +95986,6 @@ navigation-api/navigate-event/navigation-traverseTo-navigates-top-and-same-doc-c
 navigation-api/navigate-event/navigation-traverseTo-navigates-top-and-same-doc-child-and-cross-doc-child.html#navigation.traverseTo() can navigate 3 frames of different types with correct navigate event cancelable values
 navigation-api/navigate-event/reentry-from-focus-reset-navigate-api-tracker.html#Re-entry via focus reset using navigate()
 navigation-api/navigate-event/reentry-from-focus-reset-navigate-api-tracker.html#Re-entry via focus reset using pushState
-navigation-api/navigate-event/replaceState-inside-back-handler-infinite.optional.html#infinite replaceState inside a navigate event for navigation.back()
 navigation-api/navigate-event/signal-abort-window-stop-after-intercept.html#window.stop() cancels the navigate event's intercept() and signals event.signal
 navigation-api/navigate-event/sourceElement-cross-origin.sub.html
 navigation-api/navigate-event/sourceElement-cross-origin.sub.html#NavigateEvent.sourceElement should be null for cross-origin same-document initiators
@@ -96347,7 +96110,6 @@ navigation-api/ordering-and-transition/navigate-cross-document-event-order.html#
 navigation-api/per-entry-events/dispose-after-bfcache.html
 navigation-api/per-entry-events/dispose-cross-document.html#No dispose events are fired due to cross-document forward pruning
 navigation-api/per-entry-events/dispose-for-full-session-history.tentative.html
-navigation-api/per-entry-events/dispose-for-full-session-history.tentative.html#Dispose should fire when an entry is removed from session history due to too many entries
 navigation-api/per-entry-events/dispose-for-navigation-in-child-entries-updated.html#Entries truncated by a child frame's push must be removed from entries() before their dispose events fire
 navigation-api/per-entry-events/dispose-for-navigation-in-child.html#Dispose events should fire when entries are removed by a navigation in a different frame
 navigation-api/per-entry-events/dispose-for-navigation-in-sibling-detach-frame.html
@@ -97672,8 +97434,6 @@ pointerevents/pointerevent_mouse_capture_change_hover.html#Mouse down and captur
 pointerevents/pointerevent_mouse_capture_change_hover.html#Mouse down at green and capture to blue.
 pointerevents/pointerevent_mouse_pointercapture_inactivate_pointer.html
 pointerevents/pointerevent_mouse_pointercapture_inactivate_pointer.html#setPointerCapture: pointer active in inner frame, set capture to outer frame
-pointerevents/pointerevent_movementxy.html?mouse#mouse pointerevent attributes
-pointerevents/pointerevent_movementxy.html?pen#pen pointerevent attributes
 pointerevents/pointerevent_movementxy.html?touch#touch pointerevent attributes
 pointerevents/pointerevent_multiple_pointerover_no_pointer_movement.html#Pointer boundary events should be fired per pointer
 pointerevents/pointerevent_on_event_handlers.html#The default value of ongotpointercapture is always null
@@ -98235,7 +97995,6 @@ resource-timing/no-entries-for-cached-import-of-cross-origin-css.html#Cached cro
 resource-timing/no-entries-for-cached-import-of-cross-origin-css.html#Cached same-origin @import children of same-origin stylesheets are in the timeline
 resource-timing/no-entries-for-cross-origin-css-fetched-memory-cache.sub.html
 resource-timing/no-entries-for-cross-origin-css-fetched-memory-cache.sub.html#Make sure that resources fetched by cross origin CSS are not in the timeline.
-resource-timing/no-entries-for-cross-origin-css-fetched.sub.html#Make sure that resources fetched by cross origin CSS are not in the timeline.
 resource-timing/object-not-found-after-TAO-cross-origin-redirect.html
 resource-timing/object-not-found-after-cross-origin-redirect.html#Verify that cross-origin object resources don't implicitly expose their redirect timings
 resource-timing/opaque-origin.html
@@ -103417,11 +103176,6 @@ service-workers/service-worker/resource-timing-cross-origin-server-timing.https.
 service-workers/service-worker/resource-timing-cross-origin.https.html#Test that timing allow check fails when service worker changes origin from same to cross origin (cors).
 service-workers/service-worker/resource-timing-cross-origin.https.html#Test that timing allow check fails when service worker changes origin from same to cross origin (no-cors).
 service-workers/service-worker/resource-timing-fetch-variants.https.html
-service-workers/service-worker/resource-timing-fetch-variants.https.html#Connection info from within a service-worker should not be exposed to client ResourceTiming
-service-workers/service-worker/resource-timing-fetch-variants.https.html#Delay from within service-worker (after internal fetching) should be accessible through `responseStart`
-service-workers/service-worker/resource-timing-fetch-variants.https.html#Delay from within service-worker (before internal fetching) should be measured before responseStart in the client ResourceTiming entry
-service-workers/service-worker/resource-timing-fetch-variants.https.html#Redirects done from within a service-worker should not be exposed to client ResourceTiming
-service-workers/service-worker/resource-timing-fetch-variants.https.html#requestStart should never be before fetchStart
 service-workers/service-worker/resource-timing.sub.https.html#Controlled resource loads
 service-workers/service-worker/resource-timing.sub.https.html#Non-controlled resource loads
 service-workers/service-worker/respond-with-body-accessed-response.https.html#test: type=basic
@@ -104794,27 +104548,6 @@ svg/idlharness.window.html#SVGForeignObjectElement interface: attribute width
 svg/idlharness.window.html#SVGForeignObjectElement interface: attribute x
 svg/idlharness.window.html#SVGForeignObjectElement interface: attribute y
 svg/idlharness.window.html#SVGGeometryElement interface: attribute pathLength
-svg/idlharness.window.html#SVGGeometryElement interface: calling getPointAtLength(float) on objects.circle with too few arguments must throw TypeError
-svg/idlharness.window.html#SVGGeometryElement interface: calling getPointAtLength(float) on objects.ellipse with too few arguments must throw TypeError
-svg/idlharness.window.html#SVGGeometryElement interface: calling getPointAtLength(float) on objects.line with too few arguments must throw TypeError
-svg/idlharness.window.html#SVGGeometryElement interface: calling getPointAtLength(float) on objects.polygon with too few arguments must throw TypeError
-svg/idlharness.window.html#SVGGeometryElement interface: calling getPointAtLength(float) on objects.polyline with too few arguments must throw TypeError
-svg/idlharness.window.html#SVGGeometryElement interface: calling getPointAtLength(float) on objects.rect with too few arguments must throw TypeError
-svg/idlharness.window.html#SVGGeometryElement interface: objects.circle must inherit property "getPointAtLength(float)" with the proper type
-svg/idlharness.window.html#SVGGeometryElement interface: objects.circle must inherit property "pathLength" with the proper type
-svg/idlharness.window.html#SVGGeometryElement interface: objects.ellipse must inherit property "getPointAtLength(float)" with the proper type
-svg/idlharness.window.html#SVGGeometryElement interface: objects.ellipse must inherit property "pathLength" with the proper type
-svg/idlharness.window.html#SVGGeometryElement interface: objects.line must inherit property "getPointAtLength(float)" with the proper type
-svg/idlharness.window.html#SVGGeometryElement interface: objects.line must inherit property "pathLength" with the proper type
-svg/idlharness.window.html#SVGGeometryElement interface: objects.polygon must inherit property "getPointAtLength(float)" with the proper type
-svg/idlharness.window.html#SVGGeometryElement interface: objects.polygon must inherit property "pathLength" with the proper type
-svg/idlharness.window.html#SVGGeometryElement interface: objects.polyline must inherit property "getPointAtLength(float)" with the proper type
-svg/idlharness.window.html#SVGGeometryElement interface: objects.polyline must inherit property "pathLength" with the proper type
-svg/idlharness.window.html#SVGGeometryElement interface: objects.rect must inherit property "getPointAtLength(float)" with the proper type
-svg/idlharness.window.html#SVGGeometryElement interface: objects.rect must inherit property "pathLength" with the proper type
-svg/idlharness.window.html#SVGGeometryElement interface: operation getPointAtLength(float)
-svg/idlharness.window.html#SVGGeometryElement interface: operation isPointInFill(optional DOMPointInit)
-svg/idlharness.window.html#SVGGeometryElement interface: operation isPointInStroke(optional DOMPointInit)
 svg/idlharness.window.html#SVGGradientElement interface: attribute gradientTransform
 svg/idlharness.window.html#SVGGradientElement interface: attribute gradientUnits
 svg/idlharness.window.html#SVGGradientElement interface: attribute href
@@ -110530,8 +110263,6 @@ svg/path/animations/path-length-interpolation.tentative.html#Web Animations: pro
 svg/path/animations/path-length-interpolation.tentative.html#Web Animations: property <path-length> from [10px] to [2em] at (0.5) should be [21px]
 svg/path/animations/path-length-interpolation.tentative.html#Web Animations: property <path-length> from [10px] to [2em] at (1) should be [32px]
 svg/path/error-handling/bounding.svg#bounding
-svg/path/error-handling/path-data-error-geometry.html#A path data command with an incorrect set of parameters renders up to the last correctly defined segment
-svg/path/error-handling/path-data-error-geometry.html#Path data with an error renders up to the command containing it
 svg/path/interfaces/SVGPathSegment.svg#SVGPathSegment interface exists
 svg/path/interfaces/SVGPathSegment.svg#Test path.getPathData() arc
 svg/path/interfaces/SVGPathSegment.svg#Test path.getPathData() cubic
@@ -110626,70 +110357,6 @@ svg/path/interfaces/setPathData-segment-types.html#setPathData() c/s (relative c
 svg/path/interfaces/setPathData-segment-types.html#setPathData() m/l/z (relative)
 svg/path/interfaces/setPathData-segment-types.html#setPathData() q/t (relative quadratic + smooth quadratic)
 svg/path/interfaces/setPathData-segment-types.html#setPathData() single moveto (minimal valid non-empty path)
-svg/path/parsing/arc-commands.html#Absolute arc: A 50,50 0 0,1 200,100
-svg/path/parsing/arc-commands.html#Arc endpoint is correct
-svg/path/parsing/arc-commands.html#Arc flags with spaces: 0 1 instead of 0,1
-svg/path/parsing/arc-commands.html#Arc flags without comma: 01 instead of 0,1
-svg/path/parsing/arc-commands.html#Arc with zero radius becomes line
-svg/path/parsing/arc-commands.html#Elliptical arc: A 75,25 (different rx and ry)
-svg/path/parsing/arc-commands.html#Large arc flag: A 50,50 0 1,1 200,200
-svg/path/parsing/arc-commands.html#Multiple arc arguments
-svg/path/parsing/arc-commands.html#Sweep flag variations: 0 vs 1
-svg/path/parsing/arc-commands.html#X-axis rotation: A 50,25 45 0,1 200,300
-svg/path/parsing/curveto-commands.html#Absolute curveto: C 100,25 150,75 200,50
-svg/path/parsing/curveto-commands.html#Curveto endpoints are correct
-svg/path/parsing/curveto-commands.html#Curveto with all comma separators
-svg/path/parsing/curveto-commands.html#Curveto with space separators (no commas)
-svg/path/parsing/curveto-commands.html#Multiple curveto triplets: C x1,y1 x2,y2 x,y x1,y1 x2,y2 x,y
-svg/path/parsing/curveto-commands.html#Multiple smooth curveto pairs
-svg/path/parsing/curveto-commands.html#Relative smooth curveto: s x2,y2 x,y
-svg/path/parsing/curveto-commands.html#Smooth curveto after C: reflects control point
-svg/path/parsing/curveto-commands.html#Smooth curveto without preceding curve
-svg/path/parsing/curveto-commands.html#Smooth curveto: S 175,200 200,150
-svg/path/parsing/lineto-commands.html#Absolute lineto: L 150,150
-svg/path/parsing/lineto-commands.html#Combined lineto and closepath: creates square
-svg/path/parsing/lineto-commands.html#Horizontal lineto: H 150 from (50,200) creates 100-unit line
-svg/path/parsing/lineto-commands.html#Mixed absolute and relative lineto
-svg/path/parsing/lineto-commands.html#Multiple horizontal lineto: H 10 20 30
-svg/path/parsing/lineto-commands.html#Multiple lineto coordinates: L 10,0 20,0 30,0
-svg/path/parsing/lineto-commands.html#Multiple vertical lineto: V 10 20 30
-svg/path/parsing/lineto-commands.html#Negative relative lineto: h -50 v -50 from (100,100)
-svg/path/parsing/lineto-commands.html#Relative horizontal lineto: h 100 from (50,50)
-svg/path/parsing/lineto-commands.html#Relative vertical lineto: v 100 from (50,50)
-svg/path/parsing/lineto-commands.html#Vertical lineto: V 150 from (200,50) creates 100-unit line
-svg/path/parsing/moveto-absolute.html#Moveto followed by implicit lineto: M 50,50 150,50
-svg/path/parsing/moveto-absolute.html#Moveto with comma and spaces: M 100 , 200
-svg/path/parsing/moveto-absolute.html#Moveto with multiple coordinate pairs creates implicit lineto commands
-svg/path/parsing/moveto-absolute.html#Moveto without comma: M 100 200
-svg/path/parsing/moveto-absolute.html#Moveto without whitespace: M100,100
-svg/path/parsing/moveto-absolute.html#Multiple coordinate pairs after M become implicit lineto
-svg/path/parsing/moveto-absolute.html#Multiple moveto commands create separate subpaths
-svg/path/parsing/moveto-absolute.html#Single moveto: M 100,100
-svg/path/parsing/moveto-relative.html#Chained relative moveto: m 5,5 m 5,5
-svg/path/parsing/moveto-relative.html#Initial moveto: 'm 100,100' is treated as absolute 'M 100,100'
-svg/path/parsing/moveto-relative.html#Multiple coordinate pairs after initial 'm': m 10,10 20,20 30,30
-svg/path/parsing/moveto-relative.html#Negative relative moveto: M 100,100 m -50,-50
-svg/path/parsing/moveto-relative.html#Relative moveto adds to current position: m 10,10 from (50,0) = (60,10)
-svg/path/parsing/moveto-relative.html#Subsequent moveto is relative: M 50,50 L 100,50 m 0,50
-svg/path/parsing/moveto-relative.html#Zero relative moveto: m 0,0
-svg/path/parsing/number-edge-case-consecutive.html#Number parsing: First coordinate is 100, second is -200
-svg/path/parsing/number-edge-case-consecutive.html#Number parsing: M 10-20+30-40 parses as M 10,-20,30,-40 (implicit lineto)
-svg/path/parsing/number-edge-case-consecutive.html#Number parsing: M 50+100 parses as M 50,+100
-svg/path/parsing/number-edge-case-decimal.html#Number parsing: Decimal followed by integer with space
-svg/path/parsing/number-edge-case-decimal.html#Number parsing: First coordinate is 0.6, second is 0.5
-svg/path/parsing/number-edge-case-decimal.html#Number parsing: L 10.5.6 parses as L 10.5,0.6
-svg/path/parsing/number-edge-case-decimal.html#Number parsing: M .5.6 parses as M 0.5,0.6
-svg/path/parsing/number-edge-case-decimal.html#Number parsing: M 1.2.3.4.5 parses as M 1.2,0.3,0.4,0.5 (implicit lineto)
-svg/path/parsing/number-error-trailing-decimal.html#Error handling: First trailing decimal stops rendering
-svg/path/parsing/number-error-trailing-decimal.html#Error handling: Path ends at last valid segment before error
-svg/path/parsing/number-exponent.html#Number parsing: 'e' and 'E' are case-insensitive
-svg/path/parsing/number-exponent.html#Number parsing: 1e2 = 100
-svg/path/parsing/number-exponent.html#Number parsing: 2E2 = 200, 1.5e2 = 150
-svg/path/parsing/number-exponent.html#Number parsing: Consecutive exponent numbers (1e2-1e2 = 100,-100)
-svg/path/parsing/number-exponent.html#Number parsing: Fractional base with exponent (1.5e2)
-svg/path/parsing/number-exponent.html#Number parsing: Negative exponent (e-1)
-svg/path/parsing/number-exponent.html#Number parsing: Positive exponent (e+2)
-svg/path/parsing/number-exponent.html#Number parsing: Zero exponent (5e0 = 5)
 svg/path/parsing/path-length-computed.tentative.svg#Property path-length value '0'
 svg/path/parsing/path-length-computed.tentative.svg#Property path-length value '100px'
 svg/path/parsing/path-length-computed.tentative.svg#Property path-length value '10em'
@@ -110704,19 +110371,6 @@ svg/path/parsing/path-length-valid.tentative.svg#e.style['path-length'] = "2rem"
 svg/path/parsing/path-length-valid.tentative.svg#e.style['path-length'] = "calc(10px + 2em)" should set the property value
 svg/path/parsing/path-length-valid.tentative.svg#e.style['path-length'] = "calc(1px + 2px)" should set the property value
 svg/path/parsing/path-length-valid.tentative.svg#e.style['path-length'] = "none" should set the property value
-svg/path/parsing/quadratic-bezier-commands.html#Absolute quadratic bezier: Q 100,25 150,50
-svg/path/parsing/quadratic-bezier-commands.html#Chain of T commands: each T reflects previous control point
-svg/path/parsing/quadratic-bezier-commands.html#Multiple quadratic bezier pairs: Q x1,y1 x,y x1,y1 x,y
-svg/path/parsing/quadratic-bezier-commands.html#Multiple smooth quadratic bezier coordinates
-svg/path/parsing/quadratic-bezier-commands.html#Quadratic bezier after smooth quadratic bezier
-svg/path/parsing/quadratic-bezier-commands.html#Quadratic bezier endpoints are correct
-svg/path/parsing/quadratic-bezier-commands.html#Quadratic bezier with all comma separators
-svg/path/parsing/quadratic-bezier-commands.html#Quadratic bezier with space separators (no commas)
-svg/path/parsing/quadratic-bezier-commands.html#Relative smooth quadratic bezier: t x,y
-svg/path/parsing/quadratic-bezier-commands.html#Smooth quadratic bezier after Q: reflects control point
-svg/path/parsing/quadratic-bezier-commands.html#Smooth quadratic bezier after cubic curve
-svg/path/parsing/quadratic-bezier-commands.html#Smooth quadratic bezier without preceding Q
-svg/path/parsing/quadratic-bezier-commands.html#Smooth quadratic bezier: T 150,150
 svg/path/property/d-interpolation-discrete.svg#Animation between "path("M 0 0 H 1 H 2")" and "path("M 0 0 H 3")" at progress -1
 svg/path/property/d-interpolation-discrete.svg#Animation between "path("M 0 0 H 1 H 2")" and "path("M 0 0 H 3")" at progress 0
 svg/path/property/d-interpolation-discrete.svg#Animation between "path("M 0 0 H 1 H 2")" and "path("M 0 0 H 3")" at progress 0.125
@@ -110965,15 +110619,7 @@ svg/scripted/text-tspan-attrs-have-length.svg#text-tspan-attrs-have-length
 svg/scripted/text-tspan-attrs-indexed-access.svg#text-tspan-attrs-indexed-access
 svg/scripted/tspan-attrs-dxdy-have-length.svg#tspan-attrs-dxdy-have-length
 svg/scripted/tspan-attrs-xyrotate-have-length.svg#tspan-attrs-xyrotate-have-length
-svg/shapes/line-getPointAtLength.svg#line getPointAtLength ignores pathLength
-svg/shapes/line-getPointAtLength.svg#line supports getPointAtLength
-svg/shapes/line-pathLength.svg#line supports pathLength attribute
 svg/shapes/rx-ry-not-inherited.svg#rx-ry-not-inherited
-svg/shapes/scripted/ellipse-auto-radii.svg#, getPointAtLength(0) at the 3 o'clock starting point.
-svg/shapes/scripted/ellipse-auto-radii.svg#, getPointAtLength(0) with percentage ry uses height-axis resolution.
-svg/shapes/scripted/ellipse-auto-radii.svg#, getTotalLength resolves auto rx/ry against percentage values on the correct axis.
-svg/shapes/scripted/ellipse-auto-radii.svg#, isPointInFill resolves auto rx/ry.
-svg/shapes/scripted/ellipse-auto-radii.svg#, isPointInStroke with dasharray resolves auto rx/ry.
 svg/shapes/scripted/shapes-clip-path.svg#: circle
 svg/shapes/scripted/shapes-clip-path.svg#: ellipse
 svg/shapes/scripted/shapes-clip-path.svg#: rect
@@ -111338,7 +110984,6 @@ svg/text/scripted/range-getboundingclientrect-scaled.html#Range sub-range geomet
 svg/text/scripted/range-getboundingclientrect-scaled.html#Range sub-range geometry matches glyph positions (scaleX-1_7)
 svg/text/scripted/range-getboundingclientrect-scaled.html#Range sub-range geometry matches glyph positions (scaleX-3)
 svg/text/scripted/range-getboundingclientrect-scaled.html#Range sub-range geometry matches glyph positions (viewbox-scaled)
-svg/text/scripted/textlength-inconsistent.svg#The first characters should be on the left of the second character.
 svg/text/scripted/textpath-href-basic-shape-direction.html#circle: the second character is below the 3 o'clock point (clockwise)
 svg/text/scripted/textpath-href-basic-shape-direction.html#control, path drawn right to left: the second character is to the left of the first
 svg/text/scripted/textpath-href-basic-shape-direction.html#control, path of four clockwise arcs: the second character is below the 3 o'clock point
@@ -111397,8 +111042,6 @@ svg/types/SameObject-identity.html#SVGAnimatedLengthList.animVal: text.x.animVal
 svg/types/SameObject-identity.html#SVGAnimatedLengthList.baseVal: text.x.baseVal
 svg/types/SameObject-identity.html#SVGAnimatedNumberList.baseVal: text.rotate.baseVal
 svg/types/elements/SVGGeometryElement-rect.svg#getPointAtLength() returns instance of SVGPoint
-svg/types/elements/SVGGeometryElement-rect.svg#getTotalLength and getPointAtLength are not affected by zoom
-svg/types/elements/SVGGeometryElement-rect.svg#getTotalLength and getPointAtLength do not take pathLength into account
 svg/types/scripted/SVGAngle-valueAsString.html#Reflected marker orient attribute clamps overflowing unit conversions and round-trips
 svg/types/scripted/SVGAngle-valueAsString.html#SVGAngle clamps overflowing unit conversions and round-trips valueAsString
 svg/types/scripted/SVGAngle-valueAsString.html#SVGAngle.valueAsString formats large and small numbers consistently with CSS numbers
@@ -111469,8 +111112,6 @@ svg/types/scripted/SVGAnimatedLength-initial-values.html#SVGAnimatedLength, init
 svg/types/scripted/SVGAnimatedLength-initial-values.html#SVGAnimatedLength, initial values, SVGSVGElement.prototype.height (invalid value)
 svg/types/scripted/SVGAnimatedLength-initial-values.html#SVGAnimatedLength, initial values, SVGSVGElement.prototype.width (invalid value)
 svg/types/scripted/SVGAnimatedLengthList.html#SVGAnimatedLengthList interface - utilizing the dx property of SVGTextElement
-svg/types/scripted/SVGAnimatedNumber-initial-values.html#SVGAnimatedNumber, initial values, SVGGeometryElement.prototype.pathLength (invalid value)
-svg/types/scripted/SVGAnimatedNumber-initial-values.html#SVGAnimatedNumber, initial values, SVGGeometryElement.prototype.pathLength (remove)
 svg/types/scripted/SVGAnimatedNumber-initial-values.html#SVGAnimatedNumber, initial values, SVGStopElement.prototype.offset (invalid value)
 svg/types/scripted/SVGAnimatedNumber-initial-values.html#SVGAnimatedNumber, initial values, SVGStopElement.prototype.offset (remove)
 svg/types/scripted/SVGAnimatedNumber-invalid-values.html#SVGAnimatedNumber, invalid values, SVGComponentTransferFunctionElement.prototype.intercept (trailing dot)
@@ -111478,70 +111119,15 @@ svg/types/scripted/SVGAnimatedNumber-invalid-values.html#SVGAnimatedNumber, inva
 svg/types/scripted/SVGAnimatedNumber-invalid-values.html#SVGAnimatedNumber, invalid values, SVGFECompositeElement.prototype.k2 (trailing dot)
 svg/types/scripted/SVGAnimatedNumber-invalid-values.html#SVGAnimatedNumber, invalid values, SVGFEDiffuseLightingElement.prototype.surfaceScale (trailing dot)
 svg/types/scripted/SVGAnimatedNumber-invalid-values.html#SVGAnimatedNumber, invalid values, SVGFEDropShadowElement.prototype.dx (trailing dot)
-svg/types/scripted/SVGAnimatedNumber-invalid-values.html#SVGAnimatedNumber, invalid values, SVGGeometryElement.prototype.pathLength (a second number is not allowed)
-svg/types/scripted/SVGAnimatedNumber-invalid-values.html#SVGAnimatedNumber, invalid values, SVGGeometryElement.prototype.pathLength (accepted number syntax)
-svg/types/scripted/SVGAnimatedNumber-invalid-values.html#SVGAnimatedNumber, invalid values, SVGGeometryElement.prototype.pathLength (content attribute is not rewritten)
-svg/types/scripted/SVGAnimatedNumber-invalid-values.html#SVGAnimatedNumber, invalid values, SVGGeometryElement.prototype.pathLength (empty string)
-svg/types/scripted/SVGAnimatedNumber-invalid-values.html#SVGAnimatedNumber, invalid values, SVGGeometryElement.prototype.pathLength (lone sign)
-svg/types/scripted/SVGAnimatedNumber-invalid-values.html#SVGAnimatedNumber, invalid values, SVGGeometryElement.prototype.pathLength (newlines around the value)
-svg/types/scripted/SVGAnimatedNumber-invalid-values.html#SVGAnimatedNumber, invalid values, SVGGeometryElement.prototype.pathLength (spaces around the value)
-svg/types/scripted/SVGAnimatedNumber-invalid-values.html#SVGAnimatedNumber, invalid values, SVGGeometryElement.prototype.pathLength (tabs around the value)
 svg/types/scripted/SVGAnimatedNumber-invalid-values.html#SVGAnimatedNumber, invalid values, SVGGeometryElement.prototype.pathLength (trailing dot)
-svg/types/scripted/SVGAnimatedNumber-invalid-values.html#SVGAnimatedNumber, invalid values, SVGGeometryElement.prototype.pathLength (trailing junk)
-svg/types/scripted/SVGAnimatedNumber-invalid-values.html#SVGAnimatedNumber, invalid values, SVGGeometryElement.prototype.pathLength (two signs)
-svg/types/scripted/SVGAnimatedNumber-invalid-values.html#SVGAnimatedNumber, invalid values, SVGGeometryElement.prototype.pathLength (unit suffix)
 svg/types/scripted/SVGAnimatedNumberList.html#SVGAnimatedNumberList interface - utilizing the rotate property of SVGTextElement
 svg/types/scripted/SVGAnimatedString.html#Basic properties
 svg/types/scripted/SVGAnimatedString.html#Setting baseStr
 svg/types/scripted/SVGAnimatedString.html#Setting baseStr of an element declared via HTML
 svg/types/scripted/SVGElement.className-01.svg#SVGElement.prototype.className: Reflects to .classList
-svg/types/scripted/SVGGeometryElement.getPointAtLength-01.svg#, greater than 'length' (SVGLineElement).
-svg/types/scripted/SVGGeometryElement.getPointAtLength-01.svg#, greater than 'length' (SVGPathElement).
-svg/types/scripted/SVGGeometryElement.getPointAtLength-01.svg#, less than zero (SVGLineElement).
-svg/types/scripted/SVGGeometryElement.getPointAtLength-01.svg#, less than zero (SVGPathElement).
-svg/types/scripted/SVGGeometryElement.getPointAtLength-02.svg#SVGGeometryElement.prototype.getPointAtLength() query with 'pathLength'
-svg/types/scripted/SVGGeometryElement.getPointAtLength-03.svg# with SVGCircleElement
-svg/types/scripted/SVGGeometryElement.getPointAtLength-03.svg# with SVGPathElement
-svg/types/scripted/SVGGeometryElement.getPointAtLength-03.svg# with SVGRectElement
-svg/types/scripted/SVGGeometryElement.getPointAtLength-04.svg#, circle with display: default
-svg/types/scripted/SVGGeometryElement.getPointAtLength-04.svg#, circle with display: none
-svg/types/scripted/SVGGeometryElement.getPointAtLength-04.svg#, ellipse with display: default
-svg/types/scripted/SVGGeometryElement.getPointAtLength-04.svg#, ellipse with display: none
-svg/types/scripted/SVGGeometryElement.getPointAtLength-04.svg#, path with display: default
-svg/types/scripted/SVGGeometryElement.getPointAtLength-04.svg#, path with display: none
 svg/types/scripted/SVGGeometryElement.getPointAtLength-04.svg#, path with display: none and inline style
-svg/types/scripted/SVGGeometryElement.getPointAtLength-04.svg#, polygon with display: default
-svg/types/scripted/SVGGeometryElement.getPointAtLength-04.svg#, polygon with display: none
-svg/types/scripted/SVGGeometryElement.getPointAtLength-04.svg#, polyline with display: default
-svg/types/scripted/SVGGeometryElement.getPointAtLength-04.svg#, polyline with display: none
-svg/types/scripted/SVGGeometryElement.getPointAtLength-04.svg#, rect with display: default
-svg/types/scripted/SVGGeometryElement.getPointAtLength-04.svg#, rect with display: none
-svg/types/scripted/SVGGeometryElement.getPointAtLength-05.svg#, circle with display: default and an empty path
-svg/types/scripted/SVGGeometryElement.getPointAtLength-05.svg#, circle with display: none and an empty path
-svg/types/scripted/SVGGeometryElement.getPointAtLength-05.svg#, ellipse with display: default and an empty path
-svg/types/scripted/SVGGeometryElement.getPointAtLength-05.svg#, ellipse with display: none and an empty path
-svg/types/scripted/SVGGeometryElement.getPointAtLength-05.svg#, path with display: default and an empty path
-svg/types/scripted/SVGGeometryElement.getPointAtLength-05.svg#, path with display: none and an empty path
-svg/types/scripted/SVGGeometryElement.getPointAtLength-05.svg#, polygon with display: default and an empty path
-svg/types/scripted/SVGGeometryElement.getPointAtLength-05.svg#, polygon with display: none and an empty path
-svg/types/scripted/SVGGeometryElement.getPointAtLength-05.svg#, polyline with display: default and an empty path
-svg/types/scripted/SVGGeometryElement.getPointAtLength-05.svg#, polyline with display: none and an empty path
-svg/types/scripted/SVGGeometryElement.getPointAtLength-05.svg#, rect with display: default and an empty path
-svg/types/scripted/SVGGeometryElement.getPointAtLength-05.svg#, rect with display: none and an empty path
 svg/types/scripted/SVGGeometryElement.getTotalLength-01.svg#, getTotalLength - path modified with setPathData
-svg/types/scripted/SVGGeometryElement.getTotalLength-01.svg#, getTotalLength - path with pathLength
-svg/types/scripted/SVGGeometryElement.getTotalLength-01.svg#, getTotalLength - rect
-svg/types/scripted/SVGGeometryElement.getTotalLength-01.svg#, getTotalLength - rect in document
-svg/types/scripted/SVGGeometryElement.getTotalLength-01.svg#, getTotalLength - rect in document with display none
-svg/types/scripted/SVGGeometryElement.getTotalLength-01.svg#, getTotalLength - rect in document with percent units
-svg/types/scripted/SVGGeometryElement.getTotalLength-02.html#SVGGeometryElement.getTotalLength: 'display:none'
-svg/types/scripted/SVGGeometryElement.isPointInFill-01.svg#, 'clip-rule' never overrides 'fill-rule'.
 svg/types/scripted/SVGGeometryElement.isPointInFill-01.svg#, 'fill-rule'.
-svg/types/scripted/SVGGeometryElement.isPointInFill-01.svg#, functional test with zoom.
-svg/types/scripted/SVGGeometryElement.isPointInFill-01.svg#, functional test.
-svg/types/scripted/SVGGeometryElement.isPointInFill-01.svg#, no arguments.
-svg/types/scripted/SVGGeometryElement.isPointInFill-01.svg#, null/undefined.
-svg/types/scripted/SVGGeometryElement.isPointInFill-01.svg#, points on the shape boundary are inside.
 svg/types/scripted/SVGGeometryElement.isPointInStroke-01.svg#, 'pathLength'.
 svg/types/scripted/SVGGeometryElement.isPointInStroke-01.svg#, 'stroke-dasharray'.
 svg/types/scripted/SVGGeometryElement.isPointInStroke-01.svg#, 'stroke-dashoffset'.
@@ -111551,8 +111137,6 @@ svg/types/scripted/SVGGeometryElement.isPointInStroke-01.svg#, 'stroke-miterlimi
 svg/types/scripted/SVGGeometryElement.isPointInStroke-01.svg#, 'vector-effect'.
 svg/types/scripted/SVGGeometryElement.isPointInStroke-01.svg#, functional test with zoom.
 svg/types/scripted/SVGGeometryElement.isPointInStroke-01.svg#, functional test.
-svg/types/scripted/SVGGeometryElement.isPointInStroke-01.svg#, no arguments.
-svg/types/scripted/SVGGeometryElement.isPointInStroke-01.svg#, null/undefined.
 svg/types/scripted/SVGGeometryElement.isPointInStroke-02.svg#isPointInStroke w/dashes works properly at large scale factors
 svg/types/scripted/SVGGraphicsElement-clone.svg#check clone does not copy the animated value
 svg/types/scripted/SVGGraphicsElement-padding.svg#getScreenCTM with padding and rotation
@@ -111836,7 +111420,6 @@ svg/types/scripted/SVGMatrix.html#multiply throws TypeError when an alias and it
 svg/types/scripted/SVGNumber.html#Basic properties
 svg/types/scripted/SVGNumber.html#Supported range
 svg/types/scripted/SVGPathElement.getTotalLength-01.html#SVGPathElement.getTotalLength: 'display:none', path with d attribute specified as styles
-svg/types/scripted/SVGPathElement.getTotalLength-01.html#SVGPathElement.getTotalLength: 'display:none', path with d attribute specified on element
 svg/types/scripted/SVGPathElement.getTotalLength-01.html#SVGPathElement.getTotalLength: 'display:none', path with d attribute specified on element and as styles
 svg/types/scripted/SVGPoint.html#SVGPoint interface, 'x' and 'y' attributes
 svg/types/scripted/SVGPointList-error-handling.html#polygon whose points value begins with a non-numeric token renders nothing
@@ -114470,10 +114053,6 @@ wasm/serialization/module/window-simple-success.html#postMessaging to a same-ori
 wasm/webapi/idlharness.any.html#WebAssembly namespace: operation instantiateStreaming(Promise<Response>, optional object, optional WebAssemblyCompileOptions)
 wasm/webapi/idlharness.any.worker.html
 wasm/webapi/idlharness.any.worker.html#WebAssembly namespace: operation instantiateStreaming(Promise<Response>, optional object, optional WebAssemblyCompileOptions)
-wasm/webapi/wasm_stream_compile_test.any.html#compileStreaming check CORS
-wasm/webapi/wasm_stream_compile_test.any.worker.html#compileStreaming check CORS
-wasm/webapi/wasm_stream_instantiate_test.any.html#instantiateStreaming check CORS
-wasm/webapi/wasm_stream_instantiate_test.any.worker.html#instantiateStreaming check CORS
 web-animations/animation-model/animation-types/clamping-001.tentative.html#opacity should not clamp number keyframe values
 web-animations/animation-model/animation-types/clamping-001.tentative.html#opacity should not clamp percentage keyframe values
 web-animations/animation-model/animation-types/scrollbar-interpolation.html#Verify scrollbar-color-interpolation
@@ -114799,7 +114378,6 @@ web-animations/interfaces/Animation/animation-range-invalid.html#range with font
 web-animations/interfaces/Animation/animation-range-invalid.html#range with font-relative units via string in calc
 web-animations/interfaces/Animation/cancel-event-on-element-removal.html#Animation.cancel event fires when element is removed
 web-animations/interfaces/Animation/cancel.html
-web-animations/interfaces/Animation/cancel.html#After cancelling an animation, it can still be seeked
 web-animations/interfaces/Animation/cancel.html#Animation.finished promise should not be rejected by cancel method once it is resolved with inside finish method
 web-animations/interfaces/Animation/commitStyles.html#Calling commitStyles() on a canceled animation with a removed replace state does not throw
 web-animations/interfaces/Animation/commitStyles.html#Checks the pseudo element condition before the not rendered condition
@@ -115375,14 +114953,8 @@ web-animations/timing-model/animations/play-states.html#reports 'finished' when 
 web-animations/timing-model/animations/play-states.html#reports 'finished' when playback rate > 0 and current time = target effect end
 web-animations/timing-model/animations/play-states.html#reports 'finished' when playback rate > 0 and current time = target effect end and there is a pending play task
 web-animations/timing-model/animations/play-states.html#reports 'paused' for a pause-pending animation
-web-animations/timing-model/animations/play-states.html#reports 'paused' for an animation with a resolved current time and unresolved start time
 web-animations/timing-model/animations/play-states.html#reports 'running' for a play-pending animation
-web-animations/timing-model/animations/play-states.html#reports 'running' for an animation with a resolved start time and current time
-web-animations/timing-model/animations/play-states.html#reports 'running' when playback rate < 0 and current time = target effect end
-web-animations/timing-model/animations/play-states.html#reports 'running' when playback rate = 0 and current time = 0
-web-animations/timing-model/animations/play-states.html#reports 'running' when playback rate = 0 and current time = target effect end
 web-animations/timing-model/animations/play-states.html#reports 'running' when playback rate > 0 and current time < target effect end and there is a pending play task
-web-animations/timing-model/animations/play-states.html#reports 'running' when playback rate > 0 and current time = 0
 web-animations/timing-model/animations/play-states.html#reports the play state based on the pending playback rate
 web-animations/timing-model/animations/playing-an-animation.html#A pending playback rate is used when determining auto-rewind behavior
 web-animations/timing-model/animations/playing-an-animation.html#If a pause operation is interrupted, the ready promise is reused
@@ -115419,7 +114991,6 @@ web-animations/timing-model/animations/setting-the-current-time-of-an-animation.
 web-animations/timing-model/animations/setting-the-playback-rate-of-an-animation.html#Reversing the playback rate while finished restarts the animation
 web-animations/timing-model/animations/setting-the-playback-rate-of-an-animation.html#Setting a zero playback rate while running preserves the current time
 web-animations/timing-model/animations/setting-the-playback-rate-of-an-animation.html#Setting the playback rate while finished preserves the current time
-web-animations/timing-model/animations/setting-the-start-time-of-an-animation.html#Setting an unresolved start time an animation without an active timeline does not clear the current time
 web-animations/timing-model/animations/setting-the-start-time-of-an-animation.html#Setting an unresolved start time on a play-pending animation makes it paused
 web-animations/timing-model/animations/setting-the-start-time-of-an-animation.html#Setting an unresolved start time sets the hold time
 web-animations/timing-model/animations/setting-the-start-time-of-an-animation.html#Setting the start time clears the hold time
@@ -115456,7 +115027,6 @@ web-animations/timing-model/animations/setting-the-timeline-of-an-animation.html
 web-animations/timing-model/animations/setting-the-timeline-of-an-animation.html#After transitioning from a null timeline on an animation with a start time it is still running
 web-animations/timing-model/animations/setting-the-timeline-of-an-animation.html#After transitioning from a null timeline on an animation with a sufficiently ancient start time it is finished
 web-animations/timing-model/animations/start-time-compat.html
-web-animations/timing-model/animations/the-current-time-of-an-animation.html#The current time is calculated from the timeline time, start time and playback rate
 web-animations/timing-model/animations/updating-the-finished-state.html#Animation finished promise is replaced after seeking back to start
 web-animations/timing-model/animations/updating-the-finished-state.html#Updating the finished state when playback rate is zero and the current time is greater than end
 web-animations/timing-model/animations/updating-the-finished-state.html#Updating the finished state when playback rate is zero and the current time is less than end
@@ -115466,7 +115036,6 @@ web-animations/timing-model/animations/updating-the-finished-state.html#Updating
 web-animations/timing-model/animations/updating-the-finished-state.html#Updating the finished state when seeking a reversed animation exactly to zero
 web-animations/timing-model/animations/updating-the-finished-state.html#Updating the finished state when seeking a reversed animation past zero
 web-animations/timing-model/animations/updating-the-finished-state.html#Updating the finished state when seeking past end
-web-animations/timing-model/animations/updating-the-finished-state.html#Updating the finished state when start time is unresolved and did seek = false
 web-animations/timing-model/animations/updating-the-finished-state.html#Updating the finished state when start time is unresolved and did seek = true
 web-animations/timing-model/animations/updating-the-finished-state.html#Updating the finished state when there is a pending task
 web-animations/timing-model/time-transformations/transformed-progress.html#Test bounds point of step(4, start) easing with iterationStart 0.75 and delay
@@ -118274,9 +117843,6 @@ workers/shared-worker-partitioned.tentative.html#Test partitioning of shared wor
 workers/shared-worker-runtime-error-is-not-parse-error.html
 workers/shared-worker-runtime-error-is-not-parse-error.html#Script parse error dispatches plain Event at SharedWorker
 workers/worker-performance.worker.html#Resource timing seems to work in workers
-workers/worker-performance.worker.html#There are no navigation type performance entries in workers
-workers/worker-performance.worker.html#performance.navigation is not available in workers
-workers/worker-performance.worker.html#performance.timing is not available in workers
 workers/worker-request-animation-frame.html
 workers/worker-request-animation-frame.html#requestAnimationTime reports frame time relative to worker load
 workers/worker-url-encoding.html#Worker URL is parsed using document encoding

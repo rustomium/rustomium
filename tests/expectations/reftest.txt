@@ -10317,6 +10317,7 @@ css/css-text/text-spacing-trim/text-spacing-trim-fallback-001.html
 css/css-text/text-spacing-trim/text-spacing-trim-feature-001.html
 css/css-text/text-spacing-trim/text-spacing-trim-space-all-001.html
 css/css-text/text-spacing-trim/text-spacing-trim-start-001.html
+css/css-text/text-stroke-width-subpixel.html
 css/css-text/text-transform/text-transform-capitalize-001.html
 css/css-text/text-transform/text-transform-capitalize-003.html
 css/css-text/text-transform/text-transform-capitalize-005.html
