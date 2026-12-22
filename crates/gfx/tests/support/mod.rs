@@ -7,7 +7,7 @@
 //! Vulkan instances at once. A thread may take it again while holding it
 //! (a test with two contexts).
 //!
-//! (A copy lives in `crates/webgl-gpu/tests/support/mod.rs`.)
+//! (A copy of the lock lives in `crates/webgl-gpu/tests/support/mod.rs`.)
 
 use std::cell::Cell;
 use std::fs::{File, OpenOptions};
@@ -51,6 +51,19 @@ pub(crate) fn gpu_lock() -> GpuLock {
         _file: file,
         _thread: Some(thread),
     }
+}
+
+/// Whether tests may run Vello on `adapter`: not on WARP, the only adapter
+/// of Windows machines without a GPU (CI runners). Its shader JIT crashes
+/// the process on some of Vello's compute shaders, so the browser does not
+/// use it either (see `rustomium_gfx::window`).
+pub(crate) fn runs_vello(adapter: &rustomium_gfx::wgpu::Adapter) -> bool {
+    let info = adapter.get_info();
+    let warp = cfg!(windows) && info.device_type == rustomium_gfx::wgpu::DeviceType::Cpu;
+    if warp {
+        eprintln!("software adapter ({}): skipped", info.name);
+    }
+    !warp
 }
 
 impl Drop for GpuLock {

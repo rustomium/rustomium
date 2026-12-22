@@ -327,7 +327,8 @@ mod gpu {
             compatible_surface: None,
             apply_limit_buckets: false,
         }))
-        .ok()?;
+        .ok()
+        .filter(super::support::runs_vello)?;
         let (device, queue) =
             pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).ok()?;
         Some((lock, device, queue))

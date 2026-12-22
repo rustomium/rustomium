@@ -38,7 +38,8 @@ fn device() -> Option<(support::GpuLock, wgpu::Device, wgpu::Queue)> {
         compatible_surface: None,
         apply_limit_buckets: false,
     }))
-    .ok()?;
+    .ok()
+    .filter(support::runs_vello)?;
     eprintln!("adapter: {:?}", adapter.get_info().name);
     let (device, queue) =
         pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).ok()?;
