@@ -41,7 +41,8 @@ $SystemDlls = @(
 
 # Names of the DLLs a PE image imports (normal and delay-load import tables),
 # read from the file itself so that no Visual Studio tool (dumpbin) is needed.
-function Get-PeImports([string]$Path) {
+# With -LoadTime only the normal imports, loaded when the process starts.
+function Get-PeImports([string]$Path, [switch]$LoadTime) {
     $b = [System.IO.File]::ReadAllBytes($Path)
     $pe = [BitConverter]::ToInt32($b, 0x3C)
     if ([BitConverter]::ToUInt32($b, $pe) -ne 0x4550) { throw "$Path is not a PE file" }
@@ -65,6 +66,7 @@ function Get-PeImports([string]$Path) {
     # Directory 1: imports (20-byte descriptors, name RVA at +12).
     # Directory 13: delay-load imports (32-byte descriptors, name RVA at +4).
     foreach ($d in @(@(1, 20, 12), @(13, 32, 4))) {
+        if ($LoadTime -and $d[0] -ne 1) { continue }
         $rva = [BitConverter]::ToUInt32($b, $dirs + 8 * $d[0])
         if ($rva -eq 0) { continue }
         $o = & $toOffset $rva
@@ -81,6 +83,18 @@ function Get-PeImports([string]$Path) {
     return $names
 }
 
+# DLLs that connect a process to win32k when they load. rustomium.exe must
+# delay-load them (WIN32K_DLLS in apps/browser/build.rs): otherwise no renderer
+# can turn win32k system calls off, and all run with a weaker sandbox.
+$Win32kDlls = @('d3d11', 'dxgi', 'user32', 'gdi32', 'imm32', 'dwmapi', 'uxtheme', 'shell32', 'ole32', 'comctl32', 'comdlg32')
+
+function Test-Win32kImports([string]$Path) {
+    $bad = @(Get-PeImports $Path -LoadTime | Where-Object { $Win32kDlls -contains ($_.ToLowerInvariant() -replace '\.dll$', '') })
+    if ($bad.Count -gt 0) {
+        throw "$Path loads $($bad -join ', ') at startup, which breaks the renderers' win32k lockdown: add it to WIN32K_DLLS in apps/browser/build.rs"
+    }
+}
+
 function Test-SystemImports([string]$Path) {
     $imports = @(Get-PeImports $Path | ForEach-Object { $_.ToLowerInvariant() } | Sort-Object -Unique)
     if ($imports.Count -eq 0) { throw "no imports found in $Path (cannot parse it?)" }
@@ -94,4 +108,8 @@ function Test-SystemImports([string]$Path) {
     }
 }
 
-foreach ($p in $Path) { Test-SystemImports (Resolve-Path -LiteralPath $p).Path }
+foreach ($p in $Path) {
+    $full = (Resolve-Path -LiteralPath $p).Path
+    Test-SystemImports $full
+    if ((Split-Path -Leaf $full) -eq 'rustomium.exe') { Test-Win32kImports $full }
+}
