@@ -187,6 +187,7 @@ fn run_page(
         url: url.clone(),
         scripting: true,
         host: Box::new(crate::wpt::WptHost {
+            url: String::new(),
             root: root.to_path_buf(),
         }),
         console_to_stderr: std::env::var_os("WEBGL_CTS_LOG").is_some(),

@@ -29,6 +29,8 @@ pub(crate) struct Found {
     pub(crate) kind: PreloadKind,
     /// The `crossorigin` attribute, if present.
     pub(crate) crossorigin: Option<String>,
+    /// The `integrity` attribute (empty: none).
+    pub(crate) integrity: String,
 }
 
 /// Most bytes of an unfinished tag kept between chunks.
@@ -320,6 +322,7 @@ impl PreloadScanner {
                             url: src.trim().to_owned(),
                             kind: PreloadKind::Script,
                             crossorigin: get(&a, "crossorigin"),
+                            integrity: get(&a, "integrity").unwrap_or_default(),
                         });
                     }
                 }
@@ -341,6 +344,7 @@ impl PreloadScanner {
                             url: href.trim().to_owned(),
                             kind: PreloadKind::Style,
                             crossorigin: get(&a, "crossorigin"),
+                            integrity: get(&a, "integrity").unwrap_or_default(),
                         });
                     }
                 }

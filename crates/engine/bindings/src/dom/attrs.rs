@@ -223,6 +223,10 @@ fn remove_at(vm: &mut Vm, el: NodeId, index: usize) -> Option<Attribute> {
             .attributes
             .remove(index);
         detach_attr_node(dom, el, &a.namespace, &a.local_name, &a.value);
+        if &*a.local_name == "disabled" && a.namespace.is_none() && dom.is_html_element(el, "link")
+        {
+            dom.set_link_enabled(el);
+        }
         Some(a)
     })?;
     changed(

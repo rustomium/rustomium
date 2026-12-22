@@ -582,7 +582,7 @@ impl ServiceWorkers {
                         url: r.script.0,
                         content_type: r.script.1,
                         body: r.script.2,
-                        service_worker_allowed: None,
+                        ..ScriptResponse::default()
                     }),
                     imported: r
                         .imported
@@ -591,7 +591,7 @@ impl ServiceWorkers {
                             url,
                             content_type,
                             body,
-                            service_worker_allowed: None,
+                            ..ScriptResponse::default()
                         })
                         .collect(),
                     running: None,
@@ -649,6 +649,7 @@ impl ServiceWorkers {
             origin: reg.origin.clone(),
             secure_context: crate::crypto::url_is_secure(&v.script_url).unwrap_or(false),
             client_url: reg.scope.clone(),
+            policies: Default::default(),
             parent: None,
             inbox: inbox.clone(),
             control: control.clone(),

@@ -39,6 +39,19 @@ use crate::protocol::{NavigationId, Viewport};
 use crate::srcset;
 use crate::view::{RendererView, ScriptHost, SharedOutbox};
 
+/// [`with_cors`] of a request a document of `origin` makes (a frame's may
+/// not be the page's).
+pub(crate) fn from_origin(
+    mut request: FetchRequest,
+    origin: &str,
+    cors: rustomium_script::CorsSetting,
+) -> FetchRequest {
+    if request.origin.is_some() {
+        request.origin = Some(origin.to_owned());
+    }
+    with_cors(request, cors)
+}
+
 /// Applies a CORS setting (`crossorigin`, module scripts) to a subresource
 /// request: CORS mode, enforced by the network service. `file:` requests
 /// (local pages) are left alone.
@@ -845,6 +858,15 @@ impl Document {
         }
     }
 
+    /// Sets the integrity policies of the document's response (before any
+    /// of its body is parsed).
+    pub(crate) fn set_policies(&mut self, policies: rustomium_bindings::integrity::Policies) {
+        self.with_page(|p| {
+            let document = p.with_dom(|_, d| d);
+            rustomium_bindings::integrity::set_policies(p.env(), Some(document), policies);
+        });
+    }
+
     /// Runs the preload scanner over `text` (see [`crate::preload`]).
     fn scan_for_preloads(&mut self, text: &str) {
         let Some(scanner) = self.preload.as_mut() else {
@@ -867,9 +889,28 @@ impl Document {
                 crate::preload::PreloadKind::Script => Destination::Script,
                 crate::preload::PreloadKind::Style => Destination::Style,
             };
-            if let Some(r) = self.request_for(&url, destination) {
-                let cors = rustomium_script::CorsSetting::from_attribute(f.crossorigin.as_deref());
-                self.preloads.push(with_cors(r, cors));
+            let cors = rustomium_script::CorsSetting::from_attribute(f.crossorigin.as_deref());
+            // (What the policy blocks is reported when the parser gets
+            // there.)
+            let blocked = self.with_page(|p| {
+                let document = p.with_dom(|_, d| d);
+                rustomium_bindings::integrity::would_block(
+                    p.env(),
+                    Some(document),
+                    match destination {
+                        Destination::Script => rustomium_bindings::integrity::Destination::Script,
+                        _ => rustomium_bindings::integrity::Destination::Style,
+                    },
+                    &url.href(),
+                    cors != rustomium_script::CorsSetting::NoCors,
+                    &f.integrity,
+                )
+            });
+            if blocked != Some(true)
+                && let Some(r) = self.request_for(&url, destination)
+            {
+                self.preloads
+                    .push(with_cors(r, cors).with_integrity(&f.integrity));
             }
         }
     }
@@ -1144,8 +1185,7 @@ impl Document {
                 url,
                 source,
                 content_type: Some("text/html".to_owned()),
-                decode_error: None,
-                encoding: None,
+                ..Default::default()
             }),
         );
     }
@@ -1781,8 +1821,7 @@ impl Document {
                                 mime: e.attribute("type").map(str::to_owned),
                             });
                         }
-                        if has("stylesheet")
-                            && !has("alternate")
+                        if dom.link_wants_sheet(n)
                             && let Some(href) = e.attribute("href").filter(|h| !h.trim().is_empty())
                         {
                             let mut href = href.trim().to_owned();
@@ -1973,12 +2012,24 @@ impl Document {
                         continue;
                     }
                     let Ok(url) = self.base.join(&href) else {
+                        image_events.push((node, "error"));
                         continue;
                     };
+                    if self.style_blocked(doc, &url, cors, &integrity) {
+                        image_events.push((node, "error"));
+                        continue;
+                    }
                     let Some(request) = self.request_for(&url, Destination::Style) else {
+                        image_events.push((node, "error"));
                         continue;
                     };
-                    let request = with_cors(request, cors);
+                    let origin = self
+                        .with_page(|p| rustomium_bindings::frames::document_origin(p.env(), doc));
+                    let request = match origin {
+                        Some(origin) => from_origin(request, &origin, cors),
+                        None => with_cors(request, cors),
+                    }
+                    .with_integrity(&integrity);
                     let key = self.key();
                     *self.sheet_counts.entry(doc).or_default() += 1;
                     self.resources.insert(
@@ -2091,6 +2142,27 @@ impl Document {
         }
         self.fire_image_events(image_events);
         requests
+    }
+
+    /// Whether the integrity policy of `doc` blocks this style sheet.
+    fn style_blocked(
+        &mut self,
+        doc: NodeId,
+        url: &Url,
+        cors: rustomium_script::CorsSetting,
+        integrity: &str,
+    ) -> bool {
+        self.with_page(|p| {
+            rustomium_bindings::integrity::blocks(
+                p.env(),
+                Some(doc),
+                rustomium_bindings::integrity::Destination::Style,
+                &url.href(),
+                cors != rustomium_script::CorsSetting::NoCors,
+                integrity,
+            )
+        })
+        .unwrap_or(false)
     }
 
     /// Fires `load` / `error` at elements whose resource finished: `<img>`
@@ -2274,6 +2346,9 @@ impl Document {
                         let Ok(u) = base.join(import.url.trim()) else {
                             continue;
                         };
+                        if self.style_blocked(doc, &u, rustomium_script::CorsSetting::NoCors, "") {
+                            continue;
+                        }
                         let Some(request) = self.request_for(&u, Destination::Style) else {
                             continue;
                         };

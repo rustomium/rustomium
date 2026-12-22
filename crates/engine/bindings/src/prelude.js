@@ -2440,7 +2440,7 @@
             }
             default:
           }
-        }, 'body');
+        }, 'body', '', st.integrity);
       if (signal) signal.addEventListener('abort', onAbort);
     });
   }

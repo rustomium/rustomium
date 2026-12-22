@@ -127,7 +127,7 @@ impl WorkerEnvironment for RendererWorkerEnvironment {
                 url: request.url.clone(),
                 content_type,
                 body: String::from_utf8_lossy(&body).into_owned(),
-                service_worker_allowed: None,
+                ..ScriptResponse::default()
             });
         }
         let client =
@@ -182,6 +182,7 @@ impl WorkerEnvironment for RendererWorkerEnvironment {
                 response.url.clone()
             },
             content_type,
+            policies: policies_of(&response),
             body: response.text(),
             service_worker_allowed,
         })
@@ -191,6 +192,7 @@ impl WorkerEnvironment for RendererWorkerEnvironment {
         if let Some((content_type, body)) =
             rustomium_bindings::workers::decode_data_url(&request.url)
         {
+            rustomium_bindings::integrity::check_unsigned(&request.integrity, &request.url)?;
             return Ok(NetResponse {
                 status: 200,
                 status_text: "OK".into(),
@@ -223,6 +225,11 @@ impl WorkerEnvironment for RendererWorkerEnvironment {
         if let Some((content_type, body)) =
             rustomium_bindings::workers::decode_data_url(&request.url)
         {
+            if let Err(e) =
+                rustomium_bindings::integrity::check_unsigned(&request.integrity, &request.url)
+            {
+                return Some(Err(e));
+            }
             rustomium_bindings::netstream::send_whole(
                 &sink,
                 NetResponse {
@@ -471,8 +478,7 @@ fn net_request(request: &FetchRequest) -> NetRequest {
         mode: mode_name(request.mode).to_owned(),
         credentials: credentials_name(request.credentials).to_owned(),
         cache: cache_name(request.cache).to_owned(),
-        client: String::new(),
-        origin: String::new(),
+        ..NetRequest::default()
     }
 }
 
@@ -493,6 +499,56 @@ fn head_of(r: &NetResponse) -> rustomium_net::protocol::ResponseHead {
             _ => rustomium_net::ResponseType::Basic,
         },
     }
+}
+
+/// The integrity policies (and reporting endpoints) a response sets for the
+/// document or worker made from it.
+pub(crate) fn policies_of(
+    response: &rustomium_net::Response,
+) -> rustomium_bindings::integrity::Policies {
+    rustomium_bindings::integrity::Policies::from_headers(&response.url, &|name| {
+        response.headers.get_combined(name)
+    })
+}
+
+/// Checks the digest and the signatures of a response a service worker made
+/// (the network service checks its own).
+pub(crate) fn verify_worker_response(
+    request: &FetchRequest,
+    r: &NetResponse,
+) -> Result<(), String> {
+    use rustomium_integrity::signature;
+    let header = |name: &str| {
+        let values: Vec<&str> = r
+            .headers
+            .iter()
+            .filter(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str())
+            .collect();
+        (!values.is_empty()).then(|| values.join(", "))
+    };
+    if request.signed_by.is_empty() && !signature::asks_for_checks(&header) {
+        return Ok(());
+    }
+    // (A response a script constructed has no URL of its own.)
+    let url = if r.url.is_empty() {
+        &request.url
+    } else {
+        &r.url
+    };
+    let url = Url::parse(url).map_err(|_| format!("invalid URL {url}"))?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::SystemTime::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64);
+    let exchange = signature::Exchange {
+        method: &request.method,
+        url: &url,
+        status: r.status,
+        header: &header,
+        body: &r.body,
+        now,
+    };
+    signature::check_signed_by(&exchange, &request.signed_by)
 }
 
 fn response_of(r: NetResponse) -> rustomium_net::Response {
@@ -533,7 +589,10 @@ pub(crate) async fn fetch(
             }),
         );
         match rx.await {
-            Ok(Some(Ok(r))) => return Ok(response_of(r)),
+            Ok(Some(Ok(r))) => {
+                verify_worker_response(&request, &r).map_err(rustomium_net::NetError::Blocked)?;
+                return Ok(response_of(r));
+            }
             Ok(Some(Err(e))) => return Err(rustomium_net::NetError::Http(e)),
             _ => {}
         }

@@ -34,7 +34,9 @@ use std::process::ExitCode;
 use std::sync::Mutex;
 
 use rustomium_bindings::workers::storage_router::StorageRouter;
-use rustomium_script::{FetchId, FetchResponse, Host, Page, PageOptions};
+use rustomium_script::{
+    CorsSetting, FetchId, FetchResponse, Host, Page, PageOptions, ScriptOptions,
+};
 use serde_json::Value;
 
 use crate::report::{self, Options, Outcome};
@@ -219,6 +221,9 @@ const DIRS: &[&str] = &[
 /// Interop focus areas outside them (see [`report::INTEROP_AREAS`]).
 /// Subdirectories named as in [`SKIP_DIRS`] hold helpers, not tests.
 const TREES: &[&str] = &[
+    // Subresource Integrity, `Integrity-Policy`, response signatures and
+    // `Unencoded-Digest`.
+    "subresource-integrity",
     "css",
     "svg",
     "dom",
@@ -383,6 +388,7 @@ const WORKER_VARIANT_DIRS: &[&str] = &[
     "html/canvas/offscreen",
     "eventsource",
     "fetch/api",
+    "subresource-integrity",
     "scheduler",
     "web-locks",
     "webcodecs",
@@ -448,6 +454,15 @@ const REPORTER: &str = r#"
 #[derive(Debug)]
 pub(crate) struct WptHost {
     pub(crate) root: PathBuf,
+    /// The page's URL.
+    pub(crate) url: String,
+}
+
+/// The integrity policies of a response.
+fn policies_of(served: &crate::wpt_serve::Served) -> rustomium_bindings::integrity::Policies {
+    rustomium_bindings::integrity::Policies::from_headers(&served.url, &|name| {
+        served.header(name).map(str::to_owned)
+    })
 }
 
 impl WptHost {
@@ -483,6 +498,16 @@ impl WptHost {
     }
 }
 
+/// <https://fetch.spec.whatwg.org/#should-response-to-request-be-blocked-due-to-mime-type?>
+fn blocked_script_type(content_type: &str) -> bool {
+    let essence = content_type.split(';').next().unwrap_or("").trim();
+    let essence = essence.to_ascii_lowercase();
+    ["audio/", "image/", "video/"]
+        .iter()
+        .any(|t| essence.starts_with(t))
+        || essence == "text/csv"
+}
+
 impl Host for WptHost {
     fn fetch(&mut self, url: &str, _id: FetchId) -> FetchResponse {
         let path = url.split(['?', '#']).next().unwrap_or(url);
@@ -504,6 +529,32 @@ impl Host for WptHost {
             Some(s) if path.contains(".sub.") => FetchResponse::Ready(substitute(&s, path)),
             Some(s) => FetchResponse::Ready(s),
             None => FetchResponse::Failed,
+        }
+    }
+
+    fn fetch_script(
+        &mut self,
+        url: &str,
+        id: FetchId,
+        options: ScriptOptions<'_>,
+    ) -> FetchResponse {
+        let path = url.split(['?', '#']).next().unwrap_or(url);
+        // (What the runner replaces is no resource of the server.)
+        if path.ends_with("/resources/testharnessreport.js") {
+            return self.fetch(url, id);
+        }
+        match crate::wpt_serve::subresource(
+            &self.root,
+            options.origin,
+            url,
+            options.cors,
+            options.integrity,
+        ) {
+            // "Should response to request be blocked due to its MIME type?"
+            Some(s) if !blocked_script_type(&s.content_type()) => {
+                FetchResponse::Ready(String::from_utf8_lossy(&s.body).into_owned())
+            }
+            _ => FetchResponse::Failed,
         }
     }
 
@@ -549,11 +600,33 @@ impl Host for WptHost {
                 ..rustomium_script::FrameDocument::new(url, text)
             }));
         }
+        if let Some(served) = crate::wpt_serve::serve(&self.root, url) {
+            let policies = policies_of(&served);
+            if !policies.is_empty() {
+                let source = String::from_utf8_lossy(&served.body).into_owned();
+                return FetchResponse::Document(Box::new(rustomium_script::FrameDocument {
+                    policies,
+                    ..rustomium_script::FrameDocument::new(url, source)
+                }));
+            }
+        }
         self.fetch(url, id)
     }
 
     fn fetch_sync(&mut self, url: &str) -> Option<String> {
-        match self.fetch(url, FetchId(0)) {
+        let origin = crate::wpt_serve::origin_of(&self.url).unwrap_or_default();
+        self.fetch_script_sync(
+            url,
+            ScriptOptions {
+                origin: &origin,
+                cors: CorsSetting::Anonymous,
+                integrity: "",
+            },
+        )
+    }
+
+    fn fetch_script_sync(&mut self, url: &str, options: ScriptOptions<'_>) -> Option<String> {
+        match self.fetch_script(url, FetchId(0), options) {
             FetchResponse::Ready(s) => Some(s),
             _ => None,
         }
@@ -624,6 +697,12 @@ pub(crate) fn substitute(source: &str, url: &str) -> String {
     let mut out = source.to_owned();
     for (k, v) in pairs {
         out = out.replace(k, &v);
+    }
+    let query = url.split_once('?').map_or("", |(_, q)| q);
+    let query = query.split('#').next().unwrap_or(query);
+    for (k, v) in query.split('&').filter_map(|p| p.split_once('=')) {
+        let value = crate::wpt_serve::percent_decode(v);
+        out = out.replace(&format!("{{{{GET[{k}]}}}}"), &value);
     }
     out
 }
@@ -970,30 +1049,6 @@ pub(crate) fn any_worker_script(root: &Path, url_path: &str) -> Option<String> {
     Some(out)
 }
 
-/// The value of a `?pipe=header(name,value)` wptserve pipe in `url`.
-fn pipe_header(url: &str, name: &str) -> Option<String> {
-    let q = url.split_once('?')?.1.split('#').next()?;
-    q.split('&')
-        .filter_map(|part| part.strip_prefix("pipe="))
-        .flat_map(|p| {
-            p.replace("%20", " ")
-                .replace("%2C", ",")
-                .replace("%2F", "/")
-                .replace("%3A", ":")
-                .replace("%7C", "|")
-                .split('|')
-                .map(str::to_owned)
-                .collect::<Vec<_>>()
-        })
-        .find_map(|pipe| {
-            let args = pipe.strip_prefix("header(")?.strip_suffix(')')?.to_owned();
-            let (k, v) = args.split_once(',')?;
-            k.trim()
-                .eq_ignore_ascii_case(name)
-                .then(|| v.trim().to_owned())
-        })
-}
-
 /// Serves the checkout to worker threads (scripts, `importScripts()`,
 /// module imports, `fetch()`/XHR), like `WptHost` does for the page.
 #[derive(Debug)]
@@ -1006,15 +1061,6 @@ struct WptWorkerEnv {
     jobs: std::sync::Arc<crate::wpt_serve::WptJobs>,
 }
 
-impl WptWorkerEnv {
-    /// (final URL, content type, body) of a URL, or `None` (404).
-    fn load(&self, url: &str) -> Option<(String, String, Vec<u8>)> {
-        let served = crate::wpt_serve::serve(&self.root, url)?;
-        let ct = served.content_type();
-        Some((served.url, ct, served.body))
-    }
-}
-
 impl rustomium_bindings::workers::WorkerEnvironment for WptWorkerEnv {
     fn media_jobs(&self) -> Option<std::sync::Arc<dyn rustomium_bindings::mediajobs::MediaJobs>> {
         let jobs: std::sync::Arc<dyn rustomium_bindings::mediajobs::MediaJobs> = self.jobs.clone();
@@ -1025,20 +1071,21 @@ impl rustomium_bindings::workers::WorkerEnvironment for WptWorkerEnv {
         &self,
         request: &rustomium_bindings::workers::ScriptRequest,
     ) -> Result<rustomium_bindings::workers::ScriptResponse, String> {
-        let (url, content_type, body) = self
-            .load(&request.url)
+        let served = crate::wpt_serve::serve(&self.root, &request.url)
             .ok_or_else(|| format!("404 {}", request.url))?;
-        let content_type = content_type
+        let content_type = served
+            .content_type()
             .split(';')
             .next()
             .unwrap_or("")
             .trim()
             .to_ascii_lowercase();
         Ok(rustomium_bindings::workers::ScriptResponse {
-            url,
+            service_worker_allowed: served.header("service-worker-allowed").map(str::to_owned),
+            policies: policies_of(&served),
+            body: String::from_utf8_lossy(&served.body).into_owned(),
+            url: served.url,
             content_type,
-            body: String::from_utf8_lossy(&body).into_owned(),
-            service_worker_allowed: pipe_header(&request.url, "service-worker-allowed"),
         })
     }
 
@@ -1219,12 +1266,23 @@ fn run_test(root: &Path, job: &Job) -> Vec<(String, Outcome)> {
         scripting: true,
         host: Box::new(WptHost {
             root: root.to_path_buf(),
+            url: page_url.clone(),
         }),
         console_to_stderr: std::env::var_os("WPT_LOG").is_some(),
         view: Some(view_host),
     });
     page.use_real_time_timers();
     view.set_env(page.env());
+    if root.join(format!("{path}.headers")).is_file()
+        && let Some(served) = crate::wpt_serve::serve(root, &page_url)
+    {
+        let document = page.with_dom(|_, d| d);
+        rustomium_bindings::integrity::set_policies(
+            page.env(),
+            Some(document),
+            policies_of(&served),
+        );
+    }
     // `test_driver.get_computed_role/label` (see `wpt_serve::serve`).
     if std::env::var_os("WPT_NO_AX").is_none() {
         page.with_vm(rustomium_bindings::accessibility::install_test_hooks);

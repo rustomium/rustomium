@@ -4,8 +4,9 @@
 //! comes from `127.0.0.1`, "the CDN" is `localhost` (another origin of the
 //! same small HTTP server).
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use rustomium_ipc::{ThreadLauncher, Transport};
@@ -66,21 +67,106 @@ const PAGE: &str = r#"<!doctype html><title>pending</title><p id=p>text</p>
   get('fetch opaque', CDN + '/lib.js?7', { integrity: 'LIB_DIGEST', mode: 'no-cors' });
 </script>"#;
 
-fn handle(mut stream: TcpStream, port: u16) {
+/// A page with an integrity policy (and reporting endpoints) in its
+/// headers.
+const POLICY_PAGE: &str = r#"<!doctype html><title>pending</title><p id=p>text</p>
+<script>
+  const results = [];
+  const EXPECTED = 13;
+  const done = (r) => {
+    results.push(r);
+    if (results.length !== EXPECTED) return;
+    results.push('ran ' + window.ran, getComputedStyle(document.getElementById('p')).color);
+    document.title = results.sort().join(' ');
+  };
+  new ReportingObserver((reports) => {
+    for (const r of reports) {
+      done(['report', r.body.destination, r.body.blockedURL.split('/').pop(), r.body.reportOnly].join(' '));
+    }
+  }).observe();
+</script>
+<script src=/lib.js?1 onload="done('bare load')" onerror="done('bare error')"></script>
+<script src=/lib.js?2 crossorigin integrity="LIB_DIGEST" onload="done('good load')" onerror="done('good error')"></script>
+<link rel=stylesheet href=/good.css onload="done('css load')" onerror="done('css error')">
+<link rel="alternate stylesheet" disabled href=/bad.css id=other onload="done('alternative load')">
+<link rel=stylesheet href="about:blank" onload="done('blank load')" onerror="done('blank error')">
+<script>
+  const get = (name, url, init) => fetch(url, init).then((r) => r.text())
+    .then((t) => done(name + ' ' + t), (e) => done(name + ' ' + e.name));
+  get('digest good', '/digest-good');
+  get('digest bad', '/digest-bad');
+  get('unsigned', '/lib.js?3', { integrity: 'KEY' });
+  get('unsigned data', 'data:,x', { integrity: 'KEY' });
+  new Worker('/worker.js').onmessage = (e) => done('worker ' + e.data);
+  addEventListener('load', () => {
+    const other = document.getElementById('other');
+    if (other.sheet) done('alternative loaded early');
+    other.disabled = false;
+  });
+</script>"#;
+
+/// The headers of the policy tests' responses.
+fn headers(path: &str) -> &'static str {
+    match path {
+        "/policy.html" => {
+            "Reporting-Endpoints: main=\"/reports\"\r\n\
+             Integrity-Policy: blocked-destinations=(script), endpoints=(main)\r\n\
+             Integrity-Policy-Report-Only: blocked-destinations=(style)\r\n"
+        }
+        "/worker.js" => "Integrity-Policy: blocked-destinations=(script)\r\n",
+        // (Of "ok" and of another text.)
+        "/digest-good" => {
+            "Unencoded-Digest: sha-256=:Jok2eyBcFs4y7UIAlCuLix4mLfxw2byfvHfElpmk8d8=:\r\n"
+        }
+        "/digest-bad" => {
+            "Unencoded-Digest: sha-256=:QJJcQK34rjFk0UdgeQE9PuJZrZ6J/G1S25Vzk9HRKdU=:\r\n"
+        }
+        p if p.starts_with("/cors/") => "Access-Control-Allow-Origin: *\r\n",
+        _ => "",
+    }
+}
+
+fn handle(mut stream: TcpStream, port: u16, reports: &Mutex<Vec<String>>) {
     let mut reader = BufReader::new(stream.try_clone().expect("clone"));
     let mut line = String::new();
     if reader.read_line(&mut line).is_err() {
         return;
     }
+    let mut length = 0;
     loop {
         let mut h = String::new();
         if reader.read_line(&mut h).is_err() || h.trim().is_empty() {
             break;
         }
+        if let Some((_, v)) = h
+            .split_once(':')
+            .filter(|(k, _)| k.eq_ignore_ascii_case("content-length"))
+        {
+            length = v.trim().parse().unwrap_or(0);
+        }
+    }
+    let mut body = vec![0; length];
+    if reader.read_exact(&mut body).is_err() {
+        return;
     }
     let target = line.split_whitespace().nth(1).unwrap_or("");
     let path = target.split('?').next().unwrap_or("");
-    let page = PAGE
+    if path == "/reports" {
+        reports
+            .lock()
+            .expect("reports")
+            .push(String::from_utf8_lossy(&body).into_owned());
+    }
+    let page = if path == "/policy.html" {
+        POLICY_PAGE
+    } else {
+        PAGE
+    };
+    let page = page
+        .replace(
+            "KEY",
+            "ed25519-JrQLj5P/89iXES9+vFgrIy29clF9CC/oPPsw3c5D0bs=",
+        )
         .replace("PORT", &port.to_string())
         .replace("LIB_DIGEST", LIB_DIGEST)
         .replace("CSS_DIGEST", CSS_DIGEST)
@@ -88,34 +174,41 @@ fn handle(mut stream: TcpStream, port: u16) {
         .replace("WRONG", WRONG);
     let js = "text/javascript";
     let (status, ty, body) = match path {
-        "/page.html" => ("200 OK", "text/html", page.as_str()),
+        "/page.html" | "/policy.html" => ("200 OK", "text/html", page.as_str()),
         "/lib.js" | "/cors/lib.js" => ("200 OK", js, LIB),
         "/good.css" => ("200 OK", "text/css", CSS),
         "/bad.css" => ("200 OK", "text/css", BAD_CSS),
         "/mod.js" | "/map.js" => ("200 OK", js, MODULE),
         "/imports.js" => ("200 OK", js, "import d from 'dep'; window.mod = 100 + d;"),
         "/dep.js" => ("200 OK", js, DEPENDENCY),
+        "/worker.js" => (
+            "200 OK",
+            js,
+            "try { importScripts('/lib.js?4'); postMessage('imported'); } catch (e) { postMessage(e.name); }",
+        ),
+        "/digest-good" | "/digest-bad" => ("200 OK", "text/plain", "ok"),
+        "/reports" => ("200 OK", "text/plain", ""),
         _ => ("404 Not Found", "text/plain", ""),
     };
-    let cors = if path.starts_with("/cors/") {
-        "Access-Control-Allow-Origin: *\r\n"
-    } else {
-        ""
-    };
+    let headers = headers(path);
     let _ = write!(
         stream,
-        "HTTP/1.1 {status}\r\nContent-Type: {ty}\r\nContent-Length: {}\r\n{cors}Connection: close\r\n\r\n{body}",
+        "HTTP/1.1 {status}\r\nContent-Type: {ty}\r\nContent-Length: {}\r\n{headers}Connection: close\r\n\r\n{body}",
         body.len()
     );
 }
 
-#[test]
-fn resources_that_do_not_match_their_integrity_are_refused() {
+/// Loads the page at `path` and waits for its title to change; also the
+/// bodies posted to `/reports`.
+fn run(path: &str) -> (String, Vec<String>) {
+    let reports = Arc::new(Mutex::new(Vec::new()));
+    let got = reports.clone();
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
     let port = listener.local_addr().expect("addr").port();
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
-            std::thread::spawn(move || handle(stream, port));
+            let got = got.clone();
+            std::thread::spawn(move || handle(stream, port, &got));
         }
     });
     let r = spawn_renderer(
@@ -139,7 +232,7 @@ fn resources_that_do_not_match_their_integrity_are_refused() {
     let out = load_blocking(
         &r,
         NavigationId(1),
-        &format!("http://127.0.0.1:{port}/page.html"),
+        &format!("http://127.0.0.1:{port}{path}"),
         viewport,
         Duration::from_secs(60),
     );
@@ -154,6 +247,46 @@ fn resources_that_do_not_match_their_integrity_are_refused() {
             _ => break,
         }
     }
+    let _ = r.shutdown();
+    let reports = reports.lock().expect("reports").clone();
+    (title, reports)
+}
+
+#[test]
+fn integrity_policies_of_the_response_are_enforced_and_reported() {
+    let (title, reports) = run("/policy.html");
+    let expected = [
+        "alternative load",
+        "bare error",
+        "blank error",
+        "css load",
+        "digest bad TypeError",
+        "digest good ok",
+        "good load",
+        "ran 1",
+        "report script lib.js?1 false",
+        "report style bad.css true",
+        "report style good.css true",
+        "rgb(1, 2, 3)",
+        "unsigned TypeError",
+        "unsigned data TypeError",
+        "worker NetworkError",
+    ];
+    assert_eq!(title, expected.join(" "));
+    // (Only the enforced policy has an endpoint.)
+    assert_eq!(reports.len(), 1, "{reports:?}");
+    for part in [
+        "\"type\":\"integrity-violation\"",
+        "/lib.js?1\"",
+        "\"reportOnly\":false",
+    ] {
+        assert!(reports[0].contains(part), "{part} in {}", reports[0]);
+    }
+}
+
+#[test]
+fn resources_that_do_not_match_their_integrity_are_refused() {
+    let (title, _) = run("/page.html");
     // (A title's white space is collapsed.)
     let expected = [
         "bad error",
@@ -179,5 +312,4 @@ fn resources_that_do_not_match_their_integrity_are_refused() {
         "rgba(0, 0, 0, 0)",
     ];
     assert_eq!(title, expected.join(" "));
-    let _ = r.shutdown();
 }

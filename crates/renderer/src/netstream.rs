@@ -135,7 +135,7 @@ pub(crate) fn start(
         }
         return Ok(Box::new(Handle(slot)));
     }
-    if intercept {
+    if intercept && !prepared.skip_service_worker {
         let fallback = {
             let slot = slot.clone();
             let net = net.clone();
@@ -144,10 +144,14 @@ pub(crate) fn start(
             let options = options.clone();
             move |answer: Option<Result<rustomium_script::NetResponse, String>>| match answer {
                 Some(Ok(r)) => {
+                    let checked = crate::workers::verify_worker_response(&prepared.request, &r);
                     if !slot.lock().unwrap_or_else(PoisonError::into_inner).aborted {
                         // A service worker's response is a basic one
                         // whatever its origin: filter it as the network's.
-                        send_whole(&sink, r);
+                        match checked {
+                            Ok(()) => send_whole(&sink, r),
+                            Err(e) => sink(StreamEvent::fatal(e)),
+                        }
                     }
                 }
                 Some(Err(e)) => sink(StreamEvent::fatal(e)),

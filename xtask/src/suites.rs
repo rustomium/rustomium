@@ -114,6 +114,11 @@ pub(crate) const WPT: Suite = Suite {
         // eventsource/`, `fetch/api/`).
         "/eventsource/",
         "/fetch/api/",
+        // Subresource Integrity, `Integrity-Policy` and response signatures.
+        "/subresource-integrity/",
+        "/content-security-policy/resources/ran.js",
+        "/reporting/resources/report-helper.js",
+        "/reporting/resources/report.py",
         // Web Animations, and the support files (`createDiv`,
         // `waitForNextFrame`, …) of the CSS animations and transitions tests.
         "/web-animations/",

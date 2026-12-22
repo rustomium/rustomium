@@ -28,6 +28,8 @@ pub(crate) struct Prepared {
     pub(crate) request: FetchRequest,
     /// `file:` / `data:` responses are always basic.
     local: bool,
+    /// See [`NetRequest::skip_service_worker`].
+    pub(crate) skip_service_worker: bool,
 }
 
 const FORBIDDEN_HEADERS: &[&str] = &[
@@ -94,7 +96,8 @@ pub(crate) fn prepare(document: &Url, req: &NetRequest) -> Result<Prepared, Stri
         .collect();
     let mut request = FetchRequest::get(url.href())
         .with_method(method.clone())
-        .with_destination(Destination::Other);
+        .with_destination(Destination::Other)
+        .with_integrity(&req.integrity);
     for (k, v) in &headers {
         request = request.with_header(k, v);
     }
@@ -110,6 +113,7 @@ pub(crate) fn prepare(document: &Url, req: &NetRequest) -> Result<Prepared, Stri
             return Ok(Prepared {
                 request: request.with_credentials(CredentialsMode::Omit),
                 local: true,
+                skip_service_worker: true,
             });
         }
         "file" => {
@@ -125,6 +129,7 @@ pub(crate) fn prepare(document: &Url, req: &NetRequest) -> Result<Prepared, Stri
             return Ok(Prepared {
                 request,
                 local: true,
+                skip_service_worker: true,
             });
         }
         "http" | "https" => {}
@@ -137,6 +142,7 @@ pub(crate) fn prepare(document: &Url, req: &NetRequest) -> Result<Prepared, Stri
             return Ok(Prepared {
                 request: request.with_credentials(CredentialsMode::Omit),
                 local: true,
+                skip_service_worker: true,
             });
         }
         other => return Err(format!("the {other}: scheme is not supported by fetch()")),
@@ -181,6 +187,7 @@ pub(crate) fn prepare(document: &Url, req: &NetRequest) -> Result<Prepared, Stri
     Ok(Prepared {
         request,
         local: false,
+        skip_service_worker: req.skip_service_worker,
     })
 }
 
@@ -210,6 +217,10 @@ pub(crate) fn data_response(p: &Prepared) -> Option<Result<NetResponse, String>>
     }
     Some(match rustomium_net::data_url::process(&url) {
         None => Err("invalid data: URL".into()),
+        // (Nothing signs a `data:` URL.)
+        Some(_) if !p.request.signed_by.is_empty() => {
+            Err("the request's integrity metadata needs a signed response".into())
+        }
         Some(d) => Ok(NetResponse {
             status: 200,
             status_text: "OK".into(),
@@ -291,9 +302,7 @@ mod tests {
             body: None,
             mode: mode.into(),
             credentials: "same-origin".into(),
-            cache: String::new(),
-            client: String::new(),
-            origin: String::new(),
+            ..NetRequest::default()
         }
     }
 

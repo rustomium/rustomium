@@ -13,6 +13,7 @@
 //!
 //! [`ProcessKind::Network`]: rustomium_ipc::ProcessKind::Network
 
+use rustomium_integrity::{Metadata, PublicKey};
 use rustomium_ipc::{Validate, ValidationError};
 use serde::{Deserialize, Serialize};
 
@@ -28,6 +29,8 @@ pub const MAX_URL_LENGTH: usize = 2 * 1024 * 1024;
 pub const MAX_REQUEST_BODY: usize = 32 * 1024 * 1024;
 /// Largest response body chunk sent in one [`FromNetwork::Body`].
 pub const MAX_CHUNK: usize = 256 * 1024;
+/// Most keys in [`FetchRequest::signed_by`].
+const MAX_KEYS: usize = 64;
 const MAX_HEADERS: usize = 256;
 const MAX_HEADER_BYTES: usize = 256 * 1024;
 const MAX_TIMEOUT_MS: u64 = 10 * 60 * 1000;
@@ -179,6 +182,11 @@ pub struct FetchRequest {
     /// what is buffered by granting credit as it reads).
     #[serde(default)]
     pub long_lived: bool,
+    /// The Ed25519 public keys of the request's integrity metadata: the
+    /// response must be signed with one of them (none: with any or not at
+    /// all), and the request asks for such a signature.
+    #[serde(default)]
+    pub signed_by: Vec<PublicKey>,
 }
 
 impl FetchRequest {
@@ -200,6 +208,7 @@ impl FetchRequest {
             download: false,
             credit: None,
             long_lived: false,
+            signed_by: Vec::new(),
         }
     }
 
@@ -283,6 +292,17 @@ impl FetchRequest {
     /// [`FetchRequest::long_lived`]).
     pub fn with_long_lived(mut self) -> FetchRequest {
         self.long_lived = true;
+        self
+    }
+
+    /// Takes the public keys (`ed25519-…`) from the request's integrity
+    /// metadata ([`FetchRequest::signed_by`]). Its digests are not checked
+    /// here but by whoever uses the response.
+    pub fn with_integrity(mut self, metadata: &str) -> FetchRequest {
+        if metadata.contains('-') {
+            self.signed_by = Metadata::parse(metadata).keys().to_vec();
+            self.signed_by.truncate(MAX_KEYS);
+        }
         self
     }
 }
@@ -1016,6 +1036,7 @@ impl Validate for FetchRequest {
         if let Some(c) = self.credit {
             check(c <= MAX_CREDIT, "credit too large")?;
         }
+        check(self.signed_by.len() <= MAX_KEYS, "too many public keys")?;
         // https://fetch.spec.whatwg.org/#dom-request (step 30).
         check(
             self.cache != CacheMode::OnlyIfCached || self.mode == RequestMode::SameOrigin,

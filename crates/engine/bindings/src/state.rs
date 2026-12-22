@@ -331,6 +331,9 @@ pub struct LoopState {
     /// Requests that failed before reaching the embedder (delivered as a
     /// task).
     pub net_failures: Vec<(u64, String)>,
+    /// Integrity policies and the reports of their violations (see
+    /// `integrity.rs`).
+    pub integrity: crate::integrity::PolicyState,
     /// The focused element (`document.activeElement`).
     pub focused: Option<NodeId>,
     /// Bumped by the embedder when layout inputs other than the DOM change

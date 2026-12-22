@@ -466,6 +466,7 @@ impl Loader {
                     (text.into_owned(), None, sniffed.encoding)
                 };
                 Some(FrameResult::Document(rustomium_script::FrameDocument {
+                    policies: crate::workers::policies_of(&response),
                     url: response.url,
                     source,
                     content_type: (!essence.is_empty()).then_some(essence),
@@ -505,7 +506,7 @@ impl Loader {
         let events = self.events.clone();
         let results = self.task_results.clone();
         let cancel = self.generation.subscribe();
-        let sw = crate::workers::interception();
+        let sw = crate::workers::interception().filter(|_| !prepared.skip_service_worker);
         self.runtime.spawn(async move {
             let trace = std::env::var_os("RUSTOMIUM_TRACE_RENDERER").is_some();
             let work = async {

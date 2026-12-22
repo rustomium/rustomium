@@ -11,6 +11,7 @@ use oxide_js::vm::{ErrorType, JsResult, Throw, Value, Vm};
 use rustomium_base::trace::{self, Category};
 use rustomium_bindings::Env;
 use rustomium_bindings::dom::events;
+use rustomium_bindings::integrity;
 use rustomium_dom::{Dom, DomHolder, GenericDomSink, NodeId};
 use rustomium_html_parser::tokenizer::RunOutcome;
 use rustomium_html_parser::{HtmlParser, TreeBuilderOptions};
@@ -145,6 +146,9 @@ pub(crate) struct Shared {
     halted: Cell<bool>,
     /// Module sources by URL (prefetched or loaded).
     modules: RefCell<std::collections::HashMap<String, Option<String>>>,
+    /// The modules whose import was checked against the integrity policy of
+    /// a document (and reported, if need be).
+    checked_modules: RefCell<std::collections::HashSet<(integrity::Owner, String)>>,
     /// Whether [`Shared::load_module`] could not fetch a module (since
     /// `execute_module` reset it).
     module_unfetched: Cell<bool>,
@@ -196,6 +200,7 @@ impl Shared {
             scripting: options.scripting,
             halted: Cell::new(false),
             modules: RefCell::new(std::collections::HashMap::new()),
+            checked_modules: RefCell::default(),
             module_unfetched: Cell::new(false),
             import_map: RefCell::new(Vec::new()),
             module_integrity: RefCell::new(Vec::new()),
@@ -229,6 +234,7 @@ impl Shared {
             .iter()
             .any(|t| !(waiting && matches!(t, Task::Load)) && st.runnable(t))
             || !self.env.state.borrow().net_failures.is_empty()
+            || rustomium_bindings::integrity::has_reports(&self.env)
     }
 
     /// When the first frame document `load` waiting for its subresources
@@ -303,6 +309,7 @@ impl Shared {
 
     fn start_fetch_with(
         &self,
+        owner: integrity::Owner,
         url: &str,
         cors: crate::CorsSetting,
         integrity: &str,
@@ -312,11 +319,12 @@ impl Shared {
             st.next_fetch += 1;
             FetchId(st.next_fetch)
         };
-        match self
-            .host
-            .borrow_mut()
-            .fetch_script(url, id, cors, integrity)
-        {
+        let options = crate::ScriptOptions {
+            origin: &self.origin_of(owner),
+            cors,
+            integrity,
+        };
+        match self.host.borrow_mut().fetch_script(url, id, options) {
             FetchResponse::Ready(s) => (Some(s), false, None),
             FetchResponse::Document(d) => (Some(d.source), false, None),
             FetchResponse::Failed => (None, true, None),
@@ -325,13 +333,81 @@ impl Shared {
     }
 
     /// Fetches a script now, checking its integrity metadata (if not empty).
-    fn fetch_now(&self, url: &str, integrity: &str) -> Option<String> {
-        let mut host = self.host.borrow_mut();
-        if integrity.is_empty() {
-            host.fetch_sync(url)
-        } else {
-            host.fetch_sync_with_integrity(url, integrity)
+    fn fetch_now(
+        &self,
+        owner: integrity::Owner,
+        url: &str,
+        cors: crate::CorsSetting,
+        integrity: &str,
+    ) -> Option<String> {
+        let options = crate::ScriptOptions {
+            origin: &self.origin_of(owner),
+            cors,
+            integrity,
+        };
+        self.host.borrow_mut().fetch_script_sync(url, options)
+    }
+
+    /// The origin of [`crate::ScriptOptions`] for a script of `owner`.
+    fn origin_of(&self, owner: integrity::Owner) -> String {
+        owner.map_or_else(String::new, |doc| {
+            rustomium_bindings::frames::document_origin(&self.env, doc)
+        })
+    }
+
+    /// Whether the integrity policy of `owner` blocks this script.
+    fn blocked(
+        &self,
+        owner: integrity::Owner,
+        url: &str,
+        cors: crate::CorsSetting,
+        metadata: &str,
+    ) -> bool {
+        integrity::blocks(
+            &self.env,
+            owner,
+            integrity::Destination::Script,
+            url,
+            cors != crate::CorsSetting::NoCors,
+            metadata,
+        )
+    }
+
+    /// [`Shared::start_fetch_with`] of the script of an element, unless its
+    /// document's integrity policy blocks it.
+    fn start_element_fetch(
+        &self,
+        el: NodeId,
+        url: &str,
+        cors: crate::CorsSetting,
+        metadata: &str,
+    ) -> (Option<String>, bool, Option<FetchId>) {
+        let owner = self.env.dom.borrow().node_document(el);
+        if self.blocked(Some(owner), url, cors, metadata) {
+            return (None, true, None);
         }
+        self.start_fetch_with(Some(owner), url, cors, metadata)
+    }
+
+    /// Whether an inline script must not run: it has a `signature`, and no
+    /// key its `integrity` lists made one of the signatures.
+    fn inline_blocked(&self, el: NodeId, text: &str) -> bool {
+        let refused = {
+            let dom = self.env.dom.borrow();
+            dom.get_attribute(el, "signature").is_some_and(|signature| {
+                let metadata = dom.get_attribute(el, "integrity").unwrap_or_default();
+                !rustomium_integrity::signature::inline_allowed(signature, metadata, text)
+            })
+        };
+        if refused {
+            integrity::console_error(
+                &self.env,
+                "Subresource Integrity: an inline script was not run: none of the keys in its \
+                 integrity attribute made its signature."
+                    .to_owned(),
+            );
+        }
+        refused
     }
 
     /// The integrity metadata the import map has for the module at `url`
@@ -453,13 +529,29 @@ impl Shared {
         specifier: &str,
     ) -> Result<(String, String), String> {
         let url = self.resolve_module(referrer, specifier)?;
+        let cors = crate::CorsSetting::Anonymous;
+        let metadata = self.integrity_of_module(&url);
+        let owner = integrity::owner_of_script(&self.env, referrer);
+        // Checked even if it is here already: it may have been prefetched, or
+        // loaded for a document with another policy.
+        let key = (owner, url.clone());
+        if !self.checked_modules.borrow().contains(&key) {
+            if self.blocked(owner, &url, cors, &metadata) {
+                return Err(self.module_fetch_failed(&url));
+            }
+            self.checked_modules.borrow_mut().insert(key);
+        }
         if let Some(entry) = self.modules.borrow().get(&url) {
             return match entry {
                 Some(src) => Ok((url.clone(), src.clone())),
                 None => Err(self.module_fetch_failed(&url)),
             };
         }
-        let fetched = self.fetch_now(&url, &self.integrity_of_module(&url));
+        // What it imports belongs to the same document.
+        if let Some(realm) = rustomium_bindings::frames::script_realm(&self.env, referrer) {
+            rustomium_bindings::frames::register_script_realm(&self.env, &url, realm);
+        }
+        let fetched = self.fetch_now(owner, &url, cors, &metadata);
         self.modules
             .borrow_mut()
             .insert(url.clone(), fetched.clone());
@@ -490,11 +582,22 @@ impl Shared {
             if known {
                 continue;
             }
-            let (src, failed, fetch) = self.start_fetch_with(
+            let metadata = self.integrity_of_module(&dep);
+            // (What the policy blocks is reported when it is imported.)
+            let owner = integrity::owner_of_script(&self.env, url);
+            let blocked = integrity::would_block(
+                &self.env,
+                owner,
+                integrity::Destination::Script,
                 &dep,
-                crate::CorsSetting::Anonymous,
-                &self.integrity_of_module(&dep),
+                true,
+                &metadata,
             );
+            if blocked {
+                continue;
+            }
+            let (src, failed, fetch) =
+                self.start_fetch_with(owner, &dep, crate::CorsSetting::Anonymous, &metadata);
             match (src, fetch) {
                 (Some(src), _) => {
                     self.modules
@@ -755,7 +858,7 @@ fn is_xml_mime(essence: &str) -> bool {
 /// Parses a frame's document: XML for an XML MIME type, HTML for another
 /// type; without one, XML or HTML by file extension.
 fn parse_frame_document(s: &Rc<Shared>, frame_doc: &crate::FrameDocument) -> NodeId {
-    {
+    let doc = {
         let (url, source) = (frame_doc.url.as_str(), frame_doc.source.as_str());
         let path = url.split(['?', '#']).next().unwrap_or(url);
         let ct = if let Some(ct) = frame_doc.content_type.as_deref() {
@@ -787,7 +890,9 @@ fn parse_frame_document(s: &Rc<Shared>, frame_doc: &crate::FrameDocument) -> Nod
             d.encoding = frame_doc.encoding;
         }
         doc
-    }
+    };
+    integrity::set_policies(&s.env, Some(doc), frame_doc.policies.clone());
+    doc
 }
 
 /// Runs a frame document's scripts in the frame's realm (in tree order;
@@ -809,7 +914,7 @@ fn run_frame_document(vm: &mut Vm, s: &Rc<Shared>, frame: NodeId, scripting: boo
             let scripts: Vec<NodeId> = {
                 let dom = s.env.dom.borrow();
                 dom.descendants(doc)
-                    .filter(|&n| dom.is_html_element(n, "script"))
+                    .filter(|&n| is_script(&dom, n))
                     .collect()
             };
             let base = s
@@ -889,22 +994,28 @@ fn run_frame_script(
     doc_url: &str,
     realm: oxide_js::vm::RealmId,
 ) -> JsResult<()> {
-    let (src, text, kind, integrity) = {
+    let (src, text, kind, cors, integrity, owner) = {
         let dom = s.env.dom.borrow();
         if !dom.contains(el) || !dom.is_connected(el) {
             return Ok(());
         }
         (
-            dom.get_attribute(el, "src").map(str::to_owned),
+            script_src(&dom, el),
             script_text(&dom, el),
             script_kind(&dom, el),
+            crate::CorsSetting::from_attribute(dom.get_attribute(el, "crossorigin")),
             integrity_attribute(&dom, el).unwrap_or_default(),
+            dom.node_document(el),
         )
     };
     let Some(module) = kind else {
         return Ok(());
     };
     if !s.env.state.borrow_mut().started_scripts.insert(el) {
+        return Ok(());
+    }
+    let cors = if module { cors.for_module() } else { cors };
+    if src.is_none() && s.inline_blocked(el, &text) {
         return Ok(());
     }
     let resolve = |src: &str| {
@@ -918,7 +1029,12 @@ fn run_frame_script(
             let Some(url) = resolve(src) else {
                 return fire_element_event(vm, el, "error");
             };
-            match s.fetch_now(&url, &integrity) {
+            let fetched = if s.blocked(Some(owner), &url, cors, &integrity) {
+                None
+            } else {
+                s.fetch_now(Some(owner), &url, cors, &integrity)
+            };
+            match fetched {
                 Some(body) => (body, url),
                 None => return fire_element_event(vm, el, "error"),
             }
@@ -1232,6 +1348,29 @@ fn is_classic_script(dom: &Dom, el: NodeId) -> bool {
     }
 }
 
+fn is_script(dom: &Dom, el: NodeId) -> bool {
+    dom.is_html_element(el, "script") || is_svg_script(dom, el)
+}
+
+fn is_svg_script(dom: &Dom, el: NodeId) -> bool {
+    dom.element(el).is_some_and(|e| {
+        &*e.local_name == "script" && e.namespace == Some(rustomium_dom::Namespace::Svg)
+    })
+}
+
+/// The URL attribute of a script element: `src`, or for an SVG one `href`
+/// (or `xlink:href`).
+fn script_src(dom: &Dom, el: NodeId) -> Option<String> {
+    let e = dom.element(el)?;
+    let src = if is_svg_script(dom, el) {
+        e.attribute_ns(None, "href")
+            .or_else(|| e.attribute_ns(Some(&rustomium_dom::Namespace::XLink), "href"))
+    } else {
+        e.attribute("src")
+    };
+    src.map(str::to_owned)
+}
+
 fn script_text(dom: &Dom, el: NodeId) -> String {
     dom.children(el)
         .filter_map(|c| match dom.data(c) {
@@ -1279,7 +1418,7 @@ fn prepare_script(vm: &mut Vm, s: &Rc<Shared>, el: NodeId, parser_inserted: bool
         {
             return Ok(());
         }
-        let src = dom.get_attribute(el, "src").map(str::to_owned);
+        let src = script_src(&dom, el);
         let text = script_text(&dom, el);
         let has_content = src.is_some() || !text.is_empty();
         let kind = script_kind(&dom, el);
@@ -1304,6 +1443,9 @@ fn prepare_script(vm: &mut Vm, s: &Rc<Shared>, el: NodeId, parser_inserted: bool
         }
         st.started_scripts.insert(el);
     }
+    if src.is_none() && s.inline_blocked(el, &text) {
+        return Ok(());
+    }
     if module {
         // Module scripts are deferred (or async); inline ones keep their
         // text, external ones are fetched. Their static imports are
@@ -1313,12 +1455,10 @@ fn prepare_script(vm: &mut Vm, s: &Rc<Shared>, el: NodeId, parser_inserted: bool
             None => s.url.clone(),
         };
         let (source, failed, fetch) = match &src {
-            Some(_) => s.start_fetch_with(
+            Some(_) => s.start_element_fetch(
+                el,
                 &url,
-                match cors {
-                    crate::CorsSetting::UseCredentials => crate::CorsSetting::UseCredentials,
-                    _ => crate::CorsSetting::Anonymous,
-                },
+                cors.for_module(),
                 &integrity.unwrap_or_else(|| s.integrity_of_module(&url)),
             ),
             None => (Some(text), false, None),
@@ -1353,7 +1493,8 @@ fn prepare_script(vm: &mut Vm, s: &Rc<Shared>, el: NodeId, parser_inserted: bool
         return Ok(());
     }
     let url = s.resolve(src.trim());
-    let (source, failed, fetch) = s.start_fetch_with(&url, cors, &integrity.unwrap_or_default());
+    let (source, failed, fetch) =
+        s.start_element_fetch(el, &url, cors, &integrity.unwrap_or_default());
     let pending = PendingScript {
         element: el,
         url,
@@ -1933,7 +2074,7 @@ pub(crate) fn run_one_task(vm: &mut Vm, s: &Rc<Shared>) -> JsResult<bool> {
         microtask_checkpoint(vm, s)?;
         return Ok(true);
     }
-    if rustomium_bindings::view::deliver_net_failures(vm)? {
+    if rustomium_bindings::view::deliver_net_failures(vm)? || integrity::deliver_reports(vm)? {
         microtask_checkpoint(vm, s)?;
         return Ok(true);
     }
@@ -2087,15 +2228,7 @@ pub(crate) fn load_xml(
     let scripts: Vec<NodeId> = {
         let dom = s.env.dom.borrow();
         dom.descendants(doc)
-            .filter(|&n| {
-                dom.element(n).is_some_and(|e| {
-                    &*e.local_name == "script"
-                        && matches!(
-                            e.namespace,
-                            Some(rustomium_dom::Namespace::Html | rustomium_dom::Namespace::Svg)
-                        )
-                })
-            })
+            .filter(|&n| is_script(&dom, n))
             .collect()
     };
     for el in scripts {
@@ -2106,20 +2239,15 @@ pub(crate) fn load_xml(
 }
 
 fn prepare_script_xml(vm: &mut Vm, s: &Rc<Shared>, el: NodeId) -> JsResult<()> {
-    let (src, text, integrity) = {
+    let (src, text, cors, integrity) = {
         let dom = s.env.dom.borrow();
         if !dom.contains(el) || !dom.is_connected(el) {
             return Ok(());
         }
-        let src = dom
-            .get_attribute(el, "src")
-            .or_else(|| {
-                dom.element(el)
-                    .and_then(|e| e.attribute_ns(Some(&rustomium_dom::Namespace::XLink), "href"))
-            })
-            .map(str::to_owned);
+        let src = script_src(&dom, el);
         let integrity = integrity_attribute(&dom, el).unwrap_or_default();
-        (src, script_text(&dom, el), integrity)
+        let cors = crate::CorsSetting::from_attribute(dom.get_attribute(el, "crossorigin"));
+        (src, script_text(&dom, el), cors, integrity)
     };
     if !s.env.state.borrow_mut().started_scripts.insert(el) {
         return Ok(());
@@ -2127,8 +2255,7 @@ fn prepare_script_xml(vm: &mut Vm, s: &Rc<Shared>, el: NodeId) -> JsResult<()> {
     match src {
         Some(src) => {
             let url = s.resolve(src.trim());
-            let (source, failed, fetch) =
-                s.start_fetch_with(&url, crate::CorsSetting::NoCors, &integrity);
+            let (source, failed, fetch) = s.start_element_fetch(el, &url, cors, &integrity);
             run_pending(
                 vm,
                 s,
@@ -2144,6 +2271,7 @@ fn prepare_script_xml(vm: &mut Vm, s: &Rc<Shared>, el: NodeId) -> JsResult<()> {
                 false,
             )
         }
+        None if s.inline_blocked(el, &text) => Ok(()),
         None => execute_script(vm, s, el, &text, &s.url.clone(), false),
     }
 }

@@ -29,7 +29,7 @@
 //! Script interface (main prelude and the event source prelude):
 //!
 //! - `N.netStream(method, url, headers, body, mode, credentials, cache,
-//!   callback, kind, lastEventId)` starts a stream; returns its id. `kind`
+//!   callback, kind, lastEventId, integrity)` starts a stream; returns its id. `kind`
 //!   is `'body'` (raw chunks; the page is busy until the stream ends) or
 //!   `'events'` (a long-lived `text/event-stream`: chunks are parsed into
 //!   events here; the page may go idle while it is open).
@@ -209,7 +209,10 @@ fn sink_for(vm: &Vm, id: u64) -> Option<StreamSink> {
 
 /// `N.netStream(...)`: see the module docs.
 pub(crate) fn n_net_stream(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
-    let request: NetRequest = crate::view::net_request_from_args(vm, c, 6)?;
+    let mut request: NetRequest = crate::view::net_request_from_args(vm, c, 6)?;
+    if let Value::String(s) = c.arg(10) {
+        request.integrity = s.to_rust_string();
+    }
     let callback = c.arg(7);
     let events = matches!(c.arg(8), Value::String(s) if s.to_rust_string() == "events");
     let last_event_id = match c.arg(9) {

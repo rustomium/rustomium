@@ -273,6 +273,94 @@ pub(crate) fn handle(root: &Path, client_origin: &str, request: &NetRequest) -> 
             };
             Some(served(url, 200, headers, body.into_bytes()))
         }
+        "/subresource-integrity/signatures/resource.py" => {
+            let mut headers = integrity_headers(&p);
+            for (name, param) in [("signature", "signature"), ("signature-input", "signatureInput")]
+            {
+                if let Some(v) = p.text(param).filter(|v| !v.is_empty()) {
+                    headers.push((name, v));
+                }
+            }
+            let accepted = header(request, "accept-signature").unwrap_or("");
+            headers.push(("accept-signature", accepted.to_owned()));
+            headers.push(("access-control-expose-headers", "accept-signature".into()));
+            let status = p.text("status").and_then(|s| s.parse().ok()).unwrap_or(200);
+            let body = p.first("body").unwrap_or_default().to_vec();
+            Some(served(url, status, headers, body))
+        }
+        "/subresource-integrity/unencoded-digest/tentative/resource.py" => {
+            let body = p.first("body").unwrap_or_default().to_vec();
+            Some(served(url, 200, integrity_headers(&p), body))
+        }
+        "/subresource-integrity/signatures/query-resource.py" => {
+            let test = p.text("test");
+            let signature = match test.as_deref() {
+                None => "nddn9dgy3sPXvxoBcV5jxwCgejS3FOIuzXRmQ05V321MnArHDd1BydFm5Na3Q0gUNQFsBJus4+x8+VkTIjlFBA==",
+                Some("") => "F4fftMcvtwmghk6n3J86MpYhDT9fPHInd69SXdKb8SB6cWQJMfaKxM0FmO1fJa/pnB2ThO/Sp077+vLURnDEBw==",
+                Some("a") => "QYLmBgierby9E6Q9ZG92jT28+AF73cFHVgBeX/05hqFIt+MG8niYq3G3YWgxPigS7O1i2Vbxu7eQU1JYxht0Dw==",
+                Some("/") => "6RY+KehKbGFhE9RItvGuYvs4uOTD7hTE23w5O/oTsvdM6kuU1gD7Y3x3KIjCxTjiFij+8xlFAyYYLsv3LaQSDg==",
+                Some("\u{fc}") => "TMyMXXE6Pw0wBzeuBpaEOr9RI3WaZLNB7Rhu1euibMqTcp35y7JM3bWZICb7keSGZBvWbidbxrWfWFSsw+J0CA==",
+                Some(other) => other,
+            };
+            Some(signed(
+                url,
+                "X48E9qOokqqrvdts8nOJRJN3OWDUoyWxBf7kbu9DBPE=",
+                "\"unencoded-digest\";sf \"@query\";req",
+                signature,
+                br#"{"hello": "world"}"#,
+            ))
+        }
+        "/subresource-integrity/signatures/accept-signature-script.py" => {
+            let accepted = header(request, "accept-signature").unwrap_or("");
+            let expected = p.text("header").unwrap_or_default();
+            let (digest, signature, body): (_, _, &[u8]) = if accepted == expected {
+                (
+                    "dq6r7uJehA7JvZk7hczA4TM0uQ5Ad9WkKKihnuQ+B3c=",
+                    "93PZphf5q5GJ0esZxDk/RJTG5WcExWsRAYSPgXdiQDQVyOH33qgwi0nvon9kQj7jdtoLg7uEOceGv/DBTAbRDQ==",
+                    b"document.currentScript.setAttribute(`matched`, true);",
+                )
+            } else {
+                (
+                    "es+3YnsBqgi4mkbDZd3Vghz6PsqpNeg5CEJn7WOKzJI=",
+                    "y91SB5QNcqsZBd0XOnuf83W1FOgTWYOP+0gJZ+Lj3JahopKDedZDne9LsJ1KmV4JnjpF8LF5jJzbOO5snLidAg==",
+                    b"document.currentScript.setAttribute(`matched`, false);",
+                )
+            };
+            Some(signed(url, digest, "\"unencoded-digest\";sf", signature, body))
+        }
+        "/fetch/api/resources/script-with-header.py" => {
+            let body: &[u8] = match p.text("content").as_deref() {
+                Some("empty") => b"",
+                _ => b"console.log('Script loaded')",
+            };
+            let ty = p.text("mime").unwrap_or_default();
+            Some(served(url, 200, vec![("Content-Type", ty)], body.to_vec()))
+        }
+        "/common/dispatcher/dispatcher.py" => {
+            let headers = vec![
+                ("Access-Control-Allow-Credentials", "true".to_owned()),
+                ("Access-Control-Allow-Origin", origin_header()),
+                ("Cache-Control", "no-cache, no-store, must-revalidate".to_owned()),
+            ];
+            let mut queues = lock(queues());
+            let queue = queues.entry(p.text("uuid")?).or_default();
+            let body = if p.has("show-headers") {
+                let headers: serde_json::Map<String, serde_json::Value> = request
+                    .headers
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.clone().into()))
+                    .collect();
+                queue.push_back(serde_json::Value::from(headers).to_string().into_bytes());
+                Vec::new()
+            } else if request.method == "POST" {
+                queue.push_back(request.body.clone().unwrap_or_default());
+                b"done".to_vec()
+            } else {
+                queue.pop_front().unwrap_or_else(|| b"not ready".to_vec())
+            };
+            Some(served(url, 200, headers, body))
+        }
+        "/reporting/resources/report.py" => Some(report(url, request, &p)),
         "/common/redirect.py" => redirect(root, client_origin, request, &p),
         "/xhr/resources/content-in-chunks.py" => {
             let mut body = Vec::new();
@@ -308,6 +396,136 @@ pub(crate) fn handle(root: &Path, client_origin: &str, request: &NetRequest) -> 
         }
         _ => None,
     }
+}
+
+/// The messages waiting for each `uuid` of `dispatcher.py`, and the reports
+/// `report.py` got for each `reportID`.
+type Queues = Mutex<HashMap<String, std::collections::VecDeque<Vec<u8>>>>;
+
+fn queues() -> &'static Queues {
+    static QUEUES: std::sync::OnceLock<Queues> = std::sync::OnceLock::new();
+    QUEUES.get_or_init(Mutex::default)
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// `reporting/resources/report.py`: a `GET` gives back the reports posted to
+/// it (once there are `min_count`, without waiting for them) or how many
+/// times it was contacted; a `POST` records reports, or deletes them. The
+/// cookies are not recorded.
+fn report(url: &str, request: &NetRequest, p: &Params) -> Served {
+    let error = |text: &str| served(url, 400, Vec::new(), text.as_bytes().to_vec());
+    let reports_of = |id: &str| format!("report:{id}");
+    let count_of = |id: &str| format!("report-count:{id}");
+    let posted = request.body.as_deref().unwrap_or_default();
+    let posted = serde_json::from_slice::<serde_json::Value>(posted).ok();
+    let mut queues = lock(queues());
+    if request.method == "POST"
+        && let Some(op) = posted.as_ref().and_then(|b| b.get("op"))
+    {
+        let ids = posted.as_ref().and_then(|b| b.get("reportIDs"));
+        return match ids.and_then(|i| i.as_array()) {
+            Some(ids) if op == "DELETE" => {
+                for id in ids.iter().filter_map(|i| i.as_str()) {
+                    queues.remove(&reports_of(id));
+                }
+                served(url, 200, Vec::new(), b"reports cleared".to_vec())
+            }
+            _ => error("op parameter value not recognized"),
+        };
+    }
+    // (The original hashes `endpoint` into an id.)
+    let Some(id) = p.text("reportID").or_else(|| p.text("endpoint")) else {
+        return error("Either reportID or endpoint parameter is required.");
+    };
+    if request.method == "GET" {
+        let body = match p.text("op").unwrap_or_default().as_str() {
+            "" | "retrieve_report" => {
+                let key = reports_of(&id);
+                let least = p.text("min_count").and_then(|c| c.parse().ok());
+                let have = queues.get(&key).map_or(0, |q| q.len());
+                let reports: Vec<_> = if have < least.unwrap_or(1) {
+                    Vec::new()
+                } else if p.has("retain") {
+                    queues.get(&key).cloned().unwrap_or_default().into()
+                } else {
+                    queues.remove(&key).unwrap_or_default().into()
+                };
+                let mut body = b"[".to_vec();
+                body.extend(reports.join(&b','));
+                body.push(b']');
+                body
+            }
+            "retrieve_count" => {
+                let count = queues.remove(&count_of(&id)).map_or(0, |q| q.len());
+                format!("{{ \"report_count\": {count} }}").into_bytes()
+            }
+            "retrieve_cookies" => b"{ \"reportCookies\" : \"None\"}".to_vec(),
+            _ => return error("op parameter value not recognized."),
+        };
+        let headers = vec![("Content-Type", "application/json".to_owned())];
+        return served(url, 200, headers, body);
+    }
+    let reports = match posted {
+        Some(serde_json::Value::Array(reports)) => reports,
+        Some(report) => vec![report],
+        None => return served(url, 500, Vec::new(), Vec::new()),
+    };
+    let header = |name: &str| {
+        let found = request.headers.iter();
+        let mut found = found.filter(|(n, _)| n.eq_ignore_ascii_case(name));
+        found.next().map(|(_, v)| v.clone()).unwrap_or_default()
+    };
+    let queue = queues.entry(reports_of(&id)).or_default();
+    for mut report in reports {
+        if let Some(report) = report.as_object_mut() {
+            let metadata = serde_json::json!({ "content_type": header("Content-Type") });
+            report.insert("metadata".into(), metadata);
+        }
+        queue.push_back(report.to_string().into_bytes());
+    }
+    let count = queues.entry(count_of(&id)).or_default();
+    count.push_back(Vec::new());
+    let mut headers = vec![("Content-Type", "text/plain".to_owned())];
+    if !header("Origin").contains("www2") {
+        headers.push(("Access-Control-Allow-Origin", "*".to_owned()));
+    }
+    let mut body = b"Recorded report ".to_vec();
+    body.extend_from_slice(request.body.as_deref().unwrap_or_default());
+    served(url, 200, headers, body)
+}
+
+/// The headers the `resource.py` handlers of `subresource-integrity/` make
+/// of their `digest`, `cors` and `type` parameters.
+fn integrity_headers(p: &Params) -> Vec<(&'static str, String)> {
+    let mut headers = Vec::new();
+    if let Some(digest) = p.text("digest").filter(|d| !d.is_empty()) {
+        headers.push(("unencoded-digest", digest));
+    }
+    if p.first("cors").is_some_and(|v| !v.is_empty()) {
+        headers.push(("access-control-allow-origin", "*".to_owned()));
+    }
+    let ty = p.text("type").unwrap_or_else(|| "text/plain".into());
+    headers.push(("content-type", ty));
+    headers
+}
+
+/// A response signed with the test key of RFC 9421.
+fn signed(url: &str, digest: &str, components: &str, signature: &str, body: &[u8]) -> Served {
+    let input = format!(
+        "signature=({components}); keyid=\"JrQLj5P/89iXES9+vFgrIy29clF9CC/oPPsw3c5D0bs=\"; \
+         tag=\"sri\""
+    );
+    let headers = vec![
+        ("content-type", "application/json".to_owned()),
+        ("access-control-allow-origin", "*".to_owned()),
+        ("unencoded-digest", format!("sha-256=:{digest}:")),
+        ("signature-input", input),
+        ("signature", format!("signature=:{signature}:")),
+    ];
+    served(url, 200, headers, body.to_vec())
 }
 
 /// `common/redirect.py?location=…`: the redirect is followed here (the

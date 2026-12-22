@@ -2424,7 +2424,12 @@ impl Renderer {
             );
             return;
         }
-        let doc = Document::new(p.id, p.generation, url, kind, charset, head.status, &ctx);
+        let policies =
+            rustomium_bindings::integrity::Policies::from_headers(&url.href(), &|name| {
+                head.headers.get_combined(name)
+            });
+        let mut doc = Document::new(p.id, p.generation, url, kind, charset, head.status, &ctx);
+        doc.set_policies(policies);
         self.commit(doc, false);
     }
 
@@ -2538,13 +2543,16 @@ impl Renderer {
                 let crate::view::ScriptFetch {
                     id,
                     url,
+                    origin,
                     cors,
                     integrity,
                 } = script;
                 let request = Url::parse(&url)
                     .ok()
                     .and_then(|u| doc.request_for(&u, Destination::Script))
-                    .map(|r| crate::document::with_cors(r, cors));
+                    .map(|r| {
+                        crate::document::from_origin(r, &origin, cors).with_integrity(&integrity)
+                    });
                 match request {
                     Some(r) => {
                         crate::view::script_trace("Script fetch sent", id, &url);

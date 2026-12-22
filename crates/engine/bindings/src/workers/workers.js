@@ -764,7 +764,7 @@
     'TextEncoder', 'TextDecoder', 'TextEncoderStream', 'TextDecoderStream', 'Blob', 'File', 'FileReader',
     'FileReaderSync', 'FileList', 'FormData', 'Headers', 'Request', 'Response', 'XMLHttpRequest',
     'XMLHttpRequestEventTarget', 'XMLHttpRequestUpload', 'MessageChannel', 'MessagePort', 'BroadcastChannel',
-    'Worker', 'EventSource', 'WebSocket', 'ImageData', 'ImageBitmap', 'createImageBitmap', 'OffscreenCanvas',
+    'Worker', 'EventSource', 'ReportingObserver', 'WebSocket', 'ImageData', 'ImageBitmap', 'createImageBitmap', 'OffscreenCanvas',
     'OffscreenCanvasRenderingContext2D', 'Path2D', 'CanvasGradient', 'CanvasPattern', 'TextMetrics',
     'DOMMatrix', 'DOMMatrixReadOnly', 'DOMPoint', 'DOMPointReadOnly', 'DOMRect', 'DOMRectReadOnly', 'DOMQuad',
     'DOMStringList', 'Crypto', 'CryptoKey', 'SubtleCrypto', 'Performance', 'PerformanceEntry', 'PerformanceMark',

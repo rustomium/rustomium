@@ -44,6 +44,8 @@ pub enum Lazy {
     WebRtc,
     /// `eventsource.js` (window and worker realms).
     EventSource,
+    /// `reporting.js` (window and worker realms).
+    Reporting,
     /// `capture.js` (window realms; loads the WebRTC and canvas preludes
     /// first).
     Capture,
@@ -74,6 +76,7 @@ impl Lazy {
             Lazy::WebAudio => "webaudio",
             Lazy::WebRtc => "webrtc",
             Lazy::EventSource => "eventsource",
+            Lazy::Reporting => "reporting",
             Lazy::Capture => "capture",
             Lazy::WebCodecs => "webcodecs",
             Lazy::SvgAnimated => "svganimated",
@@ -105,6 +108,7 @@ impl Lazy {
             "webaudio" => Lazy::WebAudio,
             "webrtc" => Lazy::WebRtc,
             "eventsource" => Lazy::EventSource,
+            "reporting" => Lazy::Reporting,
             "capture" => Lazy::Capture,
             "webcodecs" => Lazy::WebCodecs,
             "svganimated" => Lazy::SvgAnimated,
@@ -137,6 +141,7 @@ impl Lazy {
             Lazy::WebAudio => crate::webaudio::GLOBALS,
             Lazy::WebRtc => crate::webrtc::GLOBALS,
             Lazy::EventSource => &["EventSource"],
+            Lazy::Reporting => &["ReportingObserver"],
             Lazy::Capture => crate::capture::GLOBALS,
             Lazy::WebCodecs => crate::webcodecs::GLOBALS,
             Lazy::SvgAnimated => SVG_ANIMATED_GLOBALS,
@@ -159,6 +164,7 @@ impl Lazy {
             Lazy::WebAudio => &[],
             Lazy::WebRtc => &[],
             Lazy::EventSource => &[],
+            Lazy::Reporting => &[],
             Lazy::Capture => CAPTURE_MEMBERS,
             Lazy::WebCodecs => &[],
             Lazy::SvgAnimated => SVG_ANIMATED_MEMBERS,
@@ -194,6 +200,7 @@ impl Lazy {
             Lazy::WebAudio => crate::webaudio::install_webaudio_prelude(vm),
             Lazy::WebRtc => crate::webrtc::install_webrtc_prelude(vm),
             Lazy::EventSource => crate::eventsource::install_eventsource_prelude(vm),
+            Lazy::Reporting => crate::integrity::install_reporting_prelude(vm),
             Lazy::Capture => {
                 // Its tracks are WebRTC's; canvas capture reads 2D contexts.
                 load(vm, Lazy::WebRtc);
@@ -1728,6 +1735,7 @@ const SVG_ANIMATED_MEMBERS: &[Member] = &[
         false,
     ),
     member("SVGMarkerElement", "orientType", On::Prototype, false),
+    member("SVGScriptElement", "async", On::Prototype, false),
     member("SVGGeometryElement", "pathLength", On::Prototype, false),
     member("SVGRectElement", "x", On::Prototype, false),
     member("SVGRectElement", "y", On::Prototype, false),

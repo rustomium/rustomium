@@ -21,6 +21,8 @@ use std::time::{Duration, SystemTime};
 use bytes::Bytes;
 #[cfg(feature = "http")]
 use http_body_util::{BodyExt, Full};
+#[cfg(feature = "http")]
+use rustomium_integrity::signature;
 use rustomium_url::Url;
 
 use crate::config::NetConfig;
@@ -339,6 +341,9 @@ fn build_request(
         set_default("pragma", "no-cache");
         set_default("cache-control", "no-cache");
     }
+    if let Some(wanted) = signature::accept_signature(&request.signed_by) {
+        set_default("accept-signature", &wanted);
+    }
     headers.set("accept-encoding", ACCEPT_ENCODING);
     if let Some(referrer) = &request.referrer {
         headers.set("referer", referrer.as_bytes());
@@ -458,6 +463,7 @@ fn effective_request_header(
         "accept" => Some(default_accept(request.destination).to_owned()),
         "accept-language" => Some(ctx.config.accept_language.clone()),
         "accept-encoding" => Some(ACCEPT_ENCODING.to_owned()),
+        "accept-signature" => signature::accept_signature(&request.signed_by),
         _ => None,
     }
 }
@@ -974,7 +980,17 @@ async fn deliver(
         return Err(NetError::BodyTooLarge);
     }
     let mut decoder = content_encoding.and_then(|enc| ContentDecoder::new(&enc, max));
-    let has_body = !withhold && request.method != "HEAD" && !matches!(status, 204 | 205 | 304);
+    let bodiless = request.method == "HEAD" || matches!(status, 204 | 205 | 304);
+    let has_body = !withhold && !bodiless;
+    // Digests and signatures need the whole body: until it was checked
+    // nothing of the response is shown. (Downloads and endless streams
+    // are not held.)
+    let mut unchecked = (!manual_redirect
+        && !request.download
+        && !request.long_lived
+        && (!request.signed_by.is_empty()
+            || (!bodiless && signature::asks_for_checks(&|n| raw_headers.get_combined(n)))))
+    .then(Vec::new);
     if orb::blocked_by_nosniff(request.destination, &raw_headers) {
         return Err(NetError::Blocked(
             "X-Content-Type-Options: nosniff and a wrong MIME type".into(),
@@ -983,6 +999,7 @@ async fn deliver(
     // Opaque response blocking: decided from the headers, or held back
     // until the first bytes of the body are sniffed.
     let mut gate: Option<(ResponseHead, Vec<u8>)> = None;
+    let mut waiting: Option<ResponseHead> = None;
     let orb_verdict = if taint == Tainting::Opaque && !withhold && orb::applies(request.destination)
     {
         orb::check(status, &raw_headers)
@@ -992,16 +1009,21 @@ async fn deliver(
     match orb_verdict {
         orb::Verdict::Block => return Err(NetError::Blocked(ORB_BLOCKED.into())),
         orb::Verdict::Sniff if has_body => gate = Some((head, Vec::new())),
+        _ if unchecked.is_some() => waiting = Some(head),
         _ => {
             if !emit(Event::Head(head)) {
                 return Err(NetError::Cancelled);
             }
         }
     }
-    let mut keep: Option<Vec<u8>> = store.as_ref().map(|_| Vec::new());
-    if has_body {
+    // (A withheld body is not read, so there is nothing to store.)
+    let mut keep: Option<Vec<u8>> = store.as_ref().filter(|_| !withhold).map(|_| Vec::new());
+    if has_body || (unchecked.is_some() && !bodiless) {
         match body {
-            BodySource::Cached(bytes) => gated_body(emit, &mut gate, bytes)?,
+            BodySource::Cached(bytes) => match unchecked.as_mut() {
+                Some(all) => *all = bytes,
+                None => gated_body(emit, &mut gate, bytes)?,
+            },
             BodySource::Network(mut body) => {
                 let idle = Duration::from_millis(ctx.config.body_idle_timeout_ms);
                 let mut received: u64 = 0;
@@ -1032,19 +1054,39 @@ async fn deliver(
                         None => data.to_vec(),
                     };
                     keep_bytes(&mut keep, &out);
+                    if let Some(all) = unchecked.as_mut() {
+                        all.extend_from_slice(&out);
+                        continue;
+                    }
                     crate::flow::consume(out.len());
                     gated_body(emit, &mut gate, out)?;
                 }
                 if let Some(d) = decoder.as_mut() {
                     let out = d.finish()?;
                     keep_bytes(&mut keep, &out);
-                    gated_body(emit, &mut gate, out)?;
+                    match unchecked.as_mut() {
+                        Some(all) => all.extend_from_slice(&out),
+                        None => gated_body(emit, &mut gate, out)?,
+                    }
                 }
                 if net_log() {
                     let u: String = request.url.chars().take(100).collect();
                     eprintln!("rustomium: net: {received} bytes of {u}");
                 }
             }
+        }
+    }
+    if let Some(all) = unchecked {
+        let url = url_list.last().ok_or(NetError::Cancelled)?;
+        check_signatures(request, url, status, &raw_headers, &all)?;
+        if let Some(head) = waiting
+            && !emit(Event::Head(head))
+        {
+            return Err(NetError::Cancelled);
+        }
+        if has_body {
+            crate::flow::consume(all.len());
+            gated_body(emit, &mut gate, all)?;
         }
     }
     // A body shorter than the sniffing window.
@@ -1068,6 +1110,30 @@ async fn deliver(
         ctx.http_cache.store(&plan.key, entry);
     }
     Ok(())
+}
+
+#[cfg(feature = "http")]
+/// Refuses a response whose content does not match the digest it declares,
+/// that has a bad signature, or that lacks the one the request needs.
+fn check_signatures(
+    request: &FetchRequest,
+    url: &Url,
+    status: u16,
+    headers: &Headers,
+    body: &[u8],
+) -> Result<(), NetError> {
+    let now = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64);
+    let exchange = signature::Exchange {
+        method: &request.method,
+        url,
+        status,
+        header: &|name| headers.get_combined(name),
+        body,
+        now,
+    };
+    signature::check_signed_by(&exchange, &request.signed_by).map_err(NetError::Blocked)
 }
 
 #[cfg(feature = "http")]

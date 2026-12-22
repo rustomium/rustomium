@@ -263,6 +263,15 @@ pub fn display_origin(origin: &str) -> &str {
     }
 }
 
+/// The origin requests of `document` are made from, serialized (`null` for
+/// an opaque one, or without a window).
+pub fn document_origin(env: &Env, document: NodeId) -> String {
+    window_for_document(env, document)
+        .map(|w| w.origin.borrow().clone())
+        .filter(|o| o.contains("://"))
+        .unwrap_or_else(|| "null".to_owned())
+}
+
 /// The origin of the window whose global is `global`.
 pub fn window_origin(env: &Env, global: ObjRef) -> String {
     window_for_global(env, global)
@@ -865,6 +874,7 @@ fn discard_window(vm: &mut Vm, w: &WindowInfo, detached: bool) {
             .retain(|(r, g)| *r != realm && *g != w.global);
         st.layout_observers.retain(|o| o.realm != realm);
         st.script_realms.retain(|(_, r)| *r != realm);
+        st.integrity.discard_realm(realm);
         crate::websocket::discard_realm(&env, realm);
         crate::netstream::discard_realm(&env, realm);
         crate::webrtc::discard_realm(&env, realm);
@@ -1772,6 +1782,17 @@ pub fn register_script_realm(env: &Env, path: &str, realm: RealmId) {
         st.script_realms.remove(0);
     }
     st.script_realms.push((path.to_owned(), realm));
+}
+
+/// The realm recorded for the script (or inline module) at `path`; none for
+/// those of the top-level window.
+pub fn script_realm(env: &Env, path: &str) -> Option<RealmId> {
+    let path = path
+        .split_once("#inline-module-")
+        .map_or(path, |(url, _)| url);
+    let st = env.state.borrow();
+    let mut realms = st.script_realms.iter().rev();
+    realms.find(|(p, _)| p == path).map(|(_, r)| *r)
 }
 
 /// The script path that makes code compiled for `doc` (event handler

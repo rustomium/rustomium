@@ -2894,7 +2894,8 @@
     const sheetOf = new WeakMap();
     const sheetFor = (el) => {
       if (!el.isConnected) return null;
-      if (el.localName === 'link' && !/(^|\s)stylesheet(\s|$)/i.test(el.getAttribute('rel') || '')) return null;
+      if (el.localName === 'link' && (el.hasAttribute('disabled')
+        || !/(^|\s)stylesheet(\s|$)/i.test(el.getAttribute('rel') || ''))) return null;
       if (el.localName === 'style') {
         const t = el.getAttribute('type');
         if (t && t.toLowerCase() !== 'text/css') return null;

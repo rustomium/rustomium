@@ -136,6 +136,9 @@ pub struct ScriptResponse {
     /// The `Service-Worker-Allowed` response header (service worker
     /// scripts: widens the maximum scope).
     pub service_worker_allowed: Option<String>,
+    /// The integrity policies of the response (a main script's are the
+    /// worker's).
+    pub policies: crate::integrity::Policies,
 }
 
 /// Embedder services for workers. Called on worker threads.
@@ -200,7 +203,7 @@ impl WorkerEnvironment for DataUrlEnvironment {
                 url: request.url.clone(),
                 content_type,
                 body: String::from_utf8_lossy(&body).into_owned(),
-                service_worker_allowed: None,
+                ..ScriptResponse::default()
             }),
             None => Err(format!("cannot load {}", request.url)),
         }
@@ -427,6 +430,9 @@ pub struct WorkerStart {
     /// A script body to use instead of fetching (service worker updates
     /// already fetched it).
     pub script: Option<ScriptResponse>,
+    /// The integrity policies of the creator, which a worker whose script
+    /// comes with no response (`data:`, `blob:`) has too.
+    pub policies: crate::integrity::Policies,
     /// Audio worklets: the link to the audio context.
     pub worklet: Option<Arc<crate::audioworklet::WorkletBridge>>,
 }
@@ -993,6 +999,13 @@ fn spawn_worker(
     let realm = vm.realm;
     let origin = new_worker_origin(vm, &url);
     let secure_context = crate::crypto::is_secure_context(vm, realm);
+    let inherited = {
+        let env = env(vm);
+        let owner = crate::integrity::owner_of_realm(&env, realm);
+        crate::integrity::policies_of(&env, owner)
+            .map(|p| (*p).clone())
+            .unwrap_or_default()
+    };
     let start = WorkerStart {
         id,
         url,
@@ -1003,6 +1016,7 @@ fn spawn_worker(
         origin,
         secure_context,
         client_url: env(vm).url.borrow().clone(),
+        policies: inherited,
         parent: (kind == AgentKind::Dedicated).then(|| agent.inbox.clone()),
         inbox: inbox.clone(),
         control: control.clone(),
@@ -1097,6 +1111,7 @@ pub(crate) fn spawn_audio_worklet(
         origin: realm_origin(vm),
         secure_context: crate::crypto::is_secure_context(vm, vm.realm),
         client_url: url,
+        policies: Default::default(),
         parent: Some(agent.inbox.clone()),
         inbox,
         control,
@@ -1224,6 +1239,7 @@ fn start_and_connect(
                     .or_else(|| crate::crypto::url_is_secure(&p.client_url))
                     .unwrap_or(true),
                 client_url: p.client_url.clone(),
+                policies: Default::default(),
                 parent: None,
                 inbox: inbox.clone(),
                 control: control.clone(),
@@ -1471,6 +1487,23 @@ fn n_bc_close(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
 fn n_import_script(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     let agent = need_agent(vm)?;
     let url = string(vm, &c.arg(0))?;
+    if crate::integrity::blocks(
+        &env(vm),
+        None,
+        crate::integrity::Destination::Script,
+        &url,
+        false,
+        "",
+    ) {
+        return Err(crate::rt::dom_exception(
+            vm,
+            "NetworkError",
+            &format!(
+                "Failed to execute 'importScripts': The script at '{url}' was blocked by the \
+                 Integrity-Policy of the worker."
+            ),
+        ));
+    }
     let client_url = env(vm).url.borrow().clone();
     let request = ScriptRequest {
         url: url.clone(),

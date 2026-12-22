@@ -863,3 +863,46 @@ fn crypto_keys_cross_to_workers() {
         lines(&out)
     );
 }
+
+/// A worker started from an object URL inherits the page's
+/// `Integrity-Policy`, which applies to what it imports.
+#[test]
+fn worker_imports_obey_the_integrity_policy() {
+    use rustomium_bindings::integrity::{Policies, set_policies};
+    let html = r#"<script>
+        let n = 0;
+        const log = (e) => { console.log(e.data); if (++n === 2) console.log('DONE'); };
+        const start = (source, options) => {
+          const url = URL.createObjectURL(new Blob([source], { type: 'text/javascript' }));
+          new Worker(url, options).onmessage = log;
+        };
+        start(`import('https://a.test/dep.mjs')
+          .then((m) => postMessage('module ' + m.answer), () => postMessage('module refused'));`,
+          { type: 'module' });
+        start(`try { importScripts('https://a.test/lib.js'); postMessage('classic ' + fromLib); }
+          catch (e) { postMessage('classic ' + e.name); }`);
+        </script>"#;
+    for (policy, expected) in [
+        (None, ["classic 40", "module 42"]),
+        (
+            Some("blocked-destinations=(script)"),
+            ["classic NetworkError", "module refused"],
+        ),
+    ] {
+        let (mut page, _env) = page_with(&[
+            ("lib.js", "var fromLib = 40;"),
+            ("dep.mjs", "export const answer = 42;"),
+        ]);
+        let document = page.with_dom(|_, d| d);
+        let policies = Policies::from_headers(&format!("{ORIGIN}/index.html"), &|name| {
+            policy
+                .filter(|_| name == "integrity-policy")
+                .map(str::to_owned)
+        });
+        set_policies(page.env(), Some(document), policies);
+        let out = run(&mut page, html);
+        for line in expected {
+            assert!(out.contains(&line.to_owned()), "{line}: {}", lines(&out));
+        }
+    }
+}

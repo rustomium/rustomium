@@ -473,6 +473,12 @@ fn run_worker_inner(start: &WorkerStart, busy: &mut Busy<'_>) {
     if kind == AgentKind::Service {
         w::service::script_loaded(&agent, &script);
     }
+    let policies = if script.url.starts_with("data:") || script.url.starts_with("blob:") {
+        start.policies.clone()
+    } else {
+        script.policies.clone()
+    };
+    rustomium_bindings::integrity::set_policies(&page.env, None, policies);
     let url = script.url.clone();
     let module = start.module;
     let mut parse_error = None;
@@ -967,6 +973,7 @@ impl WorkerEnvironment for MemoryEnvironment {
                 .unwrap_or_else(PoisonError::into_inner)
                 .get(&request.url)
                 .cloned(),
+            ..ScriptResponse::default()
         })
     }
 

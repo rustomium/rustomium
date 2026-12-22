@@ -423,6 +423,12 @@
         return per(this, 'p:orientType', () => new OrientEnumeration(TA, this, 'orient', [], 2));
       });
     }
+    // `SVGScriptElement.async`: a plain boolean, unlike the others.
+    if (G.SVGScriptElement && !hasOwn(SVGScriptElement.prototype, 'async')) {
+      getter(SVGScriptElement.prototype, 'async', function () {
+        return this.hasAttribute('async');
+      }, function (v) { this.toggleAttribute('async', !!v); });
+    }
     const lengths = (names, dflt = '0') => Object.fromEntries(names.map((n) => [n, ['length', n, dflt]]));
     reflectAll('SVGGeometryElement', { pathLength: ['number', 'pathLength', 0] });
     reflectAll('SVGRectElement', lengths(['x', 'y', 'width', 'height', 'rx', 'ry']));

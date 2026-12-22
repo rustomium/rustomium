@@ -5094,6 +5094,7 @@ dependencies = [
  "rustomium-dom",
  "rustomium-forms",
  "rustomium-gfx",
+ "rustomium-integrity",
  "rustomium-media",
  "rustomium-storage",
  "rustomium-style",
@@ -5201,6 +5202,15 @@ name = "rustomium-html-parser"
 version = "0.0.0"
 
 [[package]]
+name = "rustomium-integrity"
+version = "0.0.0"
+dependencies = [
+ "ed25519-dalek",
+ "rustomium-url",
+ "sha2",
+]
+
+[[package]]
 name = "rustomium-ipc"
 version = "0.0.0"
 dependencies = [
@@ -5270,6 +5280,7 @@ dependencies = [
  "rustls",
  "rustls-platform-verifier",
  "rustomium-base",
+ "rustomium-integrity",
  "rustomium-ipc",
  "rustomium-url",
  "rustomium-webrtc",
@@ -5325,6 +5336,7 @@ dependencies = [
  "rustomium-forms",
  "rustomium-gfx",
  "rustomium-html-parser",
+ "rustomium-integrity",
  "rustomium-ipc",
  "rustomium-layout",
  "rustomium-media",
@@ -5378,6 +5390,7 @@ dependencies = [
  "rustomium-bindings",
  "rustomium-dom",
  "rustomium-html-parser",
+ "rustomium-integrity",
  "rustomium-storage",
  "rustomium-url",
  "rustomium-webgl",
@@ -7648,6 +7661,7 @@ dependencies = [
  "rustomium-forms",
  "rustomium-gfx",
  "rustomium-html-parser",
+ "rustomium-integrity",
  "rustomium-ipc",
  "rustomium-layout",
  "rustomium-media",

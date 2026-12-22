@@ -523,6 +523,12 @@ pub struct NetRequest {
     /// embedder is given: a worker started from a `data:` URL has its
     /// creator's or an opaque origin. Empty: the client URL's origin.
     pub origin: String,
+    /// The integrity metadata (empty: none). The network checks the
+    /// signatures it asks for; the digests are checked by the caller.
+    pub integrity: String,
+    /// No service worker sees the request (a report on its way to an
+    /// endpoint).
+    pub skip_service_worker: bool,
 }
 
 /// A response to a [`NetRequest`].
@@ -2097,7 +2103,7 @@ pub(crate) fn net_request_from_args(
         credentials,
         cache,
         client,
-        origin: String::new(),
+        ..NetRequest::default()
     })
 }
 
@@ -2675,6 +2681,7 @@ pub(crate) fn install_prelude(vm: &mut Vm) {
     crate::workers::lazy::install(vm, crate::workers::lazy::Lazy::Canvas);
     crate::workers::lazy::install(vm, crate::workers::lazy::Lazy::WebSocket);
     crate::workers::lazy::install(vm, crate::workers::lazy::Lazy::EventSource);
+    crate::workers::lazy::install(vm, crate::workers::lazy::Lazy::Reporting);
     crate::workers::lazy::install(vm, crate::workers::lazy::Lazy::WebAudio);
     crate::workers::lazy::install(vm, crate::workers::lazy::Lazy::WebRtc);
     crate::workers::lazy::install(vm, crate::workers::lazy::Lazy::Capture);

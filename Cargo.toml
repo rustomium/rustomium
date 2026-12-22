@@ -5,6 +5,7 @@ members = [
     "crates/alloc",
     "crates/ipc",
     "crates/sandbox",
+    "crates/integrity",
     "crates/url",
     "crates/net",
     "crates/storage",
@@ -200,6 +201,7 @@ rustomium-base = { path = "crates/base", version = "0.1.0-alpha.19" }
 rustomium-alloc = { path = "crates/alloc", version = "0.0.0" }
 rustomium-ipc = { path = "crates/ipc", version = "0.0.0" }
 rustomium-sandbox = { path = "crates/sandbox", version = "0.0.0" }
+rustomium-integrity = { path = "crates/integrity", version = "0.0.0" }
 rustomium-url = { path = "crates/url", version = "0.0.0" }
 rustomium-net = { path = "crates/net", version = "0.0.0", default-features = false }
 rustomium-storage = { path = "crates/storage", version = "0.0.0" }

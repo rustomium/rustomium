@@ -16,7 +16,7 @@ use rustomium_dom::{Dom, NodeId};
 use rustomium_net::NetClient;
 use rustomium_script::{
     ElementMetrics, FetchId, FetchResponse, Host, NavigationRequest, NetRequest, NetResponse,
-    ScrollSnap, ScrollStyle, ViewHost, ViewportInfo,
+    ScriptOptions, ScrollSnap, ScrollStyle, ViewHost, ViewportInfo,
 };
 use rustomium_url::Url;
 
@@ -86,6 +86,8 @@ impl Outbox {
 pub(crate) struct ScriptFetch {
     pub(crate) id: FetchId,
     pub(crate) url: String,
+    /// The origin of the document that asks for it.
+    pub(crate) origin: String,
     pub(crate) cors: rustomium_script::CorsSetting,
     /// Its integrity metadata (empty: none).
     pub(crate) integrity: String,
@@ -218,8 +220,8 @@ fn script_allowed(document: &Url, url: &Url) -> bool {
 /// `None` also if it does not match its integrity metadata (if not empty).
 fn data_script(url: &Url, integrity: &str) -> Option<String> {
     let d = rustomium_net::data_url::process(url)?;
-    rustomium_bindings::integrity::check(integrity, "data:", false, &d.body).ok()?;
-    Some(String::from_utf8_lossy(&d.body).into_owned())
+    rustomium_bindings::integrity::matches(integrity, &d.body)
+        .then(|| String::from_utf8_lossy(&d.body).into_owned())
 }
 
 /// Marks a step of a script fetch in the performance trace (requested by
@@ -245,16 +247,25 @@ pub(crate) struct ScriptHost {
 
 impl Host for ScriptHost {
     fn fetch(&mut self, url: &str, id: FetchId) -> FetchResponse {
-        self.fetch_script(url, id, rustomium_script::CorsSetting::NoCors, "")
+        let origin = self.document.origin().ascii_serialization();
+        self.fetch_script(
+            url,
+            id,
+            ScriptOptions {
+                origin: &origin,
+                cors: rustomium_script::CorsSetting::NoCors,
+                integrity: "",
+            },
+        )
     }
 
     fn fetch_script(
         &mut self,
         url: &str,
         id: FetchId,
-        cors: rustomium_script::CorsSetting,
-        integrity: &str,
+        options: ScriptOptions<'_>,
     ) -> FetchResponse {
+        let integrity = options.integrity;
         match Url::parse(url) {
             Ok(u) if u.scheme() == "data" => match data_script(&u, integrity) {
                 Some(src) => FetchResponse::Ready(src),
@@ -265,7 +276,8 @@ impl Host for ScriptHost {
                 self.outbox.borrow_mut().scripts.push(ScriptFetch {
                     id,
                     url: u.href(),
-                    cors,
+                    origin: options.origin.to_owned(),
+                    cors: options.cors,
                     integrity: integrity.to_owned(),
                 });
                 FetchResponse::Pending(id)
@@ -275,10 +287,19 @@ impl Host for ScriptHost {
     }
 
     fn fetch_sync(&mut self, url: &str) -> Option<String> {
-        self.fetch_sync_with_integrity(url, "")
+        let origin = self.document.origin().ascii_serialization();
+        self.fetch_script_sync(
+            url,
+            ScriptOptions {
+                origin: &origin,
+                cors: rustomium_script::CorsSetting::Anonymous,
+                integrity: "",
+            },
+        )
     }
 
-    fn fetch_sync_with_integrity(&mut self, url: &str, integrity: &str) -> Option<String> {
+    fn fetch_script_sync(&mut self, url: &str, options: ScriptOptions<'_>) -> Option<String> {
+        let integrity = options.integrity;
         let u = Url::parse(url).ok()?;
         if u.scheme() == "data" {
             return data_script(&u, integrity);
@@ -292,12 +313,9 @@ impl Host for ScriptHost {
                 let mut r = rustomium_net::FetchRequest::get(u.href())
                     .with_destination(rustomium_net::Destination::Script);
                 if matches!(self.document.scheme(), "http" | "https") {
-                    // Module scripts (the synchronous path) use CORS.
-                    r.origin = Some(self.document.origin().ascii_serialization());
-                    r.mode = rustomium_net::RequestMode::Cors;
-                    r.credentials = rustomium_net::CredentialsMode::SameOrigin;
+                    r.origin = Some(options.origin.to_owned());
                 }
-                r
+                crate::document::with_cors(r, options.cors).with_integrity(integrity)
             }
         };
         let response = self.net.fetch(request).ok()?;
