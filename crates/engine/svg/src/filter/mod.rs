@@ -1516,8 +1516,10 @@ fn to_image(b: Buffer) -> RgbaImage {
             *d = [0; 4];
             continue;
         }
-        let ch = |v: f32| ((v / a).clamp(0.0, 1.0) * 255.0).round() as u8;
-        *d = [ch(p[0]), ch(p[1]), ch(p[2]), (a * 255.0).round() as u8];
+        // (Rounded so, not with `round()`: a call per channel.)
+        let byte = |v: f32| (v * 255.0 + 0.5) as u8;
+        let ch = |v: f32| byte((v / a).clamp(0.0, 1.0));
+        *d = [ch(p[0]), ch(p[1]), ch(p[2]), byte(a)];
     }
     img
 }

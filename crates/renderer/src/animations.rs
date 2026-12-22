@@ -542,7 +542,11 @@ mod tests {
                 }
             }
         }
-        for filter in ["blur(3px)", "blur(5px) saturate(1.5) brightness(.8)", "invert(1)"] {
+        for filter in [
+            "blur(3px)",
+            "blur(5px) saturate(1.5) brightness(.8)",
+            "invert(1)",
+        ] {
             for scale in [1.0, 1.5] {
                 let mut p = Page::new(&format!(
                     "{STYLE}<style>body {{ margin: 0 }}
@@ -550,7 +554,9 @@ mod tests {
                            backdrop-filter: {filter} }}</style>
                      <p>Some text around it, some text around it</p>
                      <div style='margin: 40.3px 0 0 60.7px'><div class=a></div></div>
-                     <p style='color: green'>More text under it</p><div class=o></div>"
+                     <p style='color: green'>More text under it</p>
+                     <div style='margin: 300px 0 0 640px'><div class=a></div></div>
+                     <div class=o></div>"
                 ));
                 p.engine.viewport.scale = scale;
                 p.engine.tick_animations(&p.dom, p.document, 0.0);
@@ -561,8 +567,8 @@ mod tests {
                     let part = p.engine.paint(&p.dom, p.document);
                     let mut sizes = Vec::new();
                     images(&part.list, &mut sizes);
-                    assert_eq!(sizes.len(), 2, "{what}: the old result and a part");
-                    assert!(sizes[1] * 4 < sizes[0], "{what}: {sizes:?}");
+                    assert_eq!(sizes.len(), 3, "{what}: the old result and two parts");
+                    assert!((sizes[1] + sizes[2]) * 4 < sizes[0], "{what}: {sizes:?}");
                     crate::svg::forget_filter_results();
                     let whole = p.engine.paint(&p.dom, p.document);
                     let mut sizes = Vec::new();
@@ -570,7 +576,9 @@ mod tests {
                     assert_eq!(sizes.len(), 1, "{what}: filtered as a whole");
                     let draw = |list: &DisplayList| {
                         let (w, h) = ((800.0 * scale) as u32, (600.0 * scale) as u32);
-                        CpuRenderer::new().render(list, w, h, scale, Color::WHITE).data
+                        CpuRenderer::new()
+                            .render(list, w, h, scale, Color::WHITE)
+                            .data
                     };
                     let (a, b) = (draw(&part.list), draw(&whole.list));
                     let worst = a.iter().zip(&b).map(|(a, b)| a.abs_diff(*b)).max();

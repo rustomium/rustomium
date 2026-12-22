@@ -631,20 +631,22 @@ fn showing(
 
 /// Where two display lists can draw differently within `area` (both in
 /// the coordinates `area` is in).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Difference {
-    /// Nowhere in the area.
-    None,
-    /// Only inside this rectangle.
-    Within(Rect),
+    /// Only inside these rectangles (which may overlap); none: nowhere in
+    /// the area.
+    Within(Vec<Rect>),
     /// The lists are built differently: anywhere.
     Anywhere,
 }
 
+/// Most rectangles of a [`Difference`]: more become one around them all.
+const MAX_DIFFERENCES: usize = 32;
+
 /// Compares two display lists that mostly hold the same items (a page
 /// before and after an animation frame), see [`Difference`].
 pub fn difference(a: &DisplayList, b: &DisplayList, area: Rect) -> Difference {
-    let mut bounds = None;
+    let mut found = Vec::new();
     let view = kr(area);
     if !differing(
         a.items(),
@@ -652,23 +654,20 @@ pub fn difference(a: &DisplayList, b: &DisplayList, area: Rect) -> Difference {
         kurbo::Affine::IDENTITY,
         view,
         0,
-        &mut bounds,
+        &mut found,
     ) {
         return Difference::Anywhere;
     }
-    match bounds {
-        None => Difference::None,
-        Some(r) => {
-            // (Outwards when rounding to f32.)
-            let r = r.inflate(0.01, 0.01).intersect(view);
-            Difference::Within(Rect::new(
-                r.x0 as f32,
-                r.y0 as f32,
-                r.x1 as f32,
-                r.y1 as f32,
-            ))
-        }
-    }
+    Difference::Within(
+        found
+            .into_iter()
+            .map(|r| {
+                // (Outwards when rounding to f32.)
+                let r = r.inflate(0.01, 0.01).intersect(view);
+                Rect::new(r.x0 as f32, r.y0 as f32, r.x1 as f32, r.y1 as f32)
+            })
+            .collect(),
+    )
 }
 
 /// Adds where `items` draw within `view` to `bounds`; false if unknown.
@@ -679,24 +678,26 @@ fn add_drawn(
     nesting: usize,
     bounds: &mut Option<kurbo::Rect>,
 ) -> bool {
-    let mut transform = root;
-    let mut stack: Vec<kurbo::Affine> = Vec::new();
+    let (mut transform, mut view) = (root, view);
+    let mut stack = Vec::new();
     for item in items {
         let local = match item {
             DisplayItem::Pop => {
-                transform = stack.pop().unwrap_or(root);
+                (transform, view) = stack.pop().unwrap_or((root, view));
                 continue;
             }
             DisplayItem::PushTransform(t) => {
-                stack.push(transform);
+                stack.push((transform, view));
                 transform *= to_kurbo_affine(*t);
                 continue;
             }
-            DisplayItem::PushClip(..)
-            | DisplayItem::PushOpacity(_)
-            | DisplayItem::PushBlend(_)
-            | DisplayItem::PushMask(_) => {
-                stack.push(transform);
+            DisplayItem::PushClip(shape, _) => {
+                stack.push((transform, view));
+                view = narrow(view, shape_bez(shape).bounding_box(), transform);
+                continue;
+            }
+            DisplayItem::PushOpacity(_) | DisplayItem::PushBlend(_) | DisplayItem::PushMask(_) => {
+                stack.push((transform, view));
                 continue;
             }
             DisplayItem::List(l) if nesting < MAX_LIST_NESTING => {
@@ -736,7 +737,7 @@ fn group_end(items: &[DisplayItem], start: usize) -> Option<usize> {
     None
 }
 
-/// Adds where `a` and `b` draw differently to `bounds`; false when they
+/// Adds where `a` and `b` draw differently to `found`; false when they
 /// are built differently.
 fn differing(
     a: &[DisplayItem],
@@ -744,13 +745,13 @@ fn differing(
     root: kurbo::Affine,
     view: kurbo::Rect,
     nesting: usize,
-    bounds: &mut Option<kurbo::Rect>,
+    found: &mut Vec<kurbo::Rect>,
 ) -> bool {
     if a.len() != b.len() {
         return false;
     }
-    let mut transform = root;
-    let mut stack: Vec<kurbo::Affine> = Vec::new();
+    let (mut transform, mut view) = (root, view);
+    let mut stack = Vec::new();
     let mut i = 0;
     while i < a.len() {
         let (x, y) = (&a[i], &b[i]);
@@ -758,7 +759,7 @@ fn differing(
         if let (DisplayItem::List(p), DisplayItem::List(q)) = (x, y) {
             if !std::sync::Arc::ptr_eq(p, q)
                 && !(nesting < MAX_LIST_NESTING
-                    && differing(p.items(), q.items(), transform, view, nesting + 1, bounds))
+                    && differing(p.items(), q.items(), transform, view, nesting + 1, found))
             {
                 return false;
             }
@@ -766,11 +767,15 @@ fn differing(
         }
         if x == y {
             if *x == DisplayItem::Pop {
-                transform = stack.pop().unwrap_or(root);
+                (transform, view) = stack.pop().unwrap_or((root, view));
             } else if x.is_push() {
-                stack.push(transform);
-                if let DisplayItem::PushTransform(t) = x {
-                    transform *= to_kurbo_affine(*t);
+                stack.push((transform, view));
+                match x {
+                    DisplayItem::PushTransform(t) => transform *= to_kurbo_affine(*t),
+                    DisplayItem::PushClip(shape, _) => {
+                        view = narrow(view, shape_bez(shape).bounding_box(), transform);
+                    }
+                    _ => {}
                 }
             }
             continue;
@@ -781,11 +786,7 @@ fn differing(
             (DisplayItem::PushTransform(_), DisplayItem::PushTransform(_))
             | (DisplayItem::PushClip(..), DisplayItem::PushClip(..))
             | (DisplayItem::PushOpacity(_), DisplayItem::PushOpacity(_)) => true,
-            _ if x.is_push()
-                || y.is_push()
-                || *x == DisplayItem::Pop
-                || *y == DisplayItem::Pop =>
-            {
+            _ if x.is_push() || y.is_push() || *x == DisplayItem::Pop || *y == DisplayItem::Pop => {
                 return false;
             }
             _ => false,
@@ -798,10 +799,17 @@ fn differing(
         } else {
             i
         };
-        if !(add_drawn(&a[i - 1..end], transform, view, nesting, bounds)
-            && add_drawn(&b[i - 1..end], transform, view, nesting, bounds))
+        let mut bounds = None;
+        if !(add_drawn(&a[i - 1..end], transform, view, nesting, &mut bounds)
+            && add_drawn(&b[i - 1..end], transform, view, nesting, &mut bounds))
         {
             return false;
+        }
+        found.extend(bounds);
+        if found.len() > MAX_DIFFERENCES
+            && let Some(all) = found.drain(..).reduce(|a, b| a.union(b))
+        {
+            found.push(all);
         }
         i = end;
     }
@@ -2192,9 +2200,12 @@ mod tests {
             l
         };
         let base = page(1.0, Color::WHITE, false);
-        assert_eq!(difference(&base, &base.clone(), area), Difference::None);
+        let nowhere = Difference::Within(Vec::new());
+        assert_eq!(difference(&base, &base.clone(), area), nowhere);
         let within = |other: &DisplayList| match difference(&base, other, area) {
-            Difference::Within(r) => [r.x0, r.y0, r.x1, r.y1].map(f32::round),
+            Difference::Within(r) if r.len() == 1 => {
+                [r[0].x0, r[0].y0, r[0].x1, r[0].y1].map(f32::round)
+            }
             d => panic!("{d:?}"),
         };
         assert_eq!(
@@ -2217,8 +2228,27 @@ mod tests {
                 &page(1.0, Color::BLACK, false),
                 Rect::new(50.0, 50.0, 60.0, 60.0)
             ),
-            Difference::None
+            nowhere
         );
+        // Clipped away, and two changes apart.
+        let page = |clip: Rect, dot: Color| {
+            let mut l = DisplayList::new();
+            l.push_clip(Shape::Rect(clip));
+            l.fill_rect(Rect::new(0.0, 0.0, 10.0, 10.0), dot);
+            l.fill_rect(Rect::new(80.0, 80.0, 90.0, 90.0), dot);
+            l.pop();
+            l
+        };
+        for (clip, changes) in [
+            (area, 2),
+            (Rect::new(0.0, 0.0, 50.0, 50.0), 1),
+            (Rect::new(20.0, 20.0, 50.0, 50.0), 0),
+        ] {
+            match difference(&page(clip, Color::BLACK), &page(clip, Color::WHITE), area) {
+                Difference::Within(r) => assert_eq!(r.len(), changes, "{clip:?}: {r:?}"),
+                d => panic!("{d:?}"),
+            }
+        }
     }
 
     /// Counts what reaches the backend.

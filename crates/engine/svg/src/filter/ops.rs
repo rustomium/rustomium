@@ -149,6 +149,18 @@ impl Buffer {
         Buffer::new(self.w, self.h, self.linear)
     }
 
+    /// Writes `f` of each pixel of `src` (of the same size) in `r`.
+    fn map_from(&mut self, src: &Buffer, r: IRect, f: impl Fn(Px) -> Px) {
+        let r = r.intersect(&self.bounds());
+        for y in r.y0..r.y1 {
+            let row = y as usize * self.w;
+            let row = row + r.x0 as usize..row + r.x1 as usize;
+            for (o, p) in self.px[row.clone()].iter_mut().zip(&src.px[row]) {
+                *o = f(*p);
+            }
+        }
+    }
+
     /// Calls `f` with the coordinates of each pixel of `r` (clipped to the
     /// raster) and writes its result there.
     fn fill_with(&mut self, r: IRect, mut f: impl FnMut(i32, i32) -> Px) {
@@ -266,8 +278,8 @@ pub(crate) fn copy(src: &Buffer, r: IRect) -> Buffer {
 /// `feColorMatrix` with a 4×5 row-major matrix (non-premultiplied).
 pub(crate) fn color_matrix(src: &Buffer, m: &[f32; 20], r: IRect) -> Buffer {
     let mut out = src.blank();
-    out.fill_with(r, |x, y| {
-        let c = unpremultiply(src.get(x, y));
+    out.map_from(src, r, |p| {
+        let c = unpremultiply(p);
         let row = |k: usize| {
             m[k * 5] * c[0]
                 + m[k * 5 + 1] * c[1]
@@ -585,74 +597,120 @@ pub(crate) fn blend(a: &Buffer, b: &Buffer, mode: BlendMode, r: IRect) -> Buffer
 
 // ------------------------------------------------------------ blur
 
-/// Sums `len` values starting at `start` with step `stride`, per channel,
-/// into the prefix array `pre` (`pre[0]` = 0).
-fn prefix(src: &[Px], start: usize, stride: usize, len: usize, pre: &mut Vec<[f64; 4]>) {
-    pre.clear();
-    pre.push([0.0; 4]);
-    let mut acc = [0.0f64; 4];
-    for i in 0..len {
-        let p = src[start + i * stride];
-        for c in 0..4 {
-            acc[c] += f64::from(p[c]);
-        }
-        pre.push(acc);
-    }
-}
-
 /// One box blur pass along an axis: the box of `d` pixels starting `left`
-/// pixels before each output pixel.
+/// pixels before each output pixel (`left` < `d`; transparent outside the
+/// raster). Goes through the memory row by row along both axes.
 fn box_pass(buf: &mut Buffer, horizontal: bool, d: usize, left: usize) {
-    let (lines, len, line_stride, stride) = if horizontal {
-        (buf.h, buf.w, buf.w, 1)
-    } else {
-        (buf.w, buf.h, 1, buf.w)
-    };
-    let mut pre = Vec::with_capacity(len + 1);
+    let (w, h) = (buf.w, buf.h);
+    if w == 0 || h == 0 || d == 0 {
+        return;
+    }
     let inv = 1.0 / d as f64;
-    for line in 0..lines {
-        let start = line * line_stride;
-        prefix(&buf.px, start, stride, len, &mut pre);
-        for i in 0..len {
-            let lo = (i as i64 - left as i64).clamp(0, len as i64) as usize;
-            let hi = (i as i64 - left as i64 + d as i64).clamp(0, len as i64) as usize;
-            let (a, b) = (pre[hi], pre[lo]);
-            buf.px[start + i * stride] = std::array::from_fn(|c| ((a[c] - b[c]) * inv) as f32);
+    let add = |sum: &mut [f64; 4], p: &Px| {
+        for c in 0..4 {
+            sum[c] += f64::from(p[c]);
+        }
+    };
+    let slide = |sum: &mut [f64; 4], new: &Px, old: &Px| {
+        for c in 0..4 {
+            sum[c] += f64::from(new[c]) - f64::from(old[c]);
+        }
+    };
+    let mean = |sum: &[f64; 4]| -> Px { std::array::from_fn(|c| (sum[c] * inv) as f32) };
+    // Pixels of the box after the output pixel's.
+    let right = d - 1 - left;
+    if horizontal {
+        // The row with the box's reach of transparent pixels around it.
+        let mut line = vec![[0.0f32; 4]; left + 1 + w + right];
+        for row in buf.px.chunks_exact_mut(w) {
+            line[left + 1..left + 1 + w].copy_from_slice(row);
+            let mut sum = [0.0f64; 4];
+            for p in &line[..d] {
+                add(&mut sum, p);
+            }
+            for ((o, new), old) in row.iter_mut().zip(&line[d..]).zip(&line) {
+                slide(&mut sum, new, old);
+                *o = mean(&sum);
+            }
+        }
+        return;
+    }
+    // The input rows of the box above the output row, already overwritten:
+    // row `y` is in slot `y % (left + 1)`.
+    let mut above = vec![[0.0f32; 4]; (left + 1) * w];
+    let zero = vec![[0.0f32; 4]; w];
+    let mut sums = vec![[0.0f64; 4]; w];
+    for row in buf.px.chunks_exact(w).take(right) {
+        for (sum, p) in sums.iter_mut().zip(row) {
+            add(sum, p);
+        }
+    }
+    for y in 0..h {
+        let slot = y % (left + 1) * w;
+        let old = &mut above[slot..slot + w];
+        let (head, below) = buf.px.split_at_mut((y + 1) * w);
+        let out = &mut head[y * w..];
+        if right == 0 {
+            for ((o, sum), old) in out.iter_mut().zip(&mut sums).zip(old) {
+                slide(sum, o, old);
+                *old = *o;
+                *o = mean(sum);
+            }
+            continue;
+        }
+        let new = below.get((right - 1) * w..right * w).unwrap_or(&zero);
+        for (((o, sum), new), old) in out.iter_mut().zip(&mut sums).zip(new).zip(old) {
+            slide(sum, new, old);
+            *old = *o;
+            *o = mean(sum);
         }
     }
 }
 
 /// A true Gaussian along an axis (small deviations).
 fn gauss_pass(buf: &mut Buffer, horizontal: bool, sigma: f32) {
-    let radius = (sigma * 3.0).ceil() as i64;
-    let k: Vec<f32> = (-radius..=radius)
-        .map(|i| (-(i * i) as f32 / (2.0 * sigma * sigma)).exp())
+    let (w, h) = (buf.w, buf.h);
+    if w == 0 || h == 0 {
+        return;
+    }
+    let radius = (sigma * 3.0).ceil() as usize;
+    let k: Vec<f32> = (0..=2 * radius)
+        .map(|i| {
+            let i = i as f32 - radius as f32;
+            (-(i * i) / (2.0 * sigma * sigma)).exp()
+        })
         .collect();
     let sum: f32 = k.iter().sum();
     let k: Vec<f32> = k.iter().map(|v| v / sum).collect();
-    let (lines, len, line_stride, stride) = if horizontal {
-        (buf.h, buf.w, buf.w, 1)
-    } else {
-        (buf.w, buf.h, 1, buf.w)
-    };
-    let mut line_buf = vec![[0.0f32; 4]; len];
-    for line in 0..lines {
-        let start = line * line_stride;
-        for (i, v) in line_buf.iter_mut().enumerate() {
-            *v = buf.px[start + i * stride];
+    let add = |acc: &mut Px, p: &Px, k: f32| {
+        for c in 0..4 {
+            acc[c] += p[c] * k;
         }
-        for i in 0..len as i64 {
-            let mut acc = [0.0f32; 4];
-            for (j, kv) in k.iter().enumerate() {
-                let s = i + j as i64 - radius;
-                if s >= 0 && s < len as i64 {
-                    let p = line_buf[s as usize];
-                    for c in 0..4 {
-                        acc[c] += p[c] * kv;
-                    }
+    };
+    if horizontal {
+        let mut line = vec![[0.0f32; 4]; w + 2 * radius];
+        for row in buf.px.chunks_exact_mut(w) {
+            line[radius..radius + w].copy_from_slice(row);
+            for (o, around) in row.iter_mut().zip(line.windows(k.len())) {
+                let mut acc = [0.0f32; 4];
+                for (p, k) in around.iter().zip(&k) {
+                    add(&mut acc, p, *k);
                 }
+                *o = acc;
             }
-            buf.px[start + i as usize * stride] = acc;
+        }
+        return;
+    }
+    let src = buf.px.clone();
+    for (y, out) in buf.px.chunks_exact_mut(w).enumerate() {
+        out.fill([0.0; 4]);
+        for (j, k) in k.iter().enumerate() {
+            let Some(from) = (y + j).checked_sub(radius).filter(|&v| v < h) else {
+                continue;
+            };
+            for (o, p) in out.iter_mut().zip(&src[from * w..(from + 1) * w]) {
+                add(o, p, *k);
+            }
         }
     }
 }
@@ -1228,6 +1286,42 @@ mod tests {
         let mut b = Buffer::new(9, 9, false);
         b.px[4 * 9 + 4] = [1.0, 0.0, 0.0, 1.0];
         b
+    }
+
+    #[test]
+    fn box_passes_match_the_definition() {
+        let (w, h) = (13usize, 9usize);
+        let mut src = Buffer::new(w, h, false);
+        for (i, p) in src.px.iter_mut().enumerate() {
+            *p = std::array::from_fn(|c| ((i * 37 + c * 11) % 101) as f32 / 100.0);
+        }
+        // Boxes larger than the raster too.
+        for (d, left) in [(1, 0), (4, 2), (4, 1), (5, 2), (12, 6), (27, 13)] {
+            for horizontal in [true, false] {
+                let mut out = src.clone();
+                box_pass(&mut out, horizontal, d, left);
+                for y in 0..h as i32 {
+                    for x in 0..w as i32 {
+                        let mut want = [0.0f32; 4];
+                        for i in 0..d as i32 {
+                            let o = i - left as i32;
+                            let (dx, dy) = if horizontal { (o, 0) } else { (0, o) };
+                            let p = src.get(x + dx, y + dy);
+                            for c in 0..4 {
+                                want[c] += p[c] / d as f32;
+                            }
+                        }
+                        let got = out.get(x, y);
+                        for c in 0..4 {
+                            assert!(
+                                (got[c] - want[c]).abs() < 1e-5,
+                                "box {d}/{left} {horizontal} at {x},{y}: {got:?} {want:?}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]

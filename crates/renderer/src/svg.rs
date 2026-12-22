@@ -321,8 +321,8 @@ const MAX_FILTER_CACHE: usize = 64;
 /// Most bytes of filter result pixels kept in all (results are images of
 /// up to twice the viewport each).
 const MAX_FILTER_CACHE_BYTES: usize = 64 << 20;
-/// The largest part of a backdrop filtered again alone when it changed (the
-/// patch counts as little next to the whole, and is made every frame).
+/// The largest part of a backdrop filtered again alone when it changed (it
+/// is little next to the whole then, and made every frame).
 const MAX_REFILTERED_PART: f32 = 0.25;
 
 /// Bytes of the images (pixels) `list` draws, nested lists included.
@@ -806,45 +806,49 @@ impl Provider<'_> {
         let inflate = |r: Rect, by: f32| Rect::new(r.x0 - by, r.y0 - by, r.x1 + by, r.y1 + by);
         let changed = match rustomium_gfx::difference(&old, content, inflate(border_box, reach)) {
             Difference::Anywhere => return None,
-            Difference::None => return Some(base),
+            Difference::Within(r) if r.is_empty() => return Some(base),
             Difference::Within(r) => r,
         };
         // The changed output, on whole device pixels (one more for
         // antialiased edges).
         let [a, _, _, d, e, f] = transform.0.map(|v| v * f64::from(self.scale));
-        let changed = inflate(changed, reach);
         let axis = |lo: f32, hi: f32, k: f64, o: f64| {
             let (p, q) = (f64::from(lo) * k + o, f64::from(hi) * k + o);
             let (p, q) = (p.min(q).floor() - 1.0, p.max(q).ceil() + 1.0);
             let (p, q) = ((p - o) / k, (q - o) / k);
             (p.min(q) as f32, p.max(q) as f32)
         };
-        let (x0, x1) = axis(changed.x0, changed.x1, a, e);
-        let (y0, y1) = axis(changed.y0, changed.y1, d, f);
-        let part = Rect::new(x0, y0, x1, y1);
+        let mut parts: Vec<Rect> = Vec::new();
+        for r in changed {
+            let r = inflate(r, reach);
+            let (x0, x1) = axis(r.x0, r.x1, a, e);
+            let (y0, y1) = axis(r.y0, r.y1, d, f);
+            let mut part = Rect::new(x0, y0, x1, y1);
+            // Parts that touch become one.
+            while let Some(i) = parts.iter().position(|p| {
+                p.x0 <= part.x1 && part.x0 <= p.x1 && p.y0 <= part.y1 && part.y0 <= p.y1
+            }) {
+                let p = parts.swap_remove(i);
+                part = Rect::new(
+                    part.x0.min(p.x0),
+                    part.y0.min(p.y0),
+                    part.x1.max(p.x1),
+                    part.y1.max(p.y1),
+                );
+            }
+            parts.push(part);
+        }
         let area = |r: Rect| r.width() * r.height();
-        if !(area(part) <= area(border_box) * MAX_REFILTERED_PART) {
+        // (The pixels filtered: what the parts read around them, too.)
+        let filtered: f32 = parts.iter().map(|&p| area(inflate(p, reach))).sum();
+        if filtered.is_nan() || filtered > area(inflate(border_box, reach)) * MAX_REFILTERED_PART {
             return None;
         }
-        let (patch, limited) = rustomium_svg::filter_html_with(
-            self.dom,
-            node,
-            self.styles?,
-            ids,
-            filters,
-            content,
-            border_box,
-            transform,
-            Some(viewport),
-            Some(part),
-            options,
-        )?;
-        if limited {
-            return None;
-        }
-        // The old result around the part, the new one in it.
+        // The old result around the parts, the new ones in them.
         let mut around = rustomium_gfx::Path::rect(inflate(border_box, reach + 2.0));
-        around.extend(&rustomium_gfx::Path::rect(part));
+        for part in &parts {
+            around.extend(&rustomium_gfx::Path::rect(*part));
+        }
         let mut out = DisplayList::new();
         out.push_clip_with_rule(
             rustomium_gfx::Shape::Path(around),
@@ -852,9 +856,27 @@ impl Provider<'_> {
         );
         out.append(&base);
         out.pop();
-        out.push_clip(rustomium_gfx::Shape::Rect(part));
-        out.append(&patch);
-        out.pop();
+        for part in parts {
+            let (patch, limited) = rustomium_svg::filter_html_with(
+                self.dom,
+                node,
+                self.styles?,
+                ids,
+                filters,
+                content,
+                border_box,
+                transform,
+                Some(viewport),
+                Some(part),
+                options,
+            )?;
+            if limited {
+                return None;
+            }
+            out.push_clip(rustomium_gfx::Shape::Rect(part));
+            out.append(&patch);
+            out.pop();
+        }
         if let Some(e) = filter_cache().iter_mut().find(|e| is_base(e)) {
             e.patched = Some((content.clone(), out.clone()));
         }
