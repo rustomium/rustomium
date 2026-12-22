@@ -202,7 +202,7 @@ impl std::fmt::Debug for WorkletBridge {
 }
 
 /// What a context's worklet scope is made with (see
-/// [`crate::workers::spawn_audio_worklet`]).
+/// `crate::workers::spawn_audio_worklet`).
 #[derive(Debug, Clone)]
 pub struct WorkletSpec {
     /// The context id (events carry it).

@@ -871,7 +871,7 @@ pub enum Post {
         /// Transaction id.
         txn: u64,
     },
-    /// Web Locks: `navigator.locks.request()` (see [`crate::locks`]).
+    /// Web Locks: `navigator.locks.request()` (see `crate::locks`).
     LockRequest {
         /// Request id (renderer-chosen; names the lock once granted).
         request: u64,

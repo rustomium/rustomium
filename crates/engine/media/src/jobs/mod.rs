@@ -3,7 +3,7 @@
 //! Decoding and encoding stay out of the renderer (docs/design-media.md
 //! §5.2): a `MediaRecorder` records its stream's tracks here, from this
 //! process's capture hub, with the same encoders as the WebRTC senders;
-//! a WebCodecs decoder or encoder runs here too ([`codec`]).
+//! a WebCodecs decoder or encoder runs here too (`codec`).
 //!
 //! Each job runs on a thread of its own; the renderer names jobs with ids
 //! of its choice (at most [`MAX_JOBS`] at once).

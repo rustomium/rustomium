@@ -16,7 +16,7 @@
 //! - **Long tasks.** The event loop times its tasks ([`task_ran`]): one
 //!   of 50 ms or more is a `longtask` of the windows.
 //! - **Event timing.** Trusted input events (see [`EVENT_TYPES`]) are
-//!   timed while they are dispatched ([`event_dispatched`]); their
+//!   timed while they are dispatched (`event_dispatched`); their
 //!   duration ends at the next frame, when the entries (and
 //!   `first-input`) are queued.
 //!
@@ -934,7 +934,7 @@ pub fn end_task(vm: &mut Vm, start: Option<f64>, ran: bool) -> JsResult<()> {
 }
 
 /// The event loop ran a task from `start` to `end` (shared clock): a task
-/// of [`LONG_TASK_MS`] or more is a long task of every window of the page
+/// of `LONG_TASK_MS` or more is a long task of every window of the page
 /// that is still alive (attributed to the top-level window as `self`, to
 /// the others as an ancestor's work).
 pub fn task_ran(vm: &mut Vm, start: f64, end: f64) -> JsResult<()> {

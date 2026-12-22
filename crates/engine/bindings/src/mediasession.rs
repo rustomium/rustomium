@@ -3,7 +3,7 @@
 //! document's session state goes to the browser
 //! ([`crate::browser::BrowserRequest::MediaSession`]), which shows it in the
 //! OS media overlay (SMTC on Windows, MPRIS on Linux) and sends the OS media
-//! keys and overlay buttons back ([`action`]).
+//! keys and overlay buttons back (`action`).
 
 use oxide_js::vm::{CallCtx, JsResult, Value, Vm};
 

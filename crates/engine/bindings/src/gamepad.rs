@@ -2,7 +2,7 @@
 //! in JavaScript ([`GAMEPAD_PRELUDE`]); the browser reads the pads and,
 //! while the page asked for them ([`crate::browser::BrowserRequest::Gamepads`]),
 //! sends the focused page a snapshot of the pads that had a user gesture
-//! whenever one changes ([`deliver`]). Haptic effects go back to the
+//! whenever one changes (`deliver`). Haptic effects go back to the
 //! browser ([`crate::browser::BrowserRequest::GamepadEffect`]).
 
 use oxide_js::vm::{CallCtx, JsResult, RealmId, Value, Vm};

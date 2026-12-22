@@ -11,7 +11,7 @@
 //! file every call goes through the service.
 //!
 //! The pickers (`showOpenFilePicker()` and friends) ask the browser
-//! ([`crate::browser::BrowserRequest::PickFiles`]), which shows the dialog
+//! (`crate::browser::BrowserRequest::PickFiles`), which shows the dialog
 //! and makes the grants.
 
 use std::cell::RefCell;

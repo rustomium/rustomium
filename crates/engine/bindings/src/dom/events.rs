@@ -957,7 +957,7 @@ pub fn set_composed(vm: &mut Vm, e: ObjRef) {
 
 /// The "dispatch" algorithm. Returns false if the event was canceled.
 /// Trusted input events are timed for Event Timing (see
-/// [`crate::timeline::event_dispatched`]).
+/// `crate::timeline::event_dispatched`).
 pub fn dispatch(vm: &mut Vm, target: ObjRef, event: ObjRef) -> JsResult<bool> {
     let timed = event_data(vm, event).and_then(|d| {
         (d.is_trusted && crate::timeline::EVENT_TYPES.contains(&d.type_.as_str()))

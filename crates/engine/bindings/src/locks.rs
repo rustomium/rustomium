@@ -3,7 +3,7 @@
 //! contexts); requests go to the storage service's lock manager (shared by
 //! every renderer of the profile) as [`Post::LockRequest`] and friends, and
 //! its answers come back through [`crate::storage::pump`], which hands them
-//! to [`deliver`]. Locks a realm still holds or waits for are released when
+//! to `deliver`. Locks a realm still holds or waits for are released when
 //! it goes away ([`release_realm`]); those of a renderer that goes away are
 //! released by the service.
 

@@ -80,7 +80,7 @@ pub enum NodeKind {
     /// [`crate::Context::set_external`] gives it its [`External`].
     External,
     /// `MediaStreamAudioDestinationNode`: its input goes to the [`Tap`]s
-    /// [`crate::Context::add_tap`] gives it.
+    /// `crate::Context::add_tap` gives it.
     StreamSink,
     /// `ScriptProcessorNode` (sizes checked by the caller).
     ScriptProcessor {
