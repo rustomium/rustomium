@@ -1343,7 +1343,7 @@ fn run_test(root: &Path, job: &Job) -> Vec<(String, Outcome)> {
         for t in tests {
             let name = t[0].as_str().unwrap_or("");
             let status = t[1].as_i64().unwrap_or(1);
-            let id = format!("{}#{}", job.id, name.replace('\n', " "));
+            let id = format!("{}#{}", job.id, printable(name));
             let outcome = if status == 0 {
                 Outcome::Pass
             } else {
@@ -1376,6 +1376,22 @@ fn wpt_root() -> Result<PathBuf, String> {
         Some(r) => Ok(PathBuf::from(r)),
         None => suites::require(&WPT),
     }
+}
+
+/// A subtest's name on one line, as ids hold it: its control characters
+/// are spelled out (tools that normalize line ends would otherwise split
+/// the line of a name with a carriage return in the expectations).
+fn printable(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    for c in name.chars() {
+        match c {
+            '\n' => out.push(' '),
+            '\t' => out.push(c),
+            c if c.is_ascii_control() => out.push_str(&format!("\\x{:02x}", u32::from(c))),
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 /// Whether a test asks for WPT's long timeout (6x).
@@ -1664,6 +1680,7 @@ pub(crate) fn drive(
     after_round: &mut dyn FnMut(&Page),
 ) -> Vec<rustomium_bindings::ConsoleMessage> {
     let mut released = false;
+    page.use_real_time_timers();
     // Animation frames run on a 16 ms grid from the last one (a vsync
     // clock): timers due all the time (`setInterval(f)`) do not hold
     // them back.
@@ -1775,7 +1792,10 @@ pub(crate) fn drive(
         }
         // A recording's data comes on its own, on real time: the clock
         // keeps to it (in 10 ms steps) until the harness reported.
-        if !reported && rustomium_bindings::mediajobs::active(page.env()) {
+        // So does a call: its media comes without holding the clock.
+        if !reported
+            && (rustomium_bindings::mediajobs::active(page.env()) || crate::wpt_serve::rtc_live())
+        {
             const STEP: f64 = 10.0;
             let next = match (timer, frame) {
                 (Some(t), Some(f)) => Some(t.min(f)),
@@ -1856,6 +1876,12 @@ mod tests {
             html: String::new(),
         };
         assert_eq!(job.path(), "a/b.https.html");
+    }
+
+    #[test]
+    fn subtest_names_are_one_line() {
+        assert_eq!(printable("a\nb\tc é"), "a b\tc é");
+        assert_eq!(printable("vnd\r.api\0+\x7f"), "vnd\\x0d.api\\x00+\\x7f");
     }
 
     #[test]

@@ -1987,6 +1987,11 @@ fn rtc_touch() {
 
 /// Connected peer connections (ICE "connected" or "completed").
 static RTC_LIVE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// Whether a peer connection is connected.
+pub(crate) fn rtc_live() -> bool {
+    RTC_LIVE.load(std::sync::atomic::Ordering::Relaxed) > 0
+}
+
 /// Until when (`rtc_clock`) the clock follows real time because a
 /// connected peer went away while others stay connected: they notice the
 /// silence (consent freshness, 5 s of real time in the network service)
