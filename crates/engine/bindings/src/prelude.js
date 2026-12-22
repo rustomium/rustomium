@@ -3411,6 +3411,10 @@
     pushState(data, unused, url = null) { pushOrReplaceState(data, url, 'push'); }
     replaceState(data, unused, url = null) { pushOrReplaceState(data, url, 'replace'); }
   }
+  // pushState/replaceState calls in progress (each in the last one's
+  // navigate event).
+  const MAX_STATE_DEPTH = 100;
+  let stateDepth = 0;
   function pushOrReplaceState(data, url, handling) {
     ensureNav();
     if (!navActive()) throw domError(`Failed to execute '${handling}State' on 'History': May not use a History object associated with a Document that is not fully active`, 'SecurityError');
@@ -3426,7 +3430,15 @@
       }
       newUrl = resolved;
     }
-    const r = fireNavigate(handling, destinationFor(newUrl, true, undefined), { classicState: serialized });
+    // A navigate listener that calls this again recurses without end.
+    if (stateDepth >= MAX_STATE_DEPTH) throw domError(`Failed to execute '${handling}State' on 'History': Too many nested calls`, 'SecurityError');
+    stateDepth++;
+    let r;
+    try {
+      r = fireNavigate(handling, destinationFor(newUrl, true, undefined), { classicState: serialized });
+    } finally {
+      stateDepth--;
+    }
     if (r.canceled || r.intercepted) return;
     urlAndHistoryUpdate(newUrl, serialized, handling);
   }

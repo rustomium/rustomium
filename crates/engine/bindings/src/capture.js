@@ -411,7 +411,13 @@
         if (s.state === 'inactive') return;
         const now = s.stream.getTracks();
         if (now.length !== original.length || now.some((t) => !original.includes(t))) {
-          queue(() => stopWithError(fail('An attempt was made to modify the stream\'s track set.', 'InvalidModificationError')));
+          queue(() => {
+            // (Stopped meanwhile: no error.)
+            if (s.state === 'inactive' || s.job !== job) return;
+            startEvent();
+            if (s.state === 'inactive') return;
+            stopWithError(fail('An attempt was made to modify the stream\'s track set.', 'InvalidModificationError'));
+          });
           return;
         }
         if (!now.some((t) => t.readyState === 'live')) queue(() => rec.stop());
