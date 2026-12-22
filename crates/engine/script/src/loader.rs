@@ -145,6 +145,9 @@ pub(crate) struct Shared {
     halted: Cell<bool>,
     /// Module sources by URL (prefetched or loaded).
     modules: RefCell<std::collections::HashMap<String, Option<String>>>,
+    /// Whether [`Shared::load_module`] could not fetch a module (since
+    /// `execute_module` reset it).
+    module_unfetched: Cell<bool>,
     /// The import map's `imports` (specifier or prefix, URL).
     import_map: RefCell<Vec<(String, String)>>,
     /// Script-created parsers of same-origin frame documents
@@ -191,6 +194,7 @@ impl Shared {
             scripting: options.scripting,
             halted: Cell::new(false),
             modules: RefCell::new(std::collections::HashMap::new()),
+            module_unfetched: Cell::new(false),
             import_map: RefCell::new(Vec::new()),
             frame_parsers: RefCell::new(std::collections::HashMap::new()),
             frame_writes: RefCell::new(std::collections::HashMap::new()),
@@ -427,7 +431,7 @@ impl Shared {
         if let Some(entry) = self.modules.borrow().get(&url) {
             return match entry {
                 Some(src) => Ok((url.clone(), src.clone())),
-                None => Err(format!("failed to fetch {url}")),
+                None => Err(self.module_fetch_failed(&url)),
             };
         }
         let fetched = self.host.borrow_mut().fetch_sync(&url);
@@ -436,8 +440,13 @@ impl Shared {
             .insert(url.clone(), fetched.clone());
         match fetched {
             Some(src) => Ok((url, src)),
-            None => Err(format!("failed to fetch {url}")),
+            None => Err(self.module_fetch_failed(&url)),
         }
+    }
+
+    fn module_fetch_failed(&self, url: &str) -> String {
+        self.module_unfetched.set(true);
+        format!("failed to fetch {url}")
     }
 
     /// Starts prefetching the static imports of `source` (module at `url`).
@@ -1346,7 +1355,10 @@ fn promote_ready_modules(s: &Rc<Shared>) {
 }
 
 /// Runs a module script: links and evaluates its graph (imports come from
-/// the prefetch cache or a blocking fetch); errors are reported.
+/// the prefetch cache or a blocking fetch); errors are reported. False
+/// when a module of the graph could not be fetched: that is no exception,
+/// the element gets an `error` event only
+/// (<https://html.spec.whatwg.org/multipage/webappapis.html#fetch-the-descendants-of-and-link-a-module-script>).
 ///
 /// An external module script whose URL is already in the module map (an
 /// earlier `<script type=module>` with the same `src`, a static import or
@@ -1360,11 +1372,12 @@ fn execute_module(
     source: &str,
     url: &str,
     inline: bool,
-) -> JsResult<()> {
+) -> JsResult<bool> {
     let w = rustomium_bindings::rt::wrap_node(vm, el);
     vm.root(&Value::Object(w));
     vm.script_path = url.to_owned();
     let realm = vm.realm;
+    s.module_unfetched.set(false);
     let result = if inline {
         // An inline module gets a unique path so that it is not mistaken
         // for another inline module of the same document (or for a module
@@ -1376,7 +1389,9 @@ fn execute_module(
         .position(|m| m.path == url && m.realm == realm)
     {
         let m = m as u32;
-        vm.link_module(m).and_then(|()| vm.evaluate_module(m))
+        vm.module_loaded(m)
+            .and_then(|()| vm.link_module(m))
+            .and_then(|()| vm.evaluate_module(m))
     } else {
         vm.run_module(url.to_owned(), source)
     };
@@ -1389,10 +1404,11 @@ fn execute_module(
             {
                 events::report_exception(vm, Throw::Value(e))?;
             }
-            Ok(())
+            Ok(true)
         }
         Err(Throw::Halt(h)) => Err(Throw::Halt(h)),
-        Err(t) => events::report_exception(vm, t),
+        Err(_) if s.module_unfetched.get() => Ok(false),
+        Err(t) => events::report_exception(vm, t).map(|()| true),
     }
 }
 
@@ -1407,8 +1423,11 @@ fn run_pending(
             Some(src) => {
                 let mut span = trace::span(Category::Js, "Evaluate module");
                 span.arg_with("url", || p.url.clone());
-                execute_module(vm, s, p.element, &src, &p.url, p.inline)?;
+                let fetched = execute_module(vm, s, p.element, &src, &p.url, p.inline)?;
                 drop(span);
+                if !fetched {
+                    return fire_element_event(vm, p.element, "error");
+                }
                 // External scripts fire `load`, also when their source
                 // was ready (cached) when they were prepared.
                 if !p.inline {

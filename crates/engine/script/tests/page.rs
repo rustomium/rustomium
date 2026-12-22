@@ -360,6 +360,46 @@ log: inline 2"
     assert!(joined.contains("log: mapped 8 math"), "{joined}");
 }
 
+/// A module script whose graph cannot be fetched gets an `error` event and
+/// no exception is reported (`window.onerror`), also the second time; other
+/// errors in the graph are exceptions.
+#[test]
+fn module_scripts_with_missing_imports_fire_error() {
+    let mut p = page_with(&[
+        ("a.js", "import './b.js'; console.log('a ran');"),
+        ("b.js", "import './missing.js';"),
+        ("other.js", "import './b.js';"),
+        ("bad.js", "import './syntax.js';"),
+        ("syntax.js", "let let = 1;"),
+        ("good.js", "console.log('good ran');"),
+    ]);
+    p.load(
+        "<script>onerror = (m) => console.log('reported ' + m);\
+           const on = (e) => console.log(e.type + ' ' + e.target.id);\
+           document.addEventListener('load', on, true); document.addEventListener('error', on, true);</script>\
+         <script type=module id=a src='a.js'></script>\
+         <script type=module id=again src='a.js'></script>\
+         <script type=module id=other src='other.js'></script>\
+         <script type=module id=inline>import './b.js';</script>\
+         <script type=module id=bad src='bad.js'></script>\
+         <script type=module id=good src='good.js'></script>\
+         <script type=module id=dyn>import('./a.js').catch((e) => console.log('rejected ' + e.name));</script>",
+        1000.0,
+    );
+    let out: Vec<String> = p.take_console().into_iter().map(|m| m.text).collect();
+    for id in ["a", "again", "other", "inline"] {
+        assert!(out.contains(&format!("error {id}")), "{id}: {out:?}");
+        assert!(!out.contains(&format!("load {id}")), "{id}: {out:?}");
+    }
+    for line in ["load bad", "good ran", "load good", "rejected TypeError"] {
+        assert!(out.iter().any(|l| l == line), "{line}: {out:?}");
+    }
+    let reported: Vec<_> = out.iter().filter(|l| l.starts_with("reported")).collect();
+    assert_eq!(reported.len(), 1, "{out:?}");
+    assert!(reported[0].contains("SyntaxError"), "{out:?}");
+    assert!(!out.iter().any(|l| l == "a ran"), "{out:?}");
+}
+
 /// The module map is keyed by URL: a module script whose `src` was
 /// already imported (or used by another module script) is not evaluated
 /// again. es-module-shims imports the module scripts it sees; www.amd.com

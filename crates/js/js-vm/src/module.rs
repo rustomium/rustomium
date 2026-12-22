@@ -72,6 +72,9 @@ pub struct ModuleRecord {
     pub env: Option<EnvRef>,
     /// Module index of each request.
     pub requested: Vec<u32>,
+    /// The request (an index in `info.requests`) that could not be loaded:
+    /// the module cannot be used.
+    pub failed_request: Option<usize>,
     /// Namespace object.
     pub namespace: Option<ObjRef>,
     /// Deferred namespace object (`import defer`).
@@ -195,16 +198,7 @@ impl Vm {
             .iter()
             .position(|m| m.path == path && m.realm == realm)
         {
-            // A module whose dependencies failed to load cannot be used.
-            let rec = &self.modules[i];
-            if rec.status == ModuleStatus::Evaluated
-                && rec.error.is_some()
-                && rec.requested.len() < rec.info.requests.len()
-            {
-                return Err(self.type_error(&format!(
-                    "Cannot load module '{specifier}': a dependency failed to load"
-                )));
-            }
+            self.module_loaded(i as u32)?;
             return Ok(i as u32);
         }
         if kind != MODULE_JS {
@@ -238,6 +232,7 @@ impl Vm {
                 info,
                 env: None,
                 requested: Vec::new(),
+                failed_request: None,
                 namespace: None,
                 deferred_namespace: None,
                 error: None,
@@ -248,6 +243,38 @@ impl Vm {
             return Ok(idx);
         }
         self.add_module(path, &source)
+    }
+
+    /// Fails if a dependency of module `m` could not be loaded, for the
+    /// reason that one has (the loader is asked for it again).
+    pub fn module_loaded(&mut self, m: u32) -> JsResult<()> {
+        let rec = &self.modules[m as usize];
+        let Some(request) = rec.failed_request.and_then(|i| rec.info.requests.get(i)) else {
+            return Ok(());
+        };
+        let (path, request) = (rec.path.clone(), request.clone());
+        self.load_request(&path, &request)?;
+        Err(self.type_error(&format!(
+            "Cannot load module '{path}': a dependency failed to load"
+        )))
+    }
+
+    /// Loads a module another one (at `path`) requests.
+    fn load_request(
+        &mut self,
+        path: &str,
+        request: &oxide_js_bytecode::ModuleRequest,
+    ) -> JsResult<u32> {
+        let mut kind = MODULE_JS;
+        for (k, v) in &request.attributes {
+            if k.eq_str("type") {
+                kind = match module_kind(v) {
+                    Some(kind) => kind,
+                    None => return Err(self.type_error("unsupported import attribute")),
+                };
+            }
+        }
+        self.load_module(path, &request.specifier.to_rust_string(), kind)
     }
 
     fn parse_json_module(&mut self, source: &str) -> JsResult<Value> {
@@ -296,6 +323,7 @@ impl Vm {
             info,
             env: None,
             requested: Vec::new(),
+            failed_request: None,
             namespace: None,
             deferred_namespace: None,
             error: None,
@@ -304,23 +332,15 @@ impl Vm {
             synthetic: None,
         });
         let mut requested = Vec::new();
-        for r in &requests {
-            let mut kind = MODULE_JS;
-            for (k, v) in &r.attributes {
-                if k.eq_str("type") {
-                    kind = match module_kind(v) {
-                        Some(kind) => kind,
-                        None => return Err(self.type_error("unsupported import attribute")),
-                    };
-                }
-            }
-            let m = match self.load_module(&path, &r.specifier.to_rust_string(), kind) {
+        for (i, r) in requests.iter().enumerate() {
+            let m = match self.load_request(&path, r) {
                 Ok(m) => m,
                 Err(t) => {
                     // Keep the record (indices of later modules must not
                     // shift) but mark it as failed.
                     let rec = &mut self.modules[idx as usize];
                     rec.status = ModuleStatus::Evaluated;
+                    rec.failed_request = Some(i);
                     rec.error = Some(match &t {
                         Throw::Value(v) => v.clone(),
                         Throw::Halt(_) => Value::Undefined,
