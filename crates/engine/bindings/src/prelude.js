@@ -2216,7 +2216,7 @@
         const url = N.resolve(String(input));
         if (url === null) throw new TypeError(`Failed to construct 'Request': Invalid URL '${input}'`);
         st = { url, method: 'GET', headers: new Headers(), body: null, mode: 'cors', credentials: 'same-origin',
-          cache: 'default', redirect: 'follow', referrer: 'about:client', integrity: '', signal: null, used: false };
+          cache: 'default', redirect: 'follow', referrer: 'about:client', integrity: '', keepalive: false, signal: null, used: false };
       }
       if (init.method !== undefined) {
         const m = String(init.method);
@@ -2233,6 +2233,7 @@
         throw new TypeError("Failed to construct 'Request': 'only-if-cached' can be set only with 'same-origin' mode");
       }
       if (st.mode === 'navigate') throw new TypeError("Cannot construct a Request with a RequestInit whose mode member is set as 'navigate'.");
+      if (init.keepalive !== undefined) st.keepalive = !!init.keepalive;
       if (init.signal !== undefined) st.signal = init.signal;
       if (init.body !== undefined && init.body !== null) {
         if (st.method === 'GET' || st.method === 'HEAD') throw new TypeError('Request with GET/HEAD method cannot have body.');
@@ -2249,6 +2250,7 @@
     get redirect() { return hidden.get(this).redirect; }
     get referrer() { return hidden.get(this).referrer; }
     get integrity() { return hidden.get(this).integrity; }
+    get keepalive() { return hidden.get(this).keepalive; }
     get destination() { return ''; }
     get signal() {
       const st = hidden.get(this);
@@ -2469,7 +2471,7 @@
             }
             default:
           }
-        }, 'body', '', st.integrity);
+        }, 'body', '', st.integrity, st.keepalive);
       if (signal) signal.addEventListener('abort', onAbort);
     });
   }

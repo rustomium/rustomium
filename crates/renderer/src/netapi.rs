@@ -30,6 +30,8 @@ pub(crate) struct Prepared {
     local: bool,
     /// See [`NetRequest::skip_service_worker`].
     pub(crate) skip_service_worker: bool,
+    /// See [`NetRequest::keepalive`].
+    pub(crate) keepalive: bool,
 }
 
 const FORBIDDEN_HEADERS: &[&str] = &[
@@ -115,6 +117,7 @@ pub(crate) fn prepare(document: &Url, req: &NetRequest) -> Result<Prepared, Stri
                 request: request.with_credentials(CredentialsMode::Omit),
                 local: true,
                 skip_service_worker: true,
+                keepalive: false,
             });
         }
         "file" => {
@@ -131,6 +134,7 @@ pub(crate) fn prepare(document: &Url, req: &NetRequest) -> Result<Prepared, Stri
                 request,
                 local: true,
                 skip_service_worker: true,
+                keepalive: false,
             });
         }
         "http" | "https" => {}
@@ -144,6 +148,7 @@ pub(crate) fn prepare(document: &Url, req: &NetRequest) -> Result<Prepared, Stri
                 request: request.with_credentials(CredentialsMode::Omit),
                 local: true,
                 skip_service_worker: true,
+                keepalive: false,
             });
         }
         other => return Err(format!("the {other}: scheme is not supported by fetch()")),
@@ -189,6 +194,7 @@ pub(crate) fn prepare(document: &Url, req: &NetRequest) -> Result<Prepared, Stri
         request,
         local: false,
         skip_service_worker: req.skip_service_worker,
+        keepalive: req.keepalive,
     })
 }
 

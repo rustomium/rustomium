@@ -36,6 +36,7 @@ mod automation;
 mod bookmarks;
 mod devtools;
 mod features;
+mod leaving;
 mod manager;
 mod page;
 mod pointer_lock;
@@ -129,6 +130,9 @@ struct WindowState {
     cursor_icon: CursorKind,
     frames: u64,
     tabs: Vec<Tab>,
+    /// The user closes the window: its pages are being asked
+    /// (`leaving.rs`).
+    closing: bool,
     title: String,
     /// The window has the keyboard focus (clipboard reads need it).
     focused: bool,
@@ -182,6 +186,8 @@ struct App {
     /// What developer tools pages reported since the hub last ran: a
     /// message (`Some`), or a new document (`None`); see `window/devtools.rs`.
     devtools_inbox: Vec<(u64, Option<String>)>,
+    /// Tabs that may close now (`leaving.rs`).
+    closable: Vec<u64>,
 }
 
 /// Opens the browser window and runs the event loop until it is closed.
@@ -286,6 +292,7 @@ pub(crate) fn run(options: WindowOptions) -> ExitCode {
         devtools,
         devtools_quit: false,
         devtools_inbox: Vec::new(),
+        closable: Vec::new(),
     };
     if let Err(e) = event_loop.run_app(&mut app) {
         eprintln!("rustomium: event loop error: {e}");
@@ -304,6 +311,7 @@ pub(crate) fn run(options: WindowOptions) -> ExitCode {
             tab.close();
         }
     }
+    crate::tab::wait_retired(std::time::Duration::from_secs(3));
     // Private windows' data goes with them.
     crate::partition::end_private_session();
     match app.error {
@@ -445,6 +453,7 @@ impl App {
             partition: init.partition,
             bookmarks_shown: 0,
             preview: None,
+            closing: false,
         })
     }
 
@@ -956,6 +965,7 @@ impl App {
         let mut downloads: Vec<(String, Option<String>, Option<String>)> = Vec::new();
         let mut page_requests = Vec::new();
         let mut committed = Vec::new();
+        let mut asks_to_stay = Vec::new();
         for tab in &mut state.tabs {
             let id = tab.id;
             for update in tab.poll() {
@@ -989,6 +999,9 @@ impl App {
                         };
                         state.shell.set_tab_title(id, &title);
                     }
+                    TabUpdate::ConfirmLeaving { closing } => asks_to_stay.push((id, closing)),
+                    TabUpdate::Closable => self.closable.push(id),
+                    TabUpdate::AsksBeforeClosing(asks) => state.shell.set_tab_asks(id, asks),
                     TabUpdate::Loading(loading) => state.shell.set_tab_loading(id, loading),
                     TabUpdate::Favicon(icon) => state.shell.set_tab_favicon(id, icon),
                     TabUpdate::Frame(frame) => {
@@ -1149,6 +1162,9 @@ impl App {
                 );
             }
         }
+        for (id, closing) in asks_to_stay {
+            leaving::confirm(state, id, closing);
+        }
         for (from, url, replace, delta) in page_navs {
             if print::is_preview(state, from) {
                 // The preview's settings and buttons; anything else leaves
@@ -1230,8 +1246,9 @@ impl App {
             ShellCommand::ToggleMaximize => window.set_maximized(!window.is_maximized()),
             ShellCommand::Close => {
                 let index = self.current;
-                self.close_window(event_loop, index);
+                self.ask_to_close_window(event_loop, index);
             }
+            ShellCommand::CloseTab(id) => self.ask_to_close_tab(id),
             ShellCommand::NewWindow => {
                 self.open_window(event_loop, NewWindow::default(), Vec::new());
             }
@@ -1798,7 +1815,7 @@ impl ApplicationHandler<WakeUp> for App {
             a.process_event(&state.window, &event);
         }
         match event {
-            WindowEvent::CloseRequested => self.close_window(event_loop, index),
+            WindowEvent::CloseRequested => self.ask_to_close_window(event_loop, index),
             WindowEvent::Resized(size) => {
                 if let Some(state) = self.windows.get_mut(self.current) {
                     match &mut state.surface {
@@ -1954,6 +1971,7 @@ impl ApplicationHandler<WakeUp> for App {
         if self.gpu_wake_pending.load(Ordering::Acquire) {
             self.poll_gpu();
         }
+        self.close_closable(event_loop);
         self.sync_accessibility(event_loop);
         self.run_devtools(event_loop);
         if self.windows.is_empty() {

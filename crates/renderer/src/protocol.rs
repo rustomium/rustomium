@@ -633,7 +633,10 @@ pub enum ToRenderer {
     /// A PDF viewer toolbar command (docs/design-pdf.md); ignored unless
     /// the document is a PDF.
     Pdf(PdfCommand),
-    /// Exit.
+    /// The page is about to be left: fire `beforeunload`. Answered with
+    /// [`FromRenderer::BeforeUnloadDone`].
+    BeforeUnload,
+    /// Unload the page and exit.
     Shutdown,
     /// Embedder settings (see [`EmbedderSettings`]).
     Embedder(EmbedderSettings),
@@ -1575,6 +1578,12 @@ pub enum FromRenderer {
     },
     /// The answer to [`ToRenderer::Ping`], sent from the event loop.
     Pong(u64),
+    /// Whether the page may ask the user to confirm leaving it: it listens
+    /// to `beforeunload` and the user interacted with it (`false` for a new
+    /// document).
+    MayAskToStay(bool),
+    /// The answer to [`ToRenderer::BeforeUnload`]: whether the page asks.
+    BeforeUnloadDone(bool),
     /// Page `index` of `count` of print job `job` (see
     /// [`ToRenderer::PrintLayout`]); a page may come in several parts.
     PrintPage {
@@ -2303,6 +2312,7 @@ impl ToRenderer {
             ToRenderer::Find { .. } => "Find",
             ToRenderer::StopFind => "StopFind",
             ToRenderer::Pdf(_) => "Pdf",
+            ToRenderer::BeforeUnload => "BeforeUnload",
             ToRenderer::Shutdown => "Shutdown",
             ToRenderer::Embedder { .. } => "Embedder",
             ToRenderer::LoadHtml { .. } => "LoadHtml",

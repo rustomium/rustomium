@@ -1642,6 +1642,30 @@ impl Page {
         });
     }
 
+    /// Whether the page listens to `beforeunload`.
+    pub fn listens_before_unload(&mut self) -> bool {
+        rustomium_bindings::unload::listens_before_unload(self.rt.vm_mut())
+    }
+
+    /// The page is about to be left: fires `beforeunload`; whether the page
+    /// wants the user asked.
+    pub fn before_unload(&mut self) -> bool {
+        let mut ask = false;
+        self.guard(|vm, s| {
+            ask = rustomium_bindings::unload::before_unload(vm);
+            loader::microtask_checkpoint(vm, s)
+        });
+        ask
+    }
+
+    /// The page is left: fires `pagehide`, `visibilitychange` and `unload`.
+    pub fn unload(&mut self) {
+        self.guard(|vm, s| {
+            rustomium_bindings::unload::unload(vm);
+            loader::microtask_checkpoint(vm, s)
+        });
+    }
+
     /// The browser goes back or forward to entry `index` of the tab's
     /// history, at `url`: returns whether this document has it (it goes
     /// there in a task).

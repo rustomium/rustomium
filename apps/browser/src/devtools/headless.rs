@@ -128,6 +128,10 @@ impl Headless {
                         tab.go(delta, scroll);
                     }
                     TabUpdate::ScrollTo(x, y) => tab.scrolled(x, y),
+                    // Nobody to ask.
+                    TabUpdate::ConfirmLeaving { .. } => {
+                        tab.user_answered(true);
+                    }
                     TabUpdate::ReadClipboard(id) => tab.clipboard_data(id, None),
                     TabUpdate::PageRequest(id, request, _) if id != 0 => {
                         let reply = match request {

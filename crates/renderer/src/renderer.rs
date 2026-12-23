@@ -52,6 +52,7 @@ mod page_requests;
 mod pdf_viewer;
 mod printing;
 mod task_manager;
+mod unload;
 
 pub use media::AUTOPLAY_POLICY_ENV;
 pub(crate) use media::{
@@ -479,6 +480,8 @@ struct Renderer {
     navigation_guard: Option<(String, Box<rustomium_csp::Guard>)>,
     /// The tab's history before the navigation under way (`history.rs`).
     session: Option<crate::protocol::SessionHistory>,
+    /// See `unload.rs`.
+    leaving_state: unload::Leaving,
     out: Sender<FromRenderer>,
     resources: Resources,
     loader: Loader,
@@ -609,6 +612,7 @@ impl Renderer {
             internal_html: None,
             navigation_guard: None,
             session: None,
+            leaving_state: unload::Leaving::default(),
             out,
             resources,
             loader,
@@ -836,7 +840,11 @@ impl Renderer {
     /// Returns `false` to exit.
     fn handle(&mut self, event: Event) -> bool {
         match event {
-            Event::BrowserGone | Event::Browser(ToRenderer::Shutdown) => return false,
+            Event::BrowserGone => return false,
+            Event::Browser(ToRenderer::Shutdown) => {
+                self.unload_and_exit();
+                return false;
+            }
             Event::Browser(msg) => self.browser_message(msg),
             Event::Doc { generation, event } => self.doc_event(generation, event),
             Event::Resource {
@@ -1001,6 +1009,7 @@ impl Renderer {
             ToRenderer::NavigationGuard { url, csp } => {
                 self.navigation_guard = Some((url, csp));
             }
+            ToRenderer::BeforeUnload => self.before_unload(),
             ToRenderer::SessionHistory(h) => self.session = Some(h),
             ToRenderer::Traverse { index, url } => self.traverse(index, url),
             ToRenderer::NavigatePost {
@@ -2158,6 +2167,7 @@ impl Renderer {
     /// stopped document keeps working: what its scripts load afterwards
     /// runs under the new load generation.
     fn stop_loading(&mut self) {
+        self.navigation_stopped();
         let generation = self.new_generation();
         if let Some(p) = self.pending.take() {
             self.send_complete(p.id);
@@ -2247,6 +2257,7 @@ impl Renderer {
             self.send_complete(id);
             return;
         }
+        self.navigation_starts();
         let generation = self.new_generation();
         if url.scheme() == pages::INTERNAL_SCHEME {
             self.pending = None;
@@ -2341,6 +2352,7 @@ impl Renderer {
     }
 
     fn commit(&mut self, mut doc: Document, error: bool) {
+        self.unload();
         // The navigable's target name (`window.name`) stays for the next
         // document of the same site; a cross-site navigation clears it.
         let name = self.doc.as_mut().and_then(|old| {
@@ -2776,6 +2788,7 @@ impl Renderer {
         self.maybe_render();
         self.process_outbox();
         self.report_load_state();
+        self.report_may_ask();
         self.pdf_report();
         self.pdf_sync_toolbars();
         self.accessibility_update();

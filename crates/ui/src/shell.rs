@@ -88,6 +88,9 @@ pub enum ShellCommand {
     ToggleMaximize,
     /// Close the window.
     Close,
+    /// Close the tab with this id, whose page has to be asked first
+    /// ([`BrowserShell::set_tab_asks`]).
+    CloseTab(u64),
     /// Start an interactive window move (pointer is down in the caption).
     DragWindow,
     /// Start an interactive resize from the given edge.
@@ -571,6 +574,8 @@ pub struct BrowserShell {
     profile: Option<WidgetId>,
     content: WidgetId,
     commands: Vec<ShellCommand>,
+    /// Tabs whose pages are asked before the user closes them.
+    asking_tabs: Vec<u64>,
     last_caption_click: Option<(f64, Point)>,
     /// Navigation state of the active tab.
     can_go_back: bool,
@@ -813,6 +818,7 @@ impl BrowserShell {
             profile: Some(profile),
             content,
             commands: Vec::new(),
+            asking_tabs: Vec::new(),
             last_caption_click: None,
             can_go_back: false,
             can_go_forward: false,
@@ -2004,7 +2010,7 @@ impl BrowserShell {
                 return true;
             }
             if key.is_char('w') {
-                self.close_tab(self.active);
+                self.user_closes_tab(self.active);
                 return true;
             }
             if key.is_char('l') {
@@ -2123,7 +2129,7 @@ impl BrowserShell {
                             self.commands.push(ShellCommand::ToggleBookmark);
                         }
                     } else if let Some(i) = self.tab_nodes.iter().position(|n| n.close == source) {
-                        self.close_tab(i);
+                        self.user_closes_tab(i);
                     } else if let Some(i) =
                         self.tab_nodes.iter().position(|n| n.audio == Some(source))
                     {
@@ -2150,7 +2156,7 @@ impl BrowserShell {
                         .iter()
                         .position(|n| n.tab == source || n.close == source)
                     {
-                        self.close_tab(i);
+                        self.user_closes_tab(i);
                     }
                 }
                 ActionKind::TextChanged(text) if source == self.find.field => {
@@ -2345,6 +2351,25 @@ impl BrowserShell {
         self.rebuild_tabs();
         self.sync_omnibox();
         self.focus_omnibox();
+    }
+
+    /// Whether the page of tab `id` has to be asked before the user closes
+    /// the tab.
+    pub fn set_tab_asks(&mut self, id: u64, asks: bool) {
+        self.asking_tabs.retain(|t| *t != id);
+        if asks {
+            self.asking_tabs.push(id);
+        }
+    }
+
+    /// The user closes tab `index`.
+    fn user_closes_tab(&mut self, index: usize) {
+        match self.tabs.get(index) {
+            Some(t) if self.tabs.len() > 1 && self.asking_tabs.contains(&t.id) => {
+                self.commands.push(ShellCommand::CloseTab(t.id));
+            }
+            _ => self.close_tab(index),
+        }
     }
 
     /// Closes tab `index`; closing the last tab asks to close the window.

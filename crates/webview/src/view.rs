@@ -715,6 +715,8 @@ impl WebView {
             // A view's Back loads the entry; its documents do not get the
             // history of the previous ones.
             FromRenderer::TraverseFailed { .. } | FromRenderer::HistoryEntry(_) => {}
+            // Nor does it ask before it leaves a page.
+            FromRenderer::MayAskToStay(_) | FromRenderer::BeforeUnloadDone(_) => {}
             FromRenderer::UrlChanged { url, replace } => {
                 if !same_origin(&self.url, &url) {
                     return;

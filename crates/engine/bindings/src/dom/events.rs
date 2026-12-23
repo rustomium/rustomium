@@ -147,7 +147,7 @@ fn event_data(vm: &Vm, o: ObjRef) -> Option<&EventData> {
     vm.host_data(o)?.payload::<EventData>()
 }
 
-fn event_data_mut(vm: &mut Vm, o: ObjRef) -> Option<&mut EventData> {
+pub(crate) fn event_data_mut(vm: &mut Vm, o: ObjRef) -> Option<&mut EventData> {
     vm.host_data_mut(o)?.payload_mut::<EventData>()
 }
 
@@ -1269,7 +1269,21 @@ fn call_listener(
             } else {
                 vm.call(&handler, Value::Object(item), &[Value::Object(event)])?
             };
-            if matches!(ret, Value::Bool(false)) {
+            let before_unload = type_ == "beforeunload"
+                && vm
+                    .host_data(event)
+                    .is_some_and(|h| h.class.is_a(&crate::generated::BEFORE_UNLOAD_EVENT_CLASS));
+            if before_unload {
+                // `OnBeforeUnloadEventHandler`: what it returns is the
+                // message (browsers show their own).
+                if !ret.is_nullish() {
+                    cancel(vm, event);
+                    if !before_unload_value(vm, event) {
+                        let text = vm.to_string(&ret)?.to_rust_string();
+                        set_field(vm, event, "returnValue", Value::str(&text));
+                    }
+                }
+            } else if matches!(ret, Value::Bool(false)) {
                 cancel(vm, event);
             }
             return Ok(());
@@ -1287,6 +1301,13 @@ fn call_listener(
     })();
     crate::dom::window::swap_current_event(vm, saved_event);
     r
+}
+
+/// Whether the `BeforeUnloadEvent` has a `returnValue`.
+pub(crate) fn before_unload_value(vm: &Vm, event: ObjRef) -> bool {
+    event_data(vm, event)
+        .and_then(|d| d.fields.iter().find(|(n, _)| n == "returnValue"))
+        .is_some_and(|(_, v)| v.to_boolean())
 }
 
 fn cancel(vm: &mut Vm, event: ObjRef) {

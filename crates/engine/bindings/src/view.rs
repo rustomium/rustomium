@@ -550,6 +550,8 @@ pub struct NetRequest {
     /// No service worker sees the request (a report on its way to an
     /// endpoint).
     pub skip_service_worker: bool,
+    /// The request outlives the page (`keepalive`, `sendBeacon()`).
+    pub keepalive: bool,
     /// What its redirects are checked against (Content Security Policy).
     pub csp: Option<Box<crate::csp::Guard>>,
 }

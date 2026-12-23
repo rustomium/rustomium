@@ -16,6 +16,7 @@ use crate::history::History;
 use crate::partition::Partition;
 
 mod frames;
+mod leaving;
 mod printing;
 pub(crate) use frames::tracing as oopif_tracing;
 pub(crate) use printing::{PrintPage, Printed};
@@ -53,6 +54,16 @@ pub(crate) enum TabUpdate {
     /// with [`Tab::set_devtools_frontend`] only; see
     /// `crate::devtools::frontend`).
     DevTools(String),
+    /// The page asks that the user confirms leaving it (answered with
+    /// [`Tab::user_answered`]); `closing`: because the tab closes.
+    ConfirmLeaving {
+        /// The tab closes (else: a navigation).
+        closing: bool,
+    },
+    /// The tab may close ([`Tab::ask_to_close`]).
+    Closable,
+    /// Whether the page has to be asked before the tab closes changed.
+    AsksBeforeClosing(bool),
     /// The committed URL changed.
     Url(String),
     /// The title changed (already falls back to the URL).
@@ -244,6 +255,7 @@ pub(crate) struct Tab {
     /// The entry the document was last sent to ([`ToRenderer::Traverse`]),
     /// until it answers.
     traversing: Option<(usize, Instant)>,
+    leaving: leaving::Leaving,
     /// The next frame of this navigation starts a new document (scroll to top).
     reset_scroll_for: Option<NavigationId>,
     /// The scroll offset last reported to the renderer.
@@ -389,6 +401,7 @@ impl Tab {
             screen_sent: None,
             restore_scroll: None,
             traversing: None,
+            leaving: leaving::Leaving::default(),
             reset_scroll_for: None,
             last_scroll: (0.0, 0.0),
             post: None,
@@ -610,6 +623,9 @@ impl Tab {
             } else {
                 self.navigate(SETTINGS_URL, action, scroll_y);
             }
+            return;
+        }
+        if self.ask_before_navigation(url, action, scroll_y) {
             return;
         }
         self.redirect_swaps = 0;
@@ -1132,6 +1148,7 @@ impl Tab {
             self.compose_now(&mut out);
         }
         self.probe(&mut out);
+        self.poll_leaving(&mut out);
         out
     }
 
@@ -1209,6 +1226,10 @@ impl Tab {
                     }
                 });
                 if !same_doc {
+                    if std::mem::take(&mut self.leaving.may_ask) {
+                        out.push(TabUpdate::AsksBeforeClosing(false));
+                    }
+                    self.left();
                     // The previous document's frames are gone.
                     self.retire_all_frames();
                     self.reset_scroll_for = Some(id);
@@ -1554,6 +1575,11 @@ impl Tab {
                 }
             }
             FromRenderer::HistoryEntry(entry) => self.history.set_data(entry),
+            FromRenderer::MayAskToStay(may_ask) => {
+                self.leaving.may_ask = may_ask;
+                out.push(TabUpdate::AsksBeforeClosing(may_ask));
+            }
+            FromRenderer::BeforeUnloadDone(ask) => self.page_answered(ask, out),
             FromRenderer::DevTools(message) => {
                 self.devtools_event(match message {
                     DevToolsOut::Reply { request, result } => {
@@ -1785,13 +1811,41 @@ impl Tab {
         crate::partition::tab_closed(self.id);
         self.retire_all_frames();
         if let Some(r) = self.renderer.take() {
-            retire(r);
+            // The network service stays until the page sent its last
+            // requests (a private session ends with its last window).
+            retire_with(r, Some(self.net.clone()));
         }
     }
 }
 
+/// Renderers shutting down.
+static RETIRING: std::sync::Mutex<usize> = std::sync::Mutex::new(0);
+static RETIRED: std::sync::Condvar = std::sync::Condvar::new();
+
+/// The browser exits: waits, `limit` at most, for the renderers shutting
+/// down (their pages get their last events, and send their last requests).
+pub(crate) fn wait_retired(limit: Duration) {
+    let retiring = RETIRING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _ = RETIRED.wait_timeout_while(retiring, limit, |n| *n > 0);
+}
+
 /// Shuts a renderer down without blocking the caller.
 fn retire(renderer: RendererHandle) {
+    retire_with(renderer, None);
+}
+
+/// [`retire`], keeping `net` until the renderer is gone.
+fn retire_with(renderer: RendererHandle, net: Option<NetClient>) {
+    let count = |up: bool| {
+        let mut n = RETIRING
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *n = if up { *n + 1 } else { n.saturating_sub(1) };
+        RETIRED.notify_all();
+    };
+    count(true);
     crate::broadcast::renderer_gone(renderer.id());
     crate::media::renderer_gone(renderer.id());
     let _ = std::thread::Builder::new()
@@ -1800,6 +1854,8 @@ fn retire(renderer: RendererHandle) {
             // A stuck renderer never reads the request: do not let it run
             // (and burn a core) forever.
             renderer.shutdown_within(Duration::from_secs(5));
+            drop(net);
+            count(false);
         });
 }
 

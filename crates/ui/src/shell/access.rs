@@ -306,7 +306,7 @@ impl BrowserShell {
                 Key::Named(NamedKey::Home) => Some(0),
                 Key::Named(NamedKey::End) => Some(count - 1),
                 Key::Named(NamedKey::Delete) => {
-                    self.close_tab(i);
+                    self.user_closes_tab(i);
                     self.focus_pane(Pane::Strip);
                     return true;
                 }

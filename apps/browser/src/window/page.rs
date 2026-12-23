@@ -16,7 +16,7 @@ use rustomium_ui::{PagePromptView, PromptAnswer, PromptButton, PromptField, icon
 use winit::window::{Fullscreen, WindowId};
 
 use super::{App, WindowState};
-use crate::tab::{NavAction, Tab};
+use crate::tab::{NavAction, Tab, TabUpdate};
 
 /// What answering a prompt does.
 #[derive(Debug, Clone)]
@@ -29,6 +29,8 @@ enum Action {
     Popups(String),
     /// A notification (closing it does nothing).
     Notification,
+    /// "Leave site?" (`leaving.rs`).
+    Leave,
     /// Let a page change a picked entry: (request id, origin, grant).
     FsWrite(u64, String, u64),
     /// Let a page change the directory it just picked: (request id,
@@ -850,6 +852,32 @@ pub(super) fn request(
     }
 }
 
+/// The page of `tab` asks that the user confirms leaving it.
+pub(super) fn ask_leave(tab: u64) {
+    queue(
+        |tag| PagePromptView {
+            tab,
+            tag,
+            icon: Icon::Globe,
+            title: "Leave site?".into(),
+            lines: vec!["Changes you made may not be saved.".into()],
+            fields: Vec::new(),
+            choices: Vec::new(),
+            buttons: vec![
+                PromptButton::new("Stay", false),
+                PromptButton::new("Leave", true),
+            ],
+        },
+        Action::Leave,
+    );
+    // Before any other prompt of the tab.
+    with(|s| {
+        if let Some(p) = s.prompts.pop() {
+            s.prompts.insert(0, p);
+        }
+    });
+}
+
 /// The popup blocker stopped `url` in `tab`.
 pub(super) fn popup_blocked(tab: u64, url: String) {
     with(|s| {
@@ -1042,6 +1070,36 @@ impl App {
                 }
             }
             Action::Notification => {}
+            Action::Leave => {
+                let leave = answer.button == Some(1);
+                let updates = tab.user_answered(leave);
+                let (url, title) = (tab.url.clone(), tab.title.clone());
+                if leave {
+                    if updates.iter().any(|u| matches!(u, TabUpdate::Closable)) {
+                        self.closable.push(answer.tab);
+                    }
+                } else {
+                    // The tab shows the page's URL and title again, and a
+                    // window that was closing stays, with its other tabs.
+                    if std::mem::take(&mut state.closing) {
+                        for t in &mut state.tabs {
+                            t.user_answered(false);
+                        }
+                        with(|s| {
+                            s.prompts.retain(|p| {
+                                !(matches!(p.action, Action::Leave)
+                                    && state.tabs.iter().any(|t| t.id == p.view.tab))
+                            });
+                        });
+                    }
+                    state.shell.set_tab_loading(answer.tab, false);
+                    let shown = if url == super::NEW_TAB_URL { "" } else { &url };
+                    state.shell.set_tab_url(answer.tab, shown);
+                    if !title.is_empty() {
+                        state.shell.set_tab_title(answer.tab, &title);
+                    }
+                }
+            }
             Action::FsWrite(id, origin, grant) => {
                 let allow = answer.button == Some(1);
                 if allow && let Some(storage) = crate::partition::storage(partition) {

@@ -118,6 +118,9 @@ pub type StreamSink = Arc<dyn Fn(StreamEvent) + Send + Sync>;
 pub trait StreamHandle: std::fmt::Debug {
     /// The script consumed `bytes` of the body: more may come.
     fn consumed(&self, bytes: u64);
+    /// The script gave the stream up: the handle is dropped next. (One that
+    /// is only dropped went with its page.)
+    fn abort(&self) {}
 }
 
 /// The handle of a stream that was answered at once (nothing to cancel).
@@ -213,6 +216,7 @@ pub(crate) fn n_net_stream(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     if let Value::String(s) = c.arg(10) {
         request.integrity = s.to_rust_string();
     }
+    request.keepalive = c.arg(11).to_boolean();
     let callback = c.arg(7);
     let events = matches!(c.arg(8), Value::String(s) if s.to_rust_string() == "events");
     let last_event_id = match c.arg(9) {
@@ -339,6 +343,9 @@ pub(crate) fn n_net_stream_abort(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value
     let env = env(vm);
     let gone = env.net_streams.borrow_mut().map.remove(&id);
     if let Some(e) = &gone {
+        if let Some(h) = &e.handle {
+            h.abort();
+        }
         cancel(crate::view::host_of(vm), &env, e);
     }
     drop(gone);
@@ -347,7 +354,7 @@ pub(crate) fn n_net_stream_abort(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value
 
 /// The natives of the event source prelude.
 pub(crate) const NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
-    ("netStream", 10, n_net_stream),
+    ("netStream", 12, n_net_stream),
     ("netStreamAck", 2, n_net_stream_ack),
     ("netStreamAbort", 1, n_net_stream_abort),
     ("trusted", 1, crate::view::n_trusted),

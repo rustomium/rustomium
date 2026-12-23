@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use rustomium_net::{NetClient, NetConfig};
-use rustomium_renderer::{RendererOptions, Viewport};
+use rustomium_renderer::{ClickModifiers, MouseButton, RendererOptions, Viewport};
 
 use super::{NavAction, Tab, TabUpdate};
 
@@ -53,12 +53,31 @@ document.title = 'two ' + history.length;
 addEventListener('load', () => setTimeout(() => history.back(), 50));
 </script>"#;
 
+/// Tells the server what happened to it when it goes.
+const LEAVE: &str = r#"<!doctype html><title>leave</title><script>
+const notes = [];
+const note = (e) => notes.push(e.type + (e.type === 'visibilitychange' ? ':' + document.visibilityState : ''));
+for (const t of ['beforeunload', 'pagehide', 'unload']) addEventListener(t, note);
+document.addEventListener('visibilitychange', note);
+addEventListener('unload', () => navigator.sendBeacon('/beacon', notes.join()));
+</script>"#;
+
+/// Asks to stay.
+const DIRTY: &str = r#"<!doctype html><title>dirty</title>
+<style>html,body{height:100%;margin:0}</style>
+<script>
+onbeforeunload = () => 'unsaved';
+addEventListener('click', () => { document.title = 'clicked'; });
+</script>"#;
+
 fn page(path: &str) -> Option<&'static str> {
     Some(match path.split('?').next().unwrap_or(path) {
         "/spa" => SPA,
         "/fragment" => FRAGMENT,
         "/one" => ONE,
         "/two" => TWO,
+        "/leave" => LEAVE,
+        "/dirty" => DIRTY,
         "/plain" => "<!doctype html><title>plain</title>",
         _ => return None,
     })
@@ -224,4 +243,118 @@ fn the_history_goes_on_across_documents() {
     assert_eq!(requests(&log, "/one"), 2);
     assert_eq!(tab.history.index(), Some(0));
     assert!(tab.history.can_go_forward());
+}
+
+/// What the page's events are when it goes, as it tells the server.
+const GOING: &str = "/beacon beforeunload,pagehide,visibilitychange:hidden,unload";
+
+fn wait_for_request(log: &Log, request: &str) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !log.lock().unwrap().iter().any(|l| l == request) {
+        assert!(Instant::now() < deadline, "no {request}: {log:?}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// A page left for another of its site gets `beforeunload`, `pagehide`,
+/// `visibilitychange` and `unload`, and what it sends then arrives.
+#[test]
+fn a_page_is_unloaded_by_a_navigation() {
+    let (base, log) = server();
+    let mut tab = tab();
+    tab.navigate(&format!("{base}/leave"), NavAction::Push, 0.0);
+    drive(&mut tab, |t, tab| t == "leave" && !tab.loading);
+    tab.navigate(&format!("{base}/plain"), NavAction::Push, 0.0);
+    drive(&mut tab, |t, _| t == "plain");
+    wait_for_request(&log, GOING);
+}
+
+/// So does one left for another site, whose renderer exits.
+#[test]
+fn a_page_is_unloaded_by_a_cross_site_navigation() {
+    let (base, log) = server();
+    let mut tab = tab();
+    tab.navigate(&format!("{base}/leave"), NavAction::Push, 0.0);
+    drive(&mut tab, |t, tab| t == "leave" && !tab.loading);
+    let other = base.replace("127.0.0.1", "localhost");
+    tab.navigate(&format!("{other}/plain"), NavAction::Push, 0.0);
+    drive(&mut tab, |t, _| t == "plain");
+    wait_for_request(&log, GOING);
+}
+
+/// And one whose tab is closed.
+#[test]
+fn a_page_is_unloaded_when_its_tab_closes() {
+    let (base, log) = server();
+    let mut tab = tab();
+    tab.navigate(&format!("{base}/leave"), NavAction::Push, 0.0);
+    drive(&mut tab, |t, tab| t == "leave" && !tab.loading);
+    tab.close();
+    wait_for_request(&log, GOING);
+}
+
+/// A page nobody touched cannot hold the user back.
+#[test]
+fn an_untouched_page_does_not_ask() {
+    let (base, _log) = server();
+    let mut tab = tab();
+    tab.navigate(&format!("{base}/dirty"), NavAction::Push, 0.0);
+    drive(&mut tab, |t, tab| t == "dirty" && !tab.loading);
+    assert!(!tab.asks_before_closing());
+    tab.navigate(&format!("{base}/plain"), NavAction::Push, 0.0);
+    drive(&mut tab, |t, _| t == "plain");
+}
+
+/// One the user interacted with asks before a navigation and before its
+/// tab closes; the user decides.
+#[test]
+fn a_touched_page_asks_before_it_is_left() {
+    let (base, _log) = server();
+    let mut tab = tab();
+    tab.navigate(&format!("{base}/dirty"), NavAction::Push, 0.0);
+    drive(&mut tab, |t, tab| {
+        t == "dirty" && !tab.loading && tab.frames_presented > 0
+    });
+    for down in [true, false] {
+        tab.mouse_button(
+            down,
+            50.0,
+            50.0,
+            MouseButton::Primary,
+            ClickModifiers::default(),
+        );
+    }
+    tab.click(50.0, 50.0, MouseButton::Primary, ClickModifiers::default());
+    drive(&mut tab, |t, tab| {
+        t == "clicked" && tab.asks_before_closing()
+    });
+    let asked = |tab: &mut Tab| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < deadline {
+            for u in tab.poll() {
+                if let TabUpdate::ConfirmLeaving { closing } = u {
+                    return closing;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!("the page did not ask");
+    };
+    tab.ask_to_close();
+    assert!(asked(&mut tab));
+    assert!(
+        !tab.user_answered(false)
+            .iter()
+            .any(|u| matches!(u, TabUpdate::Closable))
+    );
+    tab.navigate(&format!("{base}/plain"), NavAction::Push, 0.0);
+    assert!(!asked(&mut tab));
+    tab.user_answered(false);
+    assert_eq!(tab.title, "clicked");
+    assert!(tab.url.ends_with("/dirty"));
+    tab.navigate(&format!("{base}/plain"), NavAction::Push, 0.0);
+    assert!(!asked(&mut tab));
+    tab.user_answered(true);
+    drive(&mut tab, |t, _| t == "plain");
+    assert!(!tab.asks_before_closing());
 }
