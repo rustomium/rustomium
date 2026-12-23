@@ -331,6 +331,8 @@ pub struct LoopState {
     pub reported_errors: Vec<String>,
     /// Script elements whose "already started" flag is set.
     pub started_scripts: HashSet<NodeId>,
+    /// `moveBefore()` is moving a node (its insertion runs no scripts).
+    pub moving_nodes: bool,
     /// The "script text" of script elements that got one from a trusted
     /// source, where a policy asks (see [`crate::trusted_types`]).
     pub(crate) trusted_scripts: std::collections::HashMap<NodeId, String>,

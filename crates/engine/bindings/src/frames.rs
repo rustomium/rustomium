@@ -786,7 +786,11 @@ fn navigate_frame_as(
         let creator = initiator
             .map(|w| w.origin.borrow().clone())
             .or_else(|| w.parent.map(|p| window_origin(&env, p)));
-        origin_of_url(url, creator.as_deref())
+        match creator {
+            // (Object URLs are `data:` URLs here; it may be revoked by now.)
+            Some(creator) if crate::workers::was_object_url(url) => creator,
+            creator => origin_of_url(url, creator.as_deref()),
+        }
     };
     crate::dom::node::with_dom_mut(vm, |d| {
         if let Some(data) = d.document_data_mut(doc) {
@@ -1825,6 +1829,7 @@ fn n_origin(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
 fn n_navigate(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     if let Some(id) = crate::oopif::remote_id(vm, &c.arg(0)) {
         let url = vm.to_string(&c.arg(1))?.to_rust_string();
+        let url = resolved_by_script(vm, &url);
         let replace = c.arg(2).to_boolean();
         // An embedder's own remote frame navigates like an in-process one
         // (the embedder decides where its document goes).
@@ -1838,6 +1843,7 @@ fn n_navigate(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
         return Ok(Value::Undefined);
     };
     let url = vm.to_string(&c.arg(1))?.to_rust_string();
+    let url = resolved_by_script(vm, &url);
     let w = window_for_global(&env(vm), g);
     match w.and_then(|w| w.frame) {
         Some(frame) => {
@@ -1850,6 +1856,18 @@ fn n_navigate(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
         None => crate::view::navigate_top(vm, &url),
     }
     Ok(Value::Undefined)
+}
+
+/// `url` relative to the document of the script that navigates another
+/// window, not of the one that is navigated.
+/// <https://html.spec.whatwg.org/#dom-location-href>
+fn resolved_by_script(vm: &Vm, url: &str) -> String {
+    let base = incumbent_window(vm)
+        .and_then(|w| w.document.get())
+        .map(|d| crate::dom::document::document_base_url(vm, d))
+        .and_then(|b| rustomium_url::Url::parse(&b).ok());
+    base.and_then(|b| b.join(url.trim()).ok())
+        .map_or_else(|| url.to_owned(), |u| u.href())
 }
 
 /// `N.post(target, payload, targetOrigin)`: queues a `message` event at the

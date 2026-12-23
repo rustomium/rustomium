@@ -112,6 +112,9 @@ fn notify_changed(vm: &mut Vm, el: NodeId, local: &str, ns: &Option<Namespace>, 
         crate::frames::frame_attribute_changed(vm, el, local);
         crate::media::attribute_changed(vm, el, local);
     }
+    if old.is_none() && matches!(local, "src" | "href") {
+        crate::dom::mutation::script_source_set(vm, el, local);
+    }
     if ns.is_none() && local.len() > 2 && local.starts_with("on") {
         crate::dom::events::content_handler_changed(vm, el, &local[2..]);
     }

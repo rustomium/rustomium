@@ -49,9 +49,25 @@ pub(crate) fn is_script(d: &Dom, n: NodeId) -> bool {
     })
 }
 
+/// A script that was inserted without a source, and without text, runs once
+/// it gets one: `local` was not there before.
+/// <https://html.spec.whatwg.org/#script-processing-model>
+pub(crate) fn script_source_set(vm: &mut Vm, el: NodeId, local: &str) {
+    let waits = with_dom(vm, |d| {
+        is_script(d, el)
+            && (local == "href") != d.is_html_element(el, "script")
+            && d.is_connected(el)
+    });
+    if waits && let Some(h) = env(vm).hooks() {
+        // (Errors in scripts are reported, not thrown.)
+        let _ = h.script_connected(vm, el);
+    }
+}
+
 /// Runs insertion steps for connected `script` elements among `nodes`
 /// (and media elements' `<source>` insertion steps).
 fn after_insert(vm: &mut Vm, nodes: &[NodeId]) -> JsResult<()> {
+    let moving = env(vm).state.borrow().moving_nodes;
     crate::csp::nodes_inserted(vm, nodes);
     crate::media::nodes_inserted(vm, nodes);
     for &n in nodes {
@@ -66,7 +82,9 @@ fn after_insert(vm: &mut Vm, nodes: &[NodeId]) -> JsResult<()> {
                 continue;
             }
             // A script that was inserted empty runs once it has some text.
-            if let Some(p) = d.parent(n)
+            // (`moveBefore()` runs none.)
+            if !moving
+                && let Some(p) = d.parent(n)
                 && is_script(d, p)
                 && !out.contains(&p)
             {
@@ -191,7 +209,10 @@ pub fn move_before(
     if reference == Some(node) {
         reference = with_dom(vm, |d| d.next_sibling(node));
     }
+    let env = env(vm);
+    let outer = std::mem::replace(&mut env.state.borrow_mut().moving_nodes, true);
     insert(vm, node, parent, reference);
+    env.state.borrow_mut().moving_nodes = outer;
     Ok(())
 }
 

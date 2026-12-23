@@ -1104,3 +1104,31 @@ impl Host for FramesOfOthers {
         FetchResponse::Document(Box::new(rustomium_script::FrameDocument::new(url, html)))
     }
 }
+
+/// A script inserted empty runs when it gets its text or its source, but
+/// not because `moveBefore()` brings the text.
+#[test]
+fn scripts_run_when_they_get_their_source() {
+    let mut page = Page::new(PageOptions {
+        url: "https://a.test/".into(),
+        ..PageOptions::default()
+    });
+    page.load(
+        r#"<p id=p>console.log('moved')</p><script>
+          const add = () => document.body.appendChild(document.createElement('script'));
+          add().append("console.log('text')");
+          add().moveBefore(p.firstChild, null);
+          const s = add();
+          s.src = 'data:text/javascript,1';
+          s.onerror = s.onload = () => console.log('source');
+        </script>"#,
+        5000.0,
+    );
+    let log: Vec<String> = page
+        .take_console()
+        .into_iter()
+        .filter(|m| m.level == "log")
+        .map(|m| m.text)
+        .collect();
+    assert_eq!(log, ["text", "source"]);
+}

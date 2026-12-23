@@ -20,7 +20,7 @@ pub(crate) fn is_one(url: &str) -> bool {
 /// Navigates the frame `frame`, or without one the top-level window, to the
 /// `javascript:` URL `url`: a task runs it, if who navigates may.
 /// The frame element gets its `load` event if this is its first URL
-/// (`initial`), whatever comes of it.
+/// (`initial`), whatever comes of it, else if it has a new document.
 pub(crate) fn navigate(
     vm: &mut Vm,
     frame: Option<NodeId>,
@@ -64,9 +64,10 @@ pub(crate) fn navigate(
 /// The task of [`navigate`].
 fn run(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     let slots = vm.native_slots(c.callee).to_vec();
-    run_url(vm, &slots)?;
+    let shown = run_url(vm, &slots)?;
     let env = env(vm);
-    if let (Some(Value::Object(target)), Some(Value::Bool(true))) = (slots.get(1), slots.get(3))
+    if (shown || matches!(slots.get(3), Some(Value::Bool(true))))
+        && let Some(Value::Object(target)) = slots.get(1)
         && let Some(frame) = window_for_global(&env, *target).and_then(|w| w.frame)
         && let Some(h) = env.hooks()
     {
@@ -75,26 +76,27 @@ fn run(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     Ok(Value::Undefined)
 }
 
-fn run_url(vm: &mut Vm, slots: &[Value]) -> JsResult<()> {
+/// Whether there is a new document.
+fn run_url(vm: &mut Vm, slots: &[Value]) -> JsResult<bool> {
     let (Some(Value::Object(source)), Some(Value::Object(target)), Some(Value::String(url))) =
         (slots.first(), slots.get(1), slots.get(2))
     else {
-        return Ok(());
+        return Ok(false);
     };
     let env = env(vm);
     let (Some(source), Some(target)) = (
         window_for_global(&env, *source),
         window_for_global(&env, *target),
     ) else {
-        return Ok(());
+        return Ok(false);
     };
     // A document of another process has another origin.
     if target.remote.get() != 0 || *source.origin.borrow() != *target.origin.borrow() {
-        return Ok(());
+        return Ok(false);
     }
     let mut url = url.to_rust_string();
     if !crate::trusted_types::allow_javascript_url(vm, source.realm, &mut url)? {
-        return Ok(());
+        return Ok(false);
     }
     // The policies of who navigates, then those of the document that is there.
     let element = target
@@ -104,25 +106,25 @@ fn run_url(vm: &mut Vm, slots: &[Value]) -> JsResult<()> {
         || (source.global != target.global
             && crate::csp::javascript_url(vm, target.realm, None, &url))
     {
-        return Ok(());
+        return Ok(false);
     }
     // (A default policy that was asked may have removed the frame.)
     if target
         .frame
         .is_some_and(|f| window_for_frame(&env, f).is_none_or(|w| w.global != target.global))
     {
-        return Ok(());
+        return Ok(false);
     }
     let Some(document) = target.document.get() else {
-        return Ok(());
+        return Ok(false);
     };
     if !target.sandbox.get().allows_scripts() {
-        return Ok(());
+        return Ok(false);
     }
     let source = rustomium_url::percent::percent_decode_str(&url["javascript:".len()..]);
     match evaluate(vm, &source, target.realm)? {
-        Some(html) => show(vm, document, html),
-        None => Ok(()),
+        Some(html) => show(vm, document, html).map(|()| true),
+        None => Ok(false),
     }
 }
 
