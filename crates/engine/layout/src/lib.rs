@@ -701,15 +701,18 @@ pub type StyleChange<'a> = dyn Fn(NodeId, Option<PseudoElement>) -> Option<(Arc<
 /// Fragments holding an element's old values get the new ones, and so do
 /// those whose values the box tree derived from them by inheritance
 /// (anonymous boxes below a changed box, again for their own anonymous
-/// children). Returns `false` and changes nothing when a fragment of a
+/// children). `paths` leads to the elements that changed: nothing else is
+/// looked at. Returns `false` and changes nothing when a fragment of a
 /// changed element holds values derived otherwise (a table wrapper's,
 /// for instance), or an anonymous box values that do not inherit from its
 /// parent box: the caller lays out again.
 pub fn restyle_fragments_inheriting(
     tree: &mut FragmentTree,
     dom: &Dom,
+    paths: &FragmentPaths,
     changed: &StyleChange<'_>,
 ) -> bool {
+    debug_assert!(paths.complete(tree), "fragments off their paths");
     type Change = Option<(Arc<ComputedValues>, Arc<ComputedValues>)>;
     let ok = std::cell::Cell::new(true);
     // Whether every changed box keeps the kinds its values give it: the
@@ -719,7 +722,7 @@ pub fn restyle_fragments_inheriting(
     // The context: how the values of the nearest box above changed.
     update_fragments_with(
         &mut tree.root,
-        &|_| true,
+        &|f| paths.below(f),
         Some(&same_kinds),
         None,
         &mut |f: &Fragment, above: &Change| -> (Option<Arc<ComputedValues>>, Change) {

@@ -117,13 +117,13 @@ impl std::fmt::Debug for RenderOptions<'_> {
 
 /// Element ids of a document (first element in tree order wins), for
 /// resolving `href="#id"` and `url(#id)`. Build once per document state
-/// and reuse it for every `<svg>` root; [`IdMap::lazy`] indexes on the
-/// first look-up (most inline icons reference nothing).
+/// and reuse it for every `<svg>` root; [`IdMap::lazy`] asks the index
+/// that the document keeps.
 #[derive(Debug, Default, Clone)]
 pub struct IdMap {
-    /// The subtree a lazy map indexes when first asked.
     root: Option<NodeId>,
-    ids: std::sync::OnceLock<HashMap<Box<str>, NodeId>>,
+    /// `None`: a lazy map.
+    ids: Option<HashMap<Box<str>, NodeId>>,
 }
 
 impl IdMap {
@@ -131,16 +131,16 @@ impl IdMap {
     pub fn build(dom: &Dom, root: NodeId) -> IdMap {
         IdMap {
             root: Some(root),
-            ids: std::sync::OnceLock::from(Self::index(dom, root)),
+            ids: Some(Self::index(dom, root)),
         }
     }
 
-    /// The map of the elements under `root` (inclusive), indexed by the
-    /// first [`IdMap::get`] (with the same `dom`).
+    /// The map of the elements under `root` (inclusive), from the index of
+    /// the document (nothing to build for a page that paints a frame).
     pub fn lazy(root: NodeId) -> IdMap {
         IdMap {
             root: Some(root),
-            ids: std::sync::OnceLock::new(),
+            ids: None,
         }
     }
 
@@ -156,21 +156,19 @@ impl IdMap {
         ids
     }
 
-    fn ids(&self, dom: &Dom) -> &HashMap<Box<str>, NodeId> {
-        self.ids.get_or_init(|| match self.root {
-            Some(root) if dom.contains(root) => Self::index(dom, root),
-            _ => HashMap::new(),
-        })
-    }
-
     /// The element with id `id` (`dom`: the document the map indexes).
     pub fn get(&self, dom: &Dom, id: &str) -> Option<NodeId> {
-        self.ids(dom).get(id).copied()
-    }
-
-    /// Whether the map is empty.
-    pub fn is_empty(&self, dom: &Dom) -> bool {
-        self.ids(dom).is_empty()
+        if let Some(ids) = &self.ids {
+            return ids.get(id).copied();
+        }
+        let root = self.root.filter(|&r| dom.contains(r) && !id.is_empty())?;
+        let own = dom
+            .element(root)
+            .is_some_and(|e| e.attribute_ns(None, "id") == Some(id));
+        if own {
+            return Some(root);
+        }
+        dom.first_element_with_id(root, id)
     }
 }
 

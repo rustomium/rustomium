@@ -686,3 +686,33 @@ fn svg_animated_attributes_load_in_place() {
         ]
     );
 }
+
+#[test]
+fn parameters_and_form_data_are_iterated_live() {
+    // core-js tests URLSearchParams this way, and replaces URL with its own
+    // (which took a third of the script time of www.microsoft.com) if the
+    // deleted pair is still visited.
+    let out = run(&format!(
+        "{LOG}
+        const u = new URL('b?a=1&b=2&c=3', 'http://a');
+        let seen = '';
+        u.searchParams.forEach((v, k) => {{ u.searchParams.delete('b'); seen += k + v; }});
+        log(seen, u.href);
+        const p = new URLSearchParams('a=1&b=2&c=3');
+        seen = '';
+        for (const [k, v] of p) {{ if (k === 'a') {{ p.delete('b'); p.append('d', '4'); }} seen += k + v; }}
+        log(seen);
+        const f = new FormData();
+        f.append('a', '1'); f.append('b', '2'); f.append('c', '3');
+        seen = '';
+        f.forEach((v, k) => {{ f.delete('b'); seen += k + v; }});
+        for (const k of f.keys()) {{ if (k === 'a') f.append('d', '4'); seen += k; }}
+        log(seen);
+        try {{ p.forEach(); }} catch (e) {{ log(e instanceof TypeError); }}
+        "
+    ));
+    assert_eq!(
+        out,
+        ["a1c3 http://a/b?a=1&c=3", "a1c3d4", "a1c3acd", "true"]
+    );
+}

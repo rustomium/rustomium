@@ -112,6 +112,12 @@ impl FrameDocument {
         }
     }
 }
+/// From now on, pages of this process leave the bytecode of the scripts
+/// they compile for the pages after them (`oxide_js_vm::imagestore`).
+pub fn keep_code_images() {
+    oxide_js::raw::vm::imagestore::enable();
+}
+
 /// A counter of the syntax trees built for lazily compiled functions on
 /// this thread (see [`Page::trim_memory`]): unchanged since a trim that
 /// kept no tree means none is held.

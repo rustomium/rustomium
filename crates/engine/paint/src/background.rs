@@ -31,7 +31,9 @@ use rustomium_gfx::{
     Gradient as GGradient, GradientKind as GKind, GradientStop, Image, ImageSmoothing, Insets,
     Point as GPoint, Rect as GRect, Shape, Vec2,
 };
-use rustomium_layout::{BoxFragment, BoxFragmentKind, Fragment, FragmentTree, Point, Rect};
+use rustomium_layout::{
+    BoxFragment, BoxFragmentKind, Fragment, FragmentKinds, FragmentTree, Point, Rect,
+};
 use rustomium_style::color::interpolate_rgba;
 use rustomium_style::compositing::BlendMode;
 use rustomium_style::computed::{
@@ -1194,7 +1196,11 @@ pub(crate) struct InlineFragments {
 impl InlineFragments {
     pub(crate) fn new(tree: &FragmentTree) -> Self {
         let mut total = std::collections::HashMap::new();
-        let mut stack: Vec<&Fragment> = tree.root.children.iter().collect();
+        // (Only below lists that hold boxes with shadows.)
+        let mut stack: Vec<&Fragment> = Vec::new();
+        if tree.root.children.has(FragmentKinds::SHADOWS) {
+            stack.extend(tree.root.children.iter());
+        }
         while let Some(f) = stack.pop() {
             if let Fragment::Box(b) = f
                 && b.kind == BoxFragmentKind::Inline
@@ -1205,7 +1211,9 @@ impl InlineFragments {
             {
                 *total.entry(n).or_insert(0) += 1;
             }
-            stack.extend(f.children());
+            if f.subtree_has(FragmentKinds::SHADOWS) {
+                stack.extend(f.children());
+            }
         }
         InlineFragments {
             total,

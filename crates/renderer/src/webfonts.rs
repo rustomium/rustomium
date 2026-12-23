@@ -19,9 +19,10 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
-use rustomium_layout::{Fragment, FragmentTree};
+use rustomium_layout::{Fragment, FragmentList, FragmentTree};
 use rustomium_style::computed::FontFamily;
 use rustomium_style::stylesheet::{FontFaceRule, FontFaceSource};
 use rustomium_text::{FontContext, FontFormat, WebFontFace};
@@ -88,32 +89,13 @@ pub(crate) struct WebFonts {
     index: HashMap<String, usize>,
     /// Font resource key → face.
     keys: HashMap<u64, usize>,
+    /// The mark of the fragment lists whose text these faces have seen
+    /// (see [`WebFonts::unseen_text`]).
+    mark: u32,
 }
 
-/// Families (lowercase) used by the laid-out text, with their characters.
-pub(crate) fn used_text(tree: &FragmentTree) -> HashMap<String, HashSet<char>> {
-    let mut out: HashMap<String, HashSet<char>> = HashMap::new();
-    let mut stack: Vec<&Fragment> = tree.root.children.iter().collect();
-    while let Some(f) = stack.pop() {
-        match f {
-            Fragment::Text(t) => {
-                for fam in t.style.font.family.iter() {
-                    if let FontFamily::Named(name) = fam {
-                        let set = out.entry(name.to_lowercase()).or_default();
-                        for c in t.text.chars() {
-                            if set.len() >= MAX_CHARS_PER_FAMILY {
-                                break;
-                            }
-                            set.insert(c);
-                        }
-                    }
-                }
-            }
-            other => stack.extend(other.children()),
-        }
-    }
-    out
-}
+/// Families (lowercase) used by laid-out text, with their characters.
+pub(crate) type UsedText = HashMap<String, HashSet<char>>;
 
 fn descriptor(rule: &FontFaceRule, name: &str) -> Option<String> {
     rule.descriptors
@@ -245,14 +227,8 @@ fn rule_key(rule: &FontFaceRule, base: Option<&Url>) -> String {
 
 impl WebFonts {
     /// Records the document's rules (with the base URL of the sheet each
-    /// came from) and returns the fetches for the faces the laid-out text
-    /// needs. `local()` sources are registered right away.
-    pub(crate) fn wanted(
-        &mut self,
-        rules: Vec<(FontFaceRule, Option<Url>)>,
-        used: &HashMap<String, HashSet<char>>,
-        fonts: &mut FontContext,
-    ) -> (Vec<FontRequest>, bool) {
+    /// came from).
+    pub(crate) fn add_rules(&mut self, rules: Vec<(FontFaceRule, Option<Url>)>) {
         for (rule, base) in rules {
             if self.faces.len() >= MAX_FACES {
                 break;
@@ -275,7 +251,68 @@ impl WebFonts {
                 next_source: 0,
                 status: Status::Idle,
             });
+            // The new face has seen no text.
+            self.mark = 0;
         }
+    }
+
+    /// The text of `tree` in the families of the faces nothing asked for
+    /// yet, without what an earlier call returned (since a rule was
+    /// added): the lists of fragments looked through are marked
+    /// ([`FragmentList::mark`]), and a layout shares those of unchanged
+    /// subtrees with the previous one.
+    pub(crate) fn unseen_text(&mut self, tree: &FragmentTree) -> UsedText {
+        let mut out = UsedText::new();
+        let idle: HashSet<String> = self
+            .faces
+            .iter()
+            .filter(|f| f.status == Status::Idle)
+            .map(|f| f.descriptors.family.trim().to_lowercase())
+            .collect();
+        if idle.is_empty() {
+            return out;
+        }
+        if self.mark == 0 {
+            static NEXT: AtomicU32 = AtomicU32::new(1);
+            self.mark = NEXT.fetch_add(1, Ordering::Relaxed).max(1);
+        }
+        let mut stack: Vec<&FragmentList> = vec![&tree.root.children];
+        while let Some(list) = stack.pop() {
+            if list.mark(self.mark) {
+                continue;
+            }
+            for f in list {
+                let Fragment::Text(t) = f else {
+                    stack.extend(f.child_list());
+                    continue;
+                };
+                for fam in t.style.font.family.iter() {
+                    if let FontFamily::Named(name) = fam {
+                        let name = name.to_lowercase();
+                        if !idle.contains(&name) {
+                            continue;
+                        }
+                        let set = out.entry(name).or_default();
+                        for c in t.text.chars() {
+                            if set.len() >= MAX_CHARS_PER_FAMILY {
+                                break;
+                            }
+                            set.insert(c);
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// The fetches for the faces the text `used` needs. `local()` sources
+    /// are registered right away (then the second value is `true`).
+    pub(crate) fn wanted(
+        &mut self,
+        used: &UsedText,
+        fonts: &mut FontContext,
+    ) -> (Vec<FontRequest>, bool) {
         let mut requests = Vec::new();
         let mut registered = false;
         for i in 0..self.faces.len() {
@@ -469,14 +506,16 @@ mod tests {
             "used".to_owned(),
             "hello".chars().collect::<HashSet<char>>(),
         );
-        let (reqs, registered) = wf.wanted(rules(css), &used, &mut fonts);
+        wf.add_rules(rules(css));
+        let (reqs, registered) = wf.wanted(&used, &mut fonts);
         assert!(!registered);
         assert_eq!(reqs.len(), 1);
         assert_eq!(reqs[0].url.href(), "https://example.com/f/u.woff2");
         wf.started(reqs[0].face, 7);
         assert!(wf.owns(7) && wf.blocking());
         // The same rules again start nothing new.
-        let (again, _) = wf.wanted(rules(css), &used, &mut fonts);
+        wf.add_rules(rules(css));
+        let (again, _) = wf.wanted(&used, &mut fonts);
         assert!(again.is_empty());
         // A failed (or undecodable) source falls through to the next one.
         let (ok, next) = wf.loaded(7, Ok(Arc::new(b"garbage".to_vec())), &mut fonts);
@@ -491,6 +530,57 @@ mod tests {
             wf.statuses()
                 .iter()
                 .any(|(f, s)| f == "Used" && *s == "error")
+        );
+    }
+
+    /// Text is looked through once: a relayout shows only what it changed,
+    /// and everything again once a rule was added.
+    #[test]
+    fn unseen_text_is_what_relayouts_changed() {
+        use crate::incremental_tests::Page;
+        let mut p = Page::new(
+            "<!doctype html><style>p { font-family: Used } b { font-family: Other }</style>\
+             <div><p>abc</p><p id=q>def</p></div><b>ghi</b>",
+        );
+        let sorted = |used: UsedText| {
+            let mut v: Vec<(String, String)> = used
+                .into_iter()
+                .map(|(f, set)| {
+                    let mut c: Vec<char> = set.into_iter().collect();
+                    c.sort_unstable();
+                    (f, c.into_iter().collect())
+                })
+                .collect();
+            v.sort();
+            v
+        };
+        let mut wf = WebFonts::default();
+        let tree = p.engine.ensure_layout(&p.dom, p.document).clone();
+        assert!(wf.unseen_text(&tree).is_empty(), "no faces");
+        wf.add_rules(rules(
+            "@font-face { font-family: Used; src: url(a.woff2); unicode-range: U+0400-04FF }",
+        ));
+        assert_eq!(
+            sorted(wf.unseen_text(&tree)),
+            [("used".into(), "abcdef".into())]
+        );
+        assert!(wf.unseen_text(&tree).is_empty());
+        let text = p.text_of("q");
+        p.dom.replace_data(text, 0, 3, "xyz");
+        let tree = p.engine.ensure_layout(&p.dom, p.document).clone();
+        assert_eq!(
+            sorted(wf.unseen_text(&tree)),
+            [("used".into(), "xyz".into())]
+        );
+        wf.add_rules(rules(
+            "@font-face { font-family: Other; src: url(b.woff2) }",
+        ));
+        assert_eq!(
+            sorted(wf.unseen_text(&tree)),
+            [
+                ("other".into(), "ghi".into()),
+                ("used".into(), "abcxyz".into())
+            ]
         );
     }
 }

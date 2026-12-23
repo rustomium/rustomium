@@ -143,7 +143,7 @@ impl FragmentTree {
                 rect: viewport,
             });
         }
-        let mut seen_boxes = std::collections::HashSet::new();
+        let mut seen_boxes = rustomium_dom::NodeSet::default();
         let mut stack: Vec<Enter<'_>> = Vec::new();
         for c in self.root.children.iter().rev() {
             stack.push(Enter {
@@ -169,13 +169,13 @@ impl FragmentTree {
                 Fragment::Text(t) => {
                     let Some(viewport) = viewport else { continue };
                     // (Transparent text counts: it is painted.)
-                    let shows = t.style.visibility == Visibility::Visible
-                        && t.text.chars().any(|c| !c.is_whitespace());
-                    let node = owner.or(t.node);
-                    if shows && let Some(node) = node {
+                    if t.style.visibility != Visibility::Visible {
+                        continue;
+                    }
+                    if let Some(node) = owner.or(t.node) {
                         let rect = mapped(&acc, abs);
                         let visible = rect.intersect(&clip).intersect(&viewport);
-                        if area(&visible) > 0.0 {
+                        if area(&visible) > 0.0 && t.text.chars().any(|c| !c.is_whitespace()) {
                             out.items.push(PaintedItem {
                                 node,
                                 kind: if t.style.color.a > 0.0

@@ -57,6 +57,8 @@
     }
   }
   class DOMRect extends DOMRectReadOnly {
+    // (Written out: the implicit one goes through an array.)
+    constructor(x = 0, y = 0, width = 0, height = 0) { super(x, y, width, height); }
     get x() { return hidden.get(this)[0]; }
     set x(v) { hidden.get(this)[0] = +v; }
     get y() { return hidden.get(this)[1]; }
@@ -76,6 +78,14 @@
     item(i) { const r = hidden.get(this)[i >>> 0]; return r === undefined ? null : r; }
     [Symbol.iterator]() { return hidden.get(this)[Symbol.iterator](); }
   }
+  // `new DOMRect(x, y, width, height)` of four numbers.
+  const { create } = Object;
+  const DRP = DOMRect.prototype;
+  const newRect = (x, y, width, height) => {
+    const r = create(DRP);
+    hidden.set(r, [x, y, width, height]);
+    return r;
+  };
   global('DOMRectReadOnly', DOMRectReadOnly);
   global('DOMRect', DOMRect);
   global('DOMRectList', DOMRectList);
@@ -111,15 +121,15 @@
   const HP = HTMLElement.prototype;
   method(EP, 'getBoundingClientRect', function getBoundingClientRect() {
     const u = N.geometry(this, G_BOUNDS, 'getBoundingClientRect');
-    if (!u) return new DOMRect(0, 0, 0, 0);
-    const [sx, sy] = clientOffset();
-    return new DOMRect(u[0] - sx, u[1] - sy, u[2], u[3]);
+    if (!u) return newRect(0, 0, 0, 0);
+    const s = clientOffset();
+    return newRect(u[0] - s[0], u[1] - s[1], u[2], u[3]);
   });
   method(EP, 'getClientRects', function getClientRects() {
     const m = N.metrics(this, 'getClientRects');
     if (!m) return new DOMRectList(TOKEN, []);
     const [sx, sy] = clientOffset();
-    return new DOMRectList(TOKEN, m.clientBoxes.map((b) => new DOMRect(b[0] - sx, b[1] - sy, b[2], b[3])));
+    return new DOMRectList(TOKEN, m.clientBoxes.map((b) => newRect(b[0] - sx, b[1] - sy, b[2], b[3])));
   });
   if (G.Text) {
     // Range-less fallback used by some libraries.
@@ -539,41 +549,45 @@
   // (animation libraries converting units) would otherwise lay out the
   // whole document on every read.
   const LAYOUT_DEPENDENT = new Set(['width', 'height', 'inline-size', 'block-size', 'grid-template-rows', 'grid-template-columns']);
-  function computedBackend(el, pseudo) {
-    // [version, entries, by name] with and without layout-dependent values.
-    let full = [-1, [], null], styleOnly = [-1, [], null];
-    const fetch = (slot, layout) => {
+  // (A class: scripts call getComputedStyle for a property or two of many
+  // elements, and closures for each would cost more than the values.)
+  class ComputedBackend {
+    constructor(el, pseudo) {
+      this.el = null;
+      this.readonly = true;
+      this.computed = true;
+      this.target = el;
+      this.pseudo = pseudo;
+      // [version, entries, by name], once every value was asked for.
+      this.snapshot = null;
+    }
+    list() {
       const v = N.version();
-      if (slot[0] !== v) {
-        const flat = N.style(el, pseudo, layout);
+      if (!this.snapshot || this.snapshot[0] !== v) {
+        const flat = N.style(this.target, this.pseudo, true);
         const entries = [];
         for (let i = 0; i + 1 < flat.length; i += 2) entries.push([flat[i], flat[i + 1], '']);
-        slot[0] = v; slot[1] = entries; slot[2] = null;
+        this.snapshot = [v, entries, null];
       }
-      return slot;
-    };
-    const list = () => fetch(full, true)[1];
-    const lookup = (slot, name) => {
-      if (!slot[2]) slot[2] = new Map(slot[1].map((p) => [p[0], p]));
-      return slot[2].get(name) || null;
-    };
-    return {
-      readonly: true,
-      list,
-      text: () => '',
-      setText() { throw domError('The declaration is read-only.', 'NoModificationAllowedError'); },
-      get(name) {
+      return this.snapshot[1];
+    }
+    text() { return ''; }
+    setText() { throw domError('The declaration is read-only.', 'NoModificationAllowedError'); }
+    value(name) {
+      const all = this.snapshot;
+      if (all && all[0] === N.version()) {
         // A snapshot of every value is current: read it.
-        const v = N.version();
-        if (full[0] === v) return lookup(full, name);
-        if (styleOnly[0] === v && !LAYOUT_DEPENDENT.has(name)) return lookup(styleOnly, name);
-        // Otherwise ask for this one value (scripts reading a property or
-        // two of many elements would serialize every property each time).
-        const value = N.styleProp(el, pseudo, LAYOUT_DEPENDENT.has(name), name);
-        return value === undefined ? null : [name, value, ''];
-      },
-      set() { throw domError('The declaration is read-only.', 'NoModificationAllowedError'); },
-    };
+        if (!all[2]) all[2] = new Map(all[1]);
+        const value = all[2].get(name);
+        return value === undefined ? '' : value;
+      }
+      // Otherwise ask for this one value (scripts reading a property or
+      // two of many elements would serialize every property each time).
+      const value = N.styleProp(this.target, this.pseudo, LAYOUT_DEPENDENT.has(name), name);
+      return value === undefined ? '' : value;
+    }
+    get(name) { return [name, this.value(name), '']; }
+    set() { throw domError('The declaration is read-only.', 'NoModificationAllowedError'); }
   }
 
   class CSSStyleDeclaration {
@@ -594,6 +608,7 @@
     getPropertyValue(name) {
       const b = hidden.get(this);
       if (b.el) return N.styleGet(b.el, `${name}`, false);
+      if (b.computed) return b.value(normName(name));
       const e = b.get(normName(name));
       return e ? e[1] : '';
     }
@@ -640,7 +655,8 @@
     Object.defineProperty(SDP, name, {
       get() {
         const b = hidden.get(this);
-        return b && b.el ? N.styleGet(b.el, prop, false) : this.getPropertyValue(prop);
+        if (b && b.el) return N.styleGet(b.el, prop, false);
+        return b && b.computed ? b.value(prop) : this.getPropertyValue(prop);
       },
       set(v) {
         const b = hidden.get(this);
@@ -699,7 +715,7 @@
       const t = pseudo.replace(/^::?/, '').toLowerCase();
       if (t === 'before' || t === 'after') p = t;
     }
-    return new CSSStyleDeclaration(TOKEN, computedBackend(el, p));
+    return new CSSStyleDeclaration(TOKEN, new ComputedBackend(el, p));
   });
 
   const CSSNS = {
@@ -1728,10 +1744,20 @@
       update(this);
     }
     toString() { return N.formSerialize(hidden.get(this).list.flat()); }
-    forEach(cb, thisArg) { for (const [k, v] of hidden.get(this).list.slice()) cb.call(thisArg, v, k, this); }
-    *entries() { for (const p of hidden.get(this).list) yield [p[0], p[1]]; }
-    *keys() { for (const p of hidden.get(this).list) yield p[0]; }
-    *values() { for (const p of hidden.get(this).list) yield p[1]; }
+    // (Live, by position, as Web IDL's iterables are: the pairs that a
+    // callback deletes are not visited. core-js tests this and, where it
+    // fails, replaces URL and URLSearchParams with its own, much slower.)
+    forEach(cb, thisArg) {
+      const st = hidden.get(this);
+      if (typeof cb !== 'function') throw new TypeError("Failed to execute 'forEach' on 'URLSearchParams': parameter 1 is not of type 'Function'.");
+      for (let i = 0; i < st.list.length; i++) {
+        const p = st.list[i];
+        cb.call(thisArg, p[1], p[0], this);
+      }
+    }
+    *entries() { const st = hidden.get(this); for (let i = 0; i < st.list.length; i++) yield [st.list[i][0], st.list[i][1]]; }
+    *keys() { const st = hidden.get(this); for (let i = 0; i < st.list.length; i++) yield st.list[i][0]; }
+    *values() { const st = hidden.get(this); for (let i = 0; i < st.list.length; i++) yield st.list[i][1]; }
     [Symbol.iterator]() { return this.entries(); }
   }
   function pairs(flat) {

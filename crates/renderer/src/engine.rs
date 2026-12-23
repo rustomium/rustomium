@@ -14,7 +14,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use rustomium_base::trace::{self, Category};
-use rustomium_dom::{Dom, NodeId};
+use rustomium_dom::{Dom, NodeId, NodeMap, NodeSet};
 use rustomium_gfx::{Color, DisplayList, Image};
 use rustomium_layout::{
     BoxFragment, BoxFragmentKind, Fragment, FragmentTree, IntrinsicSizes, LayoutOptions,
@@ -1329,8 +1329,9 @@ impl Engine {
             // Every fragment of a changed element must hold its old value
             // or values inherited from it (anonymous boxes); other derived
             // values, such as table wrappers', relay out.
-            if !rustomium_layout::restyle_fragments_inheriting(tree, dom, &|node, pseudo| {
-                changed.get(&key_of(node, pseudo)).cloned()
+            let paths = rustomium_layout::FragmentPaths::to(dom, changed.keys().map(|&(n, _)| n));
+            if !rustomium_layout::restyle_fragments_inheriting(tree, dom, &paths, &|n, pseudo| {
+                changed.get(&key_of(n, pseudo)).cloned()
             }) {
                 if trace_enabled() {
                     eprintln!("rustomium-renderer: relayout: derived values of a changed element");
@@ -2473,8 +2474,8 @@ impl Engine {
             }
             self.metrics_index = Some(MetricsIndex::build(self.layout.as_ref()?));
         }
-        let entry = self.metrics_index.as_ref()?.nodes.get(&node)?;
-        Some(f(self, entry))
+        let entry = self.metrics_index.as_ref()?.fragments(node)?;
+        Some(f(self, &entry))
     }
 
     /// The answer to one geometry query about `node` (forces layout):
@@ -3064,11 +3065,36 @@ fn empty_tree(viewport: Viewport) -> FragmentTree {
 /// fragment tree per layout instead of one per query. Scripts that
 /// measure many elements between DOM changes made every query a walk of
 /// the whole tree (quadratic; Speedometer's NewsSite steps spent minutes
-/// in it).
+/// in it). Scripts that measure a little in every frame, after a change,
+/// have it built every time: it is two flat tables, and what a query
+/// asks about is put together from them.
 #[derive(Debug, Default)]
 struct MetricsIndex {
-    nodes: HashMap<NodeId, NodeFragments>,
+    /// Every fragment, in the order of [`MetricsIndex::visit_where`].
+    records: Vec<Record>,
+    /// The first and the last record of each node, linked by
+    /// [`Record::next`].
+    nodes: NodeMap<(u32, u32)>,
 }
+
+/// A fragment in [`MetricsIndex::records`].
+#[derive(Debug)]
+struct Record {
+    /// The record of the fragment it is a child of ([`NO_RECORD`]: the
+    /// root), and which child it is.
+    parent: u32,
+    child: u32,
+    /// The next record of the same node, or [`NO_RECORD`].
+    next: u32,
+    /// Its node, unless it belongs to a pseudo-element.
+    node: Option<NodeId>,
+    /// For a box: whether it is an inline one.
+    inline_box: Option<bool>,
+    abs: Rect,
+    mapped: Rect,
+}
+
+const NO_RECORD: u32 = u32::MAX;
 
 #[derive(Debug, Default)]
 struct NodeFragments {
@@ -3099,15 +3125,15 @@ impl NodeFragments {
         }
     }
 
-    /// Records the fragment at `path` (`b`: a box) after `push`.
-    fn note_box(&mut self, b: Option<&BoxFragment>, path: &[u32], abs: Rect) {
-        let Some(b) = b else { return };
-        let inline = b.kind == BoxFragmentKind::Inline;
+    /// Records the fragment at `path` (`inline`: whether it is an inline
+    /// box, `None` for text) after `push`.
+    fn note_box(&mut self, inline: Option<bool>, path: impl FnOnce() -> Vec<u32>, abs: Rect) {
+        let Some(inline) = inline else { return };
         if self.first.is_none() {
-            self.first = Some((path.to_vec(), abs));
+            self.first = Some((path(), abs));
             self.first_inline = inline;
         } else if self.first_inline && !inline && self.block.is_none() {
-            self.block = Some((path.to_vec(), abs));
+            self.block = Some((path(), abs));
         }
     }
 
@@ -3124,13 +3150,75 @@ impl NodeFragments {
 
 impl MetricsIndex {
     fn build(tree: &FragmentTree) -> MetricsIndex {
-        let mut nodes: HashMap<NodeId, NodeFragments> = HashMap::new();
-        Self::visit(tree, |n, b, path, abs, mapped| {
-            let e = nodes.entry(n).or_default();
-            e.push(abs, mapped);
-            e.note_box(b, path, abs);
-        });
-        MetricsIndex { nodes }
+        let mut records: Vec<Record> = Vec::new();
+        let mut of_nodes = 0;
+        type Acc = Option<[f32; 6]>;
+        let mut stack: Vec<(&Fragment, Point, u32, u32, Acc)> = Vec::new();
+        let children = tree.root.children.iter().enumerate().rev();
+        stack.extend(children.map(|(i, c)| (c, Point::ZERO, NO_RECORD, i as u32, None)));
+        while let Some((frag, origin, parent, child, acc)) = stack.pop() {
+            let abs = frag.rect().translate(origin.x, origin.y);
+            let (node, inline_box, acc) = match frag {
+                Fragment::Box(b) => (
+                    b.node.filter(|_| b.pseudo.is_none()),
+                    Some(b.kind == BoxFragmentKind::Inline),
+                    rustomium_layout::accumulate_transform(acc, b, abs.origin()),
+                ),
+                Fragment::Text(t) => (t.node.filter(|_| t.pseudo.is_none()), None, acc),
+                Fragment::Line(_) => (None, None, acc),
+            };
+            let at = records.len() as u32;
+            of_nodes += usize::from(node.is_some());
+            records.push(Record {
+                parent,
+                child,
+                next: NO_RECORD,
+                node,
+                inline_box,
+                abs,
+                mapped: acc.map_or(abs, |m| rustomium_layout::map_rect(&m, abs)),
+            });
+            let children = frag.children().iter().enumerate().rev();
+            stack.extend(children.map(|(i, c)| (c, abs.origin(), at, i as u32, acc)));
+        }
+        let mut nodes: NodeMap<(u32, u32)> =
+            NodeMap::with_capacity_and_hasher(of_nodes, Default::default());
+        for i in 0..records.len() {
+            let Some(n) = records[i].node else { continue };
+            match nodes.entry(n) {
+                std::collections::hash_map::Entry::Vacant(e) => {
+                    e.insert((i as u32, i as u32));
+                }
+                std::collections::hash_map::Entry::Occupied(mut e) => {
+                    let last = std::mem::replace(&mut e.get_mut().1, i as u32);
+                    records[last as usize].next = i as u32;
+                }
+            }
+        }
+        MetricsIndex { records, nodes }
+    }
+
+    /// The fragments of `node`.
+    fn fragments(&self, node: NodeId) -> Option<NodeFragments> {
+        let mut out = NodeFragments::default();
+        let mut at = self.nodes.get(&node)?.0;
+        while let Some(r) = self.records.get(at as usize) {
+            out.push(r.abs, r.mapped);
+            out.note_box(r.inline_box, || self.path(at), r.abs);
+            at = r.next;
+        }
+        Some(out)
+    }
+
+    /// The child-index path of record `at` from the root.
+    fn path(&self, mut at: u32) -> Vec<u32> {
+        let mut path = Vec::new();
+        while let Some(r) = self.records.get(at as usize) {
+            path.push(r.child);
+            at = r.parent;
+        }
+        path.reverse();
+        path
     }
 
     /// The fragments of `node` alone (one walk, no index). The walk only
@@ -3139,7 +3227,7 @@ impl MetricsIndex {
     /// the boxes it is laid out in, which are generated by its ancestors
     /// (its containing blocks, the root for fixed and top-layer boxes).
     fn find(tree: &FragmentTree, dom: &Dom, node: NodeId) -> Option<NodeFragments> {
-        let mut ancestors = HashSet::new();
+        let mut ancestors = NodeSet::default();
         let mut todo = vec![node];
         while let Some(n) = todo.pop() {
             for p in [dom.parent(n), dom.flat_tree_parent(n)]
@@ -3151,6 +3239,7 @@ impl MetricsIndex {
                 }
             }
         }
+        let inline = |b: Option<&BoxFragment>| b.map(|b| b.kind == BoxFragmentKind::Inline);
         let mut out = NodeFragments::default();
         Self::visit_where(
             tree,
@@ -3158,21 +3247,16 @@ impl MetricsIndex {
             |n, b, path, abs, mapped| {
                 if n == node {
                     out.push(abs, mapped);
-                    out.note_box(b, path, abs);
+                    out.note_box(inline(b), || path.to_vec(), abs);
                 }
             },
         );
         #[cfg(debug_assertions)]
         {
-            let mut all = NodeFragments::default();
-            Self::visit(tree, |n, b, path, abs, mapped| {
-                if n == node {
-                    all.push(abs, mapped);
-                    all.note_box(b, path, abs);
-                }
-            });
+            let all = Self::build(tree).fragments(node).unwrap_or_default();
             debug_assert_eq!(
-                all.rects, out.rects,
+                (&all.rects, &all.transformed, &all.first, &all.block),
+                (&out.rects, &out.transformed, &out.first, &out.block),
                 "fragments of {node:?} outside its ancestors'"
             );
         }
@@ -3180,19 +3264,11 @@ impl MetricsIndex {
     }
 
     /// Calls `f(node, box, path, absolute rect, transformed rect)` for
-    /// every box and text fragment of a node (pseudo-elements excluded),
-    /// in the order of `walk` (pre-order, children in order); `path` is
-    /// the child-index path from the root.
-    fn visit<'t>(
-        tree: &'t FragmentTree,
-        f: impl FnMut(NodeId, Option<&'t BoxFragment>, &[u32], Rect, Rect),
-    ) {
-        Self::visit_where(tree, |_| true, f);
-    }
-
-    /// [`MetricsIndex::visit`], entering the fragments of a node (box
-    /// fragments with a node, pseudo-elements included) only where
-    /// `enter(node)`; anonymous fragments are always entered.
+    /// the box and text fragments of nodes (pseudo-elements excluded), in
+    /// the order of `walk` (pre-order, children in order); `path` is the
+    /// child-index path from the root. The fragments of a node (box
+    /// fragments with a node, pseudo-elements included) are entered only
+    /// where `enter(node)`, anonymous fragments always.
     fn visit_where<'t>(
         tree: &'t FragmentTree,
         enter: impl Fn(NodeId) -> bool,

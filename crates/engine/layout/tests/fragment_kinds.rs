@@ -65,7 +65,8 @@ fn lists_know_the_kinds_below_them() {
     let kinds = |id: &str| list_of(&tree, node(&dom, id)).kinds();
     let has = |id: &str, k: FragmentKinds| list_of(&tree, node(&dom, id)).has(k);
     assert_eq!(kinds("plain"), FragmentKinds::NONE);
-    assert_eq!(kinds("a"), FragmentKinds::STICKY);
+    let sticky = FragmentKinds::STICKY.union(FragmentKinds::LAYERS);
+    assert_eq!(kinds("a"), sticky);
     assert_eq!(kinds("b"), FragmentKinds::SCROLLS);
     assert_eq!(kinds("sc"), FragmentKinds::NONE);
     assert!(has("a", FragmentKinds::STICKY));
@@ -77,7 +78,8 @@ fn lists_know_the_kinds_below_them() {
     assert_eq!(kinds("d"), FragmentKinds::CONTAINER);
     let all = FragmentKinds::STICKY
         .union(FragmentKinds::SCROLLS)
-        .union(FragmentKinds::CONTAINER);
+        .union(FragmentKinds::CONTAINER)
+        .union(FragmentKinds::LAYERS);
     assert_eq!(tree.root.children.kinds(), all);
     assert_eq!(tree.stale_fragment_kinds(), None);
     // The passes find their boxes.
@@ -90,7 +92,8 @@ fn lists_forget_when_they_change() {
     let (dom, mut tree) = run(HTML, CSS);
     let all = FragmentKinds::STICKY
         .union(FragmentKinds::SCROLLS)
-        .union(FragmentKinds::CONTAINER);
+        .union(FragmentKinds::CONTAINER)
+        .union(FragmentKinds::LAYERS);
     assert_eq!(tree.root.children.kinds(), all);
     let (st, sc, long, fix) = (
         node(&dom, "st"),
@@ -223,4 +226,48 @@ fn wheel_scroll_containers_are_the_wheel_scrollable_ones() {
     assert_eq!(expected.len(), 1);
     assert_eq!(expected[0].node, node(&dom, "v"));
     assert_eq!(rustomium_layout::wheel_scroll_containers(&tree), expected);
+}
+
+#[test]
+fn lists_know_the_boxes_that_paint_apart() {
+    // (The painter checks in debug builds that it misses none.)
+    let css = "body { margin: 0 } div { display: block } #st { position: sticky }";
+    let (dom, tree) = run(
+        "<div id=flow><div id=f1><div id=f2></div></div></div>\
+         <div id=o><div style='opacity: .5'></div></div>\
+         <div id=p><div style='position: relative'></div></div>\
+         <div id=z style='display: flex'><div style='z-index: 1'></div></div>\
+         <div id=s><div id=st></div></div>",
+        css,
+    );
+    let has = |id: &str| list_of(&tree, node(&dom, id)).has(FragmentKinds::LAYERS);
+    assert!(!has("flow"));
+    for id in ["o", "p", "z", "s"] {
+        assert!(has(id), "{id}");
+    }
+    assert_eq!(tree.stale_fragment_kinds(), None);
+}
+
+#[test]
+fn lists_know_replaced_boxes_and_keep_a_mark_until_they_change() {
+    let html = "<div id=a><div id=a1><img id=i width=20 height=20></div></div>\
+                <div id=b><div id=sc><div id=long></div></div></div>";
+    let (dom, mut tree) = run(html, CSS);
+    let at = |id: &str| node(&dom, id);
+    assert!(list_of(&tree, at("a")).has(FragmentKinds::REPLACED));
+    assert!(!list_of(&tree, at("b")).has(FragmentKinds::REPLACED));
+    for id in ["a", "a1", "b", "sc"] {
+        assert!(!list_of(&tree, at(id)).mark(7), "{id}: not marked yet");
+        assert!(list_of(&tree, at(id)).mark(7), "{id}: marked");
+    }
+    // Another pass's mark is another one.
+    assert!(!list_of(&tree, at("a1")).mark(8));
+    assert!(!list_of(&tree, at("a1")).mark(7));
+    // A change of a fragment below forgets the marks above it only.
+    let offsets = HashMap::from([(at("sc"), (0.0, 120.0))]);
+    assert!(apply_scroll_offsets(&mut tree, &offsets));
+    assert!(!list_of(&tree, at("sc")).mark(7));
+    assert!(!list_of(&tree, at("b")).mark(7));
+    assert!(list_of(&tree, at("a")).mark(7));
+    assert!(list_of(&tree, at("a1")).mark(7));
 }

@@ -4403,6 +4403,8 @@ impl Stylist {
                 // What it touched: attributes of an element (the features
                 // whose tokens changed), or anything.
                 let t = match change {
+                    // Text: `:empty`, `:dir()`.
+                    DomChange::Data(n) if dom.element(n).is_none() => structural_touch,
                     DomChange::Data(n) if tokens_comparable => {
                         match (dom.element(n), previous.tokens_of(n)) {
                             (Some(e), Some(old)) => touches.id(HasTouch::attributes(
@@ -4417,8 +4419,6 @@ impl Stylist {
                     DomChange::Removed { .. } => removed_touch,
                     // Children inserted or removed (logged with those).
                     DomChange::Children(p) if tree_parents.contains(&p) => structural_touch,
-                    // Text: `:empty`, `:dir()`.
-                    DomChange::Data(n) if dom.element(n).is_none() => structural_touch,
                     _ => 0,
                 };
                 if t == 0 {

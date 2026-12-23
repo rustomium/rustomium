@@ -22,7 +22,7 @@ use std::sync::Arc;
 
 use rustomium_dom::{Dom, NodeId};
 use rustomium_gfx::{Affine, Color, DisplayList, Rect as GRect, Shape};
-use rustomium_layout::{Fragment, FragmentTree, Point, Rect};
+use rustomium_layout::{Fragment, FragmentKinds, FragmentTree, Point, Rect};
 use rustomium_paint::WidgetPainter;
 use rustomium_style::computed::ComputedValues;
 
@@ -149,12 +149,12 @@ pub(crate) fn frame_boxes(tree: &FragmentTree, frames: &[NodeId]) -> HashMap<Nod
     if frames.is_empty() {
         return out;
     }
-    let mut stack: Vec<(&Fragment, Point)> = tree
-        .root
-        .children
-        .iter()
-        .map(|c| (c, Point::ZERO))
-        .collect();
+    // (Only below lists that hold replaced boxes; in tree order from the
+    // last fragment.)
+    let mut stack: Vec<(&Fragment, Point)> = Vec::new();
+    if tree.root.children.has(FragmentKinds::REPLACED) {
+        stack.extend(tree.root.children.iter().map(|c| (c, Point::ZERO)));
+    }
     while let Some((frag, origin)) = stack.pop() {
         let abs = frag.rect().translate(origin.x, origin.y);
         if let Fragment::Box(b) = frag
@@ -166,8 +166,10 @@ pub(crate) fn frame_boxes(tree: &FragmentTree, frames: &[NodeId]) -> HashMap<Nod
             let content = abs.deflate(b.border).deflate(b.padding);
             out.insert(n, content);
         }
-        for c in frag.children() {
-            stack.push((c, abs.origin()));
+        if frag.subtree_has(FragmentKinds::REPLACED) {
+            for c in frag.children() {
+                stack.push((c, abs.origin()));
+            }
         }
     }
     out

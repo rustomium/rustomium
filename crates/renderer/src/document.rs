@@ -1112,7 +1112,6 @@ impl Document {
     /// Bookkeeping after the page ran: console output and DOM changes.
     pub(crate) fn after_script(&mut self) {
         let logging = self.logging;
-        let url = self.url.href();
         let Some((console, changed)) =
             self.with_page(|p| (p.take_console(), p.dom_version_changed()))
         else {
@@ -1139,7 +1138,7 @@ impl Document {
         }
         for m in console {
             if logging || std::env::var_os("RUSTOMIUM_TRACE_RENDERER").is_some() {
-                eprintln!("[console.{}] {}: {}", m.level, url, m.text);
+                eprintln!("[console.{}] {}: {}", m.level, self.url.href(), m.text);
             }
             if self.forward_console {
                 let mut out = self.outbox.borrow_mut();
@@ -2936,12 +2935,13 @@ impl Document {
         self.font_layout_seen = layout_count;
         let (wanted, registered) = {
             let engine = self.engine.borrow();
+            self.webfonts.add_rules(rules);
             let used = engine
                 .last_layout()
-                .map(crate::webfonts::used_text)
+                .map(|tree| self.webfonts.unseen_text(tree))
                 .unwrap_or_default();
             let mut fonts = engine.fonts.borrow_mut();
-            self.webfonts.wanted(rules, &used, &mut fonts)
+            self.webfonts.wanted(&used, &mut fonts)
         };
         if registered {
             self.fonts_changed();

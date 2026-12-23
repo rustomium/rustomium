@@ -394,7 +394,9 @@ struct ListInner {
     items: Vec<Fragment>,
     /// [`FragmentKinds`] of the subtrees with [`KINDS_KNOWN`] set, or 0:
     /// not computed since the list last changed.
-    kinds: std::sync::atomic::AtomicU8,
+    kinds: std::sync::atomic::AtomicU16,
+    /// See [`FragmentList::mark`] (0: none).
+    mark: std::sync::atomic::AtomicU32,
     /// The extent of [`FragmentList::extent`] (two `f32`s' bits), valid
     /// while `extent_known` is set: not computed since the list last
     /// changed otherwise.
@@ -407,7 +409,8 @@ impl Clone for ListInner {
         // (Cloned to be changed: see `deref_mut`.)
         ListInner {
             items: self.items.clone(),
-            kinds: std::sync::atomic::AtomicU8::new(0),
+            kinds: std::sync::atomic::AtomicU16::new(0),
+            mark: std::sync::atomic::AtomicU32::new(0),
             extent: std::sync::atomic::AtomicU64::new(0),
             extent_known: std::sync::atomic::AtomicBool::new(false),
         }
@@ -415,7 +418,7 @@ impl Clone for ListInner {
 }
 
 /// Set in [`ListInner::kinds`] when the other bits are valid.
-const KINDS_KNOWN: u8 = 0x80;
+const KINDS_KNOWN: u16 = 0x8000;
 
 /// How many lists below the one asked [`FragmentList::kinds`] looks into
 /// (deeper than layout nests fragments).
@@ -424,7 +427,7 @@ const KINDS_DEPTH: usize = crate::box_tree::MAX_DEPTH * 8;
 /// Which kinds of fragments a subtree holds (a set; see
 /// [`FragmentList::kinds`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct FragmentKinds(u8);
+pub struct FragmentKinds(u16);
 
 impl FragmentKinds {
     /// Nothing of note.
@@ -443,8 +446,16 @@ impl FragmentKinds {
     pub const SNAP_AREAS: FragmentKinds = FragmentKinds(32);
     /// Anchor-positioned boxes that follow scrolling ([`AnchorScroll`]).
     pub const ANCHORED: FragmentKinds = FragmentKinds(64);
+    /// Boxes of replaced elements (images, frames, form controls, ...).
+    pub const REPLACED: FragmentKinds = FragmentKinds(128);
+    /// Boxes with shadows.
+    pub const SHADOWS: FragmentKinds = FragmentKinds(256);
+    /// Boxes that may paint apart from the flow around them (in a layer
+    /// or stacking context of their own), and boxes with slots of such
+    /// boxes ([`BoxFragment::abspos_slots`]).
+    pub const LAYERS: FragmentKinds = FragmentKinds(512);
     /// Everything (what is assumed of subtrees too deep to look into).
-    pub const ALL: FragmentKinds = FragmentKinds(127);
+    pub const ALL: FragmentKinds = FragmentKinds(1023);
 
     /// Whether the sets have a kind in common.
     pub fn intersects(self, other: FragmentKinds) -> bool {
@@ -486,8 +497,31 @@ impl BoxFragment {
         if self.anchor_scroll.is_some() {
             k = k.union(FragmentKinds::ANCHORED);
         }
+        if self.kind == BoxFragmentKind::Replaced {
+            k = k.union(FragmentKinds::REPLACED);
+        }
+        if !bg.box_shadow.is_empty() {
+            k = k.union(FragmentKinds::SHADOWS);
+        }
+        if self.transform.is_some() || self.abspos_slots.is_some() || may_layer(&self.style) {
+            k = k.union(FragmentKinds::LAYERS);
+        }
         k
     }
+}
+
+/// Whether a box with `style` may paint in a layer of its own (more boxes
+/// than do: `z-index` only counts for some).
+fn may_layer(style: &ComputedValues) -> bool {
+    style.position != rustomium_style::computed::Position::Static
+        || style.opacity < 1.0
+        || style.z_index.is_some()
+        || style.transforms.is_transformed()
+        || style.svg.filter.is_some()
+        || style.svg.clip_shape.is_some()
+        || style.compositing.creates_stacking_context()
+        || style.compositing.will_change("z-index")
+        || !style.backgrounds.mask.layers.is_none()
 }
 
 impl Fragment {
@@ -611,16 +645,26 @@ impl FragmentList {
         })
     }
 
+    /// Marks the list with `mark` until it or anything below it changes,
+    /// and returns whether it had that mark. For work done once per
+    /// fragment over a series of layouts: a pass that looks at everything
+    /// below the lists it marks finds the lists it has not seen since in
+    /// the next layout (one mark at a time; the marks of different passes
+    /// must differ, 0 is none).
+    pub fn mark(&self, mark: u32) -> bool {
+        self.0.mark.swap(mark, std::sync::atomic::Ordering::Relaxed) == mark
+    }
+
     /// The kinds the list remembers (`None`: not computed since it last
     /// changed), to put back with [`FragmentList::restore_kinds`] after a
     /// change that cannot alter them.
-    pub(crate) fn remembered_kinds(&self) -> Option<u8> {
+    pub(crate) fn remembered_kinds(&self) -> Option<u16> {
         let known = self.0.kinds.load(std::sync::atomic::Ordering::Relaxed);
         (known & KINDS_KNOWN != 0).then_some(known)
     }
 
     /// Puts back what [`FragmentList::remembered_kinds`] returned.
-    pub(crate) fn restore_kinds(&mut self, known: u8) {
+    pub(crate) fn restore_kinds(&mut self, known: u16) {
         self.0
             .kinds
             .store(known, std::sync::atomic::Ordering::Relaxed);
@@ -647,6 +691,12 @@ impl FragmentList {
         }
         if !style.scroll.snap_align.is_none() {
             k = k.union(FragmentKinds::SNAP_AREAS);
+        }
+        if !bg.box_shadow.is_empty() {
+            k = k.union(FragmentKinds::SHADOWS);
+        }
+        if may_layer(style) {
+            k = k.union(FragmentKinds::LAYERS);
         }
         k
     }
@@ -734,6 +784,7 @@ impl std::ops::DerefMut for FragmentList {
         let inner = Arc::make_mut(&mut self.0);
         *inner.kinds.get_mut() = 0;
         *inner.extent_known.get_mut() = false;
+        *inner.mark.get_mut() = 0;
         &mut inner.items
     }
 }

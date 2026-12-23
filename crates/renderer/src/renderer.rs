@@ -174,6 +174,8 @@ pub(crate) fn custom_scheme_request(document: &Url, url: &Url) -> Option<FetchRe
 /// Entry point of a renderer (see [`crate::spawn_renderer`]).
 pub fn renderer_main(endpoint: Endpoint<FromRenderer, ToRenderer>) {
     let Endpoint { sender, receiver } = endpoint;
+    // The next page of the site runs mostly the same scripts.
+    rustomium_script::keep_code_images();
     // `navigator.userAgentData`'s `platformVersion`.
     rustomium_base::client_hints::set_os_build(rustomium_ipc::os::os_build());
     // `prefers-reduced-motion: reduce` (the user's preference, passed down
@@ -2497,12 +2499,14 @@ impl Renderer {
         let (calls, console, document, url) = match self.doc.as_ref() {
             Some(doc) => {
                 let mut out = doc.outbox.borrow_mut();
-                (
-                    std::mem::take(&mut out.host_calls),
-                    std::mem::take(&mut out.console),
-                    doc.generation,
-                    doc.url.href(),
-                )
+                let calls = std::mem::take(&mut out.host_calls);
+                // (This runs after every task: most have no calls.)
+                let url = if calls.is_empty() {
+                    String::new()
+                } else {
+                    doc.url.href()
+                };
+                (calls, std::mem::take(&mut out.console), doc.generation, url)
             }
             None => (Vec::new(), Vec::new(), 0, String::new()),
         };

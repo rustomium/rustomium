@@ -806,6 +806,18 @@ fn computed_style_has_custom_properties() {
     let _ = r.shutdown();
 }
 
+#[test]
+fn computed_style_declarations_and_rectangles() {
+    let r = renderer(true);
+    let out = load(&r, &page_url("computed-style-live.html"));
+    assert_eq!(
+        out.title,
+        "30px rgb(1, 2, 3) 30px undefined true true true 30px true 40px rgb(1, 2, 3) true \
+         NoModificationAllowedError true true true 45 7 0 true 3 0 true"
+    );
+    let _ = r.shutdown();
+}
+
 /// Rules added with insertRule() are parsed one by one: a rule left open
 /// does not swallow the rules inserted after it (x.com's post composer
 /// lost its icon sizes, and the icons filled the toolbar).
