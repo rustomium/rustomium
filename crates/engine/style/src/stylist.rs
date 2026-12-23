@@ -5087,6 +5087,73 @@ impl Stylist {
         )
     }
 
+    /// `previous`, current styles of the document, with the elements of
+    /// `display: none` subtrees styled too, as with
+    /// [`ResolveOptions::style_hidden`]: of the outermost such subtree
+    /// around `node`, or of all of them (`None`). `None` when this cannot
+    /// be done (the caller resolves everything), or when `node` is in none.
+    pub fn style_hidden_subtrees(
+        &mut self,
+        dom: &Dom,
+        document: NodeId,
+        device: &Device,
+        options: ResolveOptions<'_>,
+        previous: &ComputedStyles,
+        node: Option<NodeId>,
+    ) -> Option<ComputedStyles> {
+        let hidden = |n: NodeId| {
+            previous
+                .element_styles(n)
+                .is_some_and(|s| s.primary.display == Display::None)
+        };
+        let mut roots = Vec::new();
+        match node {
+            Some(n) => {
+                let mut at = dom.flat_tree_parent(n);
+                while let Some(a) = at {
+                    if hidden(a) {
+                        roots = vec![a];
+                    }
+                    at = dom.flat_tree_parent(a);
+                }
+                if roots.is_empty() {
+                    return None;
+                }
+            }
+            // (Those inside others are left out as such.)
+            None if dom.has_shadow_roots() => {
+                roots.extend(dom.shadow_including_descendants(document));
+                roots.retain(|&n| hidden(n));
+            }
+            None => roots.extend(dom.descendants(document).filter(|&n| hidden(n))),
+        }
+        let env = self.incremental_env(dom, document, device, &options, previous, false)?;
+        if env.shadow.len() != previous.shadow.len()
+            || env
+                .shadow
+                .iter()
+                .any(|(r, d)| previous.shadow.get(r).is_none_or(|p| !Arc::ptr_eq(p, d)))
+        {
+            return fallback("shadow rule maps changed");
+        }
+        let has_matches = previous.has_matches.clone();
+        self.restyle_roots(
+            dom,
+            device,
+            ResolveOptions {
+                style_hidden: true,
+                ..options
+            },
+            previous,
+            env,
+            has_matches,
+            roots,
+            Vec::new(),
+            Default::default(),
+            Default::default(),
+        )
+    }
+
     /// The checks and rule maps of an incremental restyle.
     fn incremental_env(
         &mut self,
@@ -5372,7 +5439,7 @@ impl Stylist {
             known_revalidation: None,
             cascade_scratch: Default::default(),
             blocks_buf: Vec::new(),
-            style_hidden: false,
+            style_hidden: options.style_hidden,
         };
         let remove_subtree = |out: &mut ComputedStyles, r: NodeId| {
             if dom.has_shadow_roots() {
@@ -6857,8 +6924,10 @@ impl<'a> Resolver<'a, '_> {
         };
         let inv = self.inv;
         // Whether an element with these styles has its children styled.
+        let style_hidden = self.style_hidden;
         let descends = |element: NodeId, style: &ComputedValues| {
             style.display != Display::None
+                || style_hidden
                 || dom
                     .descendants(element)
                     .any(|d| dom.element(d).map(|e| &e.namespace) == Some(&Some(Namespace::Svg)))

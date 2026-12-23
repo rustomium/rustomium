@@ -163,6 +163,17 @@ impl LayoutKey {
     }
 }
 
+/// Styles that include unrendered elements (see [`Engine::hidden_styles`]).
+struct HiddenStyles {
+    /// The key and the container sizes (their generation) they were
+    /// resolved with.
+    key: LayoutKey,
+    containers: u64,
+    styles: ComputedStyles,
+    /// Of every `display: none` subtree (else of one).
+    all: bool,
+}
+
 /// Style, layout and paint state of one document.
 pub(crate) struct Engine {
     pub(crate) stylist: Stylist,
@@ -330,9 +341,8 @@ pub(crate) struct Engine {
     /// valid for one set of layout inputs (see
     /// [`Engine::computed_style_property`]).
     computed_cache: ComputedCache,
-    /// See [`Engine::hidden_styles`]: the styles, for the key and the
-    /// container sizes (their generation) they were resolved with.
-    hidden_cache: Option<(LayoutKey, u64, ComputedStyles)>,
+    /// See [`Engine::hidden_styles`].
+    hidden_cache: Option<HiddenStyles>,
     /// Resolves done by [`Engine::hidden_styles`] (for tests).
     pub(crate) hidden_resolves: u64,
     /// Display items of stacking contexts kept between paints.
@@ -880,11 +890,13 @@ impl Engine {
     /// The styles of the document with its `display: none` subtrees
     /// styled too (they are not otherwise), resolved on the side (a copy
     /// of the timeline; nothing live changes) and kept while the inputs
-    /// stay the same. Every unrendered element is styled by one resolve:
-    /// scripts read the computed styles of every element of the document
-    /// (ad scripts looking for overlays do `querySelectorAll('*')`, which
-    /// includes `<head>` and its children); one resolve per element made
-    /// that quadratic. `None` if `node` is not in `document`.
+    /// stay the same. The first read styles the subtree around `node`
+    /// only (scripts that alternate changes and reads of a hidden menu),
+    /// a read in another one every unrendered element: scripts read the
+    /// computed styles of every element of the document (ad scripts
+    /// looking for overlays do `querySelectorAll('*')`, which includes
+    /// `<head>` and its children); one resolve per element made that
+    /// quadratic. `None` if `node` is not in `document`.
     fn hidden_styles(
         &mut self,
         dom: &Dom,
@@ -899,32 +911,53 @@ impl Engine {
         let containers = self.container_generation;
         let fresh = self
             .hidden_cache
-            .as_ref()
-            .is_some_and(|(k, c, _)| k.same_styles(&key) && *c == containers);
-        if !fresh {
-            self.hidden_resolves += 1;
-            let timeline = RefCell::new(self.timeline.borrow().clone());
-            let device = crate::document::device(self.viewport);
-            let styles = self.stylist.resolve_with(
-                dom,
-                document,
-                &device,
-                ResolveOptions {
-                    state: &crate::forms::FormElementState {
-                        base: &self.element_state,
-                        dom,
-                        ui: &self.forms,
-                        visited: &self.visited_links,
-                    },
-                    timeline: Some(&timeline),
-                    container_sizes: Some(&self.container_sizes),
-                    style_hidden: true,
-                    ..ResolveOptions::default()
-                },
-            );
-            self.hidden_cache = Some((key, containers, styles));
-        }
-        self.hidden_cache.as_ref().map(|(_, _, s)| s)
+            .take()
+            .filter(|h| h.key.same_styles(&key) && h.containers == containers);
+        let kept = match fresh {
+            Some(h) if h.all || h.styles.element_styles(node).is_some() => {
+                return Some(&self.hidden_cache.insert(h).styles);
+            }
+            fresh => fresh,
+        };
+        self.hidden_resolves += 1;
+        let one = kept.is_none().then_some(node);
+        let previous = match kept {
+            Some(h) => Some(h.styles),
+            None => self.ensure_styles(dom, document).cloned(),
+        };
+        let timeline = RefCell::new(self.timeline.borrow().clone());
+        let device = crate::document::device(self.viewport);
+        let state = crate::forms::FormElementState {
+            base: &self.element_state,
+            dom,
+            ui: &self.forms,
+            visited: &self.visited_links,
+        };
+        let options = || ResolveOptions {
+            state: &state,
+            timeline: Some(&timeline),
+            container_sizes: Some(&self.container_sizes),
+            style_hidden: true,
+            ..ResolveOptions::default()
+        };
+        let part = previous.and_then(|p| {
+            self.stylist
+                .style_hidden_subtrees(dom, document, &device, options(), &p, one)
+        });
+        let (styles, all) = match part {
+            Some(styles) => (styles, one.is_none()),
+            None => {
+                let styles = self.stylist.resolve_with(dom, document, &device, options());
+                (styles, true)
+            }
+        };
+        let hidden = HiddenStyles {
+            key,
+            containers,
+            styles,
+            all,
+        };
+        Some(&self.hidden_cache.insert(hidden).styles)
     }
 
     /// `RUSTOMIUM_VERIFY_STYLE=1`: compares `styles` (after an incremental
@@ -5167,9 +5200,10 @@ mod tests {
         read(&mut engine, &dom, "visibility");
         // (The first elements, `<html>` and `<head>`'s, are not in a size
         // container: answered from the styles alone; the first that is
-        // lays the document out, measuring the containers: once more.)
-        assert_eq!(engine.hidden_resolves, 2);
-        // A DOM change: one more, and no stale values.
+        // lays the document out, measuring the containers: once more, for
+        // its subtree, then for all.)
+        assert_eq!(engine.hidden_resolves, 3);
+        // A DOM change: again, and no stale values.
         let h = by_id(&dom, document, "h7");
         let b = by_id(&dom, document, "b7");
         let color = |e: &mut Engine, dom: &Dom| {
@@ -5178,14 +5212,15 @@ mod tests {
         assert_eq!(color(&mut engine, &dom).as_deref(), Some("rgb(1, 2, 3)"));
         dom.set_attribute(h, "class", "h on");
         assert_eq!(color(&mut engine, &dom).as_deref(), Some("rgb(9, 9, 9)"));
+        assert_eq!(engine.hidden_resolves, 4, "the subtree");
         read(&mut engine, &dom, "display");
-        assert_eq!(engine.hidden_resolves, 3);
+        assert_eq!(engine.hidden_resolves, 5, "every subtree");
         // Laid-out queries: the layout is current (the elements are in size
         // containers: their queries forced it already).
         for &n in &elements {
             engine.computed_style_property(&dom, document, n, None, "width", true);
         }
-        assert_eq!(engine.hidden_resolves, 3);
+        assert_eq!(engine.hidden_resolves, 5);
     }
 
     #[test]
