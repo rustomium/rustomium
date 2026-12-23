@@ -466,9 +466,7 @@ pub(crate) type AgentSlot =
 
 /// The policies of a response.
 fn policies_of(served: &crate::wpt_serve::Served) -> rustomium_bindings::policies::Policies {
-    rustomium_bindings::policies::Policies::from_headers(&served.url, &|name| {
-        served.header(name).map(str::to_owned)
-    })
+    rustomium_bindings::policies::Policies::from_headers(&served.url, &|name| served.combined(name))
 }
 
 /// What a service worker answered to the request of a script.
@@ -693,9 +691,9 @@ impl Host for WptHost {
                 ..rustomium_script::FrameDocument::new(url, text)
             }));
         }
-        if let Some(served) = crate::wpt_serve::serve(&self.root, url) {
+        if let Some(served) = crate::wpt_serve::serve_page(&self.root, &self.url, url) {
             let policies = policies_of(&served);
-            if !policies.is_empty() {
+            if !policies.is_empty() || crate::wpt_py::is_document(&served) {
                 let source = String::from_utf8_lossy(&served.body).into_owned();
                 return FetchResponse::Document(Box::new(rustomium_script::FrameDocument {
                     policies,
@@ -713,7 +711,7 @@ impl Host for WptHost {
         options: rustomium_script::FrameOptions,
     ) -> FetchResponse {
         if options.csp.is_some()
-            && let Some(served) = crate::wpt_serve::serve(&self.root, url)
+            && let Some(served) = crate::wpt_serve::serve_page(&self.root, &self.url, url)
             && rustomium_csp::pending::check(options.csp.as_deref(), url, &served.url)
         {
             return FetchResponse::Failed;
@@ -1183,7 +1181,7 @@ impl rustomium_bindings::workers::WorkerEnvironment for WptWorkerEnv {
         &self,
         request: &rustomium_bindings::workers::ScriptRequest,
     ) -> Result<rustomium_bindings::workers::ScriptResponse, String> {
-        let served = crate::wpt_serve::serve(&self.root, &request.url)
+        let served = crate::wpt_serve::serve_page(&self.root, &request.client_url, &request.url)
             .ok_or_else(|| format!("404 {}", request.url))?;
         if rustomium_csp::pending::check(request.csp.as_deref(), &request.url, &served.url) {
             return Err("blocked by the Content Security Policy".into());

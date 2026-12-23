@@ -53,6 +53,17 @@ impl Served {
             .map(|(_, v)| v.as_str())
     }
 
+    /// The values of all the headers of that name.
+    pub(crate) fn combined(&self, name: &str) -> Option<String> {
+        let values: Vec<&str> = self
+            .headers
+            .iter()
+            .filter(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str())
+            .collect();
+        (!values.is_empty()).then(|| values.join(", "))
+    }
+
     pub(crate) fn content_type(&self) -> String {
         self.header("content-type").unwrap_or("").to_owned()
     }
@@ -244,9 +255,12 @@ pub(crate) fn serve(root: &Path, url: &str) -> Option<Served> {
             Some(crate::wpt::substitute(&h, url))
         });
         if let Some(h) = own {
+            // (A name that comes twice is sent twice, in place of ours.)
+            let mut named = std::collections::HashSet::new();
             for line in h.lines() {
                 if let Some((k, v)) = line.split_once(':') {
-                    set_header(&mut headers, k.trim(), v.trim(), false);
+                    let again = !named.insert(k.trim().to_ascii_lowercase());
+                    set_header(&mut headers, k.trim(), v.trim(), again);
                 }
             }
         }
@@ -304,13 +318,26 @@ pub(crate) fn origin_of(url: &str) -> Option<String> {
 }
 
 /// Whether a response passes the CORS check for a request from `origin`
-/// (Fetch §4.9, without credentials handling beyond `*`).
+/// (Fetch §4.9).
 fn cors_ok(served: &Served, origin: &str, credentials: bool) -> bool {
-    match served.header("access-control-allow-origin") {
-        Some("*") => !credentials,
+    let allowed = match served.header("access-control-allow-origin") {
+        Some("*") => return !credentials,
         Some(o) => o.trim() == origin,
         None => false,
-    }
+    };
+    let with = served.header("access-control-allow-credentials");
+    allowed && (!credentials || with == Some("true"))
+}
+
+/// The document or worker script at `url`: a file, or from a handler.
+pub(crate) fn serve_page(root: &Path, client_url: &str, url: &str) -> Option<Served> {
+    let request = NetRequest {
+        method: "GET".into(),
+        url: url.to_owned(),
+        ..NetRequest::default()
+    };
+    let origin = origin_of(client_url).unwrap_or_default();
+    crate::wpt_py::handle(root, &origin, &request).or_else(|| serve(root, url))
 }
 
 /// The server's response to `request` (`None`: 404), once its digest and

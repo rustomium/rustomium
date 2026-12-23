@@ -218,7 +218,9 @@ pub(crate) fn handle(root: &Path, client_origin: &str, request: &NetRequest) -> 
                 Some("message") => message(url, &p),
                 Some("status-reconnect") => status_reconnect(url, &p),
                 Some("cache-control") => event_stream_file(root, url, "cache-control", request),
-                Some("redirect") => redirect(root, client_origin, request, &p)?,
+                Some("redirect") => {
+                    redirect(root, client_origin, request, &p, "location", "status")?
+                }
                 _ => served(url, 200, Vec::new(), Vec::new()),
             };
             inner
@@ -370,7 +372,45 @@ pub(crate) fn handle(root: &Path, client_origin: &str, request: &NetRequest) -> 
             let body = format!("{{\"accept\": \"{accept}\"}}");
             Some(served(url, 200, headers, body.into_bytes()))
         }
-        "/common/redirect.py" => redirect(root, client_origin, request, &p),
+        "/common/redirect.py" => redirect(root, client_origin, request, &p, "location", "status"),
+        "/service-workers/service-worker/resources/redirect.py" => {
+            redirect(root, client_origin, request, &p, "Redirect", "Status")
+        }
+        "/service-workers/service-worker/resources/fetch-access-control.py" => {
+            fetch_access_control(url, request, &p)
+        }
+        "/service-workers/service-worker/resources/service-worker-csp-worker.py" => {
+            // (The scripts are in the handler's own source.)
+            let (name, policy) = match p.text("directive")?.as_str() {
+                "default" => ("bodyDefault", "default-src 'self'"),
+                "script" => ("bodyScript", "script-src 'self'"),
+                "connect" => ("bodyConnect", "connect-src 'self'"),
+                _ => return None,
+            };
+            let source = std::fs::read_to_string(root.join(&path[1..])).ok()?;
+            let body = source.split_once(&format!("{name} = b'''"))?.1;
+            let body = body.split_once("'''")?.0.as_bytes().to_vec();
+            let headers = vec![
+                ("Content-Type", "application/javascript".to_owned()),
+                ("Content-Security-Policy", policy.to_owned()),
+            ];
+            Some(served(url, 200, headers, body))
+        }
+        "/service-workers/service-worker/resources/sandboxed-iframe-fetch-event-iframe.py" => {
+            let mut headers = vec![("Content-Type", "text/html".to_owned())];
+            let file = if p.has("test") {
+                "sample.js"
+            } else {
+                if let Some(sandbox) = p.text("sandbox") {
+                    headers.push(("Content-Security-Policy", format!("sandbox {sandbox}")));
+                }
+                "sandboxed-iframe-fetch-event-iframe.html"
+            };
+            let file = root
+                .join("service-workers/service-worker/resources")
+                .join(file);
+            Some(served(url, 200, headers, std::fs::read(file).ok()?))
+        }
         "/xhr/resources/content-in-chunks.py" => {
             let mut body = Vec::new();
             for c in p.all("chunk") {
@@ -540,11 +580,36 @@ fn signed(url: &str, digest: &str, components: &str, signature: &str, body: &[u8
 /// `common/redirect.py?location=…`: the redirect is followed here (the
 /// in-process server's responses are final), so the response is the
 /// target's, at the target URL.
-fn redirect(root: &Path, client_origin: &str, request: &NetRequest, p: &Params) -> Option<Served> {
-    let location = p.text("location")?;
+/// The image `fetch-access-control.py` sends.
+const PNG_IMAGE: &[u8] = b"\
+    \x89\x50\x4e\x47\x0d\x0a\x1a\x0a\x00\x00\x00\x0d\x49\x48\x44\x52\x00\x00\x00\x10\
+    \x00\x00\x00\x10\x08\x06\x00\x00\x00\x1f\xf3\xff\x61\x00\x00\x00\x01\x73\x52\x47\
+    \x42\x00\xae\xce\x1c\xe9\x00\x00\x00\x04\x67\x41\x4d\x41\x00\x00\xb1\x8f\x0b\xfc\
+    \x61\x05\x00\x00\x00\x09\x70\x48\x59\x73\x00\x00\x0e\xc4\x00\x00\x0e\xc4\x01\x95\
+    \x2b\x0e\x1b\x00\x00\x00\x21\x49\x44\x41\x54\x38\x4f\x63\x7c\x2b\xa3\xf2\x9f\x81\
+    \x02\xc0\x04\xa5\xc9\x06\xa3\x06\x8c\x1a\x00\x02\xa3\x06\x0c\xbc\x01\x0c\x0c\x00\
+    \x12\xca\x02\x4c\x55\xae\x9e\x64\x00\x00\x00\x00\x49\x45\x4e\x44\xae\x42\x60\x82";
+
+/// Whether `served` is a page a handler made (there is no file to read).
+pub(crate) fn is_document(served: &Served) -> bool {
+    path_of(&served.url).ends_with(".py")
+        && served.status == 200
+        && served.content_type().starts_with("text/html")
+}
+
+/// Redirects to the parameter `to`, with the status in `status`.
+fn redirect(
+    root: &Path,
+    client_origin: &str,
+    request: &NetRequest,
+    p: &Params,
+    to: &str,
+    status: &str,
+) -> Option<Served> {
+    let location = p.text(to)?;
     let target = join(&request.url, &location)?;
     let status = p
-        .text("status")
+        .text(status)
         .and_then(|s| s.parse().ok())
         .unwrap_or(302u16);
     let mut r = NetRequest {
@@ -559,6 +624,44 @@ fn redirect(root: &Path, client_origin: &str, request: &NetRequest, p: &Params) 
         handle(root, client_origin, &r).or_else(|| crate::wpt_serve::serve(root, &target))?;
     s.url = target.split('#').next().unwrap_or(&target).to_owned();
     Some(s)
+}
+
+/// `fetch-access-control.py`, without its videos and authentication.
+fn fetch_access_control(url: &str, request: &NetRequest, p: &Params) -> Option<Served> {
+    if ["Auth", "AuthFail", "VIDEO"].iter().any(|k| p.has(k)) {
+        return None;
+    }
+    let mut headers = vec![("X-ServiceWorker-ServerHeader", "SetInTheServer".to_owned())];
+    for (parameter, name) in [
+        ("ACAOrigin", "Access-Control-Allow-Origin"),
+        ("ACAHeaders", "Access-Control-Allow-Headers"),
+        ("ACAMethods", "Access-Control-Allow-Methods"),
+        ("ACACredentials", "Access-Control-Allow-Credentials"),
+        ("ACEHeaders", "Access-Control-Expose-Headers"),
+    ] {
+        headers.extend(p.text(parameter).map(|v| (name, v)));
+    }
+    if p.has("PNGIMAGE") {
+        headers.push(("Content-Type", "image/png".to_owned()));
+        return Some(served(url, 200, headers, PNG_IMAGE.to_vec()));
+    }
+    let get: serde_json::Map<String, serde_json::Value> = query(url)
+        .into_iter()
+        .map(|(k, v)| (k, String::from_utf8_lossy(&v).into_owned().into()))
+        .collect();
+    let sent: serde_json::Map<String, serde_json::Value> = request
+        .headers
+        .iter()
+        .map(|(k, v)| (k.clone(), v.clone().into()))
+        .collect();
+    let body = String::from_utf8_lossy(request.body.as_deref().unwrap_or_default()).into_owned();
+    let data = serde_json::json!({
+        "jsonpResult": "success", "method": request.method, "headers": sent, "body": body,
+        "files": [], "GET": get, "POST": {}, "username": "undefined", "password": "undefined",
+        "cookie": "undefined",
+    });
+    let body = format!("report( {data} )").into_bytes();
+    Some(served(url, 200, headers, body))
 }
 
 fn join(base: &str, rel: &str) -> Option<String> {
