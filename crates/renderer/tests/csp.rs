@@ -345,7 +345,7 @@ fn only_what_the_policy_allows_is_requested() {
             "connect-src cdn/a.txt",
             "connect-src cdn/beacon",
             "connect-src cdn/events",
-            "connect-src ws",
+            "connect-src cdn/socket",
             "events error",
             "fetch back ok",
             "fetch cdn TypeError",
@@ -354,7 +354,7 @@ fn only_what_the_policy_allows_is_requested() {
             "font-src cdn/evil.woff",
             "frame /frame.html",
             "frame-src /to-cdn/frame.html",
-            "frame-src cdn/evil.html",
+            "frame-src cdn",
             "img-src /to-cdn/bg.png",
             "img-src /to-cdn/img.png",
             "img-src cdn/evil-bg.png",
@@ -367,7 +367,7 @@ fn only_what_the_policy_allows_is_requested() {
             "module worker error",
             "module worker error",
             "module worker imported",
-            "object-src cdn/evil-object.html",
+            "object-src cdn",
             "ran 3",
             "script-src-elem /to-cdn/lib.js",
             "script-src-elem cdn/evil.js",
@@ -377,7 +377,9 @@ fn only_what_the_policy_allows_is_requested() {
             "style-src-elem cdn/evil.css",
             "worker says TypeError",
             "worker says worker",
+            "worker-src /to-cdn/empty.js",
             "worker-src blob",
+            "worker-src data",
         ]
     );
 }

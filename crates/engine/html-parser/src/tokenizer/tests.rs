@@ -306,10 +306,11 @@ fn processing_instructions() {
 
 #[test]
 fn duplicate_attributes_keep_first() {
-    assert_eq!(
-        toks("<a x=1 X=2 y>"),
-        vec![start("a", &[("x", "1"), ("y", "")])]
-    );
+    let Token::StartTag(mut tag) = start("a", &[("x", "1"), ("y", "")]) else {
+        unreachable!();
+    };
+    tag.duplicate_attributes = true;
+    assert_eq!(toks("<a x=1 X=2 y>"), vec![Token::StartTag(tag)]);
     assert_eq!(codes("<a x=1 X=2>"), vec![ErrorCode::DuplicateAttribute]);
 }
 
