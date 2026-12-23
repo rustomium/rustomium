@@ -174,6 +174,8 @@ pub(crate) fn custom_scheme_request(document: &Url, url: &Url) -> Option<FetchRe
 /// Entry point of a renderer (see [`crate::spawn_renderer`]).
 pub fn renderer_main(endpoint: Endpoint<FromRenderer, ToRenderer>) {
     let Endpoint { sender, receiver } = endpoint;
+    // The next page of the site runs mostly the same scripts.
+    rustomium_script::keep_code_images();
     // `navigator.userAgentData`'s `platformVersion`.
     rustomium_base::client_hints::set_os_build(rustomium_ipc::os::os_build());
     // `prefers-reduced-motion: reduce` (the user's preference, passed down

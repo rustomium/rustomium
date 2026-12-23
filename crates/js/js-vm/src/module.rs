@@ -16,6 +16,7 @@ use oxide_js_gc::Tracer;
 use oxide_js_parser::ast::ImportPhase;
 
 use crate::heap::{EnvKind, trace_value};
+use crate::imagestore;
 use crate::interp::{Frame, Outcome};
 use crate::object::{CallCtx, JsObject, NamespaceData, ObjectKind, RealmId};
 use crate::props::PropertyDescriptor;
@@ -286,32 +287,48 @@ impl Vm {
         self.call(&parse, json, &[Value::str(source)])
     }
 
+    /// The code of module `source` from the image that an earlier VM of
+    /// this process left ([`imagestore`]).
+    fn module_from_image(&mut self, source: &str) -> Option<(Rc<CodeBlock>, ModuleInfo)> {
+        let (image, cacheable) = imagestore::get(imagestore::Kind::Module, source)?;
+        let (code, info) = oxide_js_bytecode::image::decode_module(image, source)?;
+        if cacheable {
+            self.code_cache
+                .insert_module(code.source.clone(), &code, &info);
+        }
+        Some((code, info))
+    }
+
     /// Parses and registers a module and loads its dependencies.
     pub fn add_module(&mut self, path: String, source: &str) -> JsResult<u32> {
         let (code, info) = match self.code_cache.module(source) {
             Some(cached) => cached,
-            None => {
-                let program = match oxide_js_parser::parse_module(source) {
-                    Ok(p) => p,
-                    Err(e) => {
-                        return Err(self.throw_error(ErrorType::Syntax, &e.describe(source)));
-                    }
-                };
-                let cacheable = crate::codecache::cacheable(&program);
-                let text: Rc<str> = Rc::from(source);
-                let (code, info) =
-                    match oxide_js_bytecode::compile_module_lazy(program, text.clone()) {
-                        Ok(r) => r,
-                        Err(e) => return Err(self.throw_error(ErrorType::Syntax, &e.message)),
+            None => match self.module_from_image(source) {
+                Some(kept) => kept,
+                None => {
+                    let program = match oxide_js_parser::parse_module(source) {
+                        Ok(p) => p,
+                        Err(e) => {
+                            return Err(self.throw_error(ErrorType::Syntax, &e.describe(source)));
+                        }
                     };
-                if cacheable {
-                    self.code_cache.insert_module(text, &code, &info);
-                } else {
-                    self.code_cache
-                        .not_cacheable(crate::codecache::Kind::Module, source.len());
+                    let cacheable = crate::codecache::cacheable(&program);
+                    let text: Rc<str> = Rc::from(source);
+                    let (code, info) =
+                        match oxide_js_bytecode::compile_module_lazy(program, text.clone()) {
+                            Ok(r) => r,
+                            Err(e) => return Err(self.throw_error(ErrorType::Syntax, &e.message)),
+                        };
+                    imagestore::compiled(imagestore::Kind::Module, source, cacheable);
+                    if cacheable {
+                        self.code_cache.insert_module(text, &code, &info);
+                    } else {
+                        self.code_cache
+                            .not_cacheable(crate::codecache::Kind::Module, source.len());
+                    }
+                    (code, info)
                 }
-                (code, info)
-            }
+            },
         };
         let idx = self.modules.len() as u32;
         let requests = info.requests.clone();

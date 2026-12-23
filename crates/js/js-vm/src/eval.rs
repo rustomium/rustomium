@@ -9,6 +9,7 @@ use oxide_js_bytecode::code::{CodeBlock, EvalInfo};
 use oxide_js_parser::ast::{ExprKind, StmtKind};
 use oxide_js_parser::{EvalContext, Goal, ParseOptions};
 
+use crate::imagestore;
 use crate::interp::{Frame, Outcome};
 use crate::object::{ObjectKind, RealmId};
 use crate::value::{JsStr, ObjRef, Value};
@@ -44,22 +45,10 @@ impl Vm {
             Some(c) => c,
             None => {
                 let traced = crate::trace::active().map(|h| (h, std::time::Instant::now()));
-                let program = match oxide_js_parser::parse_script(source) {
-                    Ok(p) => p,
-                    Err(e) => return Err(ScriptError::Syntax(e.describe(source))),
+                let code = match self.script_from_image(source) {
+                    Some(c) => c,
+                    None => self.compile_script(source)?,
                 };
-                let text: Rc<str> = Rc::from(source);
-                let cacheable = crate::codecache::cacheable(&program);
-                let code = match oxide_js_bytecode::compile_script_lazy(program, text.clone()) {
-                    Ok(c) => c,
-                    Err(e) => return Err(ScriptError::Syntax(e.message)),
-                };
-                if cacheable {
-                    self.code_cache.insert_script(text, &code);
-                } else {
-                    self.code_cache
-                        .not_cacheable(crate::codecache::Kind::Script, source.len());
-                }
                 if let Some((h, start)) = traced {
                     (h.record)(
                         crate::trace::EngineWork::CompileScript,
@@ -73,6 +62,39 @@ impl Vm {
             }
         };
         self.run_script_code(code, realm)
+    }
+
+    /// Parses and compiles a classic script, for the code cache.
+    fn compile_script(&mut self, source: &str) -> Result<Rc<CodeBlock>, ScriptError> {
+        let program = match oxide_js_parser::parse_script(source) {
+            Ok(p) => p,
+            Err(e) => return Err(ScriptError::Syntax(e.describe(source))),
+        };
+        let text: Rc<str> = Rc::from(source);
+        let cacheable = crate::codecache::cacheable(&program);
+        let code = match oxide_js_bytecode::compile_script_lazy(program, text.clone()) {
+            Ok(c) => c,
+            Err(e) => return Err(ScriptError::Syntax(e.message)),
+        };
+        imagestore::compiled(imagestore::Kind::Script, source, cacheable);
+        if cacheable {
+            self.code_cache.insert_script(text, &code);
+        } else {
+            self.code_cache
+                .not_cacheable(crate::codecache::Kind::Script, source.len());
+        }
+        Ok(code)
+    }
+
+    /// The code of classic script `source` from the image that an earlier
+    /// VM of this process left ([`imagestore`]).
+    fn script_from_image(&mut self, source: &str) -> Option<Rc<CodeBlock>> {
+        let (image, cacheable) = imagestore::get(imagestore::Kind::Script, source)?;
+        let code = oxide_js_bytecode::image::decode_script(image, source)?;
+        if cacheable {
+            self.code_cache.insert_script(code.source.clone(), &code);
+        }
+        Some(code)
     }
 
     /// Runs classic script `source` in `realm` from its code image `image`

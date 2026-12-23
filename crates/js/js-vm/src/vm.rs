@@ -1430,6 +1430,7 @@ impl Vm {
             self.code_cache.trim_unused();
         } else {
             self.code_cache.trim();
+            crate::imagestore::clear();
         }
         if !only_unused {
             self.heap.shrink_table();

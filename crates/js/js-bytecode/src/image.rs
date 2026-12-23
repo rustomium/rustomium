@@ -32,19 +32,62 @@
 //!            handlers, positions
 //! ```
 //!
-//! Function 0 is the script's top-level code.
+//! Function 0 is the script's top-level code. The image of a module
+//! ([`encode_module`]) starts with "OXJSMOD1" instead, function 0 is its
+//! body, and the last function is not one: its bytes are the module's
+//! [`ModuleInfo`].
+//!
+//! An embedder may also make images while it runs, for sources it expects
+//! to run again in another VM (`js-vm`'s `imagestore`): their bytes are
+//! shared ([`ImageBytes`]) and not static.
 
 use std::cell::OnceCell;
 use std::rc::Rc;
+use std::sync::Arc;
+
+use oxide_js_parser::ast::ImportPhase;
 
 use crate::code::{
     BinOp, BindKind, CodeBlock, CodeKind, Constant, DisposeOp, ErrorKind, EvalInfo, GlobalDecls,
     Handler, InlineCache, Insn, JitInfo, KeyedCache, MethodKind, ScopeInfo, UnOp,
 };
+use crate::compiler::{ModuleExport, ModuleImport, ModuleInfo, ModuleRequest};
 use crate::hash::FastHashMap;
 use crate::string::JsStr;
 
 const MAGIC: &[u8; 8] = b"OXJSIMG5";
+const MODULE_MAGIC: &[u8; 8] = b"OXJSMOD1";
+
+/// The bytes of an image.
+#[derive(Debug, Clone)]
+pub enum ImageBytes {
+    /// Built into the program.
+    Static(&'static [u8]),
+    /// Made while it runs.
+    Shared(Arc<[u8]>),
+}
+
+impl std::ops::Deref for ImageBytes {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        match self {
+            ImageBytes::Static(b) => b,
+            ImageBytes::Shared(b) => b,
+        }
+    }
+}
+
+impl From<&'static [u8]> for ImageBytes {
+    fn from(b: &'static [u8]) -> Self {
+        ImageBytes::Static(b)
+    }
+}
+
+impl From<Arc<[u8]>> for ImageBytes {
+    fn from(b: Arc<[u8]>) -> Self {
+        ImageBytes::Shared(b)
+    }
+}
 
 /// A deterministic hash of a source text (FNV-style over 8-byte words;
 /// not the per-thread seeded [`crate::hash::FastHasher`]).
@@ -255,6 +298,76 @@ impl Encoder {
         Ok(())
     }
 
+    fn scope(&mut self, w: &mut Writer, s: &ScopeInfo) {
+        self.strs(w, &s.names);
+        w.len(s.kinds.len());
+        for &k in &s.kinds {
+            w.byte(k as u8);
+        }
+        w.byte(u8::from(s.is_var_scope) | u8::from(s.is_function_scope) << 1);
+    }
+
+    /// A string, or 0 for none.
+    fn opt_str(&mut self, w: &mut Writer, s: Option<&JsStr>) {
+        let i = s.map_or(0, |s| self.str(s) + 1);
+        w.u32(i);
+    }
+
+    fn module_info(&mut self, w: &mut Writer, m: &ModuleInfo) {
+        w.len(m.requests.len());
+        for r in &m.requests {
+            self.opt_str(w, Some(&r.specifier));
+            w.len(r.attributes.len());
+            for (k, v) in &r.attributes {
+                self.opt_str(w, Some(k));
+                self.opt_str(w, Some(v));
+            }
+            w.byte(match r.phase {
+                ImportPhase::Evaluation => 0,
+                ImportPhase::Source => 1,
+                ImportPhase::Defer => 2,
+            });
+        }
+        w.len(m.imports.len());
+        for i in &m.imports {
+            w.u32(i.request);
+            self.opt_str(w, i.import_name.as_ref());
+            w.u32(i.slot);
+        }
+        w.len(m.exports.len());
+        for e in &m.exports {
+            match e {
+                ModuleExport::Local { name, slot } => {
+                    w.byte(0);
+                    self.opt_str(w, Some(name));
+                    w.u32(*slot);
+                }
+                ModuleExport::Indirect {
+                    name,
+                    request,
+                    import_name,
+                } => {
+                    w.byte(1);
+                    self.opt_str(w, Some(name));
+                    w.u32(*request);
+                    self.opt_str(w, import_name.as_ref());
+                }
+                ModuleExport::Star { request } => {
+                    w.byte(2);
+                    w.u32(*request);
+                }
+            }
+        }
+        w.len(m.functions.len());
+        for (slot, f) in &m.functions {
+            w.u32(*slot);
+            let i = self.func(f);
+            w.u32(i);
+        }
+        self.scope(w, &m.env);
+        w.byte(u8::from(m.has_tla));
+    }
+
     fn constant(&mut self, w: &mut Writer, k: &Constant) {
         match k {
             Constant::Number(n) => {
@@ -278,12 +391,7 @@ impl Encoder {
             }
             Constant::Scope(s) => {
                 w.byte(4);
-                self.strs(w, &s.names);
-                w.len(s.kinds.len());
-                for &k in &s.kinds {
-                    w.byte(k as u8);
-                }
-                w.byte(u8::from(s.is_var_scope) | u8::from(s.is_function_scope) << 1);
+                self.scope(w, s);
             }
             Constant::Template { raw, cooked, .. } => {
                 w.byte(5);
@@ -341,17 +449,35 @@ impl Encoder {
 pub fn encode_script(source: &str) -> Result<Vec<u8>, String> {
     let program = oxide_js_parser::parse_script(source).map_err(|e| e.describe(source))?;
     let code = crate::compile_script(&program, Rc::from(source)).map_err(|e| e.message)?;
-    encode_code(source, &code)
+    encode_code(source, &code, None)
 }
 
-/// Serializes eagerly compiled code `code` of `source`.
-fn encode_code(source: &str, code: &Rc<CodeBlock>) -> Result<Vec<u8>, String> {
+/// [`encode_script`] for a module.
+pub fn encode_module(source: &str) -> Result<Vec<u8>, String> {
+    let program = oxide_js_parser::parse_module(source).map_err(|e| e.describe(source))?;
+    let (code, info) = crate::compile_module(&program, Rc::from(source)).map_err(|e| e.message)?;
+    encode_code(source, &code, Some(&info))
+}
+
+/// Serializes eagerly compiled code `code` of `source` (`info`: of a
+/// module).
+fn encode_code(
+    source: &str,
+    code: &Rc<CodeBlock>,
+    info: Option<&ModuleInfo>,
+) -> Result<Vec<u8>, String> {
     let mut e = Encoder {
         strs: Vec::new(),
         str_ids: FastHashMap::default(),
         funcs: vec![code.clone()],
     };
     let mut bodies: Vec<Vec<u8>> = Vec::new();
+    // (Numbers the hoisted functions; written after all functions.)
+    let info = info.map(|m| {
+        let mut w = Writer { out: Vec::new() };
+        e.module_info(&mut w, m);
+        w.out
+    });
     let mut i = 0;
     while i < e.funcs.len() {
         let f = e.funcs[i].clone();
@@ -360,6 +486,8 @@ fn encode_code(source: &str, code: &Rc<CodeBlock>) -> Result<Vec<u8>, String> {
         bodies.push(w.out);
         i += 1;
     }
+    let magic = if info.is_some() { MODULE_MAGIC } else { MAGIC };
+    bodies.extend(info);
     let mut strs: Vec<Vec<u8>> = Vec::with_capacity(e.strs.len());
     for s in &e.strs {
         let mut w = Writer { out: Vec::new() };
@@ -377,7 +505,7 @@ fn encode_code(source: &str, code: &Rc<CodeBlock>) -> Result<Vec<u8>, String> {
         strs.push(w.out);
     }
     let mut out = Vec::new();
-    out.extend_from_slice(MAGIC);
+    out.extend_from_slice(magic);
     out.extend_from_slice(&(source.len() as u64).to_le_bytes());
     out.extend_from_slice(&source_hash(source).to_le_bytes());
     out.extend_from_slice(&(strs.len() as u32).to_le_bytes());
@@ -462,7 +590,7 @@ impl Reader<'_> {
 /// A decoded image header: the bytes, the strings decoded so far, and the
 /// source the functions point into. Shared by the stubs of its functions.
 pub(crate) struct Image {
-    bytes: &'static [u8],
+    bytes: ImageBytes,
     str_offsets: Box<[u32]>,
     func_offsets: Box<[u32]>,
     strs: Box<[OnceCell<JsStr>]>,
@@ -476,7 +604,7 @@ impl Image {
             return Some(s.clone());
         }
         let mut r = Reader {
-            b: self.bytes,
+            b: &self.bytes,
             at: *self.str_offsets.get(i as usize)? as usize,
         };
         let n = r.len()?;
@@ -510,9 +638,9 @@ impl Image {
         Some(v)
     }
 
-    fn reader(&self, func: u32) -> Option<Reader<'static>> {
+    fn reader(&self, func: u32) -> Option<Reader<'_>> {
         Some(Reader {
-            b: self.bytes,
+            b: &self.bytes,
             at: *self.func_offsets.get(func as usize)? as usize,
         })
     }
@@ -620,6 +748,92 @@ impl Image {
         Some(Rc::new(c))
     }
 
+    fn scope(&self, r: &mut Reader<'_>) -> Option<ScopeInfo> {
+        let names = self.strs(r)?;
+        let n = r.len()?;
+        let mut kinds = Vec::with_capacity(n);
+        for _ in 0..n {
+            kinds.push(*BIND_KINDS.get(usize::from(r.byte()?))?);
+        }
+        let f = r.byte()?;
+        Some(ScopeInfo {
+            names,
+            kinds,
+            is_var_scope: f & 1 != 0,
+            is_function_scope: f & 2 != 0,
+        })
+    }
+
+    /// A string written by [`Encoder::opt_str`].
+    fn opt_str(&self, r: &mut Reader<'_>) -> Option<Option<JsStr>> {
+        Some(match r.u32()? {
+            0 => None,
+            i => Some(self.str(i - 1)?),
+        })
+    }
+
+    fn module_info(self: &Rc<Image>, r: &mut Reader<'_>) -> Option<ModuleInfo> {
+        let n = r.len()?;
+        let mut requests = Vec::with_capacity(n);
+        for _ in 0..n {
+            let specifier = self.opt_str(r)??;
+            let n = r.len()?;
+            let mut attributes = Vec::with_capacity(n);
+            for _ in 0..n {
+                attributes.push((self.opt_str(r)??, self.opt_str(r)??));
+            }
+            requests.push(ModuleRequest {
+                specifier,
+                attributes,
+                phase: match r.byte()? {
+                    0 => ImportPhase::Evaluation,
+                    1 => ImportPhase::Source,
+                    2 => ImportPhase::Defer,
+                    _ => return None,
+                },
+            });
+        }
+        let n = r.len()?;
+        let mut imports = Vec::with_capacity(n);
+        for _ in 0..n {
+            imports.push(ModuleImport {
+                request: r.u32()?,
+                import_name: self.opt_str(r)?,
+                slot: r.u32()?,
+            });
+        }
+        let n = r.len()?;
+        let mut exports = Vec::with_capacity(n);
+        for _ in 0..n {
+            exports.push(match r.byte()? {
+                0 => ModuleExport::Local {
+                    name: self.opt_str(r)??,
+                    slot: r.u32()?,
+                },
+                1 => ModuleExport::Indirect {
+                    name: self.opt_str(r)??,
+                    request: r.u32()?,
+                    import_name: self.opt_str(r)?,
+                },
+                2 => ModuleExport::Star { request: r.u32()? },
+                _ => return None,
+            });
+        }
+        let n = r.len()?;
+        let mut functions = Vec::with_capacity(n);
+        for _ in 0..n {
+            functions.push((r.u32()?, self.stub(r.u32()?)?));
+        }
+        Some(ModuleInfo {
+            requests,
+            imports,
+            exports,
+            functions,
+            env: Rc::new(self.scope(r)?),
+            has_tla: r.byte()? != 0,
+        })
+    }
+
     fn constant(self: &Rc<Image>, r: &mut Reader<'_>) -> Option<Constant> {
         Some(match r.byte()? {
             0 => Constant::Number(f64::from_bits(r.u64_le()?)),
@@ -630,21 +844,7 @@ impl Image {
                 Constant::BigInt(s.into())
             }
             3 => Constant::Function(self.stub(r.u32()?)?),
-            4 => {
-                let names = self.strs(r)?;
-                let n = r.len()?;
-                let mut kinds = Vec::with_capacity(n);
-                for _ in 0..n {
-                    kinds.push(*BIND_KINDS.get(usize::from(r.byte()?))?);
-                }
-                let f = r.byte()?;
-                Constant::Scope(Rc::new(ScopeInfo {
-                    names,
-                    kinds,
-                    is_var_scope: f & 1 != 0,
-                    is_function_scope: f & 2 != 0,
-                }))
-            }
+            4 => Constant::Scope(Rc::new(self.scope(r)?)),
             5 => {
                 let raw = self.strs(r)?;
                 let n = r.len()?;
@@ -711,11 +911,30 @@ impl Image {
 /// [`encode_script`] for the same source): nested functions are decoded on
 /// their first call. `None` if the image was made for another source or is
 /// malformed.
-pub fn decode_script(bytes: &'static [u8], source: &str) -> Option<Rc<CodeBlock>> {
-    let mut r = Reader { b: bytes, at: 0 };
-    if r.bytes(8)? != MAGIC
+pub fn decode_script(bytes: impl Into<ImageBytes>, source: &str) -> Option<Rc<CodeBlock>> {
+    open(bytes.into(), Rc::from(source), MAGIC)?.function(0)
+}
+
+/// The body and the static information of module `source` from its image
+/// `bytes` (made by [`encode_module`]), as [`decode_script`].
+pub fn decode_module(
+    bytes: impl Into<ImageBytes>,
+    source: &str,
+) -> Option<(Rc<CodeBlock>, ModuleInfo)> {
+    let image = open(bytes.into(), Rc::from(source), MODULE_MAGIC)?;
+    let last = u32::try_from(image.func_offsets.len())
+        .ok()?
+        .checked_sub(1)?;
+    let info = image.module_info(&mut image.reader(last)?)?;
+    Some((image.function(0)?, info))
+}
+
+/// Reads the header of an image that starts with `magic`.
+fn open(bytes: ImageBytes, source: Rc<str>, magic: &[u8; 8]) -> Option<Rc<Image>> {
+    let mut r = Reader { b: &bytes, at: 0 };
+    if r.bytes(8)? != magic
         || r.u64_le()? != source.len() as u64
-        || r.u64_le()? != source_hash(source)
+        || r.u64_le()? != source_hash(&source)
     {
         return None;
     }
@@ -732,14 +951,13 @@ pub fn decode_script(bytes: &'static [u8], source: &str) -> Option<Rc<CodeBlock>
     for _ in 0..nfuncs {
         func_offsets.push(r.u32_le()?);
     }
-    let image = Rc::new(Image {
+    Some(Rc::new(Image {
         bytes,
         str_offsets: str_offsets.into(),
         func_offsets: func_offsets.into(),
         strs: (0..nstrs).map(|_| OnceCell::new()).collect(),
-        source: Rc::from(source),
-    });
-    image.function(0)
+        source,
+    }))
 }
 
 // ------------------------------------------------------------ instructions
@@ -1302,6 +1520,48 @@ mod tests {
             f.source_text(),
             "function f(a, b = 2, ...rest) { arguments; return a + b + rest.length; }"
         );
+    }
+
+    #[test]
+    fn a_decoded_module_equals_the_compiled_one() {
+        let src = r#"import d, { a as b, "x y" as c } from './a.js';
+            import * as ns from './b.js'; import json from './c.json' with { type: 'json' };
+            export { b as again } from './a.js'; export * from './d.js'; export * as e from './e.js';
+            export let n = 1; export default function () { return n + d + b + c; }
+            export async function f() { return await ns.g(json); } class K { static #q = 1; }
+            await f(); export { K as Kay };
+        "#;
+        let program = oxide_js_parser::parse_module(src).expect("parses");
+        let (eager, info) = crate::compile_module(&program, Rc::from(src)).expect("compiles");
+        let image: Arc<[u8]> = encode_module(src).expect("encodes").into();
+        assert!(decode_script(image.clone(), src).is_none(), "not a script");
+        let (decoded, got) = decode_module(image.clone(), src).expect("decodes");
+        let (mut a, mut b) = (Vec::new(), Vec::new());
+        all(&eager, &mut a);
+        all(&decoded, &mut b);
+        for (_, f) in &info.functions {
+            all(f, &mut a);
+        }
+        for (_, f) in &got.functions {
+            all(f, &mut b);
+        }
+        assert_eq!(a.len(), b.len());
+        for (x, y) in a.iter().zip(&b) {
+            same(x, y);
+        }
+        assert_eq!(info.requests, got.requests);
+        assert_eq!(
+            format!("{:?}{:?}", info.imports, info.exports),
+            format!("{:?}{:?}", got.imports, got.exports)
+        );
+        let slots = |m: &ModuleInfo| m.functions.iter().map(|f| f.0).collect::<Vec<_>>();
+        assert_eq!(slots(&info), slots(&got));
+        assert_eq!(info.env.names, got.env.names);
+        assert_eq!(info.env.kinds, got.env.kinds);
+        assert!(info.has_tla && got.has_tla);
+        for n in 0..image.len() {
+            let _ = decode_module(Arc::<[u8]>::from(&image[..n]), src);
+        }
     }
 
     #[test]
