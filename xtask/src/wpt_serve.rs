@@ -19,6 +19,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
+use rustomium_bindings::csp::{self, Effective};
 use rustomium_bindings::{NetRequest, NetResponse};
 use rustomium_dom::{Dom, Namespace, NodeData, NodeId};
 use rustomium_script::{Page, ViewHost};
@@ -333,6 +334,9 @@ fn exchange(
     let Some(served) = served.or_else(|| serve(root, &request.url)) else {
         return Ok(None);
     };
+    if rustomium_csp::pending::check(request.csp.as_deref(), &request.url, &served.url) {
+        return Err("blocked by the Content Security Policy".into());
+    }
     let header = |name: &str| served.header(name).map(str::to_owned);
     if metadata.keys().is_empty() && !signature::asks_for_checks(&header) {
         return Ok(Some(served));
@@ -368,6 +372,7 @@ pub(crate) fn subresource(
     url: &str,
     cors: rustomium_script::CorsSetting,
     integrity: &str,
+    csp: Option<&rustomium_bindings::csp::Guard>,
     accept: &str,
 ) -> Option<Served> {
     use rustomium_script::CorsSetting;
@@ -375,6 +380,7 @@ pub(crate) fn subresource(
         method: "GET".into(),
         url: url.to_owned(),
         integrity: integrity.to_owned(),
+        csp: csp.map(|g| Box::new(g.clone())),
         headers: vec![("accept".into(), accept.to_owned())],
         ..NetRequest::default()
     };
@@ -1075,6 +1081,15 @@ impl WptView {
         for (id, request, r) in answered {
             self.pending.set(self.pending.get().saturating_sub(1));
             let r = match r {
+                Some(Ok(r))
+                    if rustomium_bindings::csp::answer_refused(
+                        request.csp.as_deref(),
+                        &request.url,
+                        &r,
+                    ) =>
+                {
+                    Err("blocked by the Content Security Policy".into())
+                }
                 Some(r) => r,
                 None => as_result(respond(&self.root, self.client_url(&request), &request)),
             };
@@ -1219,6 +1234,7 @@ impl WptView {
                 .collect()
         });
         let mut events = Vec::new();
+        let document = page.with_dom(|_, d| d);
         for (node, src, cors) in wanted {
             let Some((url, raw)) = src else {
                 self.seen.borrow_mut().remove(&node);
@@ -1236,7 +1252,7 @@ impl WptView {
             rustomium_bindings::timeline::load_started(page.env(), node);
             self.seen.borrow_mut().insert(node, key);
             self.raw.borrow_mut().insert(node, raw);
-            let state = self.load_image(&url, cors.as_deref());
+            let state = self.load_image(document, Some(node), &url, cors.as_deref());
             let ty = match &state {
                 ImageState::Loaded(image, w, h, _) => {
                     self.layout
@@ -1305,10 +1321,14 @@ impl WptView {
                 .filter(|_| doc != document)
                 .unwrap_or(&self.url)
                 .to_owned();
-            self.sync_document(dom, doc, &url, &mut sheets, &mut faces);
+            let mut of_document = Vec::new();
+            self.sync_document(dom, doc, &url, &mut sheets, &mut of_document);
+            faces.push((doc, of_document));
         }
         drop(sheets);
-        self.register_faces(&faces);
+        for (doc, faces) in faces {
+            self.register_faces(doc, &faces);
+        }
     }
 
     /// [`WptView::sync`] for one document whose URL is `url`.
@@ -1386,7 +1406,7 @@ impl WptView {
                     sheets.links.insert(n, wanted.clone());
                     let sheet = self
                         .link_sheet_text(dom, document, n, &wanted)
-                        .and_then(|text| self.load_sheet(&wanted, Some(&text), 0, faces));
+                        .and_then(|text| self.load_sheet(document, &wanted, Some(&text), 0, faces));
                     let event = if sheet.is_some() { "load" } else { "error" };
                     sheets.events.push((n, event));
                     match sheet {
@@ -1417,7 +1437,7 @@ impl WptView {
                         continue;
                     }
                     sheets.styles.insert(text.clone());
-                    if let Some(sheet) = self.load_sheet(&base, Some(&text), 0, faces) {
+                    if let Some(sheet) = self.load_sheet(document, &base, Some(&text), 0, faces) {
                         self.layout.set_style_element_sheet(&text, Arc::new(sheet));
                     }
                 }
@@ -1427,8 +1447,7 @@ impl WptView {
     }
 
     /// The style sheet at `url` for `link`, an element of `document`, or
-    /// `None` if the integrity policy blocks it or it
-    /// fails to load.
+    /// `None` if a policy blocks it or it fails to load.
     fn link_sheet_text(
         &self,
         dom: &Dom,
@@ -1454,23 +1473,70 @@ impl WptView {
             return None;
         }
         let origin = rustomium_bindings::frames::document_origin(&env, document);
+        let mut url = url.to_owned();
+        let effective = Effective::StyleSrcElem;
+        let guard = self.check_policy(document, Some(link), effective, integrity, &mut url)?;
+        let url = &*url;
         let served = subresource(
             &self.root,
             &origin,
             url,
             cors,
             integrity,
+            guard.as_deref(),
             "text/css,*/*;q=0.1",
         )?;
         Some(sheet_text(&served))
     }
 
-    /// Registers `@font-face` faces found in the page's sheets.
-    fn register_faces(&self, faces: &[Face]) {
+    /// The Content Security Policy's checks of a request `document` makes
+    /// (see the renderer's `Document::check_policy`): `None` if it is
+    /// blocked, else what its redirects are checked against.
+    #[allow(clippy::option_option)]
+    fn check_policy(
+        &self,
+        document: NodeId,
+        element: Option<NodeId>,
+        effective: Effective,
+        integrity: &str,
+        url: &mut String,
+    ) -> Option<Option<Box<csp::Guard>>> {
+        let Some(env) = self.env.borrow().upgrade() else {
+            return Some(None);
+        };
+        if env.state.try_borrow_mut().is_err() || !csp::settle(&env) {
+            return Some(None);
+        }
+        let owner = Some(document);
+        if let Some(u) = csp::upgraded(&env, owner, url) {
+            *url = u;
+        }
+        let metadata = match element {
+            Some(e) => csp::Metadata::of(&env, e, integrity, false),
+            None => csp::Metadata::default(),
+        };
+        if csp::request(&env, owner, element, effective, &metadata, url) {
+            return None;
+        }
+        Some(csp::guard(&env, owner, element, effective, &metadata))
+    }
+
+    /// What the server has at `url` for `document`, if its policy allows
+    /// that.
+    fn serve_allowed(&self, document: NodeId, effective: Effective, url: &str) -> Option<Served> {
+        let mut url = url.to_owned();
+        let guard = self.check_policy(document, None, effective, "", &mut url)?;
+        let served = serve(&self.root, &url)?;
+        let blocked = rustomium_csp::pending::check(guard.as_deref(), &url, &served.url);
+        (!blocked).then_some(served)
+    }
+
+    /// Registers `@font-face` faces found in the sheets of `document`.
+    fn register_faces(&self, document: NodeId, faces: &[Face]) {
         if !faces.is_empty() {
             let mut fonts = self.fonts.borrow_mut();
             let fetch = |u: &rustomium_url::Url| {
-                serve(&self.root, &u.href())
+                self.serve_allowed(document, Effective::FontSrc, &u.href())
                     .filter(|s| s.status == 200)
                     .map(|s| s.body)
             };
@@ -1493,6 +1559,7 @@ impl WptView {
     /// rules with the URL their sources resolve against.
     fn load_sheet(
         &self,
+        document: NodeId,
         url: &str,
         text: Option<&str>,
         depth: u32,
@@ -1503,7 +1570,9 @@ impl WptView {
         let text = match text {
             Some(t) => t,
             None => {
-                let served = serve(&self.root, url).filter(|s| (200..300).contains(&s.status))?;
+                let served = self
+                    .serve_allowed(document, Effective::StyleSrcElem, url)
+                    .filter(|s| (200..300).contains(&s.status))?;
                 owned = sheet_text(&served);
                 &owned
             }
@@ -1519,7 +1588,7 @@ impl WptView {
                 .filter_map(|(index, i)| Some((index, base.join(i.url.trim()).ok()?.href())))
                 .collect();
             for (index, u) in imports {
-                if let Some(child) = self.load_sheet(&u, None, depth + 1, faces) {
+                if let Some(child) = self.load_sheet(document, &u, None, depth + 1, faces) {
                     sheet.set_import(index, Arc::new(child));
                 }
             }
@@ -1533,14 +1602,18 @@ impl WptView {
     /// whether any loaded.
     fn load_css_images(&self) -> bool {
         let mut any = false;
-        for u in self.layout.take_wanted_css_images() {
+        let Some(page) = self.env.borrow().upgrade().and_then(|e| e.document.get()) else {
+            return false;
+        };
+        for (document, u) in self.layout.take_wanted_css_images() {
             if !self.css_images.borrow_mut().insert(u.clone()) {
                 continue;
             }
             let Some(url) = join(&self.url, &u) else {
                 continue;
             };
-            if let ImageState::Loaded(image, ..) = self.load_image(&url, None) {
+            let document = document.unwrap_or(page);
+            if let ImageState::Loaded(image, ..) = self.load_image(document, None, &url, None) {
                 self.layout.set_css_image(u, image);
                 any = true;
             }
@@ -1548,9 +1621,24 @@ impl WptView {
         any
     }
 
-    fn load_image(&self, url: &str, cors: Option<&str>) -> ImageState {
+    fn load_image(
+        &self,
+        document: NodeId,
+        element: Option<NodeId>,
+        url: &str,
+        cors: Option<&str>,
+    ) -> ImageState {
+        let mut url = url.to_owned();
+        let checked = self.check_policy(document, element, Effective::ImgSrc, "", &mut url);
+        let Some(guard) = checked else {
+            return ImageState::Broken;
+        };
+        let url = &*url;
         let same_origin = url.starts_with("data:") || origin_of(url) == origin_of(&self.url);
-        let Some(served) = serve(&self.root, url).filter(|s| (200..300).contains(&s.status)) else {
+        let Some(served) = serve(&self.root, url)
+            .filter(|s| (200..300).contains(&s.status))
+            .filter(|s| !rustomium_csp::pending::check(guard.as_deref(), url, &s.url))
+        else {
             return ImageState::Broken;
         };
         let clean = match cors {

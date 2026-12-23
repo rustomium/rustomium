@@ -23,6 +23,7 @@ rustomium-forms.workspace = true
 rustomium-gfx.workspace = true
 rustomium-html-parser.workspace = true
 rustomium-layout.workspace = true
+rustomium-csp.workspace = true
 rustomium-integrity.workspace = true
 rustomium-net = { workspace = true, features = ["http", "webrtc"] }
 rustomium-webrtc.workspace = true

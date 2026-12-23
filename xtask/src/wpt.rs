@@ -464,9 +464,9 @@ pub(crate) struct WptHost {
 pub(crate) type AgentSlot =
     std::rc::Rc<std::cell::OnceCell<std::rc::Rc<rustomium_bindings::workers::AgentContext>>>;
 
-/// The integrity policies of a response.
-fn policies_of(served: &crate::wpt_serve::Served) -> rustomium_bindings::integrity::Policies {
-    rustomium_bindings::integrity::Policies::from_headers(&served.url, &|name| {
+/// The policies of a response.
+fn policies_of(served: &crate::wpt_serve::Served) -> rustomium_bindings::policies::Policies {
+    rustomium_bindings::policies::Policies::from_headers(&served.url, &|name| {
         served.header(name).map(str::to_owned)
     })
 }
@@ -514,6 +514,7 @@ impl WptHost {
             ..Default::default()
         };
         let (tx, rx) = std::sync::mpsc::channel();
+        let requested = request.url.clone();
         let answer = Box::new(move |r| {
             let _ = tx.send(r);
         });
@@ -522,6 +523,9 @@ impl WptHost {
         let Ok(r) = answer else {
             return Some(FromWorker::Failed);
         };
+        if rustomium_bindings::csp::answer_refused(options.csp, &requested, &r) {
+            return Some(FromWorker::Failed);
+        }
         if r.kind == "opaque" {
             return Some(match options.cors {
                 CorsSetting::NoCors => FromWorker::Opaque(r.source),
@@ -626,6 +630,7 @@ impl Host for WptHost {
             url,
             options.cors,
             options.integrity,
+            options.csp,
             if options.json {
                 "application/json,*/*;q=0.5"
             } else {
@@ -701,6 +706,21 @@ impl Host for WptHost {
         self.fetch(url, id)
     }
 
+    fn fetch_frame_with(
+        &mut self,
+        url: &str,
+        id: FetchId,
+        options: rustomium_script::FrameOptions,
+    ) -> FetchResponse {
+        if options.csp.is_some()
+            && let Some(served) = crate::wpt_serve::serve(&self.root, url)
+            && rustomium_csp::pending::check(options.csp.as_deref(), url, &served.url)
+        {
+            return FetchResponse::Failed;
+        }
+        self.fetch_frame(url, id)
+    }
+
     fn fetch_sync(&mut self, url: &str) -> Option<String> {
         let origin = crate::wpt_serve::origin_of(&self.url).unwrap_or_default();
         let client = self.url.clone();
@@ -712,6 +732,7 @@ impl Host for WptHost {
                 json: false,
                 cors: CorsSetting::Anonymous,
                 integrity: "",
+                csp: None,
             },
         )
     }
@@ -1164,6 +1185,9 @@ impl rustomium_bindings::workers::WorkerEnvironment for WptWorkerEnv {
     ) -> Result<rustomium_bindings::workers::ScriptResponse, String> {
         let served = crate::wpt_serve::serve(&self.root, &request.url)
             .ok_or_else(|| format!("404 {}", request.url))?;
+        if rustomium_csp::pending::check(request.csp.as_deref(), &request.url, &served.url) {
+            return Err("blocked by the Content Security Policy".into());
+        }
         let content_type = served
             .content_type()
             .split(';')
@@ -1371,11 +1395,12 @@ fn run_test(root: &Path, job: &Job) -> Vec<(String, Outcome)> {
         && let Some(served) = crate::wpt_serve::serve(root, &page_url)
     {
         let document = page.with_dom(|_, d| d);
-        rustomium_bindings::integrity::set_policies(
+        rustomium_bindings::policies::set_policies(
             page.env(),
             Some(document),
             policies_of(&served),
         );
+        page.with_vm(rustomium_bindings::csp::sandbox_page);
     }
     // `test_driver.get_computed_role/label` (see `wpt_serve::serve`).
     if std::env::var_os("WPT_NO_AX").is_none() {
