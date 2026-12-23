@@ -1221,6 +1221,14 @@ impl InlineFragments {
         }
     }
 
+    /// Whether `b` is one of the boxes with shadows sliced.
+    pub(crate) fn slices(&self, b: &BoxFragment) -> bool {
+        !self.total.is_empty()
+            && b.kind == BoxFragmentKind::Inline
+            && b.pseudo.is_none()
+            && b.node.is_some_and(|n| self.total.contains_key(&n))
+    }
+
     /// For the next painted fragment of an inline box: whether its start
     /// and end sides are broken (open).
     pub(crate) fn next(&mut self, b: &BoxFragment) -> (bool, bool) {

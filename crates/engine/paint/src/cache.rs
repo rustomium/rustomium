@@ -41,9 +41,10 @@ use std::sync::Arc;
 
 use rustomium_dom::NodeId;
 use rustomium_gfx::{DisplayItem, DisplayList, Image};
-use rustomium_layout::{BoxFragment, FragmentList, Rect};
+use rustomium_layout::{BoxFragment, FragmentList, LegendGap, Rect};
 use rustomium_style::computed::ComputedValues;
 
+use crate::flow::{self, Flow};
 use crate::{ImageProvider, TextHighlight, VideoPaint, WidgetPainter};
 
 /// A context's key: its node and pseudo-element.
@@ -70,6 +71,11 @@ pub struct PaintCache {
     /// The device scale of the last paint (box edges are snapped to
     /// it, so kept items are for that scale only).
     scale: f32,
+    /// Whether text was highlighted in the last paint, or backgrounds
+    /// left out.
+    mode: (bool, bool),
+    /// In-flow content.
+    pub(crate) flow: Flow,
 }
 
 impl std::fmt::Debug for PaintCache {
@@ -112,6 +118,8 @@ struct Entry {
     retry: u64,
     /// The last paint that used it.
     used: u64,
+    /// The in-flow content kept or used inside.
+    inside: Box<[flow::Key]>,
 }
 
 /// One answer of a provider that painting used.
@@ -123,6 +131,12 @@ pub(crate) enum Dep {
     Vector(NodeId, u32, u32, Option<usize>),
     Video(NodeId, Option<VideoPaint>),
     Highlights(NodeId, Vec<TextHighlight>),
+    /// The viewport was painted into (fixed backgrounds).
+    Viewport(Rect),
+    /// The gap a fieldset's legend leaves in its border.
+    Legend(NodeId, Option<LegendGap>),
+    /// All of these.
+    All(Arc<[Dep]>),
     /// Something that cannot be asked again (a widget painted, a filter).
     Opaque,
 }
@@ -136,15 +150,19 @@ pub(crate) struct Recorder<'a> {
     pub(crate) images: Option<&'a dyn ImageProvider>,
     pub(crate) widgets: Option<&'a dyn WidgetPainter>,
     pub(crate) log: RefCell<Vec<Dep>>,
+    pub(crate) viewport: Rect,
+    pub(crate) legend_gaps: &'a HashMap<NodeId, LegendGap>,
+    /// Whether any text is highlighted (else it is not asked for).
+    pub(crate) highlights: bool,
 }
 
 impl Recorder<'_> {
-    fn note(&self, d: Dep) {
+    pub(crate) fn note(&self, d: Dep) {
         self.log.borrow_mut().push(d);
     }
 
     /// Whether the providers still answer `d` as recorded.
-    fn holds(&self, d: &Dep) -> bool {
+    pub(crate) fn holds(&self, d: &Dep) -> bool {
         let images = self.images;
         match d {
             Dep::Image(n, id) => images.and_then(|p| p.image(*n)).map(|i| i.id()) == *id,
@@ -168,6 +186,9 @@ impl Recorder<'_> {
                     .unwrap_or_default()
                     == *h
             }
+            Dep::Viewport(v) => *v == self.viewport,
+            Dep::Legend(n, gap) => self.legend_gaps.get(n) == gap.as_ref(),
+            Dep::All(deps) => deps.iter().all(|d| self.holds(d)),
             Dep::Opaque => false,
         }
     }
@@ -262,12 +283,16 @@ impl WidgetPainter for Recorder<'_> {
     }
 
     fn text_highlights(&self, node: NodeId) -> Vec<TextHighlight> {
-        let Some(w) = self.widgets else {
+        let Some(w) = self.widgets.filter(|_| self.highlights) else {
             return Vec::new();
         };
         let r = w.text_highlights(node);
         self.note(Dep::Highlights(node, r.clone()));
         r
+    }
+
+    fn has_highlights(&self) -> bool {
+        self.highlights
     }
 }
 
@@ -293,6 +318,11 @@ fn same_content_style(old: &Arc<ComputedValues>, new: &Arc<ComputedValues>) -> b
 /// Whether a context's fragment paints the same content as `old` did
 /// (see the module documentation).
 fn same_content(old: &BoxFragment, new: &BoxFragment) -> bool {
+    same_box(old, new) && same_content_style(&old.style, &new.style)
+}
+
+/// [`same_content`] apart from the styles.
+pub(crate) fn same_box(old: &BoxFragment, new: &BoxFragment) -> bool {
     FragmentList::ptr_eq(&old.children, &new.children)
         && old.kind == new.kind
         && old.rect.width == new.rect.width
@@ -310,7 +340,6 @@ fn same_content(old: &BoxFragment, new: &BoxFragment) -> bool {
         && old.scroll_offset == new.scroll_offset
         && old.abspos_slots == new.abspos_slots
         && old.in_slot == new.in_slot
-        && same_content_style(&old.style, &new.style)
 }
 
 impl Default for PaintCache {
@@ -321,6 +350,8 @@ impl Default for PaintCache {
             stats: PaintCacheStats::default(),
             min_items: MIN_ITEMS,
             scale: 1.0,
+            mode: (false, false),
+            flow: Flow::default(),
         }
     }
 }
@@ -358,21 +389,30 @@ impl PaintCache {
     /// Forgets everything kept.
     pub fn clear(&mut self) {
         self.entries.clear();
+        self.flow.clear();
+    }
+
+    /// Number of runs and lists of in-flow content kept.
+    pub fn kept_flow(&self) -> usize {
+        self.flow.len()
     }
 
     /// Starts a paint.
-    pub(crate) fn begin(&mut self, scale: f32) {
-        if scale != self.scale {
-            self.entries.clear();
+    pub(crate) fn begin(&mut self, scale: f32, mode: (bool, bool)) {
+        if scale != self.scale || mode != self.mode {
+            self.clear();
             self.scale = scale;
+            self.mode = mode;
         }
         self.generation += 1;
     }
 
     /// Ends a paint: drops the contexts it did not paint.
-    pub(crate) fn end(&mut self) {
+    /// `used`: the in-flow content used.
+    pub(crate) fn end(&mut self, used: &[flow::Key]) {
         let g = self.generation;
         self.entries.retain(|_, e| e.used == g);
+        self.flow.end(g, used);
     }
 
     /// The kept items of context `key` if they are what painting `frag` at
@@ -384,6 +424,7 @@ impl PaintCache {
         abs: Rect,
         viewport: Rect,
         rec: &Recorder<'_>,
+        inside: &mut Vec<flow::Key>,
     ) -> Option<Arc<[DisplayItem]>> {
         let e = self.entries.get_mut(&key)?;
         e.used = self.generation;
@@ -397,6 +438,7 @@ impl PaintCache {
         }
         // (Reused: what it depends on counts for the enclosing contexts.)
         rec.log.borrow_mut().extend(e.deps.iter().cloned());
+        inside.extend_from_slice(&e.inside);
         e.misses = 0;
         self.stats.hits += 1;
         self.stats.items_reused += items.len() as u64;
@@ -427,6 +469,7 @@ impl PaintCache {
         viewport: Rect,
         deps: Option<Vec<Dep>>,
         items: &[DisplayItem],
+        inside: &[flow::Key],
     ) {
         let g = self.generation;
         let misses = self
@@ -455,6 +498,7 @@ impl PaintCache {
                 misses: if resting { 0 } else { misses },
                 retry: if resting { g + BACKOFF } else { 0 },
                 used: g,
+                inside: inside.into(),
             },
         );
     }

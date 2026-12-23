@@ -477,7 +477,16 @@ impl ListEncoder {
                 }
                 return items;
             }
-            if let (DisplayItem::List(a), DisplayItem::List(b)) = (&old[i], &new[j]) {
+            let mut met = None;
+            if let (DisplayItem::List(a), DisplayItem::List(b)) = (&old[i], &new[j])
+                && (!b.is_run() || {
+                    // (A run put in or taken out before others would have
+                    // each of them sent as changes of its neighbour.)
+                    searches += 1;
+                    let at = *met.insert(self.resync(&old[i..old_end], &new[j..new_end]));
+                    at.0 == at.1
+                })
+            {
                 let inner = self.changes(a.items(), b.items(), out);
                 items.push(WireItem::Patch {
                     from: position(i),
@@ -487,8 +496,10 @@ impl ListEncoder {
                 j += 1;
                 continue;
             }
-            searches += 1;
-            let (removed, added) = self.resync(&old[i..old_end], &new[j..new_end]);
+            let (removed, added) = met.unwrap_or_else(|| {
+                searches += 1;
+                self.resync(&old[i..old_end], &new[j..new_end])
+            });
             for item in &new[j..j + added] {
                 items.extend(self.item(item, out));
             }
@@ -577,7 +588,7 @@ impl ListEncoder {
                 self.image(image, out);
             }
             DisplayItem::List(l) => {
-                for item in l.items() {
+                for item in l.run_resources().unwrap_or(l.items()) {
                     self.keep_resources(item, out);
                 }
             }
@@ -1797,5 +1808,74 @@ mod tests {
             ]))
             .is_ok()
         );
+    }
+
+    /// Runs put in, taken out and changed among others are sent as such,
+    /// and the lists decoded are those encoded.
+    #[test]
+    fn lists_of_runs_send_what_changed() {
+        let font = font();
+        let run = |k: u16| {
+            let mut l = DisplayList::new();
+            for i in 0..32u16 {
+                l.fill_rect(
+                    Rect::new(f32::from(k), f32::from(i), 5.0, 5.0),
+                    Color::BLACK,
+                );
+            }
+            l.glyph_run(GlyphRun {
+                font: font.clone(),
+                size: 16.0,
+                origin: Point::new(f32::from(k), 20.0),
+                glyphs: vec![Glyph {
+                    id: u32::from(k),
+                    x: 0.0,
+                    y: 0.0,
+                }],
+                brush: Color::BLACK.into(),
+            });
+            l.fold_run(0..33)
+        };
+        let of = |runs: &[Arc<DisplayList>]| {
+            let mut l = DisplayList::new();
+            for r in runs {
+                l.push(DisplayItem::List(r.clone()));
+            }
+            l
+        };
+        let mut runs: Vec<_> = (0..60).map(run).collect();
+        let mut enc = ListEncoder::new();
+        let mut dec = ListDecoder::new();
+        let send = |enc: &mut ListEncoder, dec: &mut ListDecoder, runs: &[Arc<DisplayList>]| {
+            let list = of(runs);
+            let wire = enc.encode(&list);
+            let size = format!("{:?}", wire.items).len();
+            let back = dec.decode(wire).expect("decoded");
+            // (The fonts are the same in another allocation.)
+            let what = |l: &DisplayList| -> Vec<(usize, DisplayItem, u32)> {
+                l.items()
+                    .iter()
+                    .map(|i| match i {
+                        DisplayItem::List(l) => match &l.items()[32] {
+                            DisplayItem::Glyphs(g) => {
+                                (l.len(), l.items()[0].clone(), g.glyphs[0].id)
+                            }
+                            other => panic!("{other:?}"),
+                        },
+                        other => panic!("{other:?}"),
+                    })
+                    .collect()
+            };
+            assert_eq!(what(&back), what(&list));
+            size
+        };
+        let full = send(&mut enc, &mut dec, &runs);
+        assert!(send(&mut enc, &mut dec, &runs) * 100 < full);
+        // One in, one out, one changed, far from each other.
+        runs.insert(5, run(100));
+        runs.remove(40);
+        runs[50] = run(101);
+        let some = send(&mut enc, &mut dec, &runs);
+        assert!(some * 10 < full, "{some} of {full}");
     }
 }

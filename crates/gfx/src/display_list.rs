@@ -11,6 +11,7 @@
 //! `PushScrollerOffsets`) must be balanced by `Pop`.
 
 use serde::{Deserialize, Serialize};
+use std::fmt;
 use std::sync::Arc;
 
 use rustomium_text::{Font, ShapedText};
@@ -478,11 +479,92 @@ impl DisplayItem {
     }
 }
 
+/// `items` with the items of runs in their place.
+pub(crate) fn expand_runs(items: &[DisplayItem]) -> Vec<DisplayItem> {
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        match item {
+            DisplayItem::List(l) if l.is_run() => out.extend(expand_runs(l.items())),
+            other => out.push(other.clone()),
+        }
+    }
+    out
+}
+
 /// An ordered list of display items.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Default)]
 pub struct DisplayList {
     items: Vec<DisplayItem>,
     depth: usize,
+    /// Set for a run (see [`DisplayList::fold_run`]).
+    run: Option<Arc<RunInfo>>,
+}
+
+/// What is known of a run without looking at its items.
+struct RunInfo {
+    /// An item for each font and image its items use.
+    resources: Box<[DisplayItem]>,
+}
+
+impl PartialEq for DisplayList {
+    fn eq(&self, other: &Self) -> bool {
+        self.depth == other.depth && self.items == other.items
+    }
+}
+
+impl fmt::Debug for DisplayList {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DisplayList")
+            .field("items", &self.items)
+            .field("depth", &self.depth)
+            .finish()
+    }
+}
+
+/// Whether `item` draws the same embedded in a list of its own as beside
+/// the items around it, whatever they are: not groups that blend with or
+/// mask what is around them, or that the browser looks for.
+fn stands_alone(item: &DisplayItem) -> bool {
+    !matches!(
+        item,
+        DisplayItem::PushMask(_)
+            | DisplayItem::PushOpacity(_)
+            | DisplayItem::PushBlend(_)
+            | DisplayItem::PushScrollOffset(_)
+            | DisplayItem::PushSticky(_)
+            | DisplayItem::PushFixed(_)
+            | DisplayItem::PushScroller(_)
+            | DisplayItem::PushScrollerOffsets(_)
+            | DisplayItem::Video { .. }
+            | DisplayItem::RemoteFrame { .. }
+    )
+}
+
+/// Adds an item for each font and image `items` use to `out`, once.
+fn add_resources(
+    items: &[DisplayItem],
+    seen: &mut std::collections::HashSet<(bool, u64)>,
+    out: &mut Vec<DisplayItem>,
+) {
+    for item in items {
+        match item {
+            DisplayItem::Glyphs(run) => {
+                if seen.insert((false, run.font.id())) {
+                    out.push(DisplayItem::Glyphs(GlyphRun {
+                        glyphs: Vec::new(),
+                        ..run.clone()
+                    }));
+                }
+            }
+            DisplayItem::Image { image, .. } | DisplayItem::TiledImage { image, .. } => {
+                if seen.insert((true, image.id())) {
+                    out.push(item.clone());
+                }
+            }
+            DisplayItem::List(l) => add_resources(l.items(), seen, out),
+            _ => {}
+        }
+    }
 }
 
 impl DisplayList {
@@ -499,6 +581,61 @@ impl DisplayList {
     /// Number of items.
     pub fn len(&self) -> usize {
         self.items.len()
+    }
+
+    /// Whether every item from `start` on may be part of a run (see
+    /// [`DisplayList::fold_run`]).
+    pub fn may_fold_since(&self, start: usize) -> bool {
+        self.items
+            .get(start..)
+            .is_some_and(|items| items.iter().all(stands_alone))
+    }
+
+    /// Makes the items `range` a *run*: a [`DisplayItem::List`] that
+    /// stands for them in this list. A painter that knows it paints the
+    /// same items again gives the same run, so what compares lists (the
+    /// transfer, damage) sees at once that nothing changed in it. The
+    /// items draw as before; they must be balanced, draw something and
+    /// pass [`DisplayList::may_fold_since`]. Returns the run.
+    pub fn fold_run(&mut self, range: std::ops::Range<usize>) -> Arc<DisplayList> {
+        let at = range.start;
+        let items: Vec<DisplayItem> = self.items.drain(range).collect();
+        debug_assert!(items.iter().all(stands_alone));
+        let mut resources = Vec::new();
+        add_resources(&items, &mut Default::default(), &mut resources);
+        let run = Arc::new(DisplayList {
+            items,
+            depth: 0,
+            run: Some(Arc::new(RunInfo {
+                resources: resources.into(),
+            })),
+        });
+        self.items.insert(at, DisplayItem::List(run.clone()));
+        run
+    }
+
+    /// Whether the list is a run of the list it is embedded in (see
+    /// [`DisplayList::fold_run`]).
+    pub fn is_run(&self) -> bool {
+        self.run.is_some()
+    }
+
+    /// For a run: an item for each font and image it uses.
+    pub(crate) fn run_resources(&self) -> Option<&[DisplayItem]> {
+        self.run.as_deref().map(|r| &*r.resources)
+    }
+
+    /// The list with the items of its runs in their place.
+    pub fn without_runs(&self) -> std::borrow::Cow<'_, DisplayList> {
+        let is_run = |i: &DisplayItem| matches!(i, DisplayItem::List(l) if l.is_run());
+        if !self.items.iter().any(is_run) {
+            return std::borrow::Cow::Borrowed(self);
+        }
+        std::borrow::Cow::Owned(DisplayList {
+            items: expand_runs(&self.items),
+            depth: self.depth,
+            run: None,
+        })
     }
 
     /// Whether there are no items.
@@ -584,6 +721,7 @@ impl DisplayList {
         Arc::new(DisplayList {
             items,
             depth: self.depth,
+            run: None,
         })
     }
 

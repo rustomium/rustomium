@@ -660,6 +660,10 @@ impl WidgetPainter for HighlightPainter<'_> {
         }
         v
     }
+
+    fn has_highlights(&self) -> bool {
+        !self.highlights.map.is_empty()
+    }
 }
 
 /// Word boundaries around a DOM point in a text node (double-click).

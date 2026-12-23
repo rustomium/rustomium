@@ -68,10 +68,12 @@
 mod background;
 mod cache;
 mod compositing;
+mod flow;
 
 pub use background::css_image_urls;
 pub use cache::{PaintCache, PaintCacheStats};
 
+use flow::Phase;
 use rustomium_dom::NodeId;
 use rustomium_gfx::{
     Affine, Border, Color, CornerRadii, DisplayList, FillRule, Glyph, GlyphRun, Image, Insets,
@@ -79,7 +81,8 @@ use rustomium_gfx::{
     StrokeStyle, Vec2,
 };
 use rustomium_layout::{
-    BoxFragment, BoxFragmentKind, Fragment, FragmentKinds, FragmentTree, Point, Rect, TextFragment,
+    BoxFragment, BoxFragmentKind, Fragment, FragmentKinds, FragmentList, FragmentTree, Point, Rect,
+    TextFragment,
 };
 use rustomium_style::compositing::BlendMode;
 use rustomium_style::computed::{
@@ -191,6 +194,12 @@ pub trait WidgetPainter {
     fn text_highlights(&self, _node: NodeId) -> Vec<TextHighlight> {
         Vec::new()
     }
+
+    /// Whether any text node has highlights (`false`: painting does not
+    /// ask for them).
+    fn has_highlights(&self) -> bool {
+        true
+    }
 }
 
 /// A highlighted range of a text node's data (see
@@ -272,10 +281,14 @@ pub fn paint_cached(
     options: PaintOptions<'_>,
     cache: &mut PaintCache,
 ) -> DisplayList {
+    let highlights = options.widgets.is_some_and(WidgetPainter::has_highlights);
     let recorder = cache::Recorder {
         images: options.images,
         widgets: options.widgets,
         log: Default::default(),
+        viewport: fixed_viewport(tree),
+        legend_gaps: &tree.legend_gaps,
+        highlights,
     };
     let recorded = PaintOptions {
         images: options.images.map(|_| &recorder as &dyn ImageProvider),
@@ -284,10 +297,22 @@ pub fn paint_cached(
         skip_backgrounds: options.skip_backgrounds,
     };
     let mut list = DisplayList::new();
-    cache.begin(options.scale());
-    paint_inner(tree, recorded, &mut list, Some((cache, &recorder)));
-    cache.end();
+    cache.begin(options.scale(), (highlights, options.skip_backgrounds));
+    let used = paint_inner(tree, recorded, &mut list, Some((cache, &recorder)));
+    cache.end(&used);
     list
+}
+
+/// The viewport at the document scroll offset `tree` is laid out for
+/// (where fixed boxes are, see `rustomium_layout::apply_fixed_offsets`).
+fn fixed_viewport(tree: &FragmentTree) -> Rect {
+    let scroll = tree.fixed_scroll;
+    Rect::new(
+        scroll.x,
+        scroll.y,
+        tree.viewport.width,
+        tree.viewport.height,
+    )
 }
 
 /// Paints `tree` with `cache` and without, and describes the first
@@ -307,6 +332,7 @@ pub fn verify_cached(
 /// the same). Images compare by their pixels (providers may decode or
 /// rasterize an image anew for each paint).
 pub fn first_difference(a: &DisplayList, b: &DisplayList) -> Option<String> {
+    let (a, b) = (&*a.without_runs(), &*b.without_runs());
     if a == b {
         return None;
     }
@@ -387,16 +413,8 @@ fn paint_inner(
     options: PaintOptions<'_>,
     list: &mut DisplayList,
     cache: Option<(&mut PaintCache, &cache::Recorder<'_>)>,
-) {
-    // The viewport at the document scroll offset the tree is laid out for
-    // (where fixed boxes are, see `rustomium_layout::apply_fixed_offsets`).
-    let fixed_scroll = tree.fixed_scroll;
-    let viewport = Rect::new(
-        fixed_scroll.x,
-        fixed_scroll.y,
-        tree.viewport.width,
-        tree.viewport.height,
-    );
+) -> Vec<flow::Key> {
+    let viewport = fixed_viewport(tree);
     // (The root element's backdrop is all of the page: the canvas too.)
     let backdrop_start = (list.len(), list.depth());
     let mut p = Painter {
@@ -419,6 +437,9 @@ fn paint_inner(
         // (Not while the top layer is in use: its boxes are hoisted
         // across contexts.)
         cache: cache.filter(|_| tree.top_layer.is_empty()),
+        runs: 0,
+        work: 0,
+        used: Vec::new(),
     };
     let size = tree.document_size;
     let canvas = Rect::new(
@@ -437,6 +458,7 @@ fn paint_inner(
         background::paint_canvas(p.list, tree, canvas, &bg);
     }
     p.stacking_context(&tree.root, Point::ZERO, Clip::default(), 0);
+    let used = std::mem::take(&mut p.used);
     // A blend under a clip at the top makes the encoder draw what is under
     // the clip again: the page is then a group of its own, over the white
     // the browser draws pages on (Compositing and Blending 1 §3.3).
@@ -457,6 +479,7 @@ fn paint_inner(
             );
         }
     }
+    used
 }
 
 /// Maximum fragment nesting painted (layout already bounds box depth).
@@ -772,6 +795,23 @@ struct Painter<'l, 'o> {
     /// Contexts kept between paints, and the providers recording what
     /// painting asks them.
     cache: Option<(&'l mut PaintCache, &'o cache::Recorder<'o>)>,
+    /// Runs painted so far, and fragments painted in the flow (what is
+    /// kept counts as one).
+    runs: usize,
+    work: usize,
+    /// The in-flow content kept or used so far (what is inside it left
+    /// out).
+    used: Vec<flow::Key>,
+}
+
+/// How much a [`Painter`] has painted.
+#[derive(Clone, Copy)]
+struct Mark {
+    items: usize,
+    deps: usize,
+    used: usize,
+    runs: usize,
+    work: usize,
 }
 
 /// Resolved corner radii of a box (CSS Backgrounds 3 §5.5, horizontal radii).
@@ -1045,6 +1085,7 @@ impl<'o> Painter<'_, 'o> {
             while content.depth() > 0 {
                 content.pop();
             }
+            let content = content.without_runs().into_owned();
             match provider.filter(node, &content, grect(abs), self.ctm, grect(self.viewport)) {
                 Some(out) => self.list.push_list(std::sync::Arc::new(out)),
                 None => self.list.push_list(std::sync::Arc::new(content)),
@@ -1159,7 +1200,7 @@ impl<'o> Painter<'_, 'o> {
         if cache.resting(&key) {
             return self.context_content(sc, abs, origin, depth);
         }
-        if let Some(items) = cache.lookup(key, sc, abs, viewport, rec) {
+        if let Some(items) = cache.lookup(key, sc, abs, viewport, rec, &mut self.used) {
             for item in items.iter() {
                 self.list.push(item.clone());
             }
@@ -1168,13 +1209,144 @@ impl<'o> Painter<'_, 'o> {
         let start = self.list.len();
         let logged = rec.log.borrow().len();
         let stash_ops = self.stash_ops;
+        let used = self.used.len();
         self.context_content(sc, abs, origin, depth);
         let stashed = self.stash_ops != stash_ops;
         let Some((cache, rec)) = self.cache.as_mut() else {
             return;
         };
         let deps = (!stashed).then(|| rec.log.borrow()[logged..].to_vec());
-        cache.store(key, sc, abs, viewport, deps, &self.list.items()[start..]);
+        let items = &self.list.items()[start..];
+        cache.store(key, sc, abs, viewport, deps, items, &self.used[used..]);
+    }
+
+    fn mark(&self) -> Mark {
+        Mark {
+            items: self.list.len(),
+            deps: self
+                .cache
+                .as_ref()
+                .map_or(0, |(_, rec)| rec.log.borrow().len()),
+            used: self.used.len(),
+            runs: self.runs,
+            work: self.work,
+        }
+    }
+
+    /// Paints the fragments of `children` (whose parent's absolute origin
+    /// is `origin`) in `phase`, through what is kept (see [`flow`]).
+    fn flow(&mut self, phase: Phase, children: &FragmentList, origin: Point, depth: usize) {
+        if depth > MAX_PAINT_DEPTH || children.is_empty() {
+            return;
+        }
+        let rec = match &self.cache {
+            Some((_, rec)) if !rec.highlights => *rec,
+            _ => {
+                for c in children.iter() {
+                    self.flow_child(phase, c, origin, depth);
+                }
+                return;
+            }
+        };
+        let kept = |p: &Self| -> Option<flow::Hit> {
+            p.cache.as_ref()?.0.flow.list(phase, children, origin, rec)
+        };
+        if let Some(hit) = kept(self) {
+            self.reuse(hit);
+            return;
+        }
+        let start = self.mark();
+        // The run being painted: where it starts, and its first fragment.
+        let mut open = (start, 0);
+        let mut i = 0;
+        while let Some(c) = children.get(i) {
+            let rest = &children[i..];
+            let kept = self
+                .cache
+                .as_ref()
+                .and_then(|(cache, _)| cache.flow.run(phase, rest, origin, rec));
+            if let Some(hit) = kept {
+                self.end_run(phase, &children[open.1..i], origin, open.0, self.mark());
+                i += hit.fragments;
+                self.reuse(hit);
+                open = (self.mark(), i);
+                continue;
+            }
+            let before = self.mark();
+            self.flow_child(phase, c, origin, depth);
+            i += 1;
+            // What cannot be in a run ends it.
+            let apart = self.runs != before.runs
+                || rec.log.borrow()[before.deps..].contains(&cache::Dep::Opaque)
+                || !self.list.may_fold_since(before.items);
+            if apart {
+                self.end_run(phase, &children[open.1..i - 1], origin, open.0, before);
+                open = (self.mark(), i);
+            } else if self.list.len() - open.0.items >= flow::RUN_ITEMS {
+                self.end_run(phase, &children[open.1..i], origin, open.0, self.mark());
+                open = (self.mark(), i);
+            }
+        }
+        // (Without a run here, what is painted may be part of one of the
+        // enclosing list.)
+        if self.runs != start.runs {
+            self.end_run(phase, &children[open.1..], origin, open.0, self.mark());
+        }
+        let runs = self.runs != start.runs;
+        if !runs && self.work - start.work < flow::LIST_WORK {
+            return;
+        }
+        let log = rec.log.borrow();
+        let deps = &log[start.deps..];
+        if deps.contains(&cache::Dep::Opaque) {
+            return;
+        }
+        let Some((cache, _)) = self.cache.as_mut() else {
+            return;
+        };
+        let items = &self.list.items()[start.items..];
+        let used = &self.used[start.used..];
+        let key = (cache.flow).keep_list(phase, children, origin, items, runs, deps, used);
+        self.used.truncate(start.used);
+        self.used.push(key);
+        self.work = start.work + 1;
+    }
+
+    /// Paints what is kept.
+    fn reuse(&mut self, hit: flow::Hit) {
+        for item in hit.items.iter() {
+            self.list.push(item.clone());
+        }
+        self.runs += usize::from(hit.runs);
+        self.work += 1;
+        self.used.push(hit.key);
+    }
+
+    /// Makes what `of` painted between two marks a run, if it is worth it.
+    fn end_run(&mut self, phase: Phase, of: &[Fragment], origin: Point, from: Mark, to: Mark) {
+        if to.items - from.items < flow::MIN_RUN_ITEMS {
+            return;
+        }
+        let Some((cache, rec)) = self.cache.as_mut() else {
+            return;
+        };
+        let run = self.list.fold_run(from.items..to.items);
+        self.runs += 1;
+        let deps = &rec.log.borrow()[from.deps..to.deps];
+        let used = &self.used[from.used..to.used];
+        if let Some(key) = cache.flow.keep_run(phase, of, origin, run, deps, used) {
+            self.used.splice(from.used..to.used, [key]);
+        }
+    }
+
+    fn flow_child(&mut self, phase: Phase, c: &Fragment, origin: Point, depth: usize) {
+        self.work += 1;
+        match phase {
+            Phase::Backgrounds => self.block_background(c, origin, depth),
+            Phase::Floats => self.float(c, origin, depth),
+            Phase::Inlines => self.inline_level(c, origin, depth),
+            Phase::Line => self.line_child(c, origin, depth),
+        }
     }
 
     fn layer(&mut self, l: &Layer<'o>, depth: usize) {
@@ -1413,132 +1585,112 @@ impl<'o> Painter<'_, 'o> {
         if b.kind == BoxFragmentKind::Replaced {
             self.replaced(b, abs);
         }
-        self.block_backgrounds(&b.children, abs.origin(), depth);
+        self.flow(Phase::Backgrounds, &b.children, abs.origin(), depth);
         self.collapsed_borders(b, abs);
-        self.floats(&b.children, abs.origin(), depth);
-        self.inlines(&b.children, abs.origin(), depth);
+        self.flow(Phase::Floats, &b.children, abs.origin(), depth);
+        self.flow(Phase::Inlines, &b.children, abs.origin(), depth);
     }
 
     fn skip(b: &BoxFragment) -> bool {
         creates_stacking_context(b) || (is_positioned(b) && b.kind != BoxFragmentKind::Inline)
     }
 
-    fn block_backgrounds(&mut self, children: &[Fragment], origin: Point, depth: usize) {
-        if depth > MAX_PAINT_DEPTH {
+    fn block_background(&mut self, c: &Fragment, origin: Point, depth: usize) {
+        let Fragment::Box(b) = c else {
+            return;
+        };
+        if Self::skip(b)
+            || b.is_float
+            || b.is_atomic_inline
+            || b.is_flex_or_grid_item()
+            || b.kind == BoxFragmentKind::Inline
+        {
             return;
         }
-        for c in children {
-            let Fragment::Box(b) = c else {
-                continue;
-            };
-            if Self::skip(b)
-                || b.is_float
-                || b.is_atomic_inline
-                || b.is_flex_or_grid_item()
-                || b.kind == BoxFragmentKind::Inline
-            {
-                continue;
-            }
-            let abs = b.rect.translate(origin.x, origin.y);
-            self.box_decorations(b, abs);
-            if b.kind == BoxFragmentKind::Replaced {
-                self.replaced(b, abs);
-            }
-            let pushes = self.push_overflow_clip(b, abs);
-            self.block_backgrounds(&b.children, abs.origin(), depth + 1);
-            self.collapsed_borders(b, abs);
-            for _ in 0..pushes {
-                self.list.pop();
-            }
+        let abs = b.rect.translate(origin.x, origin.y);
+        self.box_decorations(b, abs);
+        if b.kind == BoxFragmentKind::Replaced {
+            self.replaced(b, abs);
+        }
+        let pushes = self.push_overflow_clip(b, abs);
+        self.flow(Phase::Backgrounds, &b.children, abs.origin(), depth + 1);
+        self.collapsed_borders(b, abs);
+        for _ in 0..pushes {
+            self.list.pop();
         }
     }
 
-    fn floats(&mut self, children: &[Fragment], origin: Point, depth: usize) {
-        if depth > MAX_PAINT_DEPTH {
+    fn float(&mut self, c: &Fragment, origin: Point, depth: usize) {
+        let Fragment::Box(b) = c else {
+            return;
+        };
+        if Self::skip(b)
+            || b.is_atomic_inline
+            || b.is_flex_or_grid_item()
+            || b.kind == BoxFragmentKind::Inline
+        {
             return;
         }
-        for c in children {
-            let Fragment::Box(b) = c else {
-                continue;
-            };
-            if Self::skip(b)
-                || b.is_atomic_inline
-                || b.is_flex_or_grid_item()
-                || b.kind == BoxFragmentKind::Inline
-            {
-                continue;
-            }
-            let abs = b.rect.translate(origin.x, origin.y);
-            if b.is_float {
-                self.atomic(b, abs, depth + 1);
-                continue;
-            }
-            let pushes = self.push_overflow_clip(b, abs);
-            self.floats(&b.children, abs.origin(), depth + 1);
-            for _ in 0..pushes {
-                self.list.pop();
-            }
+        let abs = b.rect.translate(origin.x, origin.y);
+        if b.is_float {
+            self.atomic(b, abs, depth + 1);
+            return;
+        }
+        let pushes = self.push_overflow_clip(b, abs);
+        self.flow(Phase::Floats, &b.children, abs.origin(), depth + 1);
+        for _ in 0..pushes {
+            self.list.pop();
         }
     }
 
-    fn inlines(&mut self, children: &[Fragment], origin: Point, depth: usize) {
-        if depth > MAX_PAINT_DEPTH {
-            return;
-        }
-        for c in children {
-            match c {
-                Fragment::Box(b) => {
-                    if Self::skip(b)
-                        || b.is_float
-                        || b.is_atomic_inline
-                        || b.kind == BoxFragmentKind::Inline
-                    {
-                        continue;
-                    }
-                    let abs = b.rect.translate(origin.x, origin.y);
-                    if b.is_flex_or_grid_item() {
-                        // Flex items paint like inline-blocks (CSS Flexbox 1 §5.4).
-                        self.atomic(b, abs, depth + 1);
-                        continue;
-                    }
-                    let pushes = self.push_overflow_clip(b, abs);
-                    self.inlines(&b.children, abs.origin(), depth + 1);
-                    for _ in 0..pushes {
-                        self.list.pop();
-                    }
+    fn inline_level(&mut self, c: &Fragment, origin: Point, depth: usize) {
+        match c {
+            Fragment::Box(b) => {
+                if Self::skip(b)
+                    || b.is_float
+                    || b.is_atomic_inline
+                    || b.kind == BoxFragmentKind::Inline
+                {
+                    return;
                 }
-                Fragment::Line(l) => {
-                    let abs = l.rect.translate(origin.x, origin.y);
-                    self.line_content(&l.children, abs.origin(), depth + 1);
+                let abs = b.rect.translate(origin.x, origin.y);
+                if b.is_flex_or_grid_item() {
+                    // Flex items paint like inline-blocks (CSS Flexbox 1 §5.4).
+                    self.atomic(b, abs, depth + 1);
+                    return;
                 }
-                Fragment::Text(_) => {}
+                let pushes = self.push_overflow_clip(b, abs);
+                self.flow(Phase::Inlines, &b.children, abs.origin(), depth + 1);
+                for _ in 0..pushes {
+                    self.list.pop();
+                }
             }
+            Fragment::Line(l) => {
+                let abs = l.rect.translate(origin.x, origin.y);
+                self.flow(Phase::Line, &l.children, abs.origin(), depth + 1);
+            }
+            Fragment::Text(_) => {}
         }
     }
 
-    fn line_content(&mut self, children: &[Fragment], origin: Point, depth: usize) {
-        if depth > MAX_PAINT_DEPTH {
-            return;
-        }
-        for c in children {
-            match c {
-                Fragment::Text(t) => self.text(t, origin),
-                Fragment::Box(b) => {
-                    if Self::skip(b) {
-                        continue;
-                    }
-                    let abs = b.rect.translate(origin.x, origin.y);
-                    if b.kind == BoxFragmentKind::Inline {
-                        self.box_decorations(b, abs);
-                        self.line_content(&b.children, abs.origin(), depth + 1);
-                    } else {
-                        self.atomic(b, abs, depth + 1);
-                    }
+    fn line_child(&mut self, c: &Fragment, origin: Point, depth: usize) {
+        match c {
+            Fragment::Text(t) => self.text(t, origin),
+            Fragment::Box(b) => {
+                if Self::skip(b) {
+                    return;
                 }
-                Fragment::Line(l) => {
-                    let abs = l.rect.translate(origin.x, origin.y);
-                    self.line_content(&l.children, abs.origin(), depth + 1);
+                let abs = b.rect.translate(origin.x, origin.y);
+                if b.kind == BoxFragmentKind::Inline {
+                    self.box_decorations(b, abs);
+                    self.flow(Phase::Line, &b.children, abs.origin(), depth + 1);
+                } else {
+                    self.atomic(b, abs, depth + 1);
                 }
+            }
+            Fragment::Line(l) => {
+                let abs = l.rect.translate(origin.x, origin.y);
+                self.flow(Phase::Line, &l.children, abs.origin(), depth + 1);
             }
         }
     }
@@ -1729,8 +1881,29 @@ impl<'o> Painter<'_, 'o> {
         }
     }
 
+    /// Records what the decorations of `b` depend on besides itself.
+    fn note_decorations(&self, b: &BoxFragment) {
+        let Some((_, rec)) = &self.cache else { return };
+        let layers = &b.style.backgrounds.background;
+        if !layers.is_none() && layers.any_fixed() {
+            rec.note(cache::Dep::Viewport(self.viewport));
+        }
+        if let Some(n) = b.node
+            && !self.legend_gaps.is_empty()
+            && let gap @ Some(_) = self.legend_gaps.get(&n).copied()
+        {
+            rec.note(cache::Dep::Legend(n, gap));
+        }
+        // (How the shadows of an inline box are sliced depends on its
+        // other fragments.)
+        if self.inline_shadows.slices(b) {
+            rec.note(cache::Dep::Opaque);
+        }
+    }
+
     /// Background and borders of a box.
     fn box_decorations(&mut self, b: &BoxFragment, abs: Rect) {
+        self.note_decorations(b);
         if let Some(gap) = b.node.and_then(|n| self.legend_gaps.get(&n).copied()) {
             // A fieldset with a rendered legend: the box starts at the
             // border line, and the top border is interrupted by the legend.

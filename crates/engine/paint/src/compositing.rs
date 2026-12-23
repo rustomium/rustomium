@@ -145,13 +145,10 @@ pub(crate) fn backdrop(
         border_box.x1 + margin,
         border_box.y1 + margin,
     );
-    let keep = rustomium_gfx::items_showing_in(items, rel, area);
     let mut content = DisplayList::new();
     content.push_transform(rel);
-    for (i, keep) in items.iter().zip(keep) {
-        if keep {
-            content.push(i.clone());
-        }
+    for item in rustomium_gfx::clone_items_showing_in(items, rel, area) {
+        content.push(item);
     }
     for _ in root.depth..depth {
         content.pop();

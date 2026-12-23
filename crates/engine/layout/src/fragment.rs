@@ -560,6 +560,13 @@ impl FragmentList {
         Self::default()
     }
 
+    /// The address of the allocation: a key for what is known of the list
+    /// while a clone of it is held (which keeps it from being changed in
+    /// place, or its address from being used again).
+    pub fn address(&self) -> usize {
+        Arc::as_ptr(&self.0).addr()
+    }
+
     /// Whether both lists are the same allocation.
     pub fn ptr_eq(a: &FragmentList, b: &FragmentList) -> bool {
         Arc::ptr_eq(&a.0, &b.0)

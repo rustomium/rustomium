@@ -528,6 +528,23 @@ pub fn items_showing_in(items: &[DisplayItem], root: Affine, area: Rect) -> Vec<
     keep
 }
 
+/// The items of `items` that [`items_showing_in`] keeps, those of runs
+/// (see [`DisplayList::fold_run`]) in their place.
+pub fn clone_items_showing_in(items: &[DisplayItem], root: Affine, area: Rect) -> Vec<DisplayItem> {
+    let kept = |items: &[DisplayItem]| -> Vec<DisplayItem> {
+        let keep = items_showing_in(items, root, area);
+        let items = items.iter().zip(keep);
+        items.filter(|(_, k)| *k).map(|(i, _)| i.clone()).collect()
+    };
+    let out = kept(items);
+    let is_run = |i: &DisplayItem| matches!(i, DisplayItem::List(l) if l.is_run());
+    if out.iter().any(is_run) {
+        kept(&crate::display_list::expand_runs(&out))
+    } else {
+        out
+    }
+}
+
 /// A group open in [`showing`].
 struct ShowingGroup {
     start: usize,
@@ -818,8 +835,19 @@ fn differing(
 
 /// The part of `view` (device space) that the group starting after a push
 /// draws into: the bounds of its items up to the matching `Pop`, or `None`
-/// if it draws nothing there. Nested lists count as covering the view.
+/// if it draws nothing there.
 fn group_bounds(
+    items: &[DisplayItem],
+    root: kurbo::Affine,
+    view: kurbo::Rect,
+    nesting: usize,
+) -> Option<kurbo::Rect> {
+    // A pixel of margin for antialiasing.
+    drawn_bounds(items, root, view, nesting).map(|b| b.inflate(1.0, 1.0).intersect(view))
+}
+
+/// [`group_bounds`] without a margin.
+fn drawn_bounds(
     items: &[DisplayItem],
     root: kurbo::Affine,
     view: kurbo::Rect,
@@ -861,9 +889,11 @@ fn group_bounds(
                 stack.push(None);
                 add(view, &mut bounds);
             }
-            DisplayItem::List(_) => {
-                if nesting < MAX_LIST_NESTING {
-                    add(view, &mut bounds);
+            DisplayItem::List(l) => {
+                if nesting < MAX_LIST_NESTING
+                    && let Some(b) = drawn_bounds(l.items(), transform, view, nesting + 1)
+                {
+                    add(b, &mut bounds);
                 }
             }
             other => {
@@ -879,8 +909,7 @@ fn group_bounds(
             }
         }
     }
-    // A pixel of margin for antialiasing.
-    bounds.map(|b| b.inflate(1.0, 1.0).intersect(view))
+    bounds
 }
 
 /// `view`: the device area that can still show (the target, narrowed by

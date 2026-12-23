@@ -1803,6 +1803,11 @@ impl ImageLayers {
         self.images.iter().all(Option::is_none)
     }
 
+    /// Whether a layer is fixed to the viewport.
+    pub fn any_fixed(&self) -> bool {
+        self.attachment.contains(&BackgroundAttachment::Fixed)
+    }
+
     /// Number of layers.
     pub fn len(&self) -> usize {
         self.images.len()
