@@ -430,6 +430,13 @@ pub(crate) fn paint_only_difference(a: &ComputedValues, b: &ComputedValues) -> b
     x == *a
 }
 
+/// Whether the root or `<body>` gives the canvas the same background with
+/// the values `a` and `b` (what layout reads of them for it).
+fn same_canvas(a: &ComputedValues, b: &ComputedValues) -> bool {
+    a.background_color == b.background_color
+        && (Arc::ptr_eq(&a.backgrounds, &b.backgrounds) || a.backgrounds == b.backgrounds)
+}
+
 /// The first differing field of two computed values (for traces; only
 /// with `RUSTOMIUM_TRACE_RENDERER` set, the formatting is not free).
 fn first_difference(a: &ComputedValues, b: &ComputedValues) -> String {
@@ -467,9 +474,9 @@ pub(crate) type PaintChanges = std::collections::HashMap<
 /// Compares the styles of every element of `document`: an error (naming the
 /// element, for traces) if some element's boxes may change (a change
 /// classified [`StyleChangeEffect::Layout`], a pseudo-element or an
-/// element with boxes coming or going), else what differs. Changes of the
-/// root and `<body>` count as layout changes (their backgrounds become
-/// the canvas colour at layout). Elements inside `<svg>` roots are not
+/// element with boxes coming or going), else what differs. Changed
+/// backgrounds of the root and `<body>` count as layout changes (they
+/// become the canvas colour at layout). Elements inside `<svg>` roots are not
 /// compared: they have no boxes (their values are read at paint).
 pub(crate) fn compare_styles(
     dom: &Dom,
@@ -560,7 +567,10 @@ pub(crate) fn compare_styles(
                                 StyleChangeEffect::None => {
                                     diff.equal.push((n, pseudo, x.clone()));
                                 }
-                                StyleChangeEffect::Paint if Some(n) != root && Some(n) != body => {
+                                StyleChangeEffect::Paint
+                                    if (Some(n) != root && Some(n) != body)
+                                        || same_canvas(x, y) =>
+                                {
                                     diff.paint_only.insert((n, pseudo), (x.clone(), y.clone()));
                                 }
                                 _ => {

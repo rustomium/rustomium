@@ -5101,6 +5101,25 @@ mod tests {
         }
     }
 
+    #[test]
+    fn colors_of_the_body_keep_the_layout() {
+        let (mut engine, mut dom, document) = engine_for(PAGE);
+        engine.ensure_layout(&dom, document);
+        let a = by_id(&dom, document, "a");
+        let body = dom.parent(a).expect("body");
+        let root = dom.document_element(document).expect("root");
+        for (i, n) in [body, root].into_iter().enumerate() {
+            dom.set_attribute(n, "style", "color: rgb(1, 2, 3)");
+            assert_same_as_fresh(&mut engine, &dom, document);
+            assert_eq!(engine.layout_count, 1 + i as u64, "kept");
+            // The canvas takes its background at layout.
+            dom.set_attribute(n, "style", "background: rgb(9, 9, 9)");
+            assert_same_as_fresh(&mut engine, &dom, document);
+            assert_eq!(engine.layout_count, 2 + i as u64, "laid out");
+            dom.set_attribute(n, "style", "background: rgb(9, 9, 9); color: red");
+        }
+    }
+
     /// A page whose elements are mostly unrendered: `groups` blocks, each
     /// with a visible span and a `display: none` subtree (with
     /// pseudo-elements, custom properties, a size container).
