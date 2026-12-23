@@ -2438,12 +2438,14 @@ impl Renderer {
         let (calls, console, document, url) = match self.doc.as_ref() {
             Some(doc) => {
                 let mut out = doc.outbox.borrow_mut();
-                (
-                    std::mem::take(&mut out.host_calls),
-                    std::mem::take(&mut out.console),
-                    doc.generation,
-                    doc.url.href(),
-                )
+                let calls = std::mem::take(&mut out.host_calls);
+                // (This runs after every task: most have no calls.)
+                let url = if calls.is_empty() {
+                    String::new()
+                } else {
+                    doc.url.href()
+                };
+                (calls, std::mem::take(&mut out.console), doc.generation, url)
             }
             None => (Vec::new(), Vec::new(), 0, String::new()),
         };
