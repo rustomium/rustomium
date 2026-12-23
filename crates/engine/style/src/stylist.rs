@@ -4416,6 +4416,10 @@ impl Stylist {
             };
             let (removed_touch, inserted_touch) = removed_touch;
             let structural_touch = touches.id(HasTouch::tree(Vec::new()));
+            // Whether a compound reads something of what changes touched, by
+            // touch (merged touches reach what one of them does): changes
+            // that touched nothing of the kind gather no candidates.
+            let mut reaching: crate::fxhash::FxHashMap<usize, bool> = Default::default();
             // (For traces: changes touching anything, by kind.)
             let mut all_touches = [0u32; 4];
             for &(_, change) in changes {
@@ -4472,6 +4476,16 @@ impl Stylist {
                         DomChange::Removed { .. } => 3,
                     }] += 1;
                 }
+                let reaches = *reaching.entry(t).or_insert_with(|| {
+                    let touch = &touches.list[t];
+                    has.reads
+                        .iter()
+                        .zip(&has.tree_reads)
+                        .any(|(reads, tree)| touch.reaches(reads, tree.as_deref()))
+                });
+                if !reaches && !matches!(change, DomChange::Inserted(_)) {
+                    continue;
+                }
                 // The compounds inside an inserted subtree (built before
                 // it was inserted, they were not matched), and inside the
                 // subtree of an element whose attributes changed when
@@ -4494,7 +4508,7 @@ impl Stylist {
                 // Sibling combinators inside the arguments: the later
                 // siblings of the element (all the children of a parent whose
                 // children changed) and their subtrees.
-                if has.inner_siblings {
+                if has.inner_siblings && reaches {
                     let mut first = match change {
                         DomChange::Data(x) | DomChange::Inserted(x) => {
                             if dom.element(x).is_some() {
@@ -4549,6 +4563,9 @@ impl Stylist {
                 {
                     if dom.element(a).is_some_and(|e| has.may_match(e)) {
                         add(&mut candidates, &mut touches, a, 0, 0);
+                    }
+                    if !reaches {
+                        continue;
                     }
                     if has.siblings {
                         let mut prev = dom.previous_sibling(a);
