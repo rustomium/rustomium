@@ -518,6 +518,8 @@ pub(crate) enum ListBounds {
 struct RunInfo {
     /// An item for each font and image its items use.
     resources: Box<[DisplayItem]>,
+    /// 1, or one more than the runs in it.
+    level: u8,
 }
 
 impl PartialEq for DisplayList {
@@ -542,16 +544,22 @@ fn stands_alone(item: &DisplayItem) -> bool {
     !matches!(
         item,
         DisplayItem::PushMask(_)
-            | DisplayItem::PushOpacity(_)
-            | DisplayItem::PushBlend(_)
             | DisplayItem::PushScrollOffset(_)
-            | DisplayItem::PushSticky(_)
-            | DisplayItem::PushFixed(_)
-            | DisplayItem::PushScroller(_)
             | DisplayItem::PushScrollerOffsets(_)
             | DisplayItem::Video { .. }
             | DisplayItem::RemoteFrame { .. }
-    )
+    ) && !matches!(item, DisplayItem::PushBlend(m) if *m != BlendMode::Normal)
+}
+
+/// Most runs in one another (every one is a list embedded in a list).
+const MAX_RUN_LEVELS: u8 = 2;
+
+/// How many runs deep `item` is.
+fn run_level(item: &DisplayItem) -> u8 {
+    match item {
+        DisplayItem::List(l) => l.run.as_deref().map_or(0, |r| r.level),
+        _ => 0,
+    }
 }
 
 /// Adds an item for each font and image `items` use to `out`, once.
@@ -600,9 +608,22 @@ impl DisplayList {
     /// Whether every item from `start` on may be part of a run (see
     /// [`DisplayList::fold_run`]).
     pub fn may_fold_since(&self, start: usize) -> bool {
+        self.may_fold(start..self.items.len())
+    }
+
+    /// Whether the items of `range` may be part of a run (see
+    /// [`DisplayList::fold_run`]).
+    pub fn may_fold(&self, range: std::ops::Range<usize>) -> bool {
+        self.items.get(range).is_some_and(|items| {
+            (items.iter()).all(|i| stands_alone(i) && run_level(i) < MAX_RUN_LEVELS)
+        })
+    }
+
+    /// Whether any item of `range` draws.
+    pub fn draws_in(&self, range: std::ops::Range<usize>) -> bool {
         self.items
-            .get(start..)
-            .is_some_and(|items| items.iter().all(stands_alone))
+            .get(range)
+            .is_some_and(|items| (items.iter()).any(|i| !i.is_push() && *i != DisplayItem::Pop))
     }
 
     /// Makes the items `range` a *run*: a [`DisplayItem::List`] that
@@ -610,12 +631,13 @@ impl DisplayList {
     /// same items again gives the same run, so what compares lists (the
     /// transfer, damage) sees at once that nothing changed in it. The
     /// items draw as before; they must be balanced, draw something and
-    /// pass [`DisplayList::may_fold_since`]. Returns the run.
+    /// pass [`DisplayList::may_fold`]. Returns the run.
     pub fn fold_run(&mut self, range: std::ops::Range<usize>) -> Arc<DisplayList> {
         let at = range.start;
         self.bounds.take();
         let items: Vec<DisplayItem> = self.items.drain(range).collect();
         debug_assert!(items.iter().all(stands_alone));
+        let level = 1 + items.iter().map(run_level).max().unwrap_or(0);
         let mut resources = Vec::new();
         add_resources(&items, &mut Default::default(), &mut resources);
         let run = Arc::new(DisplayList {
@@ -623,6 +645,7 @@ impl DisplayList {
             depth: 0,
             run: Some(Arc::new(RunInfo {
                 resources: resources.into(),
+                level,
             })),
             bounds: OnceLock::new(),
         });
@@ -780,7 +803,7 @@ impl DisplayList {
                     DisplayItem::Video { player, .. } if !out.contains(player) => {
                         out.push(*player);
                     }
-                    DisplayItem::List(l) if nesting < 8 => walk(l, out, nesting + 1),
+                    DisplayItem::List(l) if nesting < 24 => walk(l, out, nesting + 1),
                     _ => {}
                 }
             }

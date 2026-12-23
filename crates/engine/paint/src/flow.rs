@@ -10,9 +10,11 @@
 //! * for some *runs* of consecutive fragments of a list, one display list
 //!   ([`Kept::Run`], see [`rustomium_gfx::DisplayList::fold_run`]) that
 //!   stands for their items. The fragments of a run are compared one by
-//!   one, so a run is found again in a list that changed beside it.
+//!   one, so a run is found again in a list that changed beside it;
+//! * likewise for runs of consecutive layers of a stacking context
+//!   ([`Of::Layers`]), which may hold the runs in them.
 //!
-//! Runs do not nest and hold some tens of items each; a list is
+//! Runs of fragments do not nest and hold some tens of items each; a list is
 //! remembered when it holds runs, or took some work to paint nothing much.
 //! A page painted again after a small change then walks from the root to
 //! the change, takes the runs beside that path as they are, and what
@@ -28,9 +30,10 @@ use std::hash::{BuildHasherDefault, Hash, Hasher};
 use std::sync::Arc;
 
 use rustomium_gfx::{DisplayItem, DisplayList};
-use rustomium_layout::{Fragment, FragmentList, Point};
+use rustomium_layout::{BoxFragment, Fragment, FragmentList, Point, Rect};
 
 use crate::cache::{Dep, Recorder, same_box};
+use crate::{Clip, Layer};
 
 /// The part of the painting order a list is painted in (CSS 2 appendix E).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -40,6 +43,8 @@ pub(crate) enum Phase {
     Inlines,
     /// The content of a line or an inline box.
     Line,
+    /// Layers of a stacking context.
+    Layers,
 }
 
 /// Items after which a run ends.
@@ -107,28 +112,39 @@ fn list_key(phase: Phase, list: &FragmentList) -> Key {
 }
 
 fn run_key(phase: Phase, first: &Fragment) -> Key {
-    let mut h = KeyHasher::default();
     let (list, style) = match first {
-        Fragment::Box(b) => (b.children.address(), Arc::as_ptr(&b.style).addr()),
+        Fragment::Box(b) => return box_key(phase, b),
         Fragment::Line(l) => (l.children.address(), 0),
         Fragment::Text(t) => (0, Arc::as_ptr(&t.style).addr()),
     };
-    let r = first.rect();
+    fragment_key(phase, list, style, first.rect())
+}
+
+fn box_key(phase: Phase, b: &BoxFragment) -> Key {
+    let style = Arc::as_ptr(&b.style).addr();
+    fragment_key(phase, b.children.address(), style, b.rect)
+}
+
+fn fragment_key(phase: Phase, list: usize, style: usize, r: Rect) -> Key {
+    let mut h = KeyHasher::default();
     (phase, 1u8, list, style, r.x.to_bits(), r.y.to_bits()).hash(&mut h);
     h.finish()
+}
+
+fn same_placed_box(a: &BoxFragment, b: &BoxFragment) -> bool {
+    a.node == b.node
+        && a.pseudo == b.pseudo
+        && a.rect == b.rect
+        && a.transform == b.transform
+        && a.sticky == b.sticky
+        && (Arc::ptr_eq(&a.style, &b.style) || *a.style == *b.style)
+        && same_box(a, b)
 }
 
 /// Whether two fragments paint the same at the same place.
 fn same_fragment(a: &Fragment, b: &Fragment) -> bool {
     match (a, b) {
-        (Fragment::Box(a), Fragment::Box(b)) => {
-            a.node == b.node
-                && a.pseudo == b.pseudo
-                && a.rect == b.rect
-                && a.transform == b.transform
-                && (Arc::ptr_eq(&a.style, &b.style) || *a.style == *b.style)
-                && same_box(a, b)
-        }
+        (Fragment::Box(a), Fragment::Box(b)) => same_placed_box(a, b),
         (Fragment::Line(a), Fragment::Line(b)) => {
             a.rect == b.rect && FragmentList::ptr_eq(&a.children, &b.children)
         }
@@ -154,6 +170,16 @@ enum Of {
     List(FragmentList),
     /// Consecutive fragments.
     Run(Box<[Fragment]>),
+    /// Consecutive layers.
+    Layers(Box<[KeptLayer]>),
+}
+
+/// A layer as it was painted.
+struct KeptLayer {
+    frag: BoxFragment,
+    origin: Point,
+    clip: Clip,
+    real: bool,
 }
 
 struct Kept {
@@ -246,6 +272,53 @@ impl Flow {
             && of.len() <= rest.len()
             && of.iter().zip(rest).all(|(a, b)| same_fragment(a, b));
         same.then(|| Self::reuse(k, key, of.len(), rec))?
+    }
+
+    /// What is kept of painting the first of `rest`, the next layers of a
+    /// context (`fragments` of the result: how many of them).
+    pub(crate) fn layers(&self, rest: &[&Layer<'_>], rec: &Recorder<'_>) -> Option<Hit> {
+        let key = box_key(Phase::Layers, rest.first()?.frag);
+        let k = self.kept.get(&key)?;
+        let Of::Layers(of) = &k.of else { return None };
+        let same = of.len() <= rest.len()
+            && of.iter().zip(rest).all(|(a, b)| {
+                a.origin == b.origin
+                    && a.clip == b.clip
+                    && a.real == b.real
+                    && same_placed_box(&a.frag, b.frag)
+            });
+        same.then(|| Self::reuse(k, key, of.len(), rec))?
+    }
+
+    /// Keeps what `layers` painted; returns the key.
+    pub(crate) fn keep_layers(
+        &mut self,
+        layers: &[&Layer<'_>],
+        items: &[DisplayItem],
+        runs: bool,
+        deps: &[Dep],
+        inside: &[Key],
+    ) -> Option<Key> {
+        let key = box_key(Phase::Layers, layers.first()?.frag);
+        let of = layers.iter().map(|l| KeptLayer {
+            frag: l.frag.clone(),
+            origin: l.origin,
+            clip: l.clip.clone(),
+            real: l.real,
+        });
+        self.kept.insert(
+            key,
+            Kept {
+                phase: Phase::Layers,
+                of: Of::Layers(of.collect()),
+                origin: Point::ZERO,
+                items: items.into(),
+                runs,
+                deps: deps.into(),
+                inside: inside.into(),
+            },
+        );
+        Some(key)
     }
 
     #[allow(clippy::too_many_arguments)]

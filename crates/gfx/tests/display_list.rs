@@ -438,7 +438,6 @@ fn runs_draw_as_their_items() {
         dl.fill_rounded_rect(Rect::new(0.0, 0.0, 20.0, 20.0), 6.0, BLUE);
         dl.pop();
         assert!(dl.may_fold_since(start));
-        assert!(!dl.may_fold_since(0));
         if runs {
             let run = dl.fold_run(start..dl.len());
             assert!(run.is_run());
@@ -452,6 +451,24 @@ fn runs_draw_as_their_items() {
         }
         dl.pop();
         dl.pop();
+        // (What blends with what is under it is in no run.)
+        assert!(!dl.may_fold_since(0));
+        // A run with a group and a run in it, and no deeper.
+        let start = dl.len();
+        dl.fill_rect(Rect::new(30.0, 0.0, 20.0, 20.0), RED);
+        dl.push_opacity(0.5);
+        let inner = dl.len();
+        dl.fill_rect(Rect::new(35.0, 5.0, 20.0, 20.0), BLUE);
+        dl.fill_rect(Rect::new(40.0, 10.0, 20.0, 20.0), GREEN);
+        if runs {
+            dl.fold_run(inner..dl.len());
+        }
+        dl.pop();
+        assert!(dl.may_fold_since(start));
+        if runs {
+            dl.fold_run(start..dl.len());
+            assert!(!dl.may_fold_since(start));
+        }
         dl
     };
     let (flat, runs) = (build(false), build(true));

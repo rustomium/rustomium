@@ -288,6 +288,7 @@ pub fn paint_cached(
         log: Default::default(),
         viewport: fixed_viewport(tree),
         legend_gaps: &tree.legend_gaps,
+        tree,
         highlights,
     };
     let recorded = PaintOptions {
@@ -427,6 +428,7 @@ fn paint_inner(
         inline_shadows: background::InlineFragments::new(tree),
         stash: std::collections::HashMap::new(),
         stash_ops: 0,
+        moving: false,
         ctm: Affine::IDENTITY,
         backdrop: compositing::BackdropRoot {
             start: backdrop_start.0,
@@ -718,7 +720,7 @@ enum Entry<'a> {
 /// scroller, the clips and scroller groups are kept in order (`steps`):
 /// rectangles inside a scroller move with it, so they are not intersected
 /// with those outside.
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq)]
 struct Clip {
     steps: Option<std::rc::Rc<Vec<ClipStep>>>,
     rect: Option<Rect>,
@@ -726,7 +728,7 @@ struct Clip {
 }
 
 /// A push of [`Clip::steps`].
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 enum ClipStep {
     Clip(Shape),
     /// A scroller group: the element's id and painted offset.
@@ -787,6 +789,9 @@ struct Painter<'l, 'o> {
     stash: std::collections::HashMap<SlotKey, Vec<Entry<'o>>>,
     /// Changes of `stash` so far (contexts that change it are not kept).
     stash_ops: u64,
+    /// Painting a layer that keeps moving (see
+    /// [`cache::PaintCache::keeps_moving`]).
+    moving: bool,
     /// The transforms of the stacking contexts being painted, composed
     /// (for filters, which rasterize at the resulting scale).
     ctm: Affine,
@@ -942,7 +947,19 @@ impl<'o> Painter<'_, 'o> {
         let mut pushes = 0;
         // A fixed box placed in the viewport stays there while the
         // compositor scrolls the page.
-        if sc.style.position == Position::Fixed && self.tree.is_viewport_fixed(sc) {
+        let fixed = sc.style.position == Position::Fixed && self.tree.is_viewport_fixed(sc);
+        if let Some((_, rec)) = &self.cache {
+            if sc.style.position == Position::Fixed {
+                rec.note(match sc.node {
+                    Some(n) => cache::Dep::ViewportFixed(n, sc.pseudo, fixed),
+                    None => cache::Dep::Opaque,
+                });
+            }
+            if fixed || sc.sticky.is_some() {
+                rec.note(cache::Dep::Viewport(self.viewport));
+            }
+        }
+        if fixed {
             self.list
                 .push_fixed(Vec2::new(self.viewport.x, self.viewport.y));
             pushes += 1;
@@ -1202,18 +1219,13 @@ impl<'o> Painter<'_, 'o> {
         };
         let mut negative: Vec<&Layer<'_>> = layers.iter().filter(|l| l.real && l.z < 0).collect();
         negative.sort_by_key(|l| l.z);
-        for l in negative {
-            self.layer(l, depth);
-        }
+        self.layers(&negative, depth);
         self.contents(sc, abs, depth);
-        for l in layers.iter().filter(|l| !l.real || l.z == 0) {
-            self.layer(l, depth);
-        }
+        let level: Vec<&Layer<'_>> = layers.iter().filter(|l| !l.real || l.z == 0).collect();
+        self.layers(&level, depth);
         let mut positive: Vec<&Layer<'_>> = layers.iter().filter(|l| l.real && l.z > 0).collect();
         positive.sort_by_key(|l| l.z);
-        for l in positive {
-            self.layer(l, depth);
-        }
+        self.layers(&positive, depth);
         for _ in 0..own_pushes {
             self.list.pop();
         }
@@ -1229,7 +1241,6 @@ impl<'o> Painter<'_, 'o> {
         origin: Point,
         depth: usize,
     ) {
-        let viewport = self.viewport;
         let Some((cache, rec)) = self.cache.as_mut() else {
             return self.context_content(sc, abs, origin, depth);
         };
@@ -1237,7 +1248,7 @@ impl<'o> Painter<'_, 'o> {
         if cache.resting(&key) {
             return self.context_content(sc, abs, origin, depth);
         }
-        if let Some(items) = cache.lookup(key, sc, abs, viewport, rec, &mut self.used) {
+        if let Some(items) = cache.lookup(key, sc, abs, rec, &mut self.used) {
             for item in items.iter() {
                 self.list.push(item.clone());
             }
@@ -1254,7 +1265,7 @@ impl<'o> Painter<'_, 'o> {
         };
         let deps = (!stashed).then(|| rec.log.borrow()[logged..].to_vec());
         let items = &self.list.items()[start..];
-        cache.store(key, sc, abs, viewport, deps, items, &self.used[used..]);
+        cache.store(key, sc, abs, deps, items, &self.used[used..]);
     }
 
     fn mark(&self) -> Mark {
@@ -1277,7 +1288,7 @@ impl<'o> Painter<'_, 'o> {
             return;
         }
         let rec = match &self.cache {
-            Some((_, rec)) if !rec.highlights => *rec,
+            Some((_, rec)) if !rec.highlights && !self.moving => *rec,
             _ => {
                 for c in children.iter() {
                     self.flow_child(phase, c, origin, depth);
@@ -1359,9 +1370,110 @@ impl<'o> Painter<'_, 'o> {
         self.used.push(hit.key);
     }
 
+    /// Paints consecutive layers of a context through what is kept.
+    fn layers(&mut self, seq: &[&Layer<'o>], depth: usize) {
+        let rec = match &self.cache {
+            Some((_, rec)) if !rec.highlights && !self.moving && depth < MAX_PAINT_DEPTH => *rec,
+            _ => {
+                for l in seq {
+                    self.layer(l, depth);
+                }
+                return;
+            }
+        };
+        let mut open = (self.mark(), 0);
+        let mut i = 0;
+        while i < seq.len() {
+            let kept = self
+                .cache
+                .as_ref()
+                .and_then(|(cache, _)| cache.flow.layers(&seq[i..], rec));
+            if let Some(hit) = kept {
+                self.end_layers(&seq[open.1..i], open.0, self.mark());
+                if let Some((cache, _)) = &mut self.cache {
+                    let contexts = seq[i..i + hit.fragments].iter().filter(|l| l.real);
+                    cache.stats.hits += contexts.count() as u64;
+                    cache.stats.items_reused += hit.items.len() as u64;
+                }
+                i += hit.fragments;
+                self.reuse(hit);
+                open = (self.mark(), i);
+                continue;
+            }
+            let before = self.mark();
+            let stash_ops = self.stash_ops;
+            let l = seq[i];
+            let at = Point::new(l.origin.x + l.frag.rect.x, l.origin.y + l.frag.rect.y);
+            self.moving = match (&mut self.cache, l.frag.node) {
+                (Some((cache, _)), Some(n)) => cache.keeps_moving((n, l.frag.pseudo), at),
+                _ => false,
+            };
+            self.layer(l, depth);
+            let moving = std::mem::take(&mut self.moving);
+            self.work += 1;
+            i += 1;
+            // (Boxes painted for another context are not this one's.)
+            let alone = moving
+                || self.stash_ops != stash_ops
+                || rec.log.borrow()[before.deps..].contains(&cache::Dep::Opaque);
+            if alone || self.runs != before.runs {
+                let end = self.mark();
+                let mut from = before;
+                if self.end_layers(&seq[open.1..i - 1], open.0, before) {
+                    // (What follows moved with the run made.)
+                    let made = end.items - self.list.len();
+                    from.items -= made;
+                    from.used = open.0.used + 1;
+                }
+                if !alone {
+                    self.end_layers(&seq[i - 1..i], from, self.mark());
+                }
+                open = (self.mark(), i);
+            } else if self.list.len() - open.0.items >= flow::RUN_ITEMS {
+                self.end_layers(&seq[open.1..i], open.0, self.mark());
+                open = (self.mark(), i);
+            }
+        }
+        self.end_layers(&seq[open.1..], open.0, self.mark());
+    }
+
+    /// Keeps what the layers `seq` painted between two marks, as a run if
+    /// it can be one; returns whether it was kept.
+    fn end_layers(&mut self, seq: &[&Layer<'o>], from: Mark, to: Mark) -> bool {
+        let n = to.items - from.items;
+        if n < flow::MIN_RUN_ITEMS && to.work - from.work < flow::LIST_WORK {
+            return false;
+        }
+        let Some((cache, rec)) = self.cache.as_mut() else {
+            return false;
+        };
+        let mut range = from.items..to.items;
+        let mut runs = to.runs != from.runs;
+        if n >= flow::MIN_RUN_ITEMS
+            && self.list.may_fold(range.clone())
+            && self.list.draws_in(range.clone())
+        {
+            self.list.fold_run(range);
+            range = from.items..from.items + 1;
+            self.runs += 1;
+            runs = true;
+        }
+        let items = &self.list.items()[range];
+        let deps = &rec.log.borrow()[from.deps..to.deps];
+        let used = &self.used[from.used..to.used];
+        match cache.flow.keep_layers(seq, items, runs, deps, used) {
+            Some(key) => {
+                self.used.splice(from.used..to.used, [key]);
+                true
+            }
+            None => false,
+        }
+    }
+
     /// Makes what `of` painted between two marks a run, if it is worth it.
     fn end_run(&mut self, phase: Phase, of: &[Fragment], origin: Point, from: Mark, to: Mark) {
-        if to.items - from.items < flow::MIN_RUN_ITEMS {
+        if to.items - from.items < flow::MIN_RUN_ITEMS || !self.list.draws_in(from.items..to.items)
+        {
             return;
         }
         let Some((cache, rec)) = self.cache.as_mut() else {
@@ -1383,6 +1495,7 @@ impl<'o> Painter<'_, 'o> {
             Phase::Floats => self.float(c, origin, depth),
             Phase::Inlines => self.inline_level(c, origin, depth),
             Phase::Line => self.line_child(c, origin, depth),
+            Phase::Layers => {}
         }
     }
 

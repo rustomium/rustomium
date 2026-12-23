@@ -436,7 +436,9 @@ pub(crate) fn video_brush(
 }
 
 /// Deepest nesting of [`DisplayItem::List`] that is drawn.
-const MAX_LIST_NESTING: usize = 8;
+/// (Frames in frames, each with up to two runs around: see
+/// [`DisplayList::fold_run`].)
+const MAX_LIST_NESTING: usize = 24;
 
 /// Whether `bounds` (local coordinates, mapped by `transform`) may touch
 /// the device area `view`: items entirely outside it are not encoded (a

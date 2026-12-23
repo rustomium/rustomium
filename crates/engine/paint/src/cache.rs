@@ -17,7 +17,8 @@
 //!   flags, scroll offset and slots, and its style apart from the effects
 //!   painted outside the content (`transform`, `opacity`, `z-index`);
 //! * its absolute position (content is painted in document coordinates)
-//!   and the viewport (fixed backgrounds, sticky and fixed descendants);
+//!   and, if something painted depends on it, the viewport (fixed
+//!   backgrounds, sticky and fixed descendants);
 //! * every answer of the image and widget providers the content asked
 //!   for (images by pixel identity, video state, text highlights), asked
 //!   again before reuse. Contexts whose painting asked for something that
@@ -32,7 +33,7 @@
 //! `DisplayItem::List` of the design would change how the encoder bounds
 //! layers and how deep it draws; that comes with keyed lists in the
 //! transfer). A context whose content changes at every paint, or that
-//! paints fewer than 16 items (checking that it paints the same costs
+//! paints fewer than 8 items (checking that it paints the same costs
 //! about what painting it does), is not kept for a while.
 
 use std::cell::RefCell;
@@ -41,7 +42,7 @@ use std::sync::Arc;
 
 use rustomium_dom::NodeId;
 use rustomium_gfx::{DisplayItem, DisplayList, Image};
-use rustomium_layout::{BoxFragment, FragmentList, LegendGap, Rect};
+use rustomium_layout::{BoxFragment, Fragment, FragmentList, FragmentTree, LegendGap, Point, Rect};
 use rustomium_style::computed::ComputedValues;
 
 use crate::compositing::KeptBackdrop;
@@ -58,7 +59,7 @@ const MAX_MISSES: u32 = 3;
 const BACKOFF: u64 = 16;
 /// Fewest content items worth keeping (a MotionMark tile or leaf paints
 /// one or two).
-const MIN_ITEMS: usize = 16;
+const MIN_ITEMS: usize = 8;
 
 /// Display items of stacking contexts kept between paints of one document
 /// (see the module documentation).
@@ -66,7 +67,7 @@ pub struct PaintCache {
     entries: HashMap<ContextKey, Entry, std::hash::BuildHasherDefault<rustomium_dom::NodeIdHasher>>,
     /// The paint being made (entries not used in it are dropped after it).
     generation: u64,
-    stats: PaintCacheStats,
+    pub(crate) stats: PaintCacheStats,
     /// Contexts painting fewer items are not kept.
     min_items: usize,
     /// The device scale of the last paint (box edges are snapped to
@@ -79,6 +80,9 @@ pub struct PaintCache {
     pub(crate) flow: Flow,
     /// Filtered backdrops.
     backdrops: HashMap<ContextKey, KeptBackdrop>,
+    /// Layers painted by the last paint: where, and in how many paints in
+    /// a row each was somewhere else than before.
+    moves: HashMap<ContextKey, (u64, Point, u32)>,
 }
 
 impl std::fmt::Debug for PaintCache {
@@ -93,7 +97,8 @@ impl std::fmt::Debug for PaintCache {
 /// Counters of a [`PaintCache`] (since it was made).
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct PaintCacheStats {
-    /// Contexts whose kept items were reused.
+    /// Contexts whose kept items were reused (alone, or as a layer of the
+    /// context around them).
     pub hits: u64,
     /// Contexts painted (and kept).
     pub misses: u64,
@@ -109,8 +114,6 @@ struct Entry {
     frag: BoxFragment,
     /// Its absolute border box.
     abs: Rect,
-    /// The viewport.
-    viewport: Rect,
     /// What the providers answered.
     deps: Vec<Dep>,
     /// The content items (`None`: not kept, see `retry`).
@@ -134,8 +137,11 @@ pub(crate) enum Dep {
     Vector(NodeId, u32, u32, Option<usize>),
     Video(NodeId, Option<VideoPaint>),
     Highlights(NodeId, Vec<TextHighlight>),
-    /// The viewport was painted into (fixed backgrounds).
+    /// The viewport was painted into (fixed backgrounds), or fixed or
+    /// sticky boxes were placed in it.
     Viewport(Rect),
+    /// Whether a fixed box is placed in the viewport.
+    ViewportFixed(NodeId, Option<rustomium_layout::PseudoElement>, bool),
     /// The gap a fieldset's legend leaves in its border.
     Legend(NodeId, Option<LegendGap>),
     /// All of these.
@@ -155,6 +161,7 @@ pub(crate) struct Recorder<'a> {
     pub(crate) log: RefCell<Vec<Dep>>,
     pub(crate) viewport: Rect,
     pub(crate) legend_gaps: &'a HashMap<NodeId, LegendGap>,
+    pub(crate) tree: &'a FragmentTree,
     /// Whether any text is highlighted (else it is not asked for).
     pub(crate) highlights: bool,
 }
@@ -190,6 +197,16 @@ impl Recorder<'_> {
                     == *h
             }
             Dep::Viewport(v) => *v == self.viewport,
+            Dep::ViewportFixed(n, pseudo, fixed) => {
+                let boxes = self.tree.root.children.iter().filter_map(|c| match c {
+                    Fragment::Box(b) => Some(b),
+                    _ => None,
+                });
+                let now = boxes.into_iter().any(|b| {
+                    b.node == Some(*n) && b.pseudo == *pseudo && self.tree.is_viewport_fixed(b)
+                });
+                now == *fixed
+            }
             Dep::Legend(n, gap) => self.legend_gaps.get(n) == gap.as_ref(),
             Dep::All(deps) => deps.iter().all(|d| self.holds(d)),
             Dep::Opaque => false,
@@ -356,6 +373,7 @@ impl Default for PaintCache {
             mode: (false, false),
             flow: Flow::default(),
             backdrops: HashMap::new(),
+            moves: HashMap::new(),
         }
     }
 }
@@ -395,6 +413,21 @@ impl PaintCache {
         self.entries.clear();
         self.flow.clear();
         self.backdrops.clear();
+        self.moves.clear();
+    }
+
+    /// Whether the layer `key`, painted at `at`, keeps moving (a sticky box
+    /// while the page scrolls): what is in it is then not worth keeping,
+    /// as everything is painted in document coordinates.
+    pub(crate) fn keeps_moving(&mut self, key: ContextKey, at: Point) -> bool {
+        let generation = self.generation;
+        let last = self.moves.get(&key).copied();
+        let moves = match last {
+            Some((g, from, moves)) if g + 1 == generation && from != at => moves + 1,
+            _ => 0,
+        };
+        self.moves.insert(key, (generation, at, moves));
+        moves >= 2
     }
 
     /// The filtered backdrop kept for `key`, if filtering for `now` gives
@@ -438,6 +471,7 @@ impl PaintCache {
         // (One in a context that was reused is not asked for: kept until
         // the context paints again, but not for long.)
         self.backdrops.retain(|_, b| b.used + BACKOFF >= g);
+        self.moves.retain(|_, m| m.0 == g);
         self.flow.end(g, used);
     }
 
@@ -448,18 +482,13 @@ impl PaintCache {
         key: ContextKey,
         frag: &BoxFragment,
         abs: Rect,
-        viewport: Rect,
         rec: &Recorder<'_>,
         inside: &mut Vec<flow::Key>,
     ) -> Option<Arc<[DisplayItem]>> {
         let e = self.entries.get_mut(&key)?;
         e.used = self.generation;
         let items = e.items.clone()?;
-        if e.abs != abs
-            || e.viewport != viewport
-            || !same_content(&e.frag, frag)
-            || !e.deps.iter().all(|d| rec.holds(d))
-        {
+        if e.abs != abs || !same_content(&e.frag, frag) || !e.deps.iter().all(|d| rec.holds(d)) {
             return None;
         }
         // (Reused: what it depends on counts for the enclosing contexts.)
@@ -492,7 +521,6 @@ impl PaintCache {
         key: ContextKey,
         frag: &BoxFragment,
         abs: Rect,
-        viewport: Rect,
         deps: Option<Vec<Dep>>,
         items: &[DisplayItem],
         inside: &[flow::Key],
@@ -518,7 +546,6 @@ impl PaintCache {
             Entry {
                 frag: frag.clone(),
                 abs,
-                viewport,
                 deps,
                 items: (!resting).then(|| items.into()),
                 misses: if resting { 0 } else { misses },
