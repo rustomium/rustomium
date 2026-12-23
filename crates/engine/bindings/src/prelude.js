@@ -652,10 +652,16 @@
   }
   const SDP = CSSStyleDeclaration.prototype;
   function styleAccessor(prop, name) {
+    const layout = LAYOUT_DEPENDENT.has(prop);
     Object.defineProperty(SDP, name, {
       get() {
         const b = hidden.get(this);
         if (b && b.el) return N.styleGet(b.el, prop, false);
+        if (b && b.computed && b.snapshot === null) {
+          // (What `value` asks for, without the calls on the way.)
+          const value = N.styleProp(b.target, b.pseudo, layout, prop);
+          return value === undefined ? '' : value;
+        }
         return b && b.computed ? b.value(prop) : this.getPropertyValue(prop);
       },
       set(v) {
