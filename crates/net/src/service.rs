@@ -567,6 +567,9 @@ impl Connection {
                                 traffic.add(&counters, chunk.len() as u64, 0);
                                 FromNetwork::Body { id, chunk }
                             }
+                            Event::CspViolation(policies) => {
+                                FromNetwork::CspViolation { id, policies }
+                            }
                             Event::Sent { .. } | Event::Remote(_) | Event::Raw { .. } => {
                                 return true;
                             }
@@ -1002,6 +1005,7 @@ impl RequestObserver {
                 });
             }
             Event::Remote(addr) => self.remote = Some(addr.clone()),
+            Event::CspViolation(_) => {}
             Event::Raw {
                 headers,
                 from_cache,

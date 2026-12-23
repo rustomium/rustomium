@@ -48,6 +48,20 @@ pub fn push(guard: &Guard, url: &str, policies: &[u32]) {
     COUNT.store(list.len(), Ordering::Release);
 }
 
+/// Checks the response to the request for `url`, which came from `last`:
+/// whether `guard` blocks it. The violations are added.
+pub fn check(guard: Option<&Guard>, url: &str, last: &str) -> bool {
+    let Some(guard) = guard.filter(|_| url != last) else {
+        return false;
+    };
+    let Ok(last) = rustomium_url::Url::parse(last) else {
+        return false;
+    };
+    let (blocked, policies) = guard.redirect(&last);
+    push(guard, url, &policies);
+    blocked
+}
+
 /// Whether the script environment `environment` has violations here.
 pub fn any(environment: u64) -> bool {
     COUNT.load(Ordering::Acquire) != 0

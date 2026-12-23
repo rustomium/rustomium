@@ -169,6 +169,8 @@ impl Route {
 #[derive(Default)]
 struct Routes {
     map: HashMap<RequestId, Route>,
+    /// The policies of running fetches that have some, with their URLs.
+    guards: HashMap<RequestId, (Box<rustomium_csp::Guard>, String)>,
     /// Open peer connections and certificates (see [`NetClient::open_rtc`]).
     rtc: HashMap<crate::rtc_protocol::RtcId, RtcSink>,
     /// Open WebSockets (see [`NetClient::open_websocket`]).
@@ -176,6 +178,14 @@ struct Routes {
     /// Pending [`NetClient::script_cookies`] calls.
     cookie_waiters: HashMap<RequestId, std::sync::mpsc::Sender<Vec<crate::cookies::ScriptCookie>>>,
     closed: bool,
+}
+
+impl Routes {
+    /// Nothing more comes for (or is wanted from) fetch `id`.
+    fn forget(&mut self, id: &RequestId) {
+        self.map.remove(id);
+        self.guards.remove(id);
+    }
 }
 
 type Pending = Arc<Mutex<Routes>>;
@@ -384,6 +394,15 @@ fn dispatch(
             Err(_) => continue,
         };
         let Some(id) = msg.id() else {
+            if let FromNetwork::CspViolation { id, policies } = &msg {
+                let routes = pending.lock().unwrap_or_else(PoisonError::into_inner);
+                if msg.validate().is_ok()
+                    && let Some((guard, url)) = routes.guards.get(id)
+                {
+                    rustomium_csp::pending::push(guard, url, policies);
+                }
+                continue;
+            }
             if matches!(
                 msg,
                 FromNetwork::WebSocketOpened { .. }
@@ -509,6 +528,7 @@ fn dispatch(
                 FromNetwork::Done { .. } => FetchEvent::Done,
                 FromNetwork::Failed { error, .. } => FetchEvent::Failed(error),
                 FromNetwork::ConnectionClosed { .. }
+                | FromNetwork::CspViolation { .. }
                 | FromNetwork::SchemeRequest { .. }
                 | FromNetwork::Cookies(_)
                 | FromNetwork::ScriptCookies { .. }
@@ -531,7 +551,7 @@ fn dispatch(
         let mut routes = pending.lock().unwrap_or_else(PoisonError::into_inner);
         let call = routes.map.get(&id).and_then(|route| route.send(event));
         if terminal {
-            routes.map.remove(&id);
+            routes.forget(&id);
         }
         drop(routes);
         if let Some((sink, event)) = call {
@@ -541,6 +561,7 @@ fn dispatch(
     let mut routes = pending.lock().unwrap_or_else(PoisonError::into_inner);
     routes.closed = true;
     routes.cookie_waiters.clear();
+    routes.guards.clear();
     let failed: Vec<(FetchSink, FetchEvent)> = routes
         .map
         .drain()
@@ -1071,6 +1092,11 @@ impl NetClient {
                 .unwrap_or_else(PoisonError::into_inner);
             if !routes.closed {
                 routes.map.insert(id, route);
+                if let Some(guard) = &request.csp {
+                    routes
+                        .guards
+                        .insert(id, (guard.clone(), request.url.clone()));
+                }
             }
             !routes.closed
         };
@@ -1088,8 +1114,7 @@ impl NetClient {
                 .pending
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .map
-                .remove(&id);
+                .forget(&id);
         }
         (id, sent)
     }
@@ -1452,8 +1477,7 @@ impl FetchControl {
             .pending
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .map
-            .remove(&self.id);
+            .forget(&self.id);
         let _ = self
             .client
             .inner
@@ -1507,8 +1531,7 @@ impl Drop for FetchHandle {
                 .pending
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .map
-                .remove(&self.id);
+                .forget(&self.id);
             let _ = self
                 .client
                 .inner

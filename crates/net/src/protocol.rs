@@ -189,6 +189,10 @@ pub struct FetchRequest {
     /// all), and the request asks for such a signature.
     #[serde(default)]
     pub signed_by: Vec<PublicKey>,
+    /// What the URLs of its redirects are checked against (the requester's
+    /// Content Security Policy).
+    #[serde(default)]
+    pub csp: Option<Box<rustomium_csp::Guard>>,
 }
 
 impl FetchRequest {
@@ -211,6 +215,7 @@ impl FetchRequest {
             credit: None,
             long_lived: false,
             signed_by: Vec::new(),
+            csp: None,
         }
     }
 
@@ -226,6 +231,12 @@ impl FetchRequest {
     /// Sets the method.
     pub fn with_method(mut self, method: impl Into<String>) -> FetchRequest {
         self.method = method.into();
+        self
+    }
+
+    /// Sets what its redirects are checked against.
+    pub fn with_csp(mut self, guard: Option<Box<rustomium_csp::Guard>>) -> FetchRequest {
+        self.csp = guard;
         self
     }
 
@@ -748,6 +759,14 @@ pub enum FromNetwork {
         /// Body bytes.
         chunk: Vec<u8>,
     },
+    /// A redirect violates the policies ([`FetchRequest::csp`]) with these
+    /// indices. The request goes on or fails, as they say.
+    CspViolation {
+        /// Request id.
+        id: RequestId,
+        /// The policies.
+        policies: Vec<u32>,
+    },
     /// The body is complete.
     Done {
         /// Request id.
@@ -881,6 +900,7 @@ impl FromNetwork {
             | FromNetwork::Done { id }
             | FromNetwork::Failed { id, .. } => Some(*id),
             FromNetwork::ConnectionClosed { .. }
+            | FromNetwork::CspViolation { .. }
             | FromNetwork::SchemeRequest { .. }
             | FromNetwork::Cookies(_)
             | FromNetwork::ScriptCookies { .. }
@@ -1201,6 +1221,9 @@ impl Validate for FromNetwork {
                 "violation report too long",
             ),
             FromNetwork::Done { .. } | FromNetwork::Failed { .. } => Ok(()),
+            FromNetwork::CspViolation { policies, .. } => {
+                check(policies.len() <= 4096, "too many violations")
+            }
             // Decoded and checked by the client (`ProcessTrace::check`).
             FromNetwork::Trace(_) => Ok(()),
             FromNetwork::SchemeRequest { request, .. } => {

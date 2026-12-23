@@ -105,6 +105,8 @@ pub(crate) enum Event {
         headers: Headers,
         from_cache: bool,
     },
+    /// A redirect violates these of the requester's policies.
+    CspViolation(Vec<u32>),
 }
 
 /// Receives fetch events; returns `false` if the consumer is gone.
@@ -759,6 +761,9 @@ async fn http_fetch(
         {
             location_url.set_hash(f);
         }
+        if let Some(guard) = &request.csp {
+            guard.upgrade(&mut location_url);
+        }
         if !matches!(location_url.scheme(), "http" | "https") {
             return Err(NetError::UnsupportedScheme(
                 location_url.scheme().to_owned(),
@@ -810,6 +815,18 @@ async fn http_fetch(
             request.headers.remove("if-none-match");
             request.headers.remove("if-modified-since");
             validating_hop = false;
+        }
+        // Before anything goes to the target ("main fetch" step 7).
+        if let Some(guard) = &request.csp {
+            let (blocked, policies) = guard.redirect(&location_url);
+            if !policies.is_empty() && !emit(Event::CspViolation(policies)) {
+                return Err(NetError::Cancelled);
+            }
+            if blocked {
+                return Err(NetError::Blocked(
+                    "a redirect violates the Content Security Policy".into(),
+                ));
+            }
         }
         url_list.push(location_url);
     };
