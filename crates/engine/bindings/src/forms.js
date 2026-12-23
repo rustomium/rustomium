@@ -307,11 +307,17 @@
       l[i] = [name, value];
       for (let j = l.length - 1; j > i; j--) if (l[j][0] === name) l.splice(j, 1);
     }
-    *entries() { for (const [k, v] of data.get(this).slice()) yield [k, v]; }
-    *keys() { for (const [k] of data.get(this).slice()) yield k; }
-    *values() { for (const [, v] of data.get(this).slice()) yield v; }
+    // (Live, by position, as Web IDL's iterables are.)
+    *entries() { const l = data.get(this); for (let i = 0; i < l.length; i++) yield [l[i][0], l[i][1]]; }
+    *keys() { const l = data.get(this); for (let i = 0; i < l.length; i++) yield l[i][0]; }
+    *values() { const l = data.get(this); for (let i = 0; i < l.length; i++) yield l[i][1]; }
     forEach(cb, thisArg) {
-      for (const [k, v] of data.get(this).slice()) cb.call(thisArg, v, k, this);
+      const l = data.get(this);
+      if (typeof cb !== 'function') throw new TypeError("Failed to execute 'forEach' on 'FormData': parameter 1 is not of type 'Function'.");
+      for (let i = 0; i < l.length; i++) {
+        const p = l[i];
+        cb.call(thisArg, p[1], p[0], this);
+      }
     }
     [Symbol.iterator]() { return this.entries(); }
   }

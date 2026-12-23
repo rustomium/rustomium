@@ -1728,10 +1728,20 @@
       update(this);
     }
     toString() { return N.formSerialize(hidden.get(this).list.flat()); }
-    forEach(cb, thisArg) { for (const [k, v] of hidden.get(this).list.slice()) cb.call(thisArg, v, k, this); }
-    *entries() { for (const p of hidden.get(this).list) yield [p[0], p[1]]; }
-    *keys() { for (const p of hidden.get(this).list) yield p[0]; }
-    *values() { for (const p of hidden.get(this).list) yield p[1]; }
+    // (Live, by position, as Web IDL's iterables are: the pairs that a
+    // callback deletes are not visited. core-js tests this and, where it
+    // fails, replaces URL and URLSearchParams with its own, much slower.)
+    forEach(cb, thisArg) {
+      const st = hidden.get(this);
+      if (typeof cb !== 'function') throw new TypeError("Failed to execute 'forEach' on 'URLSearchParams': parameter 1 is not of type 'Function'.");
+      for (let i = 0; i < st.list.length; i++) {
+        const p = st.list[i];
+        cb.call(thisArg, p[1], p[0], this);
+      }
+    }
+    *entries() { const st = hidden.get(this); for (let i = 0; i < st.list.length; i++) yield [st.list[i][0], st.list[i][1]]; }
+    *keys() { const st = hidden.get(this); for (let i = 0; i < st.list.length; i++) yield st.list[i][0]; }
+    *values() { const st = hidden.get(this); for (let i = 0; i < st.list.length; i++) yield st.list[i][1]; }
     [Symbol.iterator]() { return this.entries(); }
   }
   function pairs(flat) {
