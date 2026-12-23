@@ -10,7 +10,7 @@ use rustomium_dom::NodeId;
 use crate::frames::{window_for_document, window_for_frame, window_for_global, window_for_realm};
 use crate::generated::DocumentMethods;
 use crate::navigation::NavParams;
-use crate::state::{WindowInfo, env};
+use crate::state::env;
 
 /// Whether `url`, absolute and as the URL parser writes it, is one.
 pub(crate) fn is_one(url: &str) -> bool {
@@ -97,8 +97,13 @@ fn run_url(vm: &mut Vm, slots: &[Value]) -> JsResult<()> {
         return Ok(());
     }
     // The policies of who navigates, then those of the document that is there.
-    let refused = |w: &WindowInfo| crate::csp::javascript_url(vm, w.realm, &url);
-    if refused(&source) || (source.global != target.global && refused(&target)) {
+    let element = target
+        .frame
+        .filter(|_| matches!(slots.get(3), Some(Value::Bool(true))));
+    if crate::csp::javascript_url(vm, source.realm, element, &url)
+        || (source.global != target.global
+            && crate::csp::javascript_url(vm, target.realm, None, &url))
+    {
         return Ok(());
     }
     // (A default policy that was asked may have removed the frame.)

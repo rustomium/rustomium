@@ -635,7 +635,7 @@ impl Host for WptHost {
             options.cors,
             options.integrity,
             options.csp,
-            if options.json {
+            if options.kind == rustomium_script::ModuleType::Json {
                 "application/json,*/*;q=0.5"
             } else {
                 "*/*"
@@ -643,10 +643,14 @@ impl Host for WptHost {
         ) {
             // "Should response to request be blocked due to its MIME type?"
             Some(s)
-                if if options.json {
-                    rustomium_script::workers::is_json_mime(&s.content_type())
-                } else {
-                    !blocked_script_type(&s.content_type())
+                if match options.kind {
+                    rustomium_script::ModuleType::Json => {
+                        rustomium_script::workers::is_json_mime(&s.content_type())
+                    }
+                    rustomium_script::ModuleType::Text => true,
+                    rustomium_script::ModuleType::Script => {
+                        !blocked_script_type(&s.content_type())
+                    }
                 } =>
             {
                 FetchResponse::Ready(String::from_utf8_lossy(&s.body).into_owned())
@@ -724,7 +728,7 @@ impl Host for WptHost {
             ScriptOptions {
                 origin: &origin,
                 client: &client,
-                json: false,
+                kind: rustomium_script::ModuleType::Script,
                 cors: CorsSetting::Anonymous,
                 integrity: "",
                 csp: None,
@@ -1168,6 +1172,7 @@ impl rustomium_bindings::workers::WorkerEnvironment for WptWorkerEnv {
             ScriptDestination::Script if !request.module => "no-cors",
             ScriptDestination::Script
             | ScriptDestination::Json
+            | ScriptDestination::Text
             | ScriptDestination::AudioWorklet => "cors",
             _ => "same-origin",
         };

@@ -1021,7 +1021,16 @@ impl<S: TreeSink> TreeBuilder<S> {
             .iter()
             .map(|a| NsAttribute::plain(a.name.clone(), a.value.clone()))
             .collect();
-        self.create_element(Namespace::Html, tag.name.clone(), attributes)
+        let id = self.create_element(Namespace::Html, tag.name.clone(), attributes);
+        self.note_duplicates(tag, id);
+        id
+    }
+
+    fn note_duplicates(&mut self, tag: &Tag, id: RecId) {
+        if tag.duplicate_attributes {
+            let handle = self.handle(id);
+            self.sink.had_duplicate_attributes(&handle);
+        }
     }
 
     fn insert_at(&mut self, loc: &Loc<S::Handle>, id: RecId) {
@@ -1079,8 +1088,7 @@ impl<S: TreeSink> TreeBuilder<S> {
     fn insert_phantom(&mut self, name: &str) -> RecId {
         let tag = Tag {
             name: name.to_owned(),
-            self_closing: false,
-            attributes: Vec::new(),
+            ..Tag::default()
         };
         self.insert_html_element(&tag)
     }
@@ -1101,6 +1109,7 @@ impl<S: TreeSink> TreeBuilder<S> {
             .collect();
         let loc = self.appropriate_place(None);
         let id = self.create_element(ns, local_name, attributes);
+        self.note_duplicates(tag, id);
         self.insert_at(&loc, id);
         self.push(id);
         id

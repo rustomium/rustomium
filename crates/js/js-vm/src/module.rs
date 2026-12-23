@@ -30,6 +30,8 @@ pub struct ScriptRecord {
     pub realm: RealmId,
     /// Script URL or file name (for stack traces).
     pub path: std::rc::Rc<str>,
+    /// The line and column (from 1) in that file at which its text starts.
+    pub start: (u32, u32),
 }
 
 /// Encodes a script index in a `script_or_module` value.

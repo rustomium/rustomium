@@ -426,6 +426,19 @@ impl PolicyList {
         })
     }
 
+    /// An `<object>` or `<embed>` that names a type but no URL: only
+    /// `object-src 'none'` is against it.
+    pub fn object_without_url(&self) -> Verdict {
+        self.check(|p| {
+            let d = p.deciding(Effective::ObjectSrc)?;
+            let none = !d
+                .sources
+                .iter()
+                .any(|s| !matches!(s, Source::ReportSample | Source::None));
+            none.then_some(d)
+        })
+    }
+
     /// A speculative request (`prefetch`): it needs one directive of the
     /// policy that allows it.
     pub fn prefetch(&self, url: &Url) -> Verdict {
@@ -617,9 +630,11 @@ impl PolicyList {
     /// in a document at `url`.
     pub fn report_urls(&self, policy: &Policy, url: &str) -> (bool, Vec<String>) {
         if let Some(d) = policy.directive("report-to") {
+            // (It takes one name.)
             let urls = d
                 .tokens
-                .iter()
+                .first()
+                .into_iter()
                 .filter_map(|t| self.endpoints.iter().find(|(n, _)| n == t))
                 .map(|(_, u)| u.clone())
                 .collect();

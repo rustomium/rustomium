@@ -21,6 +21,8 @@ pub struct Tag {
     /// Attributes in source order. Duplicates (by name) have already been
     /// dropped, keeping the first occurrence, as the spec requires.
     pub attributes: Vec<Attribute>,
+    /// Whether any was dropped.
+    pub duplicate_attributes: bool,
 }
 
 impl Tag {

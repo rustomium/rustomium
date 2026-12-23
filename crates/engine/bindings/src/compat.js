@@ -1010,8 +1010,8 @@
   }
   if (G.SecurityPolicyViolationEvent) {
     const Violation = G.SecurityPolicyViolationEvent;
-    // Fires the event of a violation, whose report has this body, at `target`.
-    N.registerRealmHook('violation', (target, b) => {
+    // The event of a violation whose report has this body.
+    N.registerRealmHook('violation', (b) => {
       const e = new Violation('securitypolicyviolation', {
         bubbles: true, composed: true, documentURI: b.documentURL, referrer: b.referrer, blockedURI: b.blockedURL,
         violatedDirective: b.effectiveDirective, effectiveDirective: b.effectiveDirective, originalPolicy: b.originalPolicy,
@@ -1019,7 +1019,7 @@
         lineNumber: b.lineNumber || 0, columnNumber: b.columnNumber || 0,
       });
       N.trusted(e);
-      N.dispatch(target, e);
+      return e;
     });
   }
   eventClass('ClipboardEvent', G.Event, [['clipboardData', null]]);

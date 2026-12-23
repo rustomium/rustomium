@@ -53,6 +53,7 @@ fn start(name: &str, attrs: &[(&str, &str)]) -> Token {
                 value: (*v).into(),
             })
             .collect(),
+        duplicate_attributes: false,
     })
 }
 
@@ -86,7 +87,7 @@ fn basic_document() {
             Token::StartTag(Tag {
                 name: "br".into(),
                 self_closing: true,
-                attributes: vec![],
+                ..Tag::default()
             }),
         ]
     );

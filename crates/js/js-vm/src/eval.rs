@@ -126,8 +126,9 @@ impl Vm {
             Some(last) if *last.path == *self.script_path => last.path.clone(),
             _ => Rc::from(self.script_path.as_str()),
         };
+        let start = self.script_start.take().unwrap_or((1, 1));
         self.scripts
-            .push(crate::module::ScriptRecord { realm, path });
+            .push(crate::module::ScriptRecord { realm, path, start });
         let r = &self.realms[realm as usize];
         let n = code.num_regs as usize;
         let frame = Frame {

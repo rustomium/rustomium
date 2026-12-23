@@ -960,6 +960,10 @@ impl Document {
         });
         let document = self.dom().map(|(_, d)| d)?;
         let mut target = Url::parse(url).ok()?;
+        // (No scripts here.)
+        if target.scheme() == "javascript" {
+            return None;
+        }
         if sandboxed || !matches!(self.tree, Tree::Static(_)) {
             return (!sandboxed).then(|| (url.to_owned(), None));
         }

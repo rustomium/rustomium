@@ -612,6 +612,9 @@ pub struct Vm {
     pub shared_memory: Option<fn(usize) -> Box<dyn crate::object::ExternalBytes>>,
     /// Path used as the referrer for `import()` in scripts.
     pub script_path: String,
+    /// Where in that file (line and column, from 1) the text of the next script
+    /// to run starts: an inline script (see [`Vm::script_location`]).
+    pub script_start: Option<(u32, u32)>,
     /// Scripts and modules whose path starts with this prefix implement
     /// built-ins in JavaScript (an embedder's platform APIs): their
     /// functions read as `function name() { [native code] }` through
@@ -812,6 +815,7 @@ impl Vm {
             code_like_hook: None,
             shared_memory: None,
             script_path: String::new(),
+            script_start: None,
             builtin_script_prefix: None,
             halt_location: None,
             heap_limit: None,

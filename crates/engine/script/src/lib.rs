@@ -191,6 +191,17 @@ impl CorsSetting {
     }
 }
 
+/// The type of a script or module (the `type` import attribute).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModuleType {
+    /// JavaScript.
+    Script,
+    /// `with { type: "json" }`.
+    Json,
+    /// `with { type: "text" }`: any text.
+    Text,
+}
+
 /// How a script is requested.
 #[derive(Debug, Clone, Copy)]
 pub struct ScriptOptions<'a> {
@@ -199,8 +210,8 @@ pub struct ScriptOptions<'a> {
     pub origin: &'a str,
     /// The URL of that document (empty: a worker).
     pub client: &'a str,
-    /// It is a JSON module.
-    pub json: bool,
+    /// What it is.
+    pub kind: ModuleType,
     /// The CORS setting.
     pub cors: CorsSetting,
     /// The integrity metadata (empty: none).
@@ -686,7 +697,11 @@ impl Page {
                 Some(s) => s.load_module(
                     referrer,
                     specifier,
-                    kind == oxide_js::vm::module::MODULE_JSON,
+                    match kind {
+                        oxide_js::vm::module::MODULE_JSON => ModuleType::Json,
+                        oxide_js::vm::module::MODULE_TEXT => ModuleType::Text,
+                        _ => ModuleType::Script,
+                    },
                 ),
                 None => Err("the page is gone".into()),
             },

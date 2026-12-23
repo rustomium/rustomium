@@ -15,6 +15,8 @@ pub(crate) struct PolicyState {
     /// Whether more than `meta` elements is logged.
     watching: bool,
     created: Vec<NodeId>,
+    /// Elements whose tag had an attribute twice, while watching.
+    duplicates: NodeMap<()>,
     /// The value of a refused `style` attribute, or `None` for a `style`
     /// element.
     refused: NodeMap<Option<String>>,
@@ -42,7 +44,7 @@ impl PolicyState {
             return true;
         }
         self.watching
-            && (local_name == "style"
+            && (matches!(local_name, "style" | "object" | "embed")
                 || attributes.iter().any(|a| {
                     a.namespace.is_none()
                         && (matches!(&*a.local_name, "style" | "nonce")
@@ -57,6 +59,9 @@ impl PolicyState {
     pub(crate) fn forget(&mut self, id: NodeId) {
         if !self.refused.is_empty() {
             self.refused.remove(&id);
+        }
+        if !self.duplicates.is_empty() {
+            self.duplicates.remove(&id);
         }
     }
 }
@@ -78,6 +83,19 @@ impl Dom {
     /// [`Dom::take_policy_candidates`]).
     pub fn watch_for_policies(&mut self) {
         self.policy.watching = true;
+    }
+
+    /// Notes that the tag of `element` had an attribute twice, if a policy
+    /// may ask.
+    pub fn note_duplicate_attributes(&mut self, element: NodeId) {
+        if self.policy.watching {
+            self.policy.duplicates.insert(element, ());
+        }
+    }
+
+    /// Whether the tag of `element` had an attribute twice.
+    pub fn had_duplicate_attributes(&self, element: NodeId) -> bool {
+        self.policy.duplicates.contains_key(&element)
     }
 
     /// Refuses the inline style of `element`: that of a `style` element

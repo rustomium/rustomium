@@ -242,6 +242,7 @@ impl WorkerScripts {
             .ok()?;
         let expected = match destination {
             ScriptDestination::Json => is_json_mime(&r.content_type),
+            ScriptDestination::Text => true,
             _ => r.content_type.is_empty() || w::is_javascript_mime(&r.content_type),
         };
         if module && !expected {
@@ -268,10 +269,10 @@ impl Host for WorkerScripts {
         url: &str,
         options: crate::ScriptOptions<'_>,
     ) -> Option<String> {
-        let destination = if options.json {
-            ScriptDestination::Json
-        } else {
-            ScriptDestination::Script
+        let destination = match options.kind {
+            crate::ModuleType::Json => ScriptDestination::Json,
+            crate::ModuleType::Text => ScriptDestination::Text,
+            crate::ModuleType::Script => ScriptDestination::Script,
         };
         self.get(url, destination, true, options.csp)
             .filter(|s| rustomium_bindings::integrity::matches(options.integrity, s.as_bytes()))

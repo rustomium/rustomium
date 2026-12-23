@@ -262,10 +262,20 @@ impl Vm {
                 continue;
             }
             let pc = fr.pc.saturating_sub(1);
-            let (line, col) = fr.code.line_col(fr.code.position_at(pc));
+            let (mut line, mut col) = fr.code.line_col(fr.code.position_at(pc));
             let path = match (fr.script_or_module, fr.code.kind) {
                 (_, CodeKind::Eval) | (None, _) => Rc::from("<anonymous>"),
-                (Some(sm), _) => self.script_or_module_path(sm),
+                (Some(sm), _) => {
+                    let start = (sm & 0x8000_0000 != 0)
+                        .then(|| self.scripts.get((sm & 0x7fff_ffff) as usize))
+                        .flatten()
+                        .map_or((1, 1), |s| s.start);
+                    if line == 1 {
+                        col += start.1 - 1;
+                    }
+                    line += start.0 - 1;
+                    self.script_or_module_path(sm)
+                }
             };
             let path = if path.is_empty() {
                 "<anonymous>"

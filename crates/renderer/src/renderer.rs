@@ -2602,14 +2602,14 @@ impl Renderer {
                     id,
                     url,
                     origin,
-                    json,
+                    kind,
                     cors,
                     integrity,
                     csp,
                 } = script;
                 let request = Url::parse(&url)
                     .ok()
-                    .and_then(|u| doc.request_for(&u, crate::view::script_destination(json)))
+                    .and_then(|u| doc.request_for(&u, crate::view::script_destination(kind)))
                     .map(|r| {
                         crate::document::from_origin(r, &origin, cors)
                             .with_integrity(&integrity)

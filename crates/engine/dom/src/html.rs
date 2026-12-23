@@ -336,6 +336,11 @@ impl<H: DomHolder> TreeSink for GenericDomSink<H> {
         self.inner(|s| s.create_element(name, attributes))
     }
 
+    fn had_duplicate_attributes(&mut self, element: &NodeId) {
+        self.holder
+            .with_dom_mut(|dom| dom.note_duplicate_attributes(*element));
+    }
+
     fn create_comment(&mut self, data: String) -> NodeId {
         self.inner(|s| s.create_comment(data))
     }

@@ -17,7 +17,7 @@ use rustomium_dom::{Dom, DomHolder, GenericDomSink, NodeId};
 use rustomium_html_parser::tokenizer::RunOutcome;
 use rustomium_html_parser::{HtmlParser, TreeBuilderOptions};
 
-use crate::{FetchResponse, Host, PageOptions};
+use crate::{FetchResponse, Host, ModuleType, PageOptions};
 
 /// Identifies a fetch request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -321,7 +321,7 @@ impl Shared {
         &self,
         owner: integrity::Owner,
         url: &str,
-        json: bool,
+        kind: ModuleType,
         cors: crate::CorsSetting,
         integrity: &str,
         guard: Option<&csp::Guard>,
@@ -334,7 +334,7 @@ impl Shared {
         let options = crate::ScriptOptions {
             origin: &self.origin_of(owner),
             client: &self.client_of(owner),
-            json,
+            kind,
             cors,
             integrity,
             csp: guard,
@@ -352,7 +352,7 @@ impl Shared {
         &self,
         owner: integrity::Owner,
         url: &str,
-        json: bool,
+        kind: ModuleType,
         cors: crate::CorsSetting,
         integrity: &str,
         guard: Option<&csp::Guard>,
@@ -360,7 +360,7 @@ impl Shared {
         let options = crate::ScriptOptions {
             origin: &self.origin_of(owner),
             client: &self.client_of(owner),
-            json,
+            kind,
             cors,
             integrity,
             csp: guard,
@@ -466,7 +466,7 @@ impl Shared {
         };
         let owner = Some(self.env.dom.borrow().node_document(el));
         rustomium_bindings::timeline::load_started(&self.env, el);
-        self.start_fetch_with(owner, url, false, cors, metadata, guard.as_deref())
+        self.start_fetch_with(owner, url, ModuleType::Script, cors, metadata, guard.as_deref())
     }
 
     /// Whether an inline script must not run: the Content Security Policy
@@ -554,45 +554,57 @@ fn resolve_module_with(
 /// What the [`module_key`] of a JSON module ends with (no URL does).
 const JSON_ENTRY: &str = "\0json";
 
+/// The same of a text module.
+const TEXT_ENTRY: &str = "\0text";
+
 /// The directive that decides about a module.
-fn module_directive(json: bool) -> Effective {
-    if json {
-        Effective::ConnectSrc
-    } else {
-        Effective::ScriptSrcElem
+fn module_directive(kind: ModuleType) -> Effective {
+    match kind {
+        ModuleType::Json | ModuleType::Text => Effective::ConnectSrc,
+        ModuleType::Script => Effective::ScriptSrcElem,
     }
 }
 
 /// The entry of a module in the source map: its URL, and its type.
-fn module_key(url: &str, json: bool) -> String {
-    if json {
-        format!("{url}{JSON_ENTRY}")
-    } else {
-        url.to_owned()
+fn module_key(url: &str, kind: ModuleType) -> String {
+    match kind {
+        ModuleType::Json => format!("{url}{JSON_ENTRY}"),
+        ModuleType::Text => format!("{url}{TEXT_ENTRY}"),
+        ModuleType::Script => url.to_owned(),
     }
 }
 
-/// Whether the import whose specifier ends just before `rest` asks for a
-/// JSON module (`with { type: "json" }`, or as an option of `import()`).
-fn asks_for_json(rest: &str) -> bool {
+/// The type the import whose specifier ends just before `rest` asks for
+/// (`with { type: "json" }`, or as an option of `import()`).
+fn asked_type(rest: &str) -> ModuleType {
     let rest = rest.trim_start();
     if !rest.starts_with("with") && !rest.starts_with(',') {
-        return false;
+        return ModuleType::Script;
     }
     let end = rest.find(['}', ';']).unwrap_or(rest.len());
     let attributes = &rest[..end];
-    attributes.contains("type")
-        && (attributes.contains("\"json\"") || attributes.contains("'json'"))
+    let names = |t: &str| {
+        attributes.contains(&format!("\"{t}\"")) || attributes.contains(&format!("'{t}'"))
+    };
+    if !attributes.contains("type") {
+        ModuleType::Script
+    } else if names("json") {
+        ModuleType::Json
+    } else if names("text") {
+        ModuleType::Text
+    } else {
+        ModuleType::Script
+    }
 }
 
-/// Static import specifiers of a module, and whether they are of JSON
-/// modules (a lexical scan: `import … from
+/// Static import specifiers of a module, and the types they ask for (a
+/// lexical scan: `import … from
 /// "x"`, `import "x"`, `export … from "x"`, `import("x")`). False
 /// positives only cause extra prefetches.
-pub(crate) fn scan_imports(source: &str) -> Vec<(String, bool)> {
+pub(crate) fn scan_imports(source: &str) -> Vec<(String, ModuleType)> {
     let b = source.as_bytes();
     let mut out = Vec::new();
-    let quoted = |mut i: usize| -> Option<(String, bool)> {
+    let quoted = |mut i: usize| -> Option<(String, ModuleType)> {
         while i < b.len() && (b[i] as char).is_ascii_whitespace() {
             i += 1;
         }
@@ -609,7 +621,7 @@ pub(crate) fn scan_imports(source: &str) -> Vec<(String, bool)> {
         (b[end] == q).then(|| {
             (
                 source[start..end].to_owned(),
-                asks_for_json(&source[end + 1..]),
+                asked_type(&source[end + 1..]),
             )
         })
     };
@@ -658,7 +670,7 @@ impl Shared {
         &self,
         referrer: &str,
         specifier: &str,
-        json: bool,
+        kind: ModuleType,
     ) -> Result<(String, String), String> {
         let mut url = self.resolve_module(referrer, specifier)?;
         let owner = integrity::owner_of_script(&self.env, referrer);
@@ -666,7 +678,7 @@ impl Shared {
         if policy && let Some(u) = csp::upgraded(&self.env, owner, &url) {
             url = u;
         }
-        let entry = module_key(&url, json);
+        let entry = module_key(&url, kind);
         let cors = crate::CorsSetting::Anonymous;
         let metadata = self.integrity_of_module(&url);
         // Checked even if it is here already: it may have been prefetched, or
@@ -690,7 +702,7 @@ impl Shared {
             }
             guard = creator.clone();
         } else if policy {
-            let effective = module_directive(json);
+            let effective = module_directive(kind);
             let request = self.metadata_of_import(referrer, &metadata);
             let blocked = csp::request(&self.env, owner, None, effective, &request, &url);
             if blocked {
@@ -701,8 +713,8 @@ impl Shared {
             self.note_script(&url, request);
         }
         drop(creator);
-        // (Of the types, `script` covers no JSON.)
-        if !json && !self.checked_modules.borrow().contains(&key) {
+        // (Of the types, `script` covers only JavaScript.)
+        if kind == ModuleType::Script && !self.checked_modules.borrow().contains(&key) {
             if self.blocked(owner, &url, cors, &metadata) {
                 return Err(self.module_fetch_failed(&url));
             }
@@ -718,7 +730,7 @@ impl Shared {
         if let Some(realm) = rustomium_bindings::frames::script_realm(&self.env, referrer) {
             rustomium_bindings::frames::register_script_realm(&self.env, &url, realm);
         }
-        let fetched = self.fetch_now(owner, &url, json, cors, &metadata, guard.as_deref());
+        let fetched = self.fetch_now(owner, &url, kind, cors, &metadata, guard.as_deref());
         self.modules.borrow_mut().insert(entry, fetched.clone());
         match fetched {
             Some(src) => Ok((url, src)),
@@ -733,7 +745,7 @@ impl Shared {
 
     /// Starts prefetching the static imports of `source` (module at `url`).
     fn prefetch_imports(&self, url: &str, source: &str) {
-        for (spec, json) in scan_imports(source) {
+        for (spec, kind) in scan_imports(source) {
             let Ok(mut dep) = self.resolve_module(url, &spec) else {
                 continue;
             };
@@ -742,7 +754,7 @@ impl Shared {
             if policy && let Some(u) = csp::upgraded(&self.env, owner, &dep) {
                 dep = u;
             }
-            let entry = module_key(&dep, json);
+            let entry = module_key(&dep, kind);
             let known = self.modules.borrow().contains_key(&entry)
                 || self
                     .state
@@ -757,7 +769,7 @@ impl Shared {
             // (What the policy blocks is reported when it is imported.)
             let mut guard = None;
             if policy {
-                let effective = module_directive(json);
+                let effective = module_directive(kind);
                 let request = self.metadata_of_import(url, &metadata);
                 if csp::would_block(&self.env, owner, effective, &request, &dep) {
                     continue;
@@ -765,7 +777,7 @@ impl Shared {
                 guard = csp::guard(&self.env, owner, None, effective, &request);
                 self.note_script(&dep, request);
             }
-            let blocked = !json
+            let blocked = kind == ModuleType::Script
                 && integrity::would_block(
                     &self.env,
                     owner,
@@ -780,7 +792,7 @@ impl Shared {
             let (src, failed, fetch) = self.start_fetch_with(
                 owner,
                 &dep,
-                json,
+                kind,
                 crate::CorsSetting::Anonymous,
                 &metadata,
                 guard.as_deref(),
@@ -788,7 +800,7 @@ impl Shared {
             match (src, fetch) {
                 (Some(src), _) => {
                     self.modules.borrow_mut().insert(entry, Some(src.clone()));
-                    if !json {
+                    if kind == ModuleType::Script {
                         self.prefetch_imports(&dep, &src);
                     }
                 }
@@ -1241,7 +1253,7 @@ fn run_frame_script(
                 Err(()) => None,
                 Ok(guard) => {
                     rustomium_bindings::timeline::load_started(&s.env, el);
-                    s.fetch_now(Some(owner), &url, false, cors, &integrity, guard.as_deref())
+                    s.fetch_now(Some(owner), &url, ModuleType::Script, cors, &integrity, guard.as_deref())
                 }
             };
             match fetched {
@@ -1358,6 +1370,7 @@ fn pump_frame_parser(
         }
         rustomium_bindings::media::connect_media_in(vm, f.doc);
         if let Some(el) = parser.builder_mut().take_pending_script() {
+            note_script_start(s, el, parser);
             let held = parser.hold();
             let r = run_frame_script(vm, s, el, f.base, f.doc_url, f.realm);
             let written = s
@@ -1697,6 +1710,7 @@ fn prepare_script(vm: &mut Vm, s: &Rc<Shared>, el: NodeId, parser_inserted: bool
         return Ok(());
     }
     let Some(src) = src else {
+        vm.script_start = csp::script_start(&s.env, el);
         return execute_script(vm, s, el, &text, &s.url.clone(), parser_inserted);
     };
     if src.trim().is_empty() {
@@ -1923,7 +1937,10 @@ fn run_classic(vm: &mut Vm, source: &str, url: &str) -> JsResult<()> {
     span.arg("bytes", source.len());
     vm.script_path = url.to_owned();
     let realm = vm.realm;
-    match vm.eval_script_in(source, realm) {
+    let r = vm.eval_script_in(source, realm);
+    // (It did not get to run.)
+    vm.script_start = None;
+    match r {
         Ok(_) => Ok(()),
         Err(ScriptError::Syntax(msg)) => {
             let e = vm.make_error(ErrorType::Syntax, &msg);
@@ -1953,6 +1970,13 @@ pub(crate) fn microtask_checkpoint(vm: &mut Vm, _s: &Rc<Shared>) -> JsResult<()>
     }
 }
 
+/// Notes where in the document the text of the script `el`, which `parser`
+/// just read, starts.
+fn note_script_start(s: &Rc<Shared>, el: NodeId, parser: &Parser) {
+    let start = parser.script_start();
+    csp::set_script_start(&s.env, el, (start.line, start.column));
+}
+
 /// Runs the parser from an initial outcome until it needs input, is
 /// blocked or finishes, executing parser-inserted scripts.
 fn run_parser_from(vm: &mut Vm, s: &Rc<Shared>, mut outcome: RunOutcome) -> JsResult<()> {
@@ -1964,11 +1988,11 @@ fn run_parser_from(vm: &mut Vm, s: &Rc<Shared>, mut outcome: RunOutcome) -> JsRe
                 rustomium_bindings::frames::connect_frames_in(vm, s.document);
                 rustomium_bindings::media::connect_media_in(vm, s.document);
                 rustomium_bindings::dom::custom_elements::upgrade_parsed(vm, s.document);
-                let script = s
-                    .parser
-                    .borrow_mut()
-                    .as_mut()
-                    .and_then(|p| p.builder_mut().take_pending_script());
+                let script = s.parser.borrow_mut().as_mut().and_then(|p| {
+                    let el = p.builder_mut().take_pending_script()?;
+                    note_script_start(s, el, p);
+                    Some(el)
+                });
                 if let Some(el) = script {
                     prepare_script(vm, s, el, true)?;
                 }

@@ -135,6 +135,8 @@ pub enum Destination {
     Other,
     /// A JSON module.
     Json,
+    /// A text module.
+    Text,
 }
 
 /// A request. <https://fetch.spec.whatwg.org/#concept-request>

@@ -95,6 +95,8 @@ impl AgentKind {
 pub enum ScriptDestination {
     /// A JSON module.
     Json,
+    /// A text module.
+    Text,
     /// A dedicated worker's main script.
     Worker,
     /// A shared worker's main script.

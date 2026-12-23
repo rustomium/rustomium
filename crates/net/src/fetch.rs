@@ -294,6 +294,7 @@ fn default_accept(destination: Destination) -> &'static str {
         | Destination::Audio
         | Destination::Video
         | Destination::Track
+        | Destination::Text
         | Destination::Other => "*/*",
     }
 }

@@ -287,6 +287,8 @@ pub struct Tokenizer<E: ParseErrorSink = ()> {
     buf: String,
     /// Byte index of the next input character.
     pos: usize,
+    /// See [`Tokenizer::script_start`].
+    script_start: Position,
     /// Byte index of the current input character (or `buf.len()` at EOF).
     cur_pos: usize,
     /// Input before this byte index has been checked for input stream errors.
@@ -357,6 +359,11 @@ impl<E: ParseErrorSink> Tokenizer<E> {
             errors,
             buf: String::new(),
             pos: 0,
+            script_start: Position {
+                line: 1,
+                column: 1,
+                offset: 0,
+            },
             cur_pos: 0,
             checked_upto: 0,
             closed: false,
@@ -507,6 +514,9 @@ impl<E: ParseErrorSink> Tokenizer<E> {
     /// Switches the tokenizer state, as tree construction does for e.g.
     /// `<title>` (RCDATA), `<style>` (RAWTEXT), `<script>` or `<plaintext>`.
     pub fn set_state(&mut self, state: State) {
+        if matches!(state, State::ScriptData) {
+            self.script_start = self.position();
+        }
         self.state = state.into();
     }
 
@@ -533,6 +543,11 @@ impl<E: ParseErrorSink> Tokenizer<E> {
     /// <https://html.spec.whatwg.org/multipage/parsing.html#markup-declaration-open-state>
     pub fn set_foreign_content(&mut self, foreign: bool) {
         self.foreign_content = foreign;
+    }
+
+    /// The position of the text of the last `<script>`.
+    pub fn script_start(&self) -> Position {
+        self.script_start
     }
 
     /// The position of the next input character.
@@ -755,6 +770,7 @@ impl<E: ParseErrorSink> Tokenizer<E> {
     fn check_duplicate_attribute(&mut self) {
         if self.tag.attributes.iter().any(|a| a.name == self.attr_name) {
             self.attr_duplicate = true;
+            self.tag.duplicate_attributes = true;
             self.error(ErrorCode::DuplicateAttribute);
         }
     }

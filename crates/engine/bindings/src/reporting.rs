@@ -200,11 +200,19 @@ fn fire_violation(
     };
     vm.root(&Value::Object(target));
     let body = crate::inspector::json_to_js(vm, &item.report.body, 0);
-    call_hook(vm, realm, &hook, &[Value::Object(target), body])
+    let Value::Object(event) = call_hook(vm, realm, &hook, &[body])? else {
+        return Ok(());
+    };
+    vm.root(&Value::Object(event));
+    // (No script runs now: promise jobs run after each listener.)
+    let saved = std::mem::replace(&mut vm.realm, realm);
+    let result = crate::dom::events::dispatch(vm, target, event);
+    vm.realm = saved;
+    result.map(drop)
 }
 
 /// Calls a function of a prelude in its realm; exceptions are reported.
-fn call_hook(vm: &mut Vm, realm: RealmId, hook: &Value, args: &[Value]) -> JsResult<()> {
+fn call_hook(vm: &mut Vm, realm: RealmId, hook: &Value, args: &[Value]) -> JsResult<Value> {
     for a in args {
         vm.root(a);
     }
@@ -212,9 +220,9 @@ fn call_hook(vm: &mut Vm, realm: RealmId, hook: &Value, args: &[Value]) -> JsRes
     let result = vm.call(hook, Value::Undefined, args);
     vm.realm = saved;
     match result {
-        Ok(_) => Ok(()),
+        Ok(v) => Ok(v),
         Err(Throw::Halt(h)) => Err(Throw::Halt(h)),
-        Err(t) => crate::dom::events::report_exception(vm, t),
+        Err(t) => crate::dom::events::report_exception(vm, t).map(|()| Value::Undefined),
     }
 }
 

@@ -147,6 +147,7 @@ impl WorkerEnvironment for RendererWorkerEnvironment {
                 let mut r =
                     FetchRequest::get(url.href()).with_destination(match request.destination {
                         ScriptDestination::Json => Destination::Json,
+                        ScriptDestination::Text => Destination::Text,
                         _ => Destination::Script,
                     });
                 r.origin = Some(request.origin.clone());
@@ -156,6 +157,7 @@ impl WorkerEnvironment for RendererWorkerEnvironment {
                     ScriptDestination::Script if !request.module => RequestMode::NoCors,
                     ScriptDestination::Script
                     | ScriptDestination::Json
+                    | ScriptDestination::Text
                     | ScriptDestination::AudioWorklet => RequestMode::Cors,
                     _ => RequestMode::SameOrigin,
                 };

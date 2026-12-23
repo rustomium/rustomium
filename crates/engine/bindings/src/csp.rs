@@ -67,6 +67,12 @@ pub(crate) struct CspState {
     /// The script of a frame's document that runs while its parser would
     /// not have read further: what follows it is not there yet.
     parsing: Option<NodeId>,
+    /// The inline script the parser read last, and the line and column at
+    /// which its text starts.
+    script_start: Option<(NodeId, (u32, u32))>,
+    /// The scripts that last said what an element loads: the source of the
+    /// violations of what it loads later.
+    sources: HashMap<NodeId, Location>,
     /// Elements whose inline style and handlers were checked.
     checked: HashSet<NodeId>,
     styles: Vec<StyleElement>,
@@ -200,6 +206,18 @@ fn settled_policies(env: &Env, owner: Owner, element: Option<NodeId>) -> Option<
 /// that was parsed whole (`None`: no longer): what was said before.
 pub fn set_parsing(env: &Env, script: Option<NodeId>) -> Option<NodeId> {
     std::mem::replace(&mut env.state.borrow_mut().csp.parsing, script)
+}
+
+/// Notes at which line and column of its document the text of the inline
+/// script `script` starts.
+pub fn set_script_start(env: &Env, script: NodeId, start: (u32, u32)) {
+    env.state.borrow_mut().csp.script_start = Some((script, start));
+}
+
+/// What [`set_script_start`] was told about `script`.
+pub fn script_start(env: &Env, script: NodeId) -> Option<(u32, u32)> {
+    let start = env.state.borrow().csp.script_start;
+    start.filter(|s| s.0 == script).map(|s| s.1)
 }
 
 /// The document whose policies apply to `element`.
@@ -399,7 +417,7 @@ fn check_document(env: &Env, document: NodeId) {
 /// Whether a policy may say something about element `n` itself.
 fn is_candidate(dom: &Dom, n: NodeId) -> bool {
     dom.element(n).is_some_and(|e| {
-        &*e.local_name == "style"
+        matches!(&*e.local_name, "style" | "object" | "embed")
             || e.attributes.iter().any(|a| {
                 matches!(&*a.local_name, "style" | "nonce")
                     || handler_event(&a.local_name).is_some()
@@ -475,9 +493,44 @@ fn check_element(env: &Env, n: NodeId) {
     if let Some(text) = style {
         check_style_attribute(env, n, text);
     }
+    if connected {
+        check_object(env, owner, n);
+    }
     for (event, source) in handlers {
         check_handler(env, n, &event, &source);
     }
+}
+
+/// An `<object>` or `<embed>` with a type but no URL makes no request the
+/// policy could refuse. (There are no plugins it would show either.)
+fn check_object(env: &Env, owner: NodeId, n: NodeId) {
+    {
+        let dom = env.dom.borrow();
+        let Some(e) = dom.element(n) else { return };
+        let url = match &*e.local_name {
+            "object" => "data",
+            "embed" => "src",
+            _ => return,
+        };
+        let has = |a| e.attribute_ns(None, a).is_some_and(|v| !v.is_empty());
+        if e.namespace != Some(Namespace::Html) || !has("type") || has(url) {
+            return;
+        }
+    }
+    let Some(list) = policies_for(env, Some(owner), Some(n)) else {
+        return;
+    };
+    report(
+        env,
+        Some(owner),
+        None,
+        &list,
+        &list.object_without_url(),
+        Effective::ObjectSrc,
+        "",
+        None,
+        "Showing an object without a URL",
+    );
 }
 
 fn check_style_attribute(env: &Env, n: NodeId, text: String) {
@@ -527,7 +580,8 @@ fn usable_nonce(env: &Env, n: NodeId) -> Option<String> {
     let suspicious = {
         let dom = env.dom.borrow();
         let e = dom.element(n)?;
-        &*e.local_name == "script"
+        dom.had_duplicate_attributes(n)
+            || &*e.local_name == "script"
             && e.attributes.iter().any(|a| {
                 [&*a.local_name, a.value.as_str()].iter().any(|t| {
                     t.contains('<') && {
@@ -719,7 +773,13 @@ pub(crate) fn attribute_changed(vm: &Vm, el: NodeId, local: &str, cssom: bool) {
     }
     // (What it loads now, the policy did not see before.)
     if !cssom && matches!(local, "src" | "srcset" | "href" | "poster" | "data" | "rel") {
-        env.state.borrow_mut().csp.exempt.remove(&el);
+        let source = location(vm);
+        let csp = &mut env.state.borrow_mut().csp;
+        csp.exempt.remove(&el);
+        match source {
+            Some(source) => csp.sources.insert(el, source),
+            None => csp.sources.remove(&el),
+        };
         return;
     }
     let before = queued(&env);
@@ -764,13 +824,32 @@ fn has_policy(env: &Env, el: NodeId) -> bool {
 /// decided about their style, and their nonces, go with them.
 pub(crate) fn cloned(vm: &Vm, source: NodeId, copy: NodeId) {
     let env = env(vm);
-    if !settle(&env) {
+    if !env.dom.borrow().has_policy_candidates() && env.state.borrow().csp.is_idle() {
         return;
     }
     let pairs: Vec<(NodeId, NodeId)> = {
         let dom = env.dom.borrow();
         dom.descendants(source).zip(dom.descendants(copy)).collect()
     };
+    // (The copies are not looked at themselves: a style a script gave to
+    // the original stays.)
+    let added: Vec<NodeId> = {
+        let checked = &mut env.state.borrow_mut().csp.checked;
+        let copies = pairs.iter().map(|&(_, to)| to);
+        copies.filter(|&to| checked.insert(to)).collect()
+    };
+    let policy = settle(&env);
+    {
+        let checked = &mut env.state.borrow_mut().csp.checked;
+        for (from, to) in &pairs {
+            if !checked.contains(from) && added.contains(to) {
+                checked.remove(to);
+            }
+        }
+    }
+    if !policy {
+        return;
+    }
     for (from, to) in pairs {
         let refused = {
             let dom = env.dom.borrow();
@@ -783,9 +862,6 @@ pub(crate) fn cloned(vm: &Vm, source: NodeId, copy: NodeId) {
             env.dom.borrow_mut().refuse_style(to, Some(text));
         }
         let csp = &mut env.state.borrow_mut().csp;
-        if csp.checked.contains(&from) {
-            csp.checked.insert(to);
-        }
         if let Some(v) = csp.nonces.get(&from).cloned() {
             csp.nonces.insert(to, v);
         }
@@ -942,33 +1018,51 @@ fn queued(env: &Env) -> usize {
     env.state.borrow().reporting.queued()
 }
 
+/// A place in a script of the page.
+#[derive(Debug, Clone)]
+struct Location {
+    /// The URL as reports give it.
+    file: String,
+    line: u32,
+    column: u32,
+}
+
+/// Where the innermost script of the page is.
+fn location(vm: &Vm) -> Option<Location> {
+    // `path:line:column`.
+    let location = vm.script_location()?;
+    let mut parts = location.rsplitn(3, ':');
+    let column = parts.next()?.parse().ok()?;
+    let line = parts.next()?.parse().ok()?;
+    let path = parts.next()?;
+    let path = path.split("#inline-module-").next().unwrap_or(path);
+    (path != "<anonymous>").then(|| Location {
+        file: rustomium_csp::reported_url(path),
+        line,
+        column,
+    })
+}
+
 /// Notes the script that is running as the source of the violations queued
 /// since there were `before`.
 fn locate(vm: &Vm, env: &Env, before: usize) {
     if queued(env) == before {
         return;
     }
-    // `path:line:column`, of the innermost script of the page.
-    let Some(location) = vm.script_location() else {
-        return;
-    };
-    let mut parts = location.rsplitn(3, ':');
-    let column = parts.next().and_then(|c| c.parse::<u32>().ok());
-    let line = parts.next().and_then(|c| c.parse::<u32>().ok());
-    let (Some(path), Some(line), Some(column)) = (parts.next(), line, column) else {
-        return;
-    };
-    let path = path.split("#inline-module-").next().unwrap_or(path);
-    if path == "<anonymous>" {
-        return;
+    if let Some(source) = location(vm) {
+        attribute_to(env, before, &source);
     }
-    let path = rustomium_csp::reported_url(path);
+}
+
+/// Notes `source` as that of the violations queued since there were
+/// `before`.
+fn attribute_to(env: &Env, before: usize, source: &Location) {
     let mut st = env.state.borrow_mut();
     for q in st.reporting.queued_since(before) {
         if q.violation.is_some() {
-            q.report.body["sourceFile"] = path.clone().into();
-            q.report.body["lineNumber"] = line.into();
-            q.report.body["columnNumber"] = column.into();
+            q.report.body["sourceFile"] = source.file.clone().into();
+            q.report.body["lineNumber"] = source.line.into();
+            q.report.body["columnNumber"] = source.column.into();
         }
     }
 }
@@ -1107,7 +1201,8 @@ pub fn request(
             url.to_owned()
         }
     );
-    report(
+    let before = queued(env);
+    let blocked = report(
         env,
         owner,
         None,
@@ -1117,7 +1212,12 @@ pub fn request(
         shown_url(url),
         None,
         &what,
-    )
+    );
+    let source = element.and_then(|e| env.state.borrow().csp.sources.get(&e).cloned());
+    if let Some(source) = source {
+        attribute_to(env, before, &source);
+    }
+    blocked
 }
 
 /// [`request`] for the preload scanner: nothing is reported, the parser
@@ -1402,7 +1502,14 @@ fn inline(
 
 /// Whether the script of the `javascript:` URL `url` must not run, for the
 /// document of `realm`.
-pub(crate) fn javascript_url(vm: &Vm, realm: RealmId, url: &str) -> bool {
+///
+/// `frame`: the frame element whose attribute it is, which hears of it.
+pub(crate) fn javascript_url(
+    vm: &Vm,
+    realm: RealmId,
+    frame: Option<NodeId>,
+    url: &str,
+) -> bool {
     let env = env(vm);
     if !settle(&env) {
         return false;
@@ -1415,7 +1522,7 @@ pub(crate) fn javascript_url(vm: &Vm, realm: RealmId, url: &str) -> bool {
     report(
         &env,
         owner,
-        None,
+        frame,
         &list,
         &verdict,
         Inline::Navigation.effective(),
@@ -1431,7 +1538,17 @@ pub fn inline_script(env: &Env, element: NodeId, parser_inserted: bool, text: &s
         return false;
     }
     let nonce = usable_nonce(env, element);
-    inline(env, element, Inline::Script, nonce, parser_inserted, text)
+    let before = queued(env);
+    let blocked = inline(env, element, Inline::Script, nonce, parser_inserted, text);
+    if let Some((line, column)) = script_start(env, element) {
+        let mut st = env.state.borrow_mut();
+        for q in st.reporting.queued_since(before) {
+            q.report.body["sourceFile"] = q.report.body["documentURL"].clone();
+            q.report.body["lineNumber"] = line.into();
+            q.report.body["columnNumber"] = column.into();
+        }
+    }
+    blocked
 }
 
 /// [`oxide_js::vm::Vm::code_generation_hook`]: `'unsafe-eval'` and
