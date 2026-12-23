@@ -44,6 +44,7 @@ use rustomium_gfx::{DisplayItem, DisplayList, Image};
 use rustomium_layout::{BoxFragment, FragmentList, LegendGap, Rect};
 use rustomium_style::computed::ComputedValues;
 
+use crate::compositing::KeptBackdrop;
 use crate::flow::{self, Flow};
 use crate::{ImageProvider, TextHighlight, VideoPaint, WidgetPainter};
 
@@ -76,6 +77,8 @@ pub struct PaintCache {
     mode: (bool, bool),
     /// In-flow content.
     pub(crate) flow: Flow,
+    /// Filtered backdrops.
+    backdrops: HashMap<ContextKey, KeptBackdrop>,
 }
 
 impl std::fmt::Debug for PaintCache {
@@ -352,6 +355,7 @@ impl Default for PaintCache {
             scale: 1.0,
             mode: (false, false),
             flow: Flow::default(),
+            backdrops: HashMap::new(),
         }
     }
 }
@@ -390,6 +394,25 @@ impl PaintCache {
     pub fn clear(&mut self) {
         self.entries.clear();
         self.flow.clear();
+        self.backdrops.clear();
+    }
+
+    /// The filtered backdrop kept for `key`, if filtering for `now` gives
+    /// the same.
+    pub(crate) fn backdrop(
+        &mut self,
+        key: ContextKey,
+        now: &KeptBackdrop,
+    ) -> Option<Arc<DisplayList>> {
+        let generation = self.generation;
+        let k = self.backdrops.get_mut(&key).filter(|k| k.holds_for(now))?;
+        k.used = generation;
+        Some(k.out.clone())
+    }
+
+    pub(crate) fn keep_backdrop(&mut self, key: ContextKey, kept: KeptBackdrop) {
+        let used = self.generation;
+        self.backdrops.insert(key, KeptBackdrop { used, ..kept });
     }
 
     /// Number of runs and lists of in-flow content kept.
@@ -412,6 +435,9 @@ impl PaintCache {
     pub(crate) fn end(&mut self, used: &[flow::Key]) {
         let g = self.generation;
         self.entries.retain(|_, e| e.used == g);
+        // (One in a context that was reused is not asked for: kept until
+        // the context paints again, but not for long.)
+        self.backdrops.retain(|_, b| b.used + BACKOFF >= g);
         self.flow.end(g, used);
     }
 

@@ -1055,7 +1055,7 @@ impl<'o> Painter<'_, 'o> {
         let content_start = self.list.len();
         if let Some((shape, image)) = backdrop {
             self.list.push_clip(shape);
-            self.list.push_list(std::sync::Arc::new(image));
+            self.list.push_list(image);
             self.list.pop();
         }
         // (Kept between paints: real contexts with a node, unfiltered.)
@@ -1128,15 +1128,52 @@ impl<'o> Painter<'_, 'o> {
         filters: &[rustomium_style::svg::FilterFunction],
         end: usize,
         depth: usize,
-    ) -> Option<(Shape, DisplayList)> {
+    ) -> Option<(Shape, std::sync::Arc<DisplayList>)> {
         let (Some(provider), Some(node)) = (self.options.images, sc.node) else {
             return None;
         };
         let abs = snap(abs, self.options.scale());
         let bb = grect(abs);
-        let backdrop =
-            compositing::backdrop(self.list, self.backdrop, end, depth, self.ctm, bb, filters)?;
-        let out = provider.backdrop_filter(node, &backdrop, bb, self.ctm, grect(self.viewport))?;
+        let content = compositing::backdrop(self.list, self.backdrop, end, depth, self.ctm, bb)?;
+        let mut kept = compositing::KeptBackdrop {
+            content: std::sync::Arc::new(content),
+            page: self.backdrop.page,
+            border_box: bb,
+            ctm: self.ctm,
+            viewport: grect(self.viewport),
+            filters: filters.to_vec(),
+            color: sc.style.color,
+            out: Default::default(),
+            used: 0,
+        };
+        // (What an SVG filter gives depends on its elements.)
+        let keep = !filters
+            .iter()
+            .any(|f| matches!(f, rustomium_style::svg::FilterFunction::Url(_)));
+        let key = (node, sc.pseudo);
+        let found = match &mut self.cache {
+            Some((cache, rec)) if keep => {
+                // (What is around it is no part of a context.)
+                rec.note(cache::Dep::Opaque);
+                cache.backdrop(key, &kept)
+            }
+            _ => None,
+        };
+        let out = match found {
+            Some(out) => out,
+            None => {
+                let input =
+                    compositing::filter_input(&kept.content, self.backdrop.page, bb, filters);
+                let out =
+                    provider.backdrop_filter(node, &input, bb, self.ctm, grect(self.viewport))?;
+                let out = std::sync::Arc::new(out);
+                if keep && let Some((cache, _)) = &mut self.cache {
+                    kept.out = out.clone();
+                    cache.keep_backdrop(key, kept);
+                }
+                out
+            }
+        };
         let rad = radii(&sc.style, abs);
         let shape = if rad.is_zero() {
             Shape::Rect(bb)
