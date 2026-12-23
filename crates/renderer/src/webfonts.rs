@@ -15,21 +15,33 @@
 //! `font-display`: `auto` and `block` faces hold the first paint for up to
 //! [`FONT_BLOCK_TIMEOUT`] (the block period; then the fallback is shown and
 //! the face swaps in when it arrives). `swap`, `fallback` and `optional`
-//! faces never delay painting.
+//! faces delay the first paint for [`FIRST_FONTS_TIMEOUT`] at most.
+//!
+//! Before the first layout, the text comes from the styled document
+//! ([`WebFonts::styled_text`]): fonts that arrive soon (from a cache) save
+//! laying the document out with fallback fonts first, and loading those.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
+use rustomium_dom::{Dom, Namespace, NodeData, NodeId};
 use rustomium_layout::{Fragment, FragmentList, FragmentTree};
-use rustomium_style::computed::FontFamily;
+use rustomium_style::ComputedStyles;
+use rustomium_style::computed::{
+    ComputedValues, Content, ContentItem, Display, FontFamily, StyleLookup, TextTransform,
+};
 use rustomium_style::stylesheet::{FontFaceRule, FontFaceSource};
 use rustomium_text::{FontContext, FontFormat, WebFontFace};
 use rustomium_url::Url;
 
 /// How long `font-display: auto | block` faces may hold the first paint.
 pub(crate) const FONT_BLOCK_TIMEOUT: Duration = Duration::from_millis(3000);
+/// How long the other faces may hold the first paint, when they are found
+/// before the first layout (within the "extremely small block period" CSS
+/// Fonts 4 §4.9 gives `swap` and `fallback`).
+pub(crate) const FIRST_FONTS_TIMEOUT: Duration = Duration::from_millis(50);
 /// Most `@font-face` rules considered per document.
 const MAX_FACES: usize = 256;
 /// Distinct characters remembered per family (for `unicode-range`).
@@ -225,6 +237,26 @@ fn rule_key(rule: &FontFaceRule, base: Option<&Url>) -> String {
         + &format!("{:?}", rule.unicode_range)
 }
 
+/// Adds the characters of `text`, shown with the values `style`, to its
+/// families among `idle`.
+fn add_text(out: &mut UsedText, idle: &HashSet<String>, style: &ComputedValues, text: &str) {
+    for fam in style.font.family.iter() {
+        if let FontFamily::Named(name) = fam {
+            let name = name.to_lowercase();
+            if !idle.contains(&name) {
+                continue;
+            }
+            let set = out.entry(name).or_default();
+            for c in text.chars() {
+                if set.len() >= MAX_CHARS_PER_FAMILY {
+                    break;
+                }
+                set.insert(c);
+            }
+        }
+    }
+}
+
 impl WebFonts {
     /// Records the document's rules (with the base URL of the sheet each
     /// came from).
@@ -263,12 +295,7 @@ impl WebFonts {
     /// subtrees with the previous one.
     pub(crate) fn unseen_text(&mut self, tree: &FragmentTree) -> UsedText {
         let mut out = UsedText::new();
-        let idle: HashSet<String> = self
-            .faces
-            .iter()
-            .filter(|f| f.status == Status::Idle)
-            .map(|f| f.descriptors.family.trim().to_lowercase())
-            .collect();
+        let idle = self.idle_families();
         if idle.is_empty() {
             return out;
         }
@@ -286,20 +313,79 @@ impl WebFonts {
                     stack.extend(f.child_list());
                     continue;
                 };
-                for fam in t.style.font.family.iter() {
-                    if let FontFamily::Named(name) = fam {
-                        let name = name.to_lowercase();
-                        if !idle.contains(&name) {
-                            continue;
-                        }
-                        let set = out.entry(name).or_default();
-                        for c in t.text.chars() {
-                            if set.len() >= MAX_CHARS_PER_FAMILY {
-                                break;
-                            }
-                            set.insert(c);
+                add_text(&mut out, &idle, &t.style, &t.text);
+            }
+        }
+        out
+    }
+
+    /// The (lowercase) families of the faces nothing asked for yet.
+    fn idle_families(&self) -> HashSet<String> {
+        self.faces
+            .iter()
+            .filter(|f| f.status == Status::Idle)
+            .map(|f| f.descriptors.family.trim().to_lowercase())
+            .collect()
+    }
+
+    /// The text of the document in the families of the faces nothing asked
+    /// for yet, as styled: what a layout surely shows. (Not form controls',
+    /// counters', markers', and that inside `<svg>`: a layout tells.)
+    pub(crate) fn styled_text(
+        &self,
+        dom: &Dom,
+        document: NodeId,
+        styles: &ComputedStyles,
+    ) -> UsedText {
+        let mut out = UsedText::new();
+        let idle = self.idle_families();
+        if idle.is_empty() {
+            return out;
+        }
+        let mut stack: Vec<NodeId> = dom.document_element(document).into_iter().collect();
+        while let Some(n) = stack.pop() {
+            let (Some(e), Some(s)) = (dom.element(n), styles.element_styles(n)) else {
+                continue;
+            };
+            if s.primary.display == Display::None
+                || e.namespace != Some(Namespace::Html)
+                || matches!(
+                    &*e.local_name,
+                    "select"
+                        | "textarea"
+                        | "input"
+                        | "iframe"
+                        | "object"
+                        | "canvas"
+                        | "video"
+                        | "audio"
+                        | "img"
+                        | "details"
+                        | "noscript"
+                )
+                || s.primary.content_visibility != Default::default()
+            {
+                continue;
+            }
+            for pseudo in [&s.before, &s.after].into_iter().flatten() {
+                if let Content::Items(items) = &pseudo.content {
+                    for i in items.iter() {
+                        if let ContentItem::String(t) | ContentItem::Attr(t) = i {
+                            add_text(&mut out, &idle, pseudo, t);
                         }
                     }
+                }
+            }
+            for c in dom.flat_children(n) {
+                match dom.data(c) {
+                    NodeData::Text(t) => {
+                        // (`text-transform` shows other characters.)
+                        if !t.trim().is_empty() && s.primary.text_transform == TextTransform::None {
+                            add_text(&mut out, &idle, &s.primary, t);
+                        }
+                    }
+                    NodeData::Element(_) => stack.push(c),
+                    _ => {}
                 }
             }
         }
@@ -582,5 +668,28 @@ mod tests {
                 ("used".into(), "abcxyz".into())
             ]
         );
+    }
+
+    #[test]
+    fn styled_text_is_text_a_layout_shows() {
+        use crate::incremental_tests::Page;
+        let mut p = Page::new(
+            "<!doctype html><style>body { font-family: Used } i { display: none }\
+             u { text-transform: uppercase } b { display: contents }\
+             em::before { content: 'pq' } em::after { content: counter(x) }</style>\
+             <div>ab <b>cd</b><i>ef</i><u>gh</u><em></em><svg><text>ij</text></svg></div>\
+             <details><summary>s</summary>kl</details><input value=mn><img alt=rt>",
+        );
+        let mut wf = WebFonts::default();
+        wf.add_rules(rules("@font-face { font-family: Used; src: url(a.woff2) }"));
+        p.engine.ensure_layout(&p.dom, p.document);
+        let styles = p.engine.styles().expect("styles");
+        let styled = wf.styled_text(&p.dom, p.document, styles);
+        let laid_out = wf.unseen_text(p.engine.last_layout().expect("layout"));
+        let mut found: Vec<char> = styled["used"].iter().copied().collect();
+        found.sort_unstable();
+        found.retain(|c| *c != ' ');
+        assert_eq!(found.into_iter().collect::<String>(), "abcdpq");
+        assert!(styled["used"].is_subset(&laid_out["used"]));
     }
 }

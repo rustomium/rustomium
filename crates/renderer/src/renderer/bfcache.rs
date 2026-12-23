@@ -125,7 +125,13 @@ impl Renderer {
     /// The document left goes, or is kept (see [`Renderer::leave`]).
     pub(super) fn keep(&mut self) {
         let entry = self.cache.leaving.take();
-        let doc = self.doc.take();
+        let mut doc = self.doc.take();
+        if entry.is_none()
+            && let Some(old) = doc.take()
+        {
+            // (Freed when the next one shows.)
+            self.retired = Some(old.engine.borrow_mut().retire());
+        }
         let mut fonts = self.fonts.borrow_mut();
         if let (Some(entry), Some(doc)) = (entry, doc) {
             trace("kept", &doc.url, "");

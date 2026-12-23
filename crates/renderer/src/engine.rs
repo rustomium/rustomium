@@ -163,6 +163,25 @@ impl LayoutKey {
     }
 }
 
+/// See [`Engine::retire`].
+pub(crate) struct RetiredEngine {
+    _styles: [Option<ComputedStyles>; 3],
+    _layout: Option<FragmentTree>,
+    _layout_cache: rustomium_layout::LayoutCache,
+    _paint_cache: rustomium_paint::PaintCache,
+}
+
+/// Styles that include unrendered elements (see [`Engine::hidden_styles`]).
+struct HiddenStyles {
+    /// The key and the container sizes (their generation) they were
+    /// resolved with.
+    key: LayoutKey,
+    containers: u64,
+    styles: ComputedStyles,
+    /// Of every `display: none` subtree (else of one).
+    all: bool,
+}
+
 /// Style, layout and paint state of one document.
 pub(crate) struct Engine {
     pub(crate) stylist: Stylist,
@@ -330,9 +349,8 @@ pub(crate) struct Engine {
     /// valid for one set of layout inputs (see
     /// [`Engine::computed_style_property`]).
     computed_cache: ComputedCache,
-    /// See [`Engine::hidden_styles`]: the styles, for the key and the
-    /// container sizes (their generation) they were resolved with.
-    hidden_cache: Option<(LayoutKey, u64, ComputedStyles)>,
+    /// See [`Engine::hidden_styles`].
+    hidden_cache: Option<HiddenStyles>,
     /// Resolves done by [`Engine::hidden_styles`] (for tests).
     pub(crate) hidden_resolves: u64,
     /// Display items of stacking contexts kept between paints.
@@ -680,6 +698,31 @@ impl Engine {
         self.layout_generation += 1;
     }
 
+    /// What was computed for the document (styles, boxes, layout, kept
+    /// display items), to be dropped when there is time: only memory, that
+    /// takes a few milliseconds to free on a large page.
+    pub(crate) fn retire(&mut self) -> RetiredEngine {
+        self.metrics_index = None;
+        self.key = None;
+        RetiredEngine {
+            _styles: [
+                self.styles.take(),
+                self.style_only.take().map(|s| s.1),
+                self.hidden_cache.take().map(|h| h.styles),
+            ],
+            _layout: self.layout.take(),
+            _layout_cache: self.layout_cache.take(),
+            _paint_cache: std::mem::take(&mut self.paint_cache),
+        }
+    }
+
+    /// The frame elements that show a document changed
+    /// ([`Engine::frame_docs`]): the next layout relays out, building the
+    /// boxes of those that changed (see [`crate::box_inputs`]).
+    pub(crate) fn invalidate_frames(&mut self) {
+        self.layout_generation += 1;
+    }
+
     /// Only the natural sizes of replaced elements changed (an image
     /// decoded, failed, or was found already decoded): the next layout
     /// relays out with the current styles, and an incremental one keeps
@@ -892,11 +935,13 @@ impl Engine {
     /// The styles of the document with its `display: none` subtrees
     /// styled too (they are not otherwise), resolved on the side (a copy
     /// of the timeline; nothing live changes) and kept while the inputs
-    /// stay the same. Every unrendered element is styled by one resolve:
-    /// scripts read the computed styles of every element of the document
-    /// (ad scripts looking for overlays do `querySelectorAll('*')`, which
-    /// includes `<head>` and its children); one resolve per element made
-    /// that quadratic. `None` if `node` is not in `document`.
+    /// stay the same. The first read styles the subtree around `node`
+    /// only (scripts that alternate changes and reads of a hidden menu),
+    /// a read in another one every unrendered element: scripts read the
+    /// computed styles of every element of the document (ad scripts
+    /// looking for overlays do `querySelectorAll('*')`, which includes
+    /// `<head>` and its children); one resolve per element made that
+    /// quadratic. `None` if `node` is not in `document`.
     fn hidden_styles(
         &mut self,
         dom: &Dom,
@@ -911,32 +956,53 @@ impl Engine {
         let containers = self.container_generation;
         let fresh = self
             .hidden_cache
-            .as_ref()
-            .is_some_and(|(k, c, _)| k.same_styles(&key) && *c == containers);
-        if !fresh {
-            self.hidden_resolves += 1;
-            let timeline = RefCell::new(self.timeline.borrow().clone());
-            let device = crate::document::device(self.viewport);
-            let styles = self.stylist.resolve_with(
-                dom,
-                document,
-                &device,
-                ResolveOptions {
-                    state: &crate::forms::FormElementState {
-                        base: &self.element_state,
-                        dom,
-                        ui: &self.forms,
-                        visited: &self.visited_links,
-                    },
-                    timeline: Some(&timeline),
-                    container_sizes: Some(&self.container_sizes),
-                    style_hidden: true,
-                    ..ResolveOptions::default()
-                },
-            );
-            self.hidden_cache = Some((key, containers, styles));
-        }
-        self.hidden_cache.as_ref().map(|(_, _, s)| s)
+            .take()
+            .filter(|h| h.key.same_styles(&key) && h.containers == containers);
+        let kept = match fresh {
+            Some(h) if h.all || h.styles.element_styles(node).is_some() => {
+                return Some(&self.hidden_cache.insert(h).styles);
+            }
+            fresh => fresh,
+        };
+        self.hidden_resolves += 1;
+        let one = kept.is_none().then_some(node);
+        let previous = match kept {
+            Some(h) => Some(h.styles),
+            None => self.ensure_styles(dom, document).cloned(),
+        };
+        let timeline = RefCell::new(self.timeline.borrow().clone());
+        let device = crate::document::device(self.viewport);
+        let state = crate::forms::FormElementState {
+            base: &self.element_state,
+            dom,
+            ui: &self.forms,
+            visited: &self.visited_links,
+        };
+        let options = || ResolveOptions {
+            state: &state,
+            timeline: Some(&timeline),
+            container_sizes: Some(&self.container_sizes),
+            style_hidden: true,
+            ..ResolveOptions::default()
+        };
+        let part = previous.and_then(|p| {
+            self.stylist
+                .style_hidden_subtrees(dom, document, &device, options(), &p, one)
+        });
+        let (styles, all) = match part {
+            Some(styles) => (styles, one.is_none()),
+            None => {
+                let styles = self.stylist.resolve_with(dom, document, &device, options());
+                (styles, true)
+            }
+        };
+        let hidden = HiddenStyles {
+            key,
+            containers,
+            styles,
+            all,
+        };
+        Some(&self.hidden_cache.insert(hidden).styles)
     }
 
     /// `RUSTOMIUM_VERIFY_STYLE=1`: compares `styles` (after an incremental
@@ -1057,6 +1123,13 @@ impl Engine {
         self.style_only.as_ref().map(|(_, s)| s)
     }
 
+    /// Seals the styles resolved without a layout, to ask later styles
+    /// what changed since.
+    #[cfg(test)]
+    pub(crate) fn seal_read_styles(&mut self) -> Option<u64> {
+        self.style_only.as_mut().map(|(_, s)| s.seal())
+    }
+
     /// Bumped when the scroll containers' offsets change.
     pub(crate) fn element_scroll_epoch(&self) -> u64 {
         self.element_scroll_epoch
@@ -1142,14 +1215,18 @@ impl Engine {
         let key = self.key(dom, document);
         if self.layout.is_none() || self.key != Some(key) {
             let traced = trace_enabled().then(std::time::Instant::now);
-            let mut styles = match (self.style_only.take(), self.key) {
-                (Some((k, styles)), _) if k.same_styles(&key) => styles,
+            let current = self.style_only.take_if(|(k, _)| k.same_styles(&key));
+            let mut styles = match (current, self.key) {
+                (Some((_, styles)), _) => styles,
                 // Only layout inputs changed: keep the styles.
                 (_, Some(k)) if k.same_styles(&key) && self.styles.is_some() => {
                     self.styles.take().expect("checked")
                 }
+                // (From the styles resolved without a layout, if they are
+                // newer than the layout's.)
                 _ => self.resolve_styles(dom, document),
             };
+            self.style_only = None;
             let styled = traced.map(|t| t.elapsed());
             if self.try_reuse_layout(dom, document, key, &mut styles) {
                 if let Some(t) = traced {
@@ -1341,10 +1418,32 @@ impl Engine {
             // Every fragment of a changed element must hold its old value
             // or values inherited from it (anonymous boxes); other derived
             // values, such as table wrappers', relay out.
-            let paths = rustomium_layout::FragmentPaths::to(dom, changed.keys().map(|&(n, _)| n));
-            if !rustomium_layout::restyle_fragments_inheriting(tree, dom, &paths, &|n, pseudo| {
-                changed.get(&key_of(n, pseudo)).cloned()
-            }) {
+            let mut below = diff.decorating.clone();
+            let mut decorated = rustomium_dom::NodeSet::default();
+            while let Some(n) = below.pop() {
+                if decorated.insert(n) {
+                    below.extend(dom.flat_children(n).filter(|&c| dom.element(c).is_some()));
+                }
+            }
+            let nodes = changed.keys().map(|&(n, _)| n).chain(decorated);
+            let paths = rustomium_layout::FragmentPaths::to(dom, nodes);
+            let new = &*styles;
+            let current = |n: NodeId, pseudo: Option<rustomium_layout::PseudoElement>| {
+                let s = new.element_styles(n)?;
+                match pseudo {
+                    None => Some(s.primary.clone()),
+                    Some(rustomium_layout::PseudoElement::Before) => s.before.clone(),
+                    Some(rustomium_layout::PseudoElement::After) => s.after.clone(),
+                    Some(_) => None,
+                }
+            };
+            if !rustomium_layout::restyle_fragments_inheriting(
+                tree,
+                dom,
+                &paths,
+                &|n, pseudo| changed.get(&key_of(n, pseudo)).cloned(),
+                (!diff.decorating.is_empty()).then_some(&current),
+            ) {
                 if trace_enabled() {
                     eprintln!("rustomium-renderer: relayout: derived values of a changed element");
                 }
@@ -1554,12 +1653,15 @@ impl Engine {
             let mut cache = self.layout_cache.borrow_mut();
             cache.set_verify(verify_layouts());
             cache.set_partial_builds(self.partial_box_trees);
-            if self.box_tree_inputs.borrow_mut().update(
+            let change = self.box_tree_inputs.borrow_mut().update(
                 self.structure_generation,
                 self.viewport,
                 &self.frame_docs,
-            ) {
-                cache.rebuild_box_tree();
+            );
+            match change {
+                crate::box_inputs::InputChange::None => {}
+                crate::box_inputs::InputChange::Frames(f) => cache.rebuild_elements(f.into_iter()),
+                crate::box_inputs::InputChange::All => cache.rebuild_box_tree(),
             }
             rustomium_layout::layout_incremental(
                 dom, document, styles, &mut fonts, options, &mut cache,
@@ -2776,6 +2878,12 @@ impl Engine {
         // Without `layout`, a current layout still gives used sizes.
         let laid_out = layout || (self.layout.is_some() && self.key == Some(key));
         let slot = (node, pseudo_slot, laid_out);
+        // The properties read most: that value alone.
+        if let Some(part) = common_property(name)
+            && dom.contains(node)
+        {
+            return self.common_computed(dom, document, node, pseudo_slot, name, part, laid_out);
+        }
         let custom = name.starts_with("--");
         let cache_key = (key, dom.version());
         if self.computed_cache.key == Some(cache_key)
@@ -2795,6 +2903,90 @@ impl Engine {
         }
         self.computed_cache.entries.insert(slot, (map, custom));
         value
+    }
+
+    /// The value of `name`, one of [`common_property`]'s: what
+    /// [`Engine::computed_style_with`] gives for it.
+    #[allow(clippy::too_many_arguments)]
+    fn common_computed(
+        &mut self,
+        dom: &Dom,
+        document: NodeId,
+        node: NodeId,
+        pseudo: u8,
+        name: &str,
+        part: UsedPart,
+        layout: bool,
+    ) -> Option<String> {
+        // Nodes of frame documents are styled by the frame's engine.
+        let doc = dom.node_document(node);
+        if doc != document
+            && let Some((engine, _)) = self.frame_engine(dom, document, doc)
+        {
+            return engine.common_computed(dom, doc, node, pseudo, name, part, layout);
+        }
+        let laid_out = self.style_for_values(dom, document, node, layout);
+        let pick = |s: &rustomium_style::computed::ElementStyles| match pseudo {
+            1 => s.before.clone(),
+            2 => s.after.clone(),
+            _ => Some(s.primary.clone()),
+        };
+        let styles = self
+            .styles_for_values(dom, document, laid_out)?
+            .element_styles(node);
+        let rendered = styles.is_some();
+        let cv = match styles {
+            Some(s) => pick(s),
+            None => self
+                .hidden_styles(dom, document, node)
+                .and_then(|s| s.element_styles(node).and_then(pick)),
+        }?;
+        let used = if pseudo == 0 && laid_out && rendered && part != UsedPart::None {
+            self.used_values(dom, document, node, &cv, Some(part))
+        } else {
+            UsedValues::default()
+        };
+        rustomium_style::values::with_unzoom(cv.effective_zoom, || common_value(&cv, name, &used))
+    }
+
+    /// Brings the styles for values of `node` up to date, with the layout
+    /// if `layout` or if they depend on one; returns whether it is.
+    fn style_for_values(
+        &mut self,
+        dom: &Dom,
+        document: NodeId,
+        node: NodeId,
+        layout: bool,
+    ) -> bool {
+        let mut laid_out =
+            layout || (self.layout.is_some() && self.key == Some(self.key(dom, document)));
+        // Inside a size container, computed values depend on its size
+        // (container query units, `@container` rules): measured by a
+        // layout, or else resolved against the viewport.
+        if !laid_out
+            && let Some(styles) = self.ensure_styles(dom, document)
+            && in_size_container(dom, styles, node)
+        {
+            laid_out = true;
+        }
+        if laid_out {
+            self.ensure_layout(dom, document);
+        }
+        laid_out
+    }
+
+    /// The styles [`Engine::style_for_values`] brought up to date.
+    fn styles_for_values(
+        &mut self,
+        dom: &Dom,
+        document: NodeId,
+        laid_out: bool,
+    ) -> Option<&ComputedStyles> {
+        if laid_out {
+            self.styles.as_ref()
+        } else {
+            self.ensure_styles(dom, document)
+        }
     }
 
     /// [`Engine::computed_style`]; without `layout` (the caller reads no
@@ -2820,23 +3012,8 @@ impl Engine {
                 return engine.computed_style_with(dom, doc, node, pseudo, layout, custom);
             }
         }
-        let mut laid_out =
-            layout || (self.layout.is_some() && self.key == Some(self.key(dom, document)));
-        // Inside a size container, computed values depend on its size
-        // (container query units, `@container` rules): measured by a
-        // layout, or else resolved against the viewport.
-        if !laid_out
-            && let Some(styles) = self.ensure_styles(dom, document)
-            && in_size_container(dom, styles, node)
-        {
-            laid_out = true;
-        }
-        let styles = if laid_out {
-            self.ensure_layout(dom, document);
-            self.styles.as_ref()
-        } else {
-            self.ensure_styles(dom, document)
-        };
+        let laid_out = self.style_for_values(dom, document, node, layout);
+        let styles = self.styles_for_values(dom, document, laid_out);
         let Some(all) = styles else {
             return Vec::new();
         };
@@ -2865,51 +3042,66 @@ impl Engine {
         let Some(cv) = cv else {
             return Vec::new();
         };
-        // Used sizes of a rendered element (content box), from its first
-        // block-level box.
         let used = if pseudo.is_none() && laid_out && rendered {
-            self.with_fragments(dom, document, node, |engine, entry| {
-                let (path, abs) = entry.first_block()?;
-                let b = MetricsIndex::box_at(engine.layout.as_ref()?, path)?;
-                let e = b.border;
-                let p = b.padding;
-                Some((
-                    (abs.width - e.left - e.right - p.left - p.right).max(0.0),
-                    (abs.height - e.top - e.bottom - p.top - p.bottom).max(0.0),
-                ))
-            })
-            .flatten()
+            self.used_values(dom, document, node, &cv, None)
         } else {
-            None
-        };
-        // Resolved insets of a positioned element (CSSOM §9).
-        let insets = if pseudo.is_none() && laid_out && rendered && cv.position != Position::Static
-        {
-            let root = dom.document_element(document);
-            self.with_fragments(dom, document, node, |engine, entry| {
-                resolved_insets(engine.layout.as_ref()?, entry, &cv, root)
-            })
-            .flatten()
-        } else {
-            None
-        };
-        // Used margins of a rendered element (CSSOM §9).
-        let margins = if pseudo.is_none() && laid_out && rendered {
-            self.with_fragments(dom, document, node, |engine, entry| {
-                let (path, _) = entry.first.as_ref()?;
-                let b = MetricsIndex::box_at(engine.layout.as_ref()?, path)?;
-                used_margins(b, &cv)
-            })
-            .flatten()
-        } else {
-            None
+            UsedValues::default()
         };
         let zoom = cv.effective_zoom;
         rustomium_style::values::with_unzoom(zoom, || {
             self.serialize_resolved(
-                dom, document, node, pseudo, laid_out, rendered, &cv, custom, used, insets, margins,
+                dom, document, node, pseudo, laid_out, rendered, &cv, custom, &used,
             )
         })
+    }
+
+    /// The used values of the rendered element `node` (styled `cv`) that
+    /// `part` names, or all of them.
+    fn used_values(
+        &mut self,
+        dom: &Dom,
+        document: NodeId,
+        node: NodeId,
+        cv: &ComputedValues,
+        part: Option<UsedPart>,
+    ) -> UsedValues {
+        let wants = |p: UsedPart| part.is_none_or(|x| x == p);
+        let mut used = UsedValues::default();
+        // Used sizes (content box), from its first block-level box.
+        if wants(UsedPart::Size) {
+            used.size = self
+                .with_fragments(dom, document, node, |engine, entry| {
+                    let (path, abs) = entry.first_block()?;
+                    let b = MetricsIndex::box_at(engine.layout.as_ref()?, path)?;
+                    let e = b.border;
+                    let p = b.padding;
+                    Some((
+                        (abs.width - e.left - e.right - p.left - p.right).max(0.0),
+                        (abs.height - e.top - e.bottom - p.top - p.bottom).max(0.0),
+                    ))
+                })
+                .flatten();
+        }
+        // Resolved insets of a positioned element (CSSOM §9).
+        if wants(UsedPart::Insets) && cv.position != Position::Static {
+            let root = dom.document_element(document);
+            used.insets = self
+                .with_fragments(dom, document, node, |engine, entry| {
+                    resolved_insets(engine.layout.as_ref()?, entry, cv, root)
+                })
+                .flatten();
+        }
+        // Used margins (CSSOM §9).
+        if wants(UsedPart::Margins) {
+            used.margins = self
+                .with_fragments(dom, document, node, |engine, entry| {
+                    let (path, _) = entry.first.as_ref()?;
+                    let b = MetricsIndex::box_at(engine.layout.as_ref()?, path)?;
+                    used_margins(b, cv)
+                })
+                .flatten();
+        }
+        used
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2923,11 +3115,9 @@ impl Engine {
         rendered: bool,
         cv: &ComputedValues,
         custom: Vec<(String, String)>,
-        used: Option<(f32, f32)>,
-        insets: Option<[Option<f32>; 4]>,
-        margins: Option<[Option<f32>; 4]>,
+        used: &UsedValues,
     ) -> Vec<(String, String)> {
-        let mut out = serialize_computed(cv, used, insets, margins);
+        let mut out = serialize_computed(cv, used);
         // Resolved track lists of a grid container (CSS Grid 2 §7.2.6).
         let is_grid = matches!(
             cv.display,
@@ -3965,21 +4155,232 @@ fn used_margins(b: &BoxFragment, cv: &ComputedValues) -> Option<[Option<f32>; 4]
     ])
 }
 
-fn serialize_computed(
-    cv: &ComputedValues,
-    used: Option<(f32, f32)>,
+/// Values of a rendered element that its layout resolves (CSSOM §9): the
+/// content box size, the insets and the margins.
+#[derive(Debug, Clone, Copy, Default)]
+struct UsedValues {
+    size: Option<(f32, f32)>,
     insets: Option<[Option<f32>; 4]>,
     margins: Option<[Option<f32>; 4]>,
-) -> Vec<(String, String)> {
+}
+
+/// What `name` (one of the properties scripts read most) needs of the
+/// layout, for [`common_value`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UsedPart {
+    None,
+    Size,
+    Insets,
+    Margins,
+}
+
+/// Which used values [`common_value`] reads for `name`; `None` for the
+/// properties it does not know.
+fn common_property(name: &str) -> Option<UsedPart> {
+    Some(match name {
+        "width" | "height" => UsedPart::Size,
+        "top" | "right" | "bottom" | "left" => UsedPart::Insets,
+        "margin-top" | "margin-right" | "margin-bottom" | "margin-left" => UsedPart::Margins,
+        "display"
+        | "position"
+        | "float"
+        | "clear"
+        | "box-sizing"
+        | "overflow-x"
+        | "overflow-y"
+        | "overflow"
+        | "z-index"
+        | "min-width"
+        | "min-height"
+        | "max-width"
+        | "max-height"
+        | "padding-top"
+        | "padding-right"
+        | "padding-bottom"
+        | "padding-left"
+        | "border-top-width"
+        | "border-right-width"
+        | "border-bottom-width"
+        | "border-left-width"
+        | "border-top-style"
+        | "border-right-style"
+        | "border-bottom-style"
+        | "border-left-style"
+        | "border-top-color"
+        | "border-right-color"
+        | "border-bottom-color"
+        | "border-left-color"
+        | "background-color"
+        | "opacity"
+        | "zoom"
+        | "color"
+        | "font-family"
+        | "font-size"
+        | "font-weight"
+        | "font-style"
+        | "line-height"
+        | "text-align"
+        | "text-indent"
+        | "text-transform"
+        | "word-break"
+        | "overflow-wrap"
+        | "white-space"
+        | "direction"
+        | "letter-spacing"
+        | "word-spacing"
+        | "visibility"
+        | "vertical-align"
+        | "background-image"
+        | "cursor"
+        | "transform"
+        | "writing-mode" => UsedPart::None,
+        _ => return None,
+    })
+}
+
+/// The computed value of `name`, one of [`common_property`]'s.
+fn common_value(cv: &ComputedValues, name: &str, used: &UsedValues) -> Option<String> {
+    let rendered = cv.display != Display::None;
+    let size_used = used.size.filter(|_| rendered);
+    let side = |a: usize| -> (LengthPercentageAuto, LengthPercentageAuto, LengthPercentage) {
+        let (i, m, p) = (&cv.inset, &cv.margin, &cv.padding);
+        match a {
+            0 => (i.top, m.top, p.top),
+            1 => (i.right, m.right, p.right),
+            2 => (i.bottom, m.bottom, p.bottom),
+            _ => (i.left, m.left, p.left),
+        }
+    };
+    let border = |a: usize| match a {
+        0 => &cv.border.top,
+        1 => &cv.border.right,
+        2 => &cv.border.bottom,
+        _ => &cv.border.left,
+    };
+    const SIDES: [&str; 4] = ["top", "right", "bottom", "left"];
+    let side_of = |s: &str| SIDES.iter().position(|x| *x == s);
+    Some(match name {
+        "display" => display(cv.display),
+        "position" => keyword(&cv.position),
+        "float" => keyword(&cv.float),
+        "clear" => keyword(&cv.clear),
+        "box-sizing" => keyword(&cv.box_sizing),
+        "overflow-x" => keyword(&cv.overflow_x),
+        "overflow-y" => keyword(&cv.overflow_y),
+        "overflow" => {
+            if cv.overflow_x == cv.overflow_y {
+                keyword(&cv.overflow_x)
+            } else {
+                format!("{} {}", keyword(&cv.overflow_x), keyword(&cv.overflow_y))
+            }
+        }
+        "z-index" => cv.z_index.map_or("auto".into(), |z| z.to_string()),
+        "width" => size_used.map_or_else(|| size(cv.width), |(w, _)| px(w)),
+        "height" => size_used.map_or_else(|| size(cv.height), |(_, h)| px(h)),
+        "min-width" => size(cv.min_width),
+        "min-height" => size(cv.min_height),
+        "max-width" => max_size(cv.max_width),
+        "max-height" => max_size(cv.max_height),
+        "background-color" => cv.background_color_css(),
+        "opacity" => num(cv.opacity),
+        "zoom" => num(cv.zoom),
+        "color" => cv.color_css(),
+        "font-family" => font_family(&cv.font.family),
+        "font-size" => px(cv.font.size),
+        "font-weight" => num(cv.font.weight),
+        "font-style" => match cv.font.style {
+            FontStyle::Normal => "normal".into(),
+            FontStyle::Italic => "italic".into(),
+            FontStyle::Oblique(a) => format!("oblique {}deg", num(a)),
+        },
+        "line-height" => match cv.line_height {
+            LineHeight::Normal => "normal".into(),
+            LineHeight::Number(n) => px(n * cv.font.size),
+            LineHeight::Length(l) => px(l),
+        },
+        "text-align" => keyword(&cv.text_align),
+        "text-indent" => length_percentage(cv.text_indent),
+        "text-transform" => keyword(&cv.text_transform),
+        "word-break" => keyword(&cv.word_break),
+        "overflow-wrap" => keyword(&cv.overflow_wrap),
+        "white-space" => {
+            use rustomium_style::computed::{TextWrapMode as W, WhiteSpaceCollapse as C};
+            // The shorthand serializes to its legacy keyword when one
+            // matches.
+            match (cv.white_space_collapse, cv.text_wrap_mode) {
+                (C::Collapse, W::Wrap) => "normal".into(),
+                (C::Preserve, W::Nowrap) => "pre".into(),
+                (C::Collapse, W::Nowrap) => "nowrap".into(),
+                (C::Preserve, W::Wrap) => "pre-wrap".into(),
+                (C::PreserveBreaks, W::Wrap) => "pre-line".into(),
+                (C::BreakSpaces, W::Wrap) => "break-spaces".into(),
+                (c, w) => format!("{} {}", keyword(&c), keyword(&w)),
+            }
+        }
+        "direction" => keyword(&cv.direction),
+        "letter-spacing" => {
+            if cv.letter_spacing == 0.0 {
+                "normal".into()
+            } else {
+                px(cv.letter_spacing)
+            }
+        }
+        "word-spacing" => px(cv.word_spacing),
+        "visibility" => keyword(&cv.visibility),
+        "vertical-align" => keyword(&cv.vertical_align),
+        "background-image" => {
+            rustomium_style::background::serialize_images(&cv.backgrounds.background.images)
+        }
+        "cursor" => rustomium_style::background::serialize_cursor(cv.cursor).to_owned(),
+        "transform" => rustomium_style::transform::serialize_transform(&cv.transforms.transform),
+        "writing-mode" => keyword(&cv.writing_mode),
+        _ => {
+            let used_side = |values: Option<[Option<f32>; 4]>, i: usize| values.and_then(|v| v[i]);
+            if let Some(i) = side_of(name) {
+                return Some(
+                    used_side(used.insets, i).map_or_else(|| length_percentage_auto(side(i).0), px),
+                );
+            }
+            let (kind, rest) = name.split_once('-')?;
+            match kind {
+                "margin" => {
+                    let i = side_of(rest)?;
+                    used_side(used.margins, i).map_or_else(|| length_percentage_auto(side(i).1), px)
+                }
+                "padding" => length_percentage(side(side_of(rest)?).2),
+                "border" => {
+                    let (s, what) = rest.split_once('-')?;
+                    let b = border(side_of(s)?);
+                    match what {
+                        "width" => px(b.width),
+                        "style" => keyword(&b.style),
+                        "color" => color(b.color),
+                        _ => return None,
+                    }
+                }
+                _ => return None,
+            }
+        }
+    })
+}
+
+fn serialize_computed(cv: &ComputedValues, used: &UsedValues) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = Vec::new();
     let mut p = |k: &str, v: String| out.push((k.to_owned(), v));
-    p("display", display(cv.display));
-    p("position", keyword(&cv.position));
-    p("float", keyword(&cv.float));
-    p("clear", keyword(&cv.clear));
-    p("box-sizing", keyword(&cv.box_sizing));
-    p("overflow-x", keyword(&cv.overflow_x));
-    p("overflow-y", keyword(&cv.overflow_y));
+    // (Those that scripts read most, also read alone.)
+    let c = |name: &str, p: &mut dyn FnMut(&str, String)| {
+        debug_assert!(common_property(name).is_some(), "{name}");
+        if let Some(v) = common_value(cv, name, used) {
+            p(name, v);
+        }
+    };
+    c("display", &mut p);
+    c("position", &mut p);
+    c("float", &mut p);
+    c("clear", &mut p);
+    c("box-sizing", &mut p);
+    c("overflow-x", &mut p);
+    c("overflow-y", &mut p);
     let (ox, oy) = cv.overscroll_behavior;
     p("overscroll-behavior-x", keyword(&ox));
     p("overscroll-behavior-y", keyword(&oy));
@@ -3994,72 +4395,28 @@ fn serialize_computed(
     p("overscroll-behavior-inline", keyword(&ox));
     p("overscroll-behavior-block", keyword(&oy));
     serialize_scroll(cv, &mut p);
-    p(
-        "overflow",
-        if cv.overflow_x == cv.overflow_y {
-            keyword(&cv.overflow_x)
-        } else {
-            format!("{} {}", keyword(&cv.overflow_x), keyword(&cv.overflow_y))
-        },
-    );
-    let i = cv.inset;
-    let resolved = insets.unwrap_or_default();
-    for (name, (computed, used)) in ["top", "right", "bottom", "left"]
-        .into_iter()
-        .zip([i.top, i.right, i.bottom, i.left].into_iter().zip(resolved))
-    {
-        p(
-            name,
-            used.map_or_else(|| length_percentage_auto(computed), px),
-        );
+    c("overflow", &mut p);
+    for name in ["top", "right", "bottom", "left"] {
+        c(name, &mut p);
     }
-    p(
-        "z-index",
-        cv.z_index.map_or("auto".into(), |z| z.to_string()),
-    );
-    let rendered = cv.display != Display::None;
-    match used.filter(|_| rendered) {
-        Some((w, h)) => {
-            p("width", px(w));
-            p("height", px(h));
-        }
-        None => {
-            p("width", size(cv.width));
-            p("height", size(cv.height));
-        }
+    c("z-index", &mut p);
+    c("width", &mut p);
+    c("height", &mut p);
+    c("min-width", &mut p);
+    c("min-height", &mut p);
+    c("max-width", &mut p);
+    c("max-height", &mut p);
+    for side in ["top", "right", "bottom", "left"] {
+        c(&format!("margin-{side}"), &mut p);
+        c(&format!("padding-{side}"), &mut p);
+        c(&format!("border-{side}-width"), &mut p);
+        c(&format!("border-{side}-style"), &mut p);
+        c(&format!("border-{side}-color"), &mut p);
     }
-    p("min-width", size(cv.min_width));
-    p("min-height", size(cv.min_height));
-    p("max-width", max_size(cv.max_width));
-    p("max-height", max_size(cv.max_height));
-    for (side, m, pd, b, used) in [
-        ("top", cv.margin.top, cv.padding.top, &cv.border.top),
-        ("right", cv.margin.right, cv.padding.right, &cv.border.right),
-        (
-            "bottom",
-            cv.margin.bottom,
-            cv.padding.bottom,
-            &cv.border.bottom,
-        ),
-        ("left", cv.margin.left, cv.padding.left, &cv.border.left),
-    ]
-    .into_iter()
-    .zip(margins.unwrap_or_default())
-    .map(|((side, m, pd, b), used)| (side, m, pd, b, used))
-    {
-        p(
-            &format!("margin-{side}"),
-            used.map_or_else(|| length_percentage_auto(m), px),
-        );
-        p(&format!("padding-{side}"), length_percentage(pd));
-        p(&format!("border-{side}-width"), px(b.width));
-        p(&format!("border-{side}-style"), keyword(&b.style));
-        p(&format!("border-{side}-color"), color(b.color));
-    }
-    p("background-color", cv.background_color_css());
-    p("opacity", num(cv.opacity));
-    p("zoom", num(cv.zoom));
-    p("color", cv.color_css());
+    c("background-color", &mut p);
+    c("opacity", &mut p);
+    c("zoom", &mut p);
+    c("color", &mut p);
     {
         use rustomium_style::svg::{ColorInterpolation, SvgColor};
         let svg_color = |c: SvgColor| match c {
@@ -4106,34 +4463,20 @@ fn serialize_computed(
         );
         p("color-interpolation", ci(cv.svg.color_interpolation));
     }
-    p("font-family", font_family(&cv.font.family));
-    p("font-size", px(cv.font.size));
-    p("font-weight", num(cv.font.weight));
-    p(
-        "font-style",
-        match cv.font.style {
-            FontStyle::Normal => "normal".into(),
-            FontStyle::Italic => "italic".into(),
-            FontStyle::Oblique(a) => format!("oblique {}deg", num(a)),
-        },
-    );
+    c("font-family", &mut p);
+    c("font-size", &mut p);
+    c("font-weight", &mut p);
+    c("font-style", &mut p);
     p("font-stretch", format!("{}%", num(cv.font.stretch)));
     rustomium_style::font_features::serialize_computed(&cv.font.features, &mut p);
     rustomium_style::multicol::serialize_computed(cv, &mut p);
     rustomium_style::anchor::serialize_computed(cv, &mut p);
-    p(
-        "line-height",
-        match cv.line_height {
-            LineHeight::Normal => "normal".into(),
-            LineHeight::Number(n) => px(n * cv.font.size),
-            LineHeight::Length(l) => px(l),
-        },
-    );
-    p("text-align", keyword(&cv.text_align));
-    p("text-indent", length_percentage(cv.text_indent));
-    p("text-transform", keyword(&cv.text_transform));
+    c("line-height", &mut p);
+    c("text-align", &mut p);
+    c("text-indent", &mut p);
+    c("text-transform", &mut p);
     p("hyphens", keyword(&cv.hyphens));
-    p("word-break", keyword(&cv.word_break));
+    c("word-break", &mut p);
     p("line-break", keyword(&cv.line_break));
     p("wrap-inside", keyword(&cv.wrap_inside));
     p("contain", cv.contain.to_css());
@@ -4150,7 +4493,7 @@ fn serialize_computed(
         );
         p("counter-set", to_css(&cv.counter_set, C::Set));
     }
-    p("overflow-wrap", keyword(&cv.overflow_wrap));
+    c("overflow-wrap", &mut p);
     p("word-wrap", keyword(&cv.overflow_wrap));
     {
         use rustomium_style::truncation as t;
@@ -4181,22 +4524,10 @@ fn serialize_computed(
         );
     }
     {
-        use rustomium_style::computed::{TextWrapMode as W, WhiteSpaceCollapse as C};
         p("white-space-collapse", keyword(&cv.white_space_collapse));
         p("text-wrap-mode", keyword(&cv.text_wrap_mode));
         // The shorthand serializes to its legacy keyword when one matches.
-        p(
-            "white-space",
-            match (cv.white_space_collapse, cv.text_wrap_mode) {
-                (C::Collapse, W::Wrap) => "normal".into(),
-                (C::Preserve, W::Nowrap) => "pre".into(),
-                (C::Collapse, W::Nowrap) => "nowrap".into(),
-                (C::Preserve, W::Wrap) => "pre-wrap".into(),
-                (C::PreserveBreaks, W::Wrap) => "pre-line".into(),
-                (C::BreakSpaces, W::Wrap) => "break-spaces".into(),
-                (c, w) => format!("{} {}", keyword(&c), keyword(&w)),
-            },
-        );
+        c("white-space", &mut p);
     }
     {
         let l = &cv.text_decoration_line;
@@ -4229,23 +4560,16 @@ fn serialize_computed(
         p("-webkit-text-stroke-width", width);
         p("-webkit-text-stroke-color", col);
     }
-    p("direction", keyword(&cv.direction));
-    p(
-        "letter-spacing",
-        if cv.letter_spacing == 0.0 {
-            "normal".into()
-        } else {
-            px(cv.letter_spacing)
-        },
-    );
-    p("word-spacing", px(cv.word_spacing));
-    p("visibility", keyword(&cv.visibility));
-    p("vertical-align", keyword(&cv.vertical_align));
+    c("direction", &mut p);
+    c("letter-spacing", &mut p);
+    c("word-spacing", &mut p);
+    c("visibility", &mut p);
+    c("vertical-align", &mut p);
     p("list-style-position", keyword(&cv.list_style_position));
     {
         use rustomium_style::background as bg;
         let b = &cv.backgrounds.background;
-        p("background-image", bg::serialize_images(&b.images));
+        c("background-image", &mut p);
         p("background-position", bg::serialize_positions(b));
         p("background-size", bg::serialize_sizes(&b.size));
         p("background-repeat", bg::serialize_repeats(&b.repeat));
@@ -4263,7 +4587,7 @@ fn serialize_computed(
             "box-shadow",
             bg::serialize_shadows(&cv.backgrounds.box_shadow),
         );
-        p("cursor", bg::serialize_cursor(cv.cursor).to_owned());
+        c("cursor", &mut p);
     }
     {
         use rustomium_style::grid as g;
@@ -4308,16 +4632,13 @@ fn serialize_computed(
         p("grid-row-end", g::serialize_line(&gv.row_end));
         p("grid-column-start", g::serialize_line(&gv.column_start));
         p("grid-column-end", g::serialize_line(&gv.column_end));
-        p(
-            "transform",
-            rustomium_style::transform::serialize_transform(&cv.transforms.transform),
-        );
+        c("transform", &mut p);
         p(
             "aspect-ratio",
             rustomium_style::transform::serialize_aspect_ratio(cv.aspect_ratio),
         );
     }
-    p("writing-mode", keyword(&cv.writing_mode));
+    c("writing-mode", &mut p);
     p("text-orientation", keyword(&cv.text_orientation));
     p("text-combine-upright", keyword(&cv.text_combine_upright));
     logical_aliases(cv, &mut out);
@@ -4727,7 +5048,11 @@ mod tests {
         assert_equal_to_fresh(&mut engine, &dom, document);
         dom.set_attribute(d, "class", "u c");
         assert_equal_to_fresh(&mut engine, &dom, document);
-        assert_eq!(engine.layout_count, count + 3, "decorations relay out");
+        assert_eq!(
+            engine.layout_count,
+            count + 2,
+            "a new decoration relays out"
+        );
         // Changes that do affect geometry still relay out.
         dom.set_attribute(d, "class", "");
         assert_equal_to_fresh(&mut engine, &dom, document);
@@ -4854,6 +5179,105 @@ mod tests {
         assert_eq!(get("d", "margin-left").as_deref(), Some("0px"));
     }
 
+    #[test]
+    fn properties_read_alone_are_those_of_the_whole_style() {
+        // The properties scripts read most are serialized alone: as
+        // serializing every property gives them, with and without a
+        // layout, for pseudo-elements and unrendered elements too.
+        let html = "<!doctype html><style>\
+             body { margin: 5px; font: italic 13px/1.5 Georgia, serif }\
+             .p { position: relative; top: 10%; left: 3px; z-index: 4 }\
+             .a { position: absolute; right: 5%; bottom: 2em; width: 30% }\
+             .m { margin: 0 auto; width: 100px; border: 3px dashed; color: rgb(1 2 3 / .5) }\
+             .m::before { content: 'x'; padding: 2px; margin-left: 10% }\
+             .h { display: none; width: 50%; color: green }\
+             .z { zoom: 2; width: 40px; letter-spacing: 1px; overflow: hidden scroll }\
+             .g { display: grid; grid-template-columns: 1fr 2fr; float: left }\
+             .t { transform: rotate(3deg); background: url(x.png), linear-gradient(red, blue);\
+                  white-space: pre; writing-mode: vertical-rl; cursor: pointer }\
+             .v { min-width: 10%; max-height: calc(10px + 5%); vertical-align: 3px; line-height: 20px }\
+             </style><div class=p><div class=a>a<span class=v>b</span></div></div>\
+             <div class=m>m</div><div class=h><b>h</b></div><div class=z><p class=m>z</p></div>\
+             <div class=g><i>1</i><i>2</i></div><div class='t v'>t</div><input><img><svg><rect/></svg>";
+        for layout in [false, true] {
+            let (mut engine, dom, document) = engine_for(html);
+            let mut seen = 0;
+            for n in dom.descendants(document) {
+                if dom.element(n).is_none() {
+                    continue;
+                }
+                for pseudo in [None, Some("before"), Some("after")] {
+                    let all: HashMap<String, String> = engine
+                        .computed_style_with(&dom, document, n, pseudo, layout, false)
+                        .into_iter()
+                        .collect();
+                    let laid_out = engine.layout_is_current(&dom, document);
+                    for name in all.keys().filter(|k| common_property(k).is_some()) {
+                        seen += 1;
+                        let alone =
+                            engine.computed_style_property(&dom, document, n, pseudo, name, layout);
+                        // (Reading an inset or a margin may lay out.)
+                        if engine.layout_is_current(&dom, document) == laid_out {
+                            assert_eq!(alone.as_ref(), all.get(name), "{n:?} {pseudo:?} {name}");
+                        }
+                    }
+                    if all.is_empty() {
+                        assert_eq!(
+                            engine.computed_style_property(
+                                &dom, document, n, pseudo, "color", layout
+                            ),
+                            None
+                        );
+                    }
+                }
+            }
+            assert!(seen > 1000, "{seen}");
+            assert!(engine.computed_cache.entries.is_empty());
+        }
+    }
+
+    #[test]
+    fn colors_of_the_body_keep_the_layout() {
+        let (mut engine, mut dom, document) = engine_for(PAGE);
+        engine.ensure_layout(&dom, document);
+        let a = by_id(&dom, document, "a");
+        let body = dom.parent(a).expect("body");
+        let root = dom.document_element(document).expect("root");
+        for (i, n) in [body, root].into_iter().enumerate() {
+            dom.set_attribute(n, "style", "color: rgb(1, 2, 3)");
+            assert_same_as_fresh(&mut engine, &dom, document);
+            assert_eq!(engine.layout_count, 1 + i as u64, "kept");
+            // The canvas takes its background at layout.
+            dom.set_attribute(n, "style", "background: rgb(9, 9, 9)");
+            assert_same_as_fresh(&mut engine, &dom, document);
+            assert_eq!(engine.layout_count, 2 + i as u64, "laid out");
+            dom.set_attribute(n, "style", "background: rgb(9, 9, 9); color: red");
+        }
+    }
+
+    #[test]
+    fn colors_of_decorations_and_derived_boxes_keep_the_layout() {
+        // `<body>`'s box has other `overflow` than its style, the table
+        // is in an anonymous wrapper, the decoration is drawn on the text
+        // of other elements, and the cells' collapsed borders are not
+        // drawn.
+        let (mut engine, mut dom, document) = engine_for(
+            "<style>body { overflow: auto } u { color: red } table { border-collapse: collapse }\
+             </style><body id=body><div id=d style='text-decoration: underline'>a <u>b</u></div>\
+             <table style='position: relative'><tr><td>c</table></body>",
+        );
+        engine.ensure_layout(&dom, document);
+        let body = by_id(&dom, document, "body");
+        for (i, color) in ["blue", "green", "color(display-p3 1 0 0)"]
+            .iter()
+            .enumerate()
+        {
+            dom.set_attribute(body, "style", &format!("color: {color}"));
+            assert_same_as_fresh(&mut engine, &dom, document);
+            assert_eq!(engine.layout_count, 1, "kept {i}");
+        }
+    }
+
     /// A page whose elements are mostly unrendered: `groups` blocks, each
     /// with a visible span and a `display: none` subtree (with
     /// pseudo-elements, custom properties, a size container).
@@ -4901,9 +5325,10 @@ mod tests {
         read(&mut engine, &dom, "visibility");
         // (The first elements, `<html>` and `<head>`'s, are not in a size
         // container: answered from the styles alone; the first that is
-        // lays the document out, measuring the containers: once more.)
-        assert_eq!(engine.hidden_resolves, 2);
-        // A DOM change: one more, and no stale values.
+        // lays the document out, measuring the containers: once more, for
+        // its subtree, then for all.)
+        assert_eq!(engine.hidden_resolves, 3);
+        // A DOM change: again, and no stale values.
         let h = by_id(&dom, document, "h7");
         let b = by_id(&dom, document, "b7");
         let color = |e: &mut Engine, dom: &Dom| {
@@ -4912,14 +5337,15 @@ mod tests {
         assert_eq!(color(&mut engine, &dom).as_deref(), Some("rgb(1, 2, 3)"));
         dom.set_attribute(h, "class", "h on");
         assert_eq!(color(&mut engine, &dom).as_deref(), Some("rgb(9, 9, 9)"));
+        assert_eq!(engine.hidden_resolves, 4, "the subtree");
         read(&mut engine, &dom, "display");
-        assert_eq!(engine.hidden_resolves, 3);
+        assert_eq!(engine.hidden_resolves, 5, "every subtree");
         // Laid-out queries: the layout is current (the elements are in size
         // containers: their queries forced it already).
         for &n in &elements {
             engine.computed_style_property(&dom, document, n, None, "width", true);
         }
-        assert_eq!(engine.hidden_resolves, 3);
+        assert_eq!(engine.hidden_resolves, 5);
     }
 
     #[test]
@@ -4958,7 +5384,7 @@ mod tests {
                         assert!(got.is_empty(), "{n:?} {pseudo:?}");
                         continue;
                     };
-                    let mut expected = serialize_computed(cv, None, None, None);
+                    let mut expected = serialize_computed(cv, &UsedValues::default());
                     if pseudo.is_none() {
                         expected.extend(reference.custom_properties(n));
                     }

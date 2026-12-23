@@ -363,36 +363,38 @@ pub(crate) fn style_change_effect(a: &ComputedValues, b: &ComputedValues) -> Sty
 }
 
 /// Whether `a` and `b` differ only in properties layout does not read:
-/// background and border colours (not in collapsed-border tables, whose
-/// segments hold resolved colours), background layers, masks and shadows,
+/// background and border colours (not of borders in collapsed-border
+/// tables, whose segments hold resolved colours), background layers, masks and shadows,
 /// opacity, outlines, cursor, pointer events, transforms of boxes that
 /// stay transformed (a transformed box contains positioned descendants),
-/// and the inherited `color` (unless the element decorates text: text
-/// decorations hold resolved colours), `visibility` (not `collapse`, which
+/// the colour of text decorations (see [`StyleDiff::decorating`]), and the
+/// inherited `color`, `visibility` (not `collapse`, which
 /// tables and flex containers lay out), `text-shadow`, `-webkit-text-stroke`
 /// and `caret-color`.
 /// Descendants inheriting such a value differ the same way and are judged
 /// on their own.
 pub(crate) fn paint_only_difference(a: &ComputedValues, b: &ComputedValues) -> bool {
-    use rustomium_style::computed::{BorderCollapse, TextDecorationLine, Visibility};
+    use rustomium_style::computed::{BorderCollapse, Visibility};
     let mut x = b.clone();
     x.background_color = a.background_color;
     x.opacity = a.opacity;
     x.cursor = a.cursor;
     x.pointer_events = a.pointer_events;
     x.outline = a.outline;
-    if a.border_collapse == BorderCollapse::Separate {
-        x.border.top.color = a.border.top.color;
-        x.border.right.color = a.border.right.color;
-        x.border.bottom.color = a.border.bottom.color;
-        x.border.left.color = a.border.left.color;
+    let separate = a.border_collapse == BorderCollapse::Separate;
+    for (x, a) in [
+        (&mut x.border.top, &a.border.top),
+        (&mut x.border.right, &a.border.right),
+        (&mut x.border.bottom, &a.border.bottom),
+        (&mut x.border.left, &a.border.left),
+    ] {
+        if separate || (a.width == 0.0 && x.width == 0.0) {
+            x.color = a.color;
+        }
     }
-    let no_decorations = TextDecorationLine::default();
-    if a.text_decoration_line == no_decorations && b.text_decoration_line == no_decorations {
-        x.color = a.color;
-        // (`currentcolor` decoration colours follow it, unused here.)
-        x.text_decoration_color = a.text_decoration_color;
-    }
+    x.color = a.color;
+    x.color_exact = a.color_exact.clone();
+    x.text_decoration_color = a.text_decoration_color;
     if a.visibility != Visibility::Collapse && b.visibility != Visibility::Collapse {
         x.visibility = a.visibility;
     }
@@ -430,6 +432,13 @@ pub(crate) fn paint_only_difference(a: &ComputedValues, b: &ComputedValues) -> b
     x == *a
 }
 
+/// Whether the root or `<body>` gives the canvas the same background with
+/// the values `a` and `b` (what layout reads of them for it).
+fn same_canvas(a: &ComputedValues, b: &ComputedValues) -> bool {
+    a.background_color == b.background_color
+        && (Arc::ptr_eq(&a.backgrounds, &b.backgrounds) || a.backgrounds == b.backgrounds)
+}
+
 /// The first differing field of two computed values (for traces; only
 /// with `RUSTOMIUM_TRACE_RENDERER` set, the formatting is not free).
 fn first_difference(a: &ComputedValues, b: &ComputedValues) -> String {
@@ -454,6 +463,9 @@ pub(crate) struct StyleDiff {
     pub(crate) equal: Vec<(NodeId, Option<PseudoElement>, Arc<ComputedValues>)>,
     /// Paint-only changes by (element, pseudo): (old value, new value).
     pub(crate) paint_only: PaintChanges,
+    /// The elements (or whose pseudo-elements) the color of whose text
+    /// decoration changed: the text below them holds it.
+    pub(crate) decorating: Vec<NodeId>,
 }
 
 /// Values of an element or pseudo-element: (old, new). (Looked up for
@@ -467,9 +479,9 @@ pub(crate) type PaintChanges = std::collections::HashMap<
 /// Compares the styles of every element of `document`: an error (naming the
 /// element, for traces) if some element's boxes may change (a change
 /// classified [`StyleChangeEffect::Layout`], a pseudo-element or an
-/// element with boxes coming or going), else what differs. Changes of the
-/// root and `<body>` count as layout changes (their backgrounds become
-/// the canvas colour at layout). Elements inside `<svg>` roots are not
+/// element with boxes coming or going), else what differs. Changed
+/// backgrounds of the root and `<body>` count as layout changes (they
+/// become the canvas colour at layout). Elements inside `<svg>` roots are not
 /// compared: they have no boxes (their values are read at paint).
 pub(crate) fn compare_styles(
     dom: &Dom,
@@ -515,6 +527,15 @@ pub(crate) fn compare_styles(
     // up, with what the walks found kept by parent.)
     let mut svg_content: rustomium_dom::NodeSet = Default::default();
     let mut svg_parent: std::collections::HashMap<NodeId, bool> = Default::default();
+    // (Elements alike share their old and their new values: each pair is
+    // compared once.)
+    let mut effects: std::collections::HashMap<(usize, usize), StyleChangeEffect> =
+        Default::default();
+    let mut effect_of = |x: &Arc<ComputedValues>, y: &Arc<ComputedValues>| {
+        *effects
+            .entry((Arc::as_ptr(x) as usize, Arc::as_ptr(y) as usize))
+            .or_insert_with(|| style_change_effect(x, y))
+    };
     let mut inside_svg = |p: NodeId| -> bool {
         if let Some(&known) = svg_parent.get(&p) {
             return known;
@@ -556,11 +577,19 @@ pub(crate) fn compare_styles(
                             if Arc::ptr_eq(x, y) {
                                 continue;
                             }
-                            match style_change_effect(x, y) {
+                            match effect_of(x, y) {
                                 StyleChangeEffect::None => {
                                     diff.equal.push((n, pseudo, x.clone()));
                                 }
-                                StyleChangeEffect::Paint if Some(n) != root && Some(n) != body => {
+                                StyleChangeEffect::Paint
+                                    if (Some(n) != root && Some(n) != body)
+                                        || same_canvas(x, y) =>
+                                {
+                                    if x.text_decoration_color != y.text_decoration_color
+                                        && x.text_decoration_line != Default::default()
+                                    {
+                                        diff.decorating.push(n);
+                                    }
                                     diff.paint_only.insert((n, pseudo), (x.clone(), y.clone()));
                                 }
                                 _ => {

@@ -261,6 +261,15 @@ impl LayoutCache {
         }
     }
 
+    /// The next pass builds the boxes of `elements` in any case: something
+    /// they depend on changed that nothing else shows (whether a frame
+    /// element shows a document), and nothing outside them depends on it.
+    pub fn rebuild_elements(&mut self, elements: impl Iterator<Item = rustomium_dom::NodeId>) {
+        if let Some(p) = &mut self.prev {
+            p.tree.request_elements(elements);
+        }
+    }
+
     /// What is kept, with estimates of the heap bytes of the parts that
     /// are not shared with the styles or the fragment tree (a diagnostic,
     /// see `RUSTOMIUM_MEM_STATS`).

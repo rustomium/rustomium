@@ -3703,6 +3703,45 @@ impl Stylist {
         } else {
             Default::default()
         };
+        // Whether element `n`, inserted by change `at`, came between elements
+        // that were adjacent before these changes (`a + b`): not when all
+        // elements before it came with these changes too (what a sibling
+        // inserted reaches is its own invalidation). Its previous siblings
+        // now are those it had, unless others were removed later.
+        let last_removal: crate::fxhash::FxHashMap<NodeId, usize> = if shortcuts {
+            let removals = changes.iter().enumerate();
+            removals
+                .filter_map(|(i, &(_, c))| match c {
+                    DomChange::Removed { parent, .. } => Some((parent, i)),
+                    _ => None,
+                })
+                .collect()
+        } else {
+            Default::default()
+        };
+        let insertion_splits = |n: NodeId, parent: NodeId, at: usize| {
+            // (Of many siblings inserted, each does not look at them all.)
+            const LOOK_BACK: usize = 8;
+            if last_removal.get(&parent).is_some_and(|&r| r > at) {
+                return true;
+            }
+            let mut before = element_sibling(n, false);
+            for _ in 0..LOOK_BACK {
+                match before {
+                    None => return false,
+                    Some(b) if inserted_now.contains(&b) => before = element_sibling(b, false),
+                    Some(_) => return true,
+                }
+            }
+            true
+        };
+        // Whether elements that were not adjacent before these changes are
+        // where an element was removed before `first`.
+        let removal_joins = |first: Option<NodeId>| {
+            first
+                .and_then(|f| element_sibling(f, false))
+                .is_some_and(|p| !inserted_now.contains(&p))
+        };
         let under_inserted = |n: NodeId| {
             !inserted_now.is_empty()
                 && dom.contains(n)
@@ -3748,7 +3787,7 @@ impl Stylist {
         // and filled again a hundred times, as `innerHTML` in a loop does,
         // added every child once per removal.)
         let mut all_children: crate::fxhash::FxHashSet<NodeId> = Default::default();
-        for &(version, change) in changes {
+        for (at, &(version, change)) in changes.iter().enumerate() {
             let style_only = inline_ok
                 && matches!(change, DomChange::Data(_))
                 && dom.is_style_attribute_change(version);
@@ -3839,7 +3878,9 @@ impl Stylist {
                             None
                         };
                         // The gap it leaves (`a + b`, `a + b + c`) …
-                        apply_gap(parent, first, &mut roots, &mut soft);
+                        if removal_joins(first) {
+                            apply_gap(parent, first, &mut roots, &mut soft);
+                        }
                         // … and what referenced it (`.a ~ .b`).
                         let mut i = inv.sibling_structure(e);
                         if let Some(x) = old_any.and_then(|o| o.sibling_structure(e)) {
@@ -3961,7 +4002,9 @@ impl Stylist {
                                 // references it (`.a ~ .b`); `:nth-*(… of
                                 // S)` counts are positions, which the
                                 // children's restyle above covers.
-                                if let Some(p) = dom.parent(n) {
+                                if let Some(p) = dom.parent(n)
+                                    && insertion_splits(n, p, at)
+                                {
                                     apply_gap(p, element_sibling(n, true), &mut roots, &mut soft);
                                 }
                                 let e = dom.element(n);
@@ -4373,6 +4416,10 @@ impl Stylist {
             };
             let (removed_touch, inserted_touch) = removed_touch;
             let structural_touch = touches.id(HasTouch::tree(Vec::new()));
+            // Whether a compound reads something of what changes touched, by
+            // touch (merged touches reach what one of them does): changes
+            // that touched nothing of the kind gather no candidates.
+            let mut reaching: crate::fxhash::FxHashMap<usize, bool> = Default::default();
             // (For traces: changes touching anything, by kind.)
             let mut all_touches = [0u32; 4];
             for &(_, change) in changes {
@@ -4429,6 +4476,16 @@ impl Stylist {
                         DomChange::Removed { .. } => 3,
                     }] += 1;
                 }
+                let reaches = *reaching.entry(t).or_insert_with(|| {
+                    let touch = &touches.list[t];
+                    has.reads
+                        .iter()
+                        .zip(&has.tree_reads)
+                        .any(|(reads, tree)| touch.reaches(reads, tree.as_deref()))
+                });
+                if !reaches && !matches!(change, DomChange::Inserted(_)) {
+                    continue;
+                }
                 // The compounds inside an inserted subtree (built before
                 // it was inserted, they were not matched), and inside the
                 // subtree of an element whose attributes changed when
@@ -4451,7 +4508,7 @@ impl Stylist {
                 // Sibling combinators inside the arguments: the later
                 // siblings of the element (all the children of a parent whose
                 // children changed) and their subtrees.
-                if has.inner_siblings {
+                if has.inner_siblings && reaches {
                     let mut first = match change {
                         DomChange::Data(x) | DomChange::Inserted(x) => {
                             if dom.element(x).is_some() {
@@ -4506,6 +4563,9 @@ impl Stylist {
                 {
                     if dom.element(a).is_some_and(|e| has.may_match(e)) {
                         add(&mut candidates, &mut touches, a, 0, 0);
+                    }
+                    if !reaches {
+                        continue;
                     }
                     if has.siblings {
                         let mut prev = dom.previous_sibling(a);
@@ -5027,6 +5087,73 @@ impl Stylist {
         )
     }
 
+    /// `previous`, current styles of the document, with the elements of
+    /// `display: none` subtrees styled too, as with
+    /// [`ResolveOptions::style_hidden`]: of the outermost such subtree
+    /// around `node`, or of all of them (`None`). `None` when this cannot
+    /// be done (the caller resolves everything), or when `node` is in none.
+    pub fn style_hidden_subtrees(
+        &mut self,
+        dom: &Dom,
+        document: NodeId,
+        device: &Device,
+        options: ResolveOptions<'_>,
+        previous: &ComputedStyles,
+        node: Option<NodeId>,
+    ) -> Option<ComputedStyles> {
+        let hidden = |n: NodeId| {
+            previous
+                .element_styles(n)
+                .is_some_and(|s| s.primary.display == Display::None)
+        };
+        let mut roots = Vec::new();
+        match node {
+            Some(n) => {
+                let mut at = dom.flat_tree_parent(n);
+                while let Some(a) = at {
+                    if hidden(a) {
+                        roots = vec![a];
+                    }
+                    at = dom.flat_tree_parent(a);
+                }
+                if roots.is_empty() {
+                    return None;
+                }
+            }
+            // (Those inside others are left out as such.)
+            None if dom.has_shadow_roots() => {
+                roots.extend(dom.shadow_including_descendants(document));
+                roots.retain(|&n| hidden(n));
+            }
+            None => roots.extend(dom.descendants(document).filter(|&n| hidden(n))),
+        }
+        let env = self.incremental_env(dom, document, device, &options, previous, false)?;
+        if env.shadow.len() != previous.shadow.len()
+            || env
+                .shadow
+                .iter()
+                .any(|(r, d)| previous.shadow.get(r).is_none_or(|p| !Arc::ptr_eq(p, d)))
+        {
+            return fallback("shadow rule maps changed");
+        }
+        let has_matches = previous.has_matches.clone();
+        self.restyle_roots(
+            dom,
+            device,
+            ResolveOptions {
+                style_hidden: true,
+                ..options
+            },
+            previous,
+            env,
+            has_matches,
+            roots,
+            Vec::new(),
+            Default::default(),
+            Default::default(),
+        )
+    }
+
     /// The checks and rule maps of an incremental restyle.
     fn incremental_env(
         &mut self,
@@ -5312,7 +5439,7 @@ impl Stylist {
             known_revalidation: None,
             cascade_scratch: Default::default(),
             blocks_buf: Vec::new(),
-            style_hidden: false,
+            style_hidden: options.style_hidden,
         };
         let remove_subtree = |out: &mut ComputedStyles, r: NodeId| {
             if dom.has_shadow_roots() {
@@ -6797,8 +6924,10 @@ impl<'a> Resolver<'a, '_> {
         };
         let inv = self.inv;
         // Whether an element with these styles has its children styled.
+        let style_hidden = self.style_hidden;
         let descends = |element: NodeId, style: &ComputedValues| {
             style.display != Display::None
+                || style_hidden
                 || dom
                     .descendants(element)
                     .any(|d| dom.element(d).map(|e| &e.namespace) == Some(&Some(Namespace::Svg)))

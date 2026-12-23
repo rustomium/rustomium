@@ -649,6 +649,43 @@ after:
                 }
             }
             styles = incremental;
+            // The elements of `display: none` subtrees styled on top of
+            // these (of one subtree, then of all) are as when everything
+            // is styled.
+            if round % 3 == 0 {
+                let hidden = || ResolveOptions {
+                    style_hidden: true,
+                    ..ResolveOptions::default()
+                };
+                let all = Stylist::new().resolve_with(&dom, d, &DEVICE, hidden());
+                let unstyled: Vec<NodeId> = elements(&dom, d)
+                    .into_iter()
+                    .filter(|&n| styles.element_styles(n).is_none())
+                    .collect();
+                // (Everything is resolved when the root element is hidden.)
+                let root = dom.document_element(d).expect("root");
+                let root_hidden = styles
+                    .element_styles(root)
+                    .is_none_or(|s| s.primary.display == crate::computed::Display::None);
+                if !unstyled.is_empty() && !root_hidden {
+                    let n = unstyled[case % unstyled.len()];
+                    let one = stylist
+                        .style_hidden_subtrees(&dom, d, &DEVICE, hidden(), &styles, Some(n))
+                        .expect("a hidden subtree");
+                    assert!(one.element_styles(n).is_some());
+                    assert!(one.element_styles(n) == all.element_styles(n), "{n:?}");
+                    let every = stylist
+                        .style_hidden_subtrees(&dom, d, &DEVICE, hidden(), &one, None)
+                        .expect("hidden subtrees");
+                    for n in elements(&dom, d) {
+                        assert!(
+                            every.element_styles(n) == all.element_styles(n),
+                            "seed {seed} case {case}: {n:?} differs when hidden\n{}\n{css}\n{html}",
+                            log.join("\n")
+                        );
+                    }
+                }
+            }
         }
     }
     stats

@@ -372,7 +372,7 @@ fn edit(p: &mut Page, rng: &mut Rng) -> Option<String> {
                 } else {
                     p.engine.frame_docs.push((f, p.document));
                 }
-                p.engine.invalidate_layout();
+                p.engine.invalidate_frames();
                 "an <object> starts or stops showing a document".to_owned()
             }
         }
@@ -774,4 +774,123 @@ fn list_numbers_follow_removed_items() {
     p.dom.set_attribute(ol, "reversed", "");
     p.check("reversed");
     let _ = Namespace::Html;
+}
+
+/// A page where colors reach boxes in every way: inherited,
+/// `currentcolor`, `inherit`, decorations drawn on the text of
+/// descendants, collapsed borders, and boxes whose values are derived from
+/// an element's (table wrappers, anonymous boxes).
+const COLORS: &str = "<!doctype html><style>
+body { font: 14px sans-serif } u, .u { text-decoration: underline }
+.lt { text-decoration: line-through wavy } .own { text-decoration: overline #123 }
+.red { color: red } .green { color: green } .inh { color: inherit; border-color: inherit }
+.b { border: 1px solid } .bt { border-top: 2px dotted currentcolor; border-left: 1px solid red }
+.sh { text-shadow: 1px 1px, 2px 2px red } .cl { border-collapse: collapse }
+.ell { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; width: 60px }
+.ib { display: inline-block } .fl { float: left } .cont { display: contents }
+.rel { position: relative; z-index: 1 } .v { color: var(--c) } .q::before { content: 'q '; text-decoration: underline }
+.a::after { content: ' a'; color: inherit; display: block; border: inherit }
+.p3 { color: color(display-p3 1 0 0) } .cur { color: currentcolor; background: currentcolor }
+.bg { background: linear-gradient(currentcolor, red); box-shadow: 1px 1px; outline: 1px solid }
+</style><body id=body style='--c: blue'>text <u>under <b>bold <i class=red>red</i></b><span class=ib>atomic</span>
+<span class=fl>float</span><span class=cont>contents <s>s</s></span></u>
+<div class='ell u'>an anonymous block that is long <p>block</p> after</div>
+<table class='cl b'><caption>cap</caption><tr><td class=b>a</td><td>b</td></tr></table>
+<table class=cl><tr><td>a <u>u</u></td><td class=red>b</td></tr></table>
+<table class='rel bt'><caption class=u>cap</caption><tr><td class=sh>shadow</td></tr></table>
+<ul class=sh><li class=u>item <a class='v q'>var</a></li><li class=a>after</li></ul>
+<div class='u own'><div class='lt green'>nested <em class=inh>inherit</em></div><p class='bt cur bg'>p</p></div>
+<div id=host class=u><span slot=a class=lt>slotted <b>x</b></span>light</div><p class=p3>p3 <u>u</u></p>
+<svg width=10 height=10><rect fill=currentcolor stroke=red /><text>t</text></svg></body>";
+
+/// Random changes of colors, of the root and `<body>` too: the restyles
+/// and the kept layouts are those of a fresh engine. Returns how many
+/// changes there were, and how many of them laid out again.
+fn recolor(seed: u64, steps: usize) -> (usize, usize) {
+    const CLASSES: &[&str] = &[
+        "u", "lt", "own", "red", "green", "inh", "b", "bt", "sh", "v", "q", "a", "p3", "cur", "bg",
+        "",
+    ];
+    const STYLES: &[&str] = &[
+        "color: red",
+        "color: green",
+        "color: #123",
+        "color: rgb(0 0 0 / 50%)",
+        "color: color(display-p3 0 1 0)",
+        "color: inherit",
+        "color: var(--c)",
+        "color: currentcolor",
+        "color: red; border-color: red",
+        "text-decoration: underline",
+        "text-decoration: underline red",
+        "text-shadow: 1px 1px",
+        "caret-color: currentcolor; color: blue",
+        "visibility: hidden",
+        "--c: red",
+        "--c: currentcolor",
+        "",
+    ];
+    let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+    // (The drawn collapsed borders of a table are laid out again.)
+    let page = if seed.is_multiple_of(2) {
+        COLORS.replace("<table class='cl b'>", "<table class=cl>")
+    } else {
+        COLORS.to_owned()
+    };
+    let mut p = Page::new(&page.replace("<td class=b>", "<td>"));
+    let host = p.id("host");
+    attach_shadow(&mut p, host);
+    p.check("shadow tree attached");
+    let body = p.id("body");
+    let root = p.dom.parent(body).expect("root");
+    let first = p.engine.layout_count;
+    let mut log: Vec<String> = Vec::new();
+    for step in 0..steps {
+        for _ in 0..=rng.below(2) {
+            let e = match rng.below(6) {
+                0 | 1 => body,
+                2 => root,
+                _ => *rng.pick(&elements(&p.dom, p.document)),
+            };
+            let what = label(&p.dom, e);
+            if e != body && e != root && rng.chance(30) {
+                let class = *rng.pick(CLASSES);
+                p.dom.set_attribute(e, "class", class);
+                log.push(format!("{what}.class = {class}"));
+            } else {
+                let style = *rng.pick(STYLES);
+                p.dom.set_attribute(e, "style", style);
+                log.push(format!("{what}.style = {style}"));
+            }
+        }
+        let recent = log[log.len().saturating_sub(8)..].join("\n  ");
+        p.check(&format!("seed {seed}, step {step}, after:\n  {recent}\n"));
+    }
+    (steps, (p.engine.layout_count - first) as usize)
+}
+
+#[test]
+fn random_colors_restyle_and_keep_the_layout() {
+    let (mut steps, mut layouts) = (0, 0);
+    for seed in 1..=8 {
+        let (s, l) = recolor(seed, 60);
+        steps += s;
+        layouts += l;
+    }
+    eprintln!("{layouts} layouts for {steps} changes");
+    assert!(
+        layouts * 5 < steps * 4,
+        "{layouts} layouts for {steps} changes"
+    );
+}
+
+/// Many seeds of the run above (see [`sweep_seeds`]).
+#[test]
+#[ignore]
+fn sweep_colors() {
+    let seeds = std::env::var("RUSTOMIUM_FUZZ_SEEDS").unwrap_or_default();
+    let (first, last) = seeds.split_once("..").unwrap_or(("1000", "1200"));
+    for seed in first.parse().expect("seed")..last.parse().expect("seed") {
+        recolor(seed, 100);
+    }
 }
