@@ -1634,12 +1634,15 @@ impl Engine {
             let mut cache = self.layout_cache.borrow_mut();
             cache.set_verify(verify_layouts());
             cache.set_partial_builds(self.partial_box_trees);
-            if self.box_tree_inputs.borrow_mut().update(
+            let change = self.box_tree_inputs.borrow_mut().update(
                 self.structure_generation,
                 self.viewport,
                 &self.frame_docs,
-            ) {
-                cache.rebuild_box_tree();
+            );
+            match change {
+                crate::box_inputs::InputChange::None => {}
+                crate::box_inputs::InputChange::Frames(f) => cache.rebuild_elements(f.into_iter()),
+                crate::box_inputs::InputChange::All => cache.rebuild_box_tree(),
             }
             rustomium_layout::layout_incremental(
                 dom, document, styles, &mut fonts, options, &mut cache,

@@ -372,7 +372,7 @@ fn edit(p: &mut Page, rng: &mut Rng) -> Option<String> {
                 } else {
                     p.engine.frame_docs.push((f, p.document));
                 }
-                p.engine.invalidate_layout();
+                p.engine.invalidate_frames();
                 "an <object> starts or stops showing a document".to_owned()
             }
         }

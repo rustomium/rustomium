@@ -3331,7 +3331,7 @@ impl Document {
             engine.frame_docs = frames;
             // Frame documents are laid out (and styled) by their own
             // engines; this document only relays out.
-            engine.invalidate_layout();
+            engine.invalidate_frames();
         }
     }
 

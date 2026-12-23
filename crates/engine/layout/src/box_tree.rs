@@ -407,6 +407,9 @@ pub struct BoxTree {
     has_memos: bool,
     /// The embedder asked for a full build.
     rebuild: bool,
+    /// Elements the next pass builds in any case (see
+    /// [`crate::LayoutCache::rebuild_elements`]).
+    requested: Vec<NodeId>,
     /// The document's counters, when it uses any, as of the last build.
     counters: Option<Arc<counters::CounterValues>>,
     /// What the tree was built from: the document, its root element, the

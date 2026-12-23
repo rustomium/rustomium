@@ -17,6 +17,8 @@
 //! - other sizes of its replaced box from the [`IntrinsicSizes`] hook
 //!   (images, canvases, videos, form controls: engine state that neither
 //!   the DOM log nor the styles show);
+//! - the embedder's word (`LayoutCache::rebuild_elements`: frame elements
+//!   that show another document or none);
 //! - a dirty descendant in the flat tree or in the DOM;
 //! - being built by flattening (below the depth limit the builder reads
 //!   elements that have no memo).
@@ -36,7 +38,7 @@
 //! and other unlogged changes reset it) or that is long for the tree
 //! ([`crate::change_log_too_long`]), a non-empty top layer, and
 //! whatever the embedder reports with `LayoutCache::rebuild_box_tree`
-//! (frames, images, the viewport).
+//! (the viewport, other engine state).
 
 use std::sync::Arc;
 
@@ -418,6 +420,11 @@ impl BoxTree {
                 dirty.touch(dom, p, true, shadows, root);
             }
         }
+        for &node in &self.requested {
+            if dom.contains(node) {
+                dirty.touch(dom, node, false, shadows, root);
+            }
+        }
         let queried = std::cell::Cell::new(0);
         let memo_dirty = |node: NodeId, memo: &Memo| {
             memo.volatile
@@ -734,6 +741,7 @@ impl BoxTree {
             self.memo_floor = self.memo.len();
         }
         self.rebuild = false;
+        self.requested.clear();
         self.document = Some(document);
         self.root_element = root_element_of(dom, document);
         self.dom_version = dom.version();
@@ -745,6 +753,11 @@ impl BoxTree {
     pub(crate) fn set_intrinsic_epochs(&mut self, hook: Option<&dyn IntrinsicSizes>) {
         self.intrinsic_epoch = hook.and_then(IntrinsicSizes::epoch);
         self.natural_epoch = hook.and_then(IntrinsicSizes::epoch_without_widgets);
+    }
+
+    /// Asks for `elements` to be built in the next pass.
+    pub(crate) fn request_elements(&mut self, elements: impl Iterator<Item = NodeId>) {
+        self.requested.extend(elements);
     }
 
     /// Asks for a full build in the next pass.

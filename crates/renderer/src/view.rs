@@ -810,7 +810,7 @@ impl ViewHost for RendererView {
             engine.frame_docs = frames;
             // Frame documents are laid out (and styled) by their own
             // engines; this document only relays out.
-            engine.invalidate_layout();
+            engine.invalidate_frames();
         }
     }
 
@@ -1005,7 +1005,7 @@ impl ViewHost for RendererView {
         drop(engine);
         let mut engine = self.engine.borrow_mut();
         // Computed values do not depend on font metrics; layout does.
-        engine.invalidate_layout();
+        engine.invalidate_fonts();
         self.outbox.borrow_mut().fonts_changed = true;
         Ok(())
     }

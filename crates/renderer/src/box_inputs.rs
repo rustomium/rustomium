@@ -7,11 +7,12 @@
 //! values with the ones the kept boxes were built with, and asks again for
 //! the natural sizes of the replaced elements it knows. What it cannot see
 //! is engine state that decides *which* elements are replaced: the frame
-//! elements that show a document. Those are compared here, together with
-//! the generation of the other layout inputs (frames, fonts; not the
-//! natural sizes of images, which partial builds ask for again) and the
-//! viewport, which rebuild all boxes to be on the safe side; the engine
-//! then asks for a full build (`LayoutCache::rebuild_box_tree`).
+//! elements that show a document. Those are compared here, and the ones
+//! that changed built again (`LayoutCache::rebuild_elements`); so are the
+//! generation of the other layout inputs (not the natural sizes of
+//! images, which partial builds ask for again) and the viewport, which
+//! rebuild all boxes to be on the safe side
+//! (`LayoutCache::rebuild_box_tree`).
 //!
 //! The form controls the engine draws need no full build: whether an
 //! element is one depends on its own tag and attributes (`type`,
@@ -37,25 +38,41 @@ pub(crate) struct BoxTreeInputs {
     frames: Vec<(NodeId, NodeId)>,
 }
 
+/// What changed in the inputs of a pass (see [`BoxTreeInputs::update`]).
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum InputChange {
+    None,
+    /// The frame elements that show another document, or began or ceased
+    /// to show one.
+    Frames(Vec<NodeId>),
+    All,
+}
+
 impl BoxTreeInputs {
-    /// Takes the inputs of the next pass and returns whether they differ
-    /// from the last pass's.
+    /// Takes the inputs of the next pass and returns how they differ from
+    /// the last pass's.
     pub(crate) fn update(
         &mut self,
         layout_generation: u64,
         viewport: Viewport,
         frames: &[(NodeId, NodeId)],
-    ) -> bool {
-        let mut changed = false;
+    ) -> InputChange {
+        let mut change = InputChange::None;
+        if self.frames != frames {
+            let differ = |a: &[(NodeId, NodeId)], b: &[(NodeId, NodeId)]| -> Vec<NodeId> {
+                let only_in_a = a.iter().filter(|f| !b.contains(f));
+                only_in_a.map(|f| f.0).collect()
+            };
+            let mut changed = differ(&self.frames, frames);
+            changed.extend(differ(frames, &self.frames));
+            change = InputChange::Frames(changed);
+            self.frames = frames.to_vec();
+        }
         if self.layout_generation != layout_generation || self.viewport != Some(viewport) {
             self.layout_generation = layout_generation;
             self.viewport = Some(viewport);
-            changed = true;
+            change = InputChange::All;
         }
-        if self.frames != frames {
-            self.frames = frames.to_vec();
-            changed = true;
-        }
-        changed
+        change
     }
 }
