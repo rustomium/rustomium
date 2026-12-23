@@ -22,8 +22,11 @@ use std::sync::Arc;
 use rustomium_bindings::csp::{self, Effective};
 use rustomium_bindings::{NetRequest, NetResponse};
 use rustomium_dom::{Dom, Namespace, NodeData, NodeId};
+use rustomium_net::cookies::{CookieJar, CookieSource};
 use rustomium_script::{Page, ViewHost};
 use rustomium_text::{FontContext, WebFontFace};
+
+use crate::wpt_sub::{Escape, substitute};
 
 /// A WebGL transport (`cargo xtask webgl-cts`).
 struct GlLink(Rc<dyn rustomium_webgl::context::Transport>);
@@ -43,6 +46,10 @@ pub(crate) struct Served {
     /// Response headers (names lower-cased), in order.
     pub(crate) headers: Vec<(String, String)>,
     pub(crate) body: Vec<u8>,
+    /// The URLs its redirects went through, without the first and the last.
+    pub(crate) hops: Vec<String>,
+    /// Whether a policy refused one of them ([`NetRequest::csp`]).
+    pub(crate) refused: bool,
 }
 
 impl Served {
@@ -212,6 +219,18 @@ fn url_path(url: &str) -> &str {
     after.find('/').map_or("/", |i| &after[i..])
 }
 
+/// Whether a server of the scheme of `url` listens on its port.
+pub(crate) fn listens(url: &str) -> bool {
+    let Ok(url) = rustomium_url::Url::parse(url) else {
+        return false;
+    };
+    match url.scheme() {
+        "http" => matches!(url.port(), Some(8000..=8003)),
+        "https" => matches!(url.port(), Some(8443..=8446)),
+        _ => true,
+    }
+}
+
 /// Serves `url` from the checkout at `root` (`None`: not a test-server URL
 /// or nothing there, i.e. 404 for a test-server URL).
 pub(crate) fn serve(root: &Path, url: &str) -> Option<Served> {
@@ -222,6 +241,8 @@ pub(crate) fn serve(root: &Path, url: &str) -> Option<Served> {
             status: 200,
             headers: vec![("content-type".into(), ct)],
             body,
+            hops: Vec::new(),
+            refused: false,
         });
     }
     let no_query = url.split(['?', '#']).next().unwrap_or(url);
@@ -233,7 +254,16 @@ pub(crate) fn serve(root: &Path, url: &str) -> Option<Served> {
     let mut headers: Vec<(String, String)> =
         vec![("content-type".to_owned(), mime_for(ext).to_owned())];
     let mut status = 200;
+    if !listens(url) {
+        return None;
+    }
     let body = if path.ends_with(".any.worker.js") {
+        let source = generated_from(path).unwrap_or_default();
+        load_headers(
+            &root.join(source.trim_start_matches('/')),
+            url,
+            &mut headers,
+        );
         crate::wpt::any_worker_script(root, path)?.into_bytes()
     } else if path == "/resources/testdriver-vendor.js" {
         // Computed roles and names, and user input performed by the runner
@@ -249,24 +279,18 @@ pub(crate) fn serve(root: &Path, url: &str) -> Option<Served> {
         if !file.is_file() {
             return None;
         }
-        let own = std::fs::read_to_string(format!("{}.headers", file.display())).ok();
-        let own = own.or_else(|| {
-            let h = std::fs::read_to_string(format!("{}.sub.headers", file.display())).ok()?;
-            Some(crate::wpt::substitute(&h, url))
-        });
-        if let Some(h) = own {
-            // (A name that comes twice is sent twice, in place of ours.)
-            let mut named = std::collections::HashSet::new();
-            for line in h.lines() {
-                if let Some((k, v)) = line.split_once(':') {
-                    let again = !named.insert(k.trim().to_ascii_lowercase());
-                    set_header(&mut headers, k.trim(), v.trim(), again);
-                }
-            }
-        }
         let bytes = std::fs::read(&file).ok()?;
+        if ext == "asis" {
+            return as_is(path_only, &bytes);
+        }
+        load_headers(&file, url, &mut headers);
         if no_query.contains(".sub.") {
-            crate::wpt::substitute(&String::from_utf8_lossy(&bytes), no_query).into_bytes()
+            substitute(
+                &String::from_utf8_lossy(&bytes),
+                url,
+                Escape::for_path(path),
+            )
+            .into_bytes()
         } else {
             bytes
         }
@@ -288,8 +312,11 @@ pub(crate) fn serve(root: &Path, url: &str) -> Option<Served> {
                 }
             }
             "sub" => {
-                body =
-                    crate::wpt::substitute(&String::from_utf8_lossy(&body), no_query).into_bytes();
+                let escape = match arg(0) {
+                    Some("none") => Escape::None,
+                    _ => Escape::Html,
+                };
+                body = substitute(&String::from_utf8_lossy(&body), url, escape).into_bytes();
             }
             _ => {}
         }
@@ -300,7 +327,152 @@ pub(crate) fn serve(root: &Path, url: &str) -> Option<Served> {
         status,
         headers,
         body,
+        hops: Vec::new(),
+        refused: false,
     })
+}
+
+/// An `.asis` file: the response as the server sends it, with its head.
+fn as_is(url: &str, bytes: &[u8]) -> Option<Served> {
+    let mut rest = bytes;
+    let mut line = || {
+        let end = rest.iter().position(|&b| b == b'\n')?;
+        let line = String::from_utf8_lossy(&rest[..end]).trim().to_owned();
+        rest = &rest[end + 1..];
+        Some(line)
+    };
+    let status = line()?.split(' ').nth(1)?.parse().ok()?;
+    let mut headers = Vec::new();
+    while let Some(line) = line().filter(|l| !l.is_empty()) {
+        let (name, value) = line.split_once(':')?;
+        headers.push((name.trim().to_ascii_lowercase(), value.trim().to_owned()));
+    }
+    Some(Served {
+        url: url.to_owned(),
+        status,
+        headers,
+        body: rest.to_vec(),
+        hops: Vec::new(),
+        refused: false,
+    })
+}
+
+/// Adds the headers of the `.sub.headers` or `.headers` file of `file` and
+/// of its directory (`__dir__`). A name that comes twice is sent twice, in
+/// place of ours.
+fn load_headers(file: &Path, url: &str, headers: &mut Vec<(String, String)>) {
+    let read = |file: &Path| {
+        let path = |ext: &str| {
+            let mut path = file.as_os_str().to_owned();
+            path.push(ext);
+            PathBuf::from(path)
+        };
+        match std::fs::read_to_string(path(".sub.headers")) {
+            Ok(h) => Some(substitute(&h, url, Escape::None)),
+            Err(_) => std::fs::read_to_string(path(".headers")).ok(),
+        }
+    };
+    let mut named = std::collections::HashSet::new();
+    let all = [read(&file.with_file_name("__dir__")), read(file)];
+    for line in all.iter().flatten().flat_map(|h| h.lines()) {
+        if let Some((k, v)) = line.split_once(':') {
+            let again = !named.insert(k.trim().to_ascii_lowercase());
+            set_header(headers, k.trim(), v.trim(), again);
+        }
+    }
+}
+
+/// The file whose headers the page or script that wptserve generates at
+/// `path` gets (`None`: it is a file itself).
+fn generated_from(path: &str) -> Option<String> {
+    [
+        (".any.html", ".any.js"),
+        (".any.worker.html", ".any.js"),
+        (".any.sharedworker.html", ".any.js"),
+        (".any.serviceworker.html", ".any.js"),
+        (".any.worker.js", ".any.js"),
+        (".window.html", ".window.js"),
+        (".worker.html", ".worker.js"),
+    ]
+    .iter()
+    .find_map(|(made, source)| Some(format!("{}{source}", path.strip_suffix(made)?)))
+}
+
+/// The headers of the test page at `url`.
+pub(crate) fn page_headers(root: &Path, url: &str) -> Served {
+    let path = url_path(url).trim_start_matches('/');
+    let file = generated_from(path).unwrap_or_else(|| path.to_owned());
+    let mut headers = Vec::new();
+    load_headers(&root.join(file), url, &mut headers);
+    let page = Served {
+        url: url.split('#').next().unwrap_or(url).to_owned(),
+        status: 200,
+        headers,
+        body: Vec::new(),
+        hops: Vec::new(),
+        refused: false,
+    };
+    store_cookies(&page);
+    page
+}
+
+/// The cookies of the test that runs (a process runs one at a time).
+fn cookies() -> std::sync::MutexGuard<'static, CookieJar> {
+    static JAR: std::sync::OnceLock<std::sync::Mutex<CookieJar>> = std::sync::OnceLock::new();
+    lock(JAR.get_or_init(std::sync::Mutex::default))
+}
+
+/// Forgets the cookies of the last test.
+pub(crate) fn reset_cookies() {
+    cookies().clear();
+}
+
+/// Keeps the cookies a response sets.
+fn store_cookies(served: &Served) {
+    let set = |(k, _): &&(String, String)| k == "set-cookie";
+    let mut set = served.headers.iter().filter(set).peekable();
+    if set.peek().is_none() {
+        return;
+    }
+    let Ok(url) = rustomium_url::Url::parse(&served.url) else {
+        return;
+    };
+    let mut jar = cookies();
+    for (_, cookie) in set {
+        let now = std::time::SystemTime::now();
+        jar.set_cookie(&url, cookie, CookieSource::Http, now);
+    }
+}
+
+/// The server's response to `request` from a client of `client_origin`,
+/// from a handler or a file (`None`: 404), after its redirects. Cookies go
+/// with the request and come with the response as its credentials mode has
+/// it (none given: as elements and navigations do, always).
+pub(crate) fn ask(root: &Path, client_origin: &str, request: &NetRequest) -> Option<Served> {
+    if !request.url.starts_with("http") {
+        return serve(root, &request.url);
+    }
+    let credentials = match request.credentials.as_str() {
+        "omit" => false,
+        "same-origin" => origin_of(&request.url).as_deref() == Some(client_origin),
+        _ => true,
+    };
+    let mut request = request.clone();
+    request
+        .headers
+        .retain(|(k, _)| !k.eq_ignore_ascii_case("cookie"));
+    if credentials && let Ok(url) = rustomium_url::Url::parse(&request.url) {
+        let now = std::time::SystemTime::now();
+        let sent = cookies().cookie_header(&url, CookieSource::Http, now);
+        let sent = sent.filter(|c| !c.is_empty());
+        request.headers.extend(sent.map(|c| ("cookie".into(), c)));
+    }
+    let served = crate::wpt_py::handle(root, client_origin, &request)
+        .or_else(|| serve(root, &request.url))?;
+    if credentials {
+        store_cookies(&served);
+    }
+    Some(served)
 }
 
 fn set_header(headers: &mut Vec<(String, String)>, name: &str, value: &str, append: bool) {
@@ -329,15 +501,22 @@ fn cors_ok(served: &Served, origin: &str, credentials: bool) -> bool {
     allowed && (!credentials || with == Some("true"))
 }
 
-/// The document or worker script at `url`: a file, or from a handler.
-pub(crate) fn serve_page(root: &Path, client_url: &str, url: &str) -> Option<Served> {
+/// The document, worker script, image… at `url`: a file, or from a handler.
+/// `guard` checks its redirects.
+pub(crate) fn serve_page(
+    root: &Path,
+    client_url: &str,
+    url: &str,
+    guard: Option<&csp::Guard>,
+) -> Option<Served> {
     let request = NetRequest {
         method: "GET".into(),
         url: url.to_owned(),
+        csp: guard.map(|g| Box::new(g.clone())),
         ..NetRequest::default()
     };
     let origin = origin_of(client_url).unwrap_or_default();
-    crate::wpt_py::handle(root, &origin, &request).or_else(|| serve(root, url))
+    ask(root, &origin, &request)
 }
 
 /// The server's response to `request` (`None`: 404), once its digest and
@@ -354,14 +533,14 @@ fn exchange(
         Some(wanted) => {
             let mut request = request.clone();
             request.headers.push(("accept-signature".into(), wanted));
-            crate::wpt_py::handle(root, client_origin, &request)
+            ask(root, client_origin, &request)
         }
-        None => crate::wpt_py::handle(root, client_origin, request),
+        None => ask(root, client_origin, request),
     };
-    let Some(served) = served.or_else(|| serve(root, &request.url)) else {
+    let Some(served) = served else {
         return Ok(None);
     };
-    if rustomium_csp::pending::check(request.csp.as_deref(), &request.url, &served.url) {
+    if served.refused {
         return Err("blocked by the Content Security Policy".into());
     }
     let header = |name: &str| served.header(name).map(str::to_owned);
@@ -409,6 +588,11 @@ pub(crate) fn subresource(
         integrity: integrity.to_owned(),
         csp: csp.map(|g| Box::new(g.clone())),
         headers: vec![("accept".into(), accept.to_owned())],
+        credentials: match cors {
+            CorsSetting::Anonymous => "same-origin",
+            _ => "include",
+        }
+        .into(),
         ..NetRequest::default()
     };
     let served = exchange(root, client_origin, &request).ok()??;
@@ -424,6 +608,36 @@ pub(crate) fn subresource(
     }
     let intact = rustomium_bindings::integrity::check(integrity, url, opaque, &served.body).is_ok();
     ((200..300).contains(&served.status) && intact).then_some(served)
+}
+
+/// The response to the request of a worker's script, if its mode allows it.
+pub(crate) fn worker_script(
+    root: &Path,
+    client_origin: &str,
+    request: &NetRequest,
+) -> Result<Served, String> {
+    let url = &request.url;
+    let served = exchange(root, client_origin, request)?
+        .filter(|s| (200..300).contains(&s.status))
+        .ok_or_else(|| format!("404 {url}"))?;
+    // (A worker of a `data:` URL has an opaque origin, but may load what the
+    // server lets anybody have.)
+    let is_local = !url.starts_with("http");
+    let same_origin = is_local
+        || std::iter::once(url)
+            .chain(&served.hops)
+            .chain([&served.url])
+            .all(|u| origin_of(u).as_deref() == Some(client_origin));
+    let allowed = match request.mode.as_str() {
+        "no-cors" => true,
+        "cors" => same_origin || cors_ok(&served, client_origin, request.credentials == "include"),
+        _ => same_origin,
+    };
+    if allowed {
+        Ok(served)
+    } else {
+        Err(format!("{url} is cross-origin"))
+    }
 }
 
 const SAFELISTED: &[&str] = &[
@@ -471,12 +685,22 @@ pub(crate) fn respond(root: &Path, client_url: &str, request: &NetRequest) -> Ne
     let Ok(served) = exchange(root, client_origin.as_deref().unwrap_or_default(), request) else {
         return failed();
     };
-    let Some(served) = served else {
+    let Some(mut served) = served else {
+        if !listens(&request.url) {
+            return failed();
+        }
         if same_origin || request.mode == "no-cors" {
             return not_found();
         }
         return failed();
     };
+    served.headers.retain(|(k, _)| k != "set-cookie");
+    // A redirect to another origin makes it a cross-origin request.
+    let same_origin = same_origin
+        && (is_data
+            || opaque_client
+            || (origin_of(&served.url) == client_origin
+                && served.hops.iter().all(|h| origin_of(h) == client_origin)));
     if same_origin {
         return NetResponse {
             status: served.status,
@@ -620,6 +844,10 @@ pub(crate) struct WptView {
     /// for.
     seen: RefCell<HashMap<NodeId, (String, Option<String>)>>,
     net: RefCell<Vec<(u64, NetRequest)>>,
+    /// Requests of handlers that take their time (see
+    /// [`crate::wpt_py::wait_of`]), with when to look again and when they
+    /// answer at the latest (page clock).
+    held: RefCell<Vec<(f64, f64, u64, NetRequest)>>,
     /// Answers of service workers to intercepted requests, and how many are
     /// outstanding.
     intercepted: std::sync::Arc<std::sync::Mutex<Intercepted>>,
@@ -725,6 +953,7 @@ impl WptView {
             css_images: RefCell::default(),
             seen: RefCell::default(),
             net: RefCell::default(),
+            held: RefCell::default(),
             raw: RefCell::default(),
             intercepted: std::sync::Arc::default(),
             pending: std::cell::Cell::new(0),
@@ -1100,6 +1329,22 @@ impl WptView {
                 );
                 continue;
             }
+            if let Some((wait, poll)) = crate::wpt_py::wait_of(&request) {
+                let now = page.time();
+                let step = if poll {
+                    crate::wpt_py::POLL.min(wait)
+                } else {
+                    wait
+                };
+                let mut held = self.held.borrow_mut();
+                held.push((now + step, now + wait, id, request));
+                continue;
+            }
+            let r = as_result(respond(&self.root, self.client_url(&request), &request));
+            page.net_response(id, r);
+        }
+        for (id, request) in self.release_held(page.time()) {
+            any = true;
             let r = as_result(respond(&self.root, self.client_url(&request), &request));
             page.net_response(id, r);
         }
@@ -1158,6 +1403,31 @@ impl WptView {
         // listeners, of a `new Image()` nothing else refers to).
         page.dispatch_simple_events(&events, false);
         any
+    }
+
+    /// The held requests that get their answer now.
+    fn release_held(&self, now: f64) -> Vec<(u64, NetRequest)> {
+        let mut due = Vec::new();
+        self.held
+            .borrow_mut()
+            .retain_mut(|(next, last, id, request)| {
+                if *next > now {
+                    return true;
+                }
+                if now < *last && !crate::wpt_py::ready(request) {
+                    *next = (now + crate::wpt_py::POLL).min(*last);
+                    return true;
+                }
+                due.push((*id, std::mem::take(request)));
+                false
+            });
+        due
+    }
+
+    /// When a held request is looked at next (page clock).
+    pub(crate) fn next_held(&self) -> Option<f64> {
+        let held = self.held.borrow();
+        held.iter().map(|(next, ..)| *next).reduce(f64::min)
     }
 
     /// Lets layout queries see the page's frame documents.
@@ -1224,45 +1494,61 @@ impl WptView {
     /// "update the image data", synchronously) and returns the events to
     /// fire. Elements that lost their source become unavailable.
     fn load_images(&self, page: &Page) -> Vec<(NodeId, &'static str)> {
-        type Wanted = (NodeId, Option<(String, String)>, Option<String>);
+        type Wanted = (NodeId, NodeId, Option<(String, String)>, Option<String>);
         let wanted: Vec<Wanted> = page.with_dom(|dom, document| {
-            let mut base = self.url.clone();
+            // The page's documents, with their base URLs so far.
+            let mut bases: HashMap<NodeId, (String, bool)> = HashMap::new();
+            bases.insert(document, (self.url.clone(), false));
+            if let Ok(windows) = page.env().windows.try_borrow() {
+                let frames = windows.iter().filter(|w| w.frame.is_some());
+                for d in frames.filter_map(|w| w.document.get()) {
+                    let url = dom.document_data(d).and_then(|d| {
+                        let url = d.url.as_deref().filter(|u| !u.starts_with("about:"));
+                        url.or(d.fallback_base_url.as_deref())
+                    });
+                    let url = url.unwrap_or(&self.url).to_owned();
+                    bases.insert(d, (url, false));
+                }
+            }
             let mut out = Vec::new();
             for n in dom.all_nodes() {
                 let Some(e) = dom.element(n) else { continue };
-                if e.namespace != Some(Namespace::Html) || dom.node_document(n) != document {
+                if e.namespace != Some(Namespace::Html) {
                     continue;
                 }
+                let document = dom.node_document(n);
                 match &*e.local_name {
                     "base" if dom.is_connected(n) => {
-                        if let Some(h) = e.attribute("href")
-                            && let Some(u) = join(&self.url, h)
+                        if let Some((base, set)) = bases.get_mut(&document)
+                            && !*set
+                            && let Some(h) = e.attribute("href")
+                            && let Some(u) = join(base, h)
                         {
-                            base = u;
+                            (*base, *set) = (u, true);
                         }
                     }
-                    "img" => {
+                    "img" if bases.contains_key(&document) => {
                         let src = e
                             .attribute("src")
                             .map(str::to_owned)
                             .or_else(|| first_srcset(e.attribute("srcset")?));
-                        out.push((n, src, e.attribute("crossorigin").map(str::to_owned)));
+                        let cors = e.attribute("crossorigin").map(str::to_owned);
+                        out.push((document, n, src, cors));
                     }
                     _ => {}
                 }
             }
             out.into_iter()
-                .map(|(n, src, cors)| {
+                .map(|(document, n, src, cors)| {
                     let src = src
                         .filter(|s| !s.trim().is_empty())
-                        .and_then(|s| Some((join(&base, s.trim())?, s)));
-                    (n, src, cors)
+                        .and_then(|s| Some((join(&bases.get(&document)?.0, s.trim())?, s)));
+                    (document, n, src, cors)
                 })
                 .collect()
         });
         let mut events = Vec::new();
-        let document = page.with_dom(|_, d| d);
-        for (node, src, cors) in wanted {
+        for (document, node, src, cors) in wanted {
             let Some((url, raw)) = src else {
                 self.seen.borrow_mut().remove(&node);
                 if self.images.borrow_mut().remove(&node).is_some() {
@@ -1553,9 +1839,7 @@ impl WptView {
     fn serve_allowed(&self, document: NodeId, effective: Effective, url: &str) -> Option<Served> {
         let mut url = url.to_owned();
         let guard = self.check_policy(document, None, effective, "", &mut url)?;
-        let served = serve(&self.root, &url)?;
-        let blocked = rustomium_csp::pending::check(guard.as_deref(), &url, &served.url);
-        (!blocked).then_some(served)
+        serve_page(&self.root, &self.url, &url, guard.as_deref()).filter(|s| !s.refused)
     }
 
     /// Registers `@font-face` faces found in the sheets of `document`.
@@ -1661,19 +1945,23 @@ impl WptView {
             return ImageState::Broken;
         };
         let url = &*url;
-        let same_origin = url.starts_with("data:") || origin_of(url) == origin_of(&self.url);
-        let Some(served) = serve(&self.root, url)
+        let origin = match self.env.borrow().upgrade() {
+            Some(env) => rustomium_bindings::frames::document_origin(&env, document),
+            None => origin_of(&self.url).unwrap_or_default(),
+        };
+        let Some(served) = serve_page(&self.root, &self.url, url, guard.as_deref())
             .filter(|s| (200..300).contains(&s.status))
-            .filter(|s| !rustomium_csp::pending::check(guard.as_deref(), url, &s.url))
         else {
             return ImageState::Broken;
         };
+        let same_origin = url.starts_with("data:")
+            || (origin_of(url).as_deref() == Some(&*origin)
+                && origin_of(&served.url).as_deref() == Some(&*origin));
         let clean = match cors {
             _ if same_origin => true,
             // A CORS request: the image loads only if the check passes.
             Some(mode) => {
                 let creds = mode.eq_ignore_ascii_case("use-credentials");
-                let origin = origin_of(&self.url).unwrap_or_default();
                 if !cors_ok(&served, &origin, creds) {
                     return ImageState::Broken;
                 }
@@ -1778,6 +2066,13 @@ impl rustomium_bindings::mediajobs::MediaJobs for WptJobs {
 }
 
 impl ViewHost for WptView {
+    fn websocket_connect(
+        &self,
+        request: rustomium_bindings::websocket::SocketRequest,
+        sink: rustomium_bindings::websocket::SocketSink,
+    ) -> Result<Box<dyn rustomium_bindings::websocket::SocketHandle>, String> {
+        crate::wpt_socket::connect(&request, sink)
+    }
     /// User activation from the input test_driver performs (clicks,
     /// `bless()`, key presses).
     fn consume_user_activation(&self) -> bool {
@@ -2252,6 +2547,31 @@ impl ViewHost for WptView {
 
     fn remove_script_animation(&self, id: u64) {
         self.layout.remove_script_animation(id);
+    }
+
+    fn cookies(&self, url: &str) -> Vec<rustomium_script::CookieInfo> {
+        let Ok(url) = rustomium_url::Url::parse(url) else {
+            return Vec::new();
+        };
+        let found = cookies().script_cookies(&url, std::time::SystemTime::now());
+        let info = |c: rustomium_net::ScriptCookie| rustomium_script::CookieInfo {
+            name: c.name,
+            value: c.value,
+            domain: c.domain,
+            path: c.path,
+            expires_ms: c.expires_ms,
+            secure: c.secure,
+            same_site: c.same_site,
+            partitioned: c.partitioned,
+        };
+        found.into_iter().map(info).collect()
+    }
+
+    fn set_cookie(&self, url: &str, cookie: &str) {
+        if let Ok(url) = rustomium_url::Url::parse(url) {
+            let now = std::time::SystemTime::now();
+            cookies().set_cookie(&url, cookie, CookieSource::Script, now);
+        }
     }
 
     fn net_request(&self, id: u64, request: NetRequest) -> bool {
