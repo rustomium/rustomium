@@ -288,7 +288,8 @@
   def(G, 'postMessage', {
     value: function postMessage(message, options, transfer) {
       if (arguments.length < 1) throw new TypeError("Failed to execute 'postMessage' on 'Window': 1 argument required");
-      postMessageTo(this, message, options, transfer);
+      // (A bare `postMessage(…)` has no `this`.)
+      postMessageTo(this ?? G, message, options, transfer);
     },
     writable: true,
   });
