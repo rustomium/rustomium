@@ -832,7 +832,7 @@ fn recolor(seed: u64, steps: usize) -> (usize, usize) {
     ];
     let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
     // (The drawn collapsed borders of a table are laid out again.)
-    let page = if seed % 2 == 0 {
+    let page = if seed.is_multiple_of(2) {
         COLORS.replace("<table class='cl b'>", "<table class=cl>")
     } else {
         COLORS.to_owned()
