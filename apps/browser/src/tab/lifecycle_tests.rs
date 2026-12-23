@@ -104,6 +104,26 @@ if (what === 'worker') self.w = new Worker(URL.createObjectURL(new Blob([''])));
 if (what === 'audio') self.a = new AudioContext();
 </script>"#;
 
+/// Text in a web font, an image, a canvas and a field typed into.
+const KEEP_LOOK: &str = r#"<!doctype html><style>
+@font-face { font-family: Web; src: url(/font) }
+p, input { font: 20px Web }
+@keyframes k { to { opacity: 0.5 } }
+b { animation: k 1ms forwards }
+</style><p>Some text <b>in</b> a web font</p><input id=i><canvas id=c width=20 height=20></canvas>
+<img src="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='30' height='30'><circle r='15' fill='red'/></svg>">
+<script>
+i.value = 'typed';
+c.getContext('2d').fillRect(2, 2, 9, 9);
+addEventListener('load', () => document.fonts.ready.then(() => { document.title = 'look ' + document.fonts.size; }));
+</script>"#;
+
+/// Another page with a web font of the same name.
+const KEEP_FONT: &str = r#"<!doctype html><title>font</title><style>
+@font-face { font-family: Web; src: url(/font); font-weight: 900 }
+p { font: 30px Web }
+</style><p>Other text</p>"#;
+
 /// The same for an application with two views.
 const KEEP_APP: &str = r#"<!doctype html><script>
 const notes = [];
@@ -129,6 +149,8 @@ fn page(path: &str) -> Option<&'static str> {
         "/frames" => FRAMES,
         "/keep" => KEEP,
         "/keep/app" => KEEP_APP,
+        "/keep/look" => KEEP_LOOK,
+        "/keep/font" => KEEP_FONT,
         "/keep/plain" => "<!doctype html><title>kept plain</title><p>plain",
         "/plain" => "<!doctype html><title>plain</title>",
         _ => return None,
@@ -162,6 +184,16 @@ fn answer(mut stream: TcpStream, log: &Log) {
         entry.push_str(&String::from_utf8_lossy(&body));
     }
     log.lock().unwrap().push(entry);
+    if path == "/font" {
+        let font = rustomium_text::BUNDLED_FONT;
+        let _ = write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Type: font/ttf\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            font.len()
+        );
+        let _ = stream.write_all(font);
+        return;
+    }
     let (status, html) = page(&path).map_or(("404 Not Found", ""), |p| ("200 OK", p));
     let cache = if path.starts_with("/keep") && !path.ends_with("?no-store") {
         "no-cache"
@@ -476,6 +508,39 @@ fn a_kept_page_comes_back_scrolled() {
         std::thread::sleep(Duration::from_millis(5));
     }
     assert_eq!(scrolls, [700.0]);
+}
+
+/// A kept page looks as it did, though the page after it had fonts of its
+/// own; and that one does too.
+#[test]
+fn a_kept_page_looks_the_same() {
+    let (base, log) = server();
+    let mut tab = tab();
+    let look = |tab: &mut Tab, title: &str| {
+        // (Until nothing more is painted.)
+        let mut last = (0, Instant::now());
+        drive(tab, |t, tab| {
+            if tab.frames_presented != last.0 {
+                last = (tab.frames_presented, Instant::now());
+            }
+            t == title && !tab.loading && last.1.elapsed() > Duration::from_millis(400)
+        });
+        let frame = tab.main_frame.clone().expect("a frame");
+        assert!(!frame.list.items().is_empty());
+        format!("{:?}", frame.list)
+    };
+    tab.navigate(&format!("{base}/keep/look"), NavAction::Push, 0.0);
+    let first = look(&mut tab, "look 1");
+    tab.navigate(&format!("{base}/keep/font"), NavAction::Push, 0.0);
+    let second = look(&mut tab, "font");
+    for _ in 0..2 {
+        tab.back(0.0);
+        assert!(look(&mut tab, "look 1") == first, "the first page changed");
+        tab.forward(0.0);
+        assert!(look(&mut tab, "font") == second, "the second page changed");
+    }
+    assert_eq!(requests(&log, "/keep/look"), 1);
+    assert_eq!(requests(&log, "/font"), 2);
 }
 
 /// The views of a kept application are still its own.

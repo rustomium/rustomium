@@ -231,6 +231,7 @@ impl Renderer {
         let entries = &h.entries[..left.min(h.entries.len())];
         self.retain_kept(|k| entries.iter().any(|e| e.document == k.entry.0));
         self.drop_kept(MAX_KEPT);
+        self.limit_kept_memory();
     }
 
     fn retain_kept(&mut self, keep: impl Fn(&Kept) -> bool) {
@@ -283,6 +284,10 @@ impl Renderer {
                 k.doc.trim_memory(true, true);
             }
         }
+        self.limit_kept_memory();
+    }
+
+    fn limit_kept_memory(&mut self) {
         while !self.cache.kept.is_empty() {
             let a = rustomium_alloc::stats();
             if a.in_use.iter().sum::<usize>() + a.huge_live <= MAX_MEMORY {

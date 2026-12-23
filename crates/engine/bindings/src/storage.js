@@ -2023,7 +2023,8 @@
       default:
     }
   }
-  N.registerBusyHook(() => connections.size + openRequests.size + transactions.size > 0);
+  // (Closed connections stay in the list.)
+  N.registerBusyHook(() => openRequests.size + transactions.size > 0 || [...connections.values()].some((c) => !c.closePending));
   // Results for this realm's requests only; storage events for all.
   N.registerHook(function storageEvent(e) {
     try {
