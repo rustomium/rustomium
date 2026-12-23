@@ -1113,3 +1113,28 @@ fn table_white_space_and_replaced_cells() {
     assert_eq!(rect(table).height, 2.0 * (rect(b1).y - rect(a1).y));
     p.check("table white space");
 }
+
+/// A layout query after `getComputedStyle` and another change goes on from
+/// the styles the read resolved, not from those of the last layout.
+#[test]
+fn a_layout_goes_on_from_styles_resolved_without_one() {
+    let mut p = Page::new(
+        "<style>.x { color: red; width: 90px } .y { color: blue }</style>\
+         <div id=a>one <b>two</b></div><p id=b>three</p>",
+    );
+    let (a, b) = (p.id("a"), p.id("b"));
+    p.dom.set_attribute(a, "class", "x");
+    p.engine.ensure_styles(&p.dom, p.document);
+    let read = p.engine.seal_read_styles().expect("styles");
+    p.dom.set_attribute(b, "class", "y");
+    p.check("a change after a style read");
+    let styles = p.engine.ensure_styles(&p.dom, p.document).expect("styles");
+    // (Only what changed since the read is restyled.)
+    let since = styles.changed_since(read).expect("made from those styles");
+    assert!(since.contains(&b) && !since.contains(&a), "{since:?}");
+    // Styles read and then changed back are not used.
+    p.dom.set_attribute(a, "class", "");
+    p.engine.ensure_styles(&p.dom, p.document);
+    p.dom.set_attribute(a, "class", "x");
+    p.check("changed back");
+}

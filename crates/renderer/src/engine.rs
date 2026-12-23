@@ -1111,6 +1111,13 @@ impl Engine {
         self.style_only.as_ref().map(|(_, s)| s)
     }
 
+    /// Seals the styles resolved without a layout, to ask later styles
+    /// what changed since.
+    #[cfg(test)]
+    pub(crate) fn seal_read_styles(&mut self) -> Option<u64> {
+        self.style_only.as_mut().map(|(_, s)| s.seal())
+    }
+
     /// Bumped when the scroll containers' offsets change.
     pub(crate) fn element_scroll_epoch(&self) -> u64 {
         self.element_scroll_epoch
