@@ -43,12 +43,47 @@ pub fn listens_before_unload(vm: &Vm) -> bool {
 /// Fires `beforeunload` at every window: whether one asks that the user
 /// confirms leaving.
 pub fn before_unload(vm: &mut Vm) -> bool {
+    let all = windows(vm);
+    fire_at(vm, all)
+}
+
+/// Fires `beforeunload` at the frame window `global`, about to navigate,
+/// and at those inside it. (Only leaving the whole page asks the user.)
+pub(crate) fn before_unload_frame(vm: &mut Vm, global: ObjRef) {
+    let mut inside = windows(vm);
+    let parents: Vec<(ObjRef, Option<ObjRef>)> =
+        inside.iter().map(|w| (w.global, w.parent)).collect();
+    inside.retain(|w| {
+        let mut at = Some(w.global);
+        // (No deeper than there are windows.)
+        for _ in 0..=parents.len() {
+            match at {
+                Some(g) if g == global => return true,
+                Some(g) => at = parents.iter().find(|(o, _)| *o == g).and_then(|(_, p)| *p),
+                None => return false,
+            }
+        }
+        false
+    });
+    fire_at(vm, inside);
+}
+
+thread_local! {
+    /// `beforeunload` is being fired (a handler may navigate a frame).
+    static FIRING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn fire_at(vm: &mut Vm, windows: Vec<WindowInfo>) -> bool {
+    if FIRING.replace(true) {
+        return false;
+    }
     let mut ask = false;
-    for w in windows(vm) {
+    for w in windows {
         if events::window_listens(vm, w.global, &["beforeunload"]) {
             ask |= leaving(vm, &w, |vm| fire_before_unload(vm, w.global));
         }
     }
+    FIRING.set(false);
     ask
 }
 

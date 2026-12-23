@@ -70,6 +70,21 @@ onbeforeunload = () => 'unsaved';
 addEventListener('click', () => { document.title = 'clicked'; });
 </script>"#;
 
+/// Its frame's `beforeunload` handler navigates too, which does nothing.
+const FRAMES: &str = r#"<!doctype html><title>frames</title><iframe id=f src=/plain></iframe><script>
+let asked = 0;
+onload = () => {
+  onload = null;
+  f.onload = () => { document.title = asked + ' ' + f.contentWindow.location.pathname; };
+  f.contentWindow.onbeforeunload = () => {
+    asked++;
+    f.contentWindow.location.href = '/three';
+    f.src = '/leave';
+  };
+  f.contentWindow.location.href = '/two?';
+};
+</script>"#;
+
 fn page(path: &str) -> Option<&'static str> {
     Some(match path.split('?').next().unwrap_or(path) {
         "/spa" => SPA,
@@ -78,6 +93,7 @@ fn page(path: &str) -> Option<&'static str> {
         "/two" => TWO,
         "/leave" => LEAVE,
         "/dirty" => DIRTY,
+        "/frames" => FRAMES,
         "/plain" => "<!doctype html><title>plain</title>",
         _ => return None,
     })
@@ -357,4 +373,15 @@ fn a_touched_page_asks_before_it_is_left() {
     tab.user_answered(true);
     drive(&mut tab, |t, _| t == "plain");
     assert!(!tab.asks_before_closing());
+}
+
+/// A frame that navigates gets `beforeunload` once, whatever its handler
+/// does.
+#[test]
+fn a_navigating_frame_is_asked_once() {
+    let (base, _log) = server();
+    let mut tab = tab();
+    tab.navigate(&format!("{base}/frames"), NavAction::Push, 0.0);
+    let title = drive(&mut tab, |t, _| t.starts_with("1 "));
+    assert_ne!(title, "1 /three");
 }

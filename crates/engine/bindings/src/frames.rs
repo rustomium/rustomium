@@ -1300,6 +1300,13 @@ pub fn navigate_frame_with(
         navigate_frame_fragment(vm, &w, &current, &href);
         return;
     }
+    if !same_document {
+        crate::unload::before_unload_frame(vm, w.global);
+        if window_for_frame(&env, frame).is_none_or(|now| now.realm != w.realm) {
+            // Its handlers removed the frame, or showed something else there.
+            return;
+        }
+    }
     if !same_document && crate::csp::frame(&env, frame, &mut href) {
         crate::oopif::navigate_frame(vm, &w, frame, "about:blank");
         refuse_frame(vm, frame, &href);

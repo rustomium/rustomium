@@ -3421,6 +3421,8 @@
   // else the history handling of the cross-document navigation to start.
   function beginNavigate(url, handling, o) {
     ensureNav();
+    // (A document being left goes nowhere else.)
+    if (NAV.unloading) return false;
     const docUrl = N.navUrl();
     if (handling === 'auto') handling = url === docUrl || initialBlank ? 'replace' : 'push';
     if (handling === 'push' && o.source === 'location' && G.document && G.document.readyState !== 'complete') handling = 'replace';
@@ -3507,6 +3509,7 @@
       ensureNav();
       if (!navActive()) throw domError("Failed to execute 'go' on 'History': May not use a History object associated with a Document that is not fully active", 'SecurityError');
       delta = Math.trunc(Number(delta)) || 0;
+      if (NAV.unloading) return;
       if (delta === 0) {
         const url = N.navUrl();
         const h = beginNavigate(url, 'reload', { source: 'other' });
@@ -3677,6 +3680,7 @@
   function performTraversal(she, options) {
     if (options === null || options === undefined) options = {};
     if (!navActive()) return earlyError(domError('The document is not fully active.', 'InvalidStateError'));
+    if (NAV.unloading) return earlyError(domError('Navigation is not allowed while the document is unloading.', 'InvalidStateError'));
     const current = S.list[S.active];
     if (current.key === she.key) {
       const n = currentNHE();
