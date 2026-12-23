@@ -983,7 +983,9 @@ fn wrapper_for_js(rel: &str, source: &str) -> Option<String> {
         html.push_str("<meta name=timeout content=long>\n");
     }
     // As wptserve generates it.
-    html.push_str("<script>\nself.GLOBAL = { isWindow: function() { return true; }, isWorker: function() { return false; }, isShadowRealm: function() { return false; } };\n</script>\n");
+    if rel.ends_with(".any.js") {
+        html.push_str("<script>\nself.GLOBAL = { isWindow: function() { return true; }, isWorker: function() { return false; }, isShadowRealm: function() { return false; } };\n</script>\n");
+    }
     html.push_str("<script src=\"/resources/testharness.js\"></script>\n");
     html.push_str("<script src=\"/resources/testharnessreport.js\"></script>\n");
     for s in scripts {

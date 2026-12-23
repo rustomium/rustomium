@@ -103,7 +103,7 @@ pub(crate) fn queue(env: &Env, item: Queued) {
 /// Whether [`deliver`] has something to do.
 pub fn has_reports(env: &Env) -> bool {
     let st = env.state.borrow();
-    !st.reporting.queued.is_empty() || st.csp.has_redirected()
+    !st.reporting.queued.is_empty() || st.csp.has_redirected() || st.csp.has_refused()
 }
 
 /// The task that delivers queued reports: those before the next violated
@@ -122,7 +122,11 @@ pub fn deliver(vm: &mut Vm) -> JsResult<bool> {
                 None => None,
             }
         };
-        let Some(item) = item else { break };
+        let Some(item) = item else {
+            // (Behind the violations.)
+            any |= crate::csp::fire_refused(vm, &env)?;
+            break;
+        };
         any = true;
         deliver_one(vm, &env, &item)?;
         if item.violation.is_some() {

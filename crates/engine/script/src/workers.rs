@@ -711,6 +711,8 @@ fn run_audio_worklet(
         aw::setup(vm, bridge);
         Ok(())
     });
+    // (What its modules may do is up to the policies of the page.)
+    rustomium_bindings::policies::set_policies(&page.env, None, start.policies.clone());
     page.collect_garbage();
     let notify = start.inbox.clone();
     w::set_current_thread_waker(Some(Arc::new(move || notify.notify())));

@@ -70,6 +70,8 @@ pub(crate) struct CspState {
     /// Elements whose inline style and handlers were checked.
     checked: HashSet<NodeId>,
     styles: Vec<StyleElement>,
+    /// `<style>` elements that were refused and hear about it in a task.
+    refused_styles: Vec<NodeId>,
     /// The DOM version `styles` was looked at.
     styles_version: u64,
     /// The `[[CryptographicNonce]]` of elements, where it is not the value
@@ -92,6 +94,11 @@ impl CspState {
     /// Whether nothing here has a policy.
     fn is_idle(&self) -> bool {
         self.entries.is_empty() && self.metas.is_empty()
+    }
+
+    /// Whether elements wait for an `error` event ([`fire_refused`]).
+    pub(crate) fn has_refused(&self) -> bool {
+        !self.refused_styles.is_empty()
     }
 
     /// Whether the network found violations of ours in redirects.
@@ -637,6 +644,7 @@ fn check_styles(env: &Env) {
                 if !dom.style_element_refused(n) {
                     dom.refuse_style(n, None);
                 }
+                env.state.borrow_mut().csp.refused_styles.push(n);
             } else {
                 dom.allow_style(n);
             }
@@ -1275,6 +1283,20 @@ pub fn answer_refused(guard: Option<&Guard>, url: &str, answer: &crate::NetRespo
         &answer.url
     };
     !from.is_empty() && rustomium_csp::pending::check(guard, url, from)
+}
+
+/// Fires `error` at the `<style>` elements that were refused. Returns whether
+/// there were any.
+pub(crate) fn fire_refused(vm: &mut Vm, env: &Env) -> JsResult<bool> {
+    let refused = std::mem::take(&mut env.state.borrow_mut().csp.refused_styles);
+    let any = !refused.is_empty();
+    for n in refused {
+        if env.dom.borrow().is_connected(n) {
+            let element = crate::rt::wrap_node(vm, n);
+            crate::dom::events::fire_event(vm, element, "error", false, false)?;
+        }
+    }
+    Ok(any)
 }
 
 /// Queues the violations by redirects that the network found.

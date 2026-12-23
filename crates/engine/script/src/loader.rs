@@ -2369,7 +2369,23 @@ pub(crate) fn run_one_task(vm: &mut Vm, s: &Rc<Shared>) -> JsResult<bool> {
         vm.root(a);
     }
     let r = match &t.callback {
-        Value::String(src) => run_classic(vm, &src.to_rust_string(), &s.url),
+        Value::String(src) => {
+            // (In the window it was set on.)
+            let window = t.realm.and_then(|r| {
+                let windows = s.env.windows.borrow();
+                windows.iter().find(|w| w.realm == r).cloned()
+            });
+            let url = window
+                .as_ref()
+                .filter(|w| w.frame.is_some())
+                .and_then(|w| w.document.get())
+                .map_or_else(|| s.url.clone(), |d| integrity::url_of(&s.env, Some(d)));
+            let realm = window.map_or(vm.realm, |w| w.realm);
+            let saved = std::mem::replace(&mut vm.realm, realm);
+            let r = run_classic(vm, &src.to_rust_string(), &url);
+            vm.realm = saved;
+            r
+        }
         f => match vm.call(f, Value::Undefined, &t.args) {
             Ok(_) => Ok(()),
             Err(e) => events::report_exception(vm, e),

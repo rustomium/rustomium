@@ -80,6 +80,34 @@ pub fn add_timer(
     push_timer(vm, callback, args, timeout, repeat, false)
 }
 
+/// "Timer initialization steps" on the global `this`: a string runs in its
+/// realm, if its policy allows it (0 if not).
+fn add_handler(
+    vm: &mut Vm,
+    this: ObjRef,
+    handler: unions::DomStringOrFunction,
+    arguments: Vec<Value>,
+    timeout: f64,
+    repeat: bool,
+) -> u32 {
+    let text = match handler {
+        unions::DomStringOrFunction::Function(f) => {
+            return add_page_timer(vm, f, arguments, timeout, repeat);
+        }
+        unions::DomStringOrFunction::DomString(s) => s,
+    };
+    let env = env(vm);
+    let realm = crate::frames::window_for_global(&env, this).map_or(vm.realm, |w| w.realm);
+    let saved = std::mem::replace(&mut vm.realm, realm);
+    let id = if crate::csp::timer_refused(vm, &text) {
+        0
+    } else {
+        add_page_timer(vm, Value::str(&text), arguments, timeout, repeat)
+    };
+    vm.realm = saved;
+    id
+}
+
 /// Adds a page timer (`setTimeout`, `setInterval`, `AbortSignal.timeout`),
 /// aligned while the page is hidden; returns its id.
 pub fn add_page_timer(
@@ -673,19 +701,12 @@ impl WindowMethods for Imp {
     }
     fn set_timeout(
         vm: &mut Vm,
-        _this: ObjRef,
+        this: ObjRef,
         handler: unions::DomStringOrFunction,
         timeout: i32,
         arguments: Vec<Value>,
     ) -> JsResult<i32> {
-        let cb = match handler {
-            unions::DomStringOrFunction::Function(f) => f,
-            unions::DomStringOrFunction::DomString(s) if crate::csp::timer_refused(vm, &s) => {
-                return Ok(0);
-            }
-            unions::DomStringOrFunction::DomString(s) => Value::str(&s),
-        };
-        Ok(add_page_timer(vm, cb, arguments, f64::from(timeout), false) as i32)
+        Ok(add_handler(vm, this, handler, arguments, f64::from(timeout), false) as i32)
     }
     fn clear_timeout(vm: &mut Vm, _this: ObjRef, id: i32) -> JsResult<()> {
         clear_timer(vm, id);
@@ -693,19 +714,12 @@ impl WindowMethods for Imp {
     }
     fn set_interval(
         vm: &mut Vm,
-        _this: ObjRef,
+        this: ObjRef,
         handler: unions::DomStringOrFunction,
         timeout: i32,
         arguments: Vec<Value>,
     ) -> JsResult<i32> {
-        let cb = match handler {
-            unions::DomStringOrFunction::Function(f) => f,
-            unions::DomStringOrFunction::DomString(s) if crate::csp::timer_refused(vm, &s) => {
-                return Ok(0);
-            }
-            unions::DomStringOrFunction::DomString(s) => Value::str(&s),
-        };
-        Ok(add_page_timer(vm, cb, arguments, f64::from(timeout), true) as i32)
+        Ok(add_handler(vm, this, handler, arguments, f64::from(timeout), true) as i32)
     }
     fn clear_interval(vm: &mut Vm, _this: ObjRef, id: i32) -> JsResult<()> {
         clear_timer(vm, id);

@@ -966,9 +966,48 @@
   eventClass('StorageEvent', G.Event, [['key', null], ['oldValue', null], ['newValue', null], ['url', ''], ['storageArea', null]]);
   eventClass('MediaQueryListEvent', G.Event, [['media', ''], ['matches', false]]);
   // https://w3c.github.io/webappsec-csp/#violation-events
-  eventClass('SecurityPolicyViolationEvent', G.Event, [['documentURI', ''], ['referrer', ''], ['blockedURI', ''],
-    ['violatedDirective', ''], ['effectiveDirective', ''], ['originalPolicy', ''], ['sourceFile', ''], ['sample', ''],
-    ['disposition', 'enforce'], ['statusCode', 0], ['lineNumber', 0], ['columnNumber', 0]]);
+  if (G.Event && !G.SecurityPolicyViolationEvent) {
+    const VIOLATIONS = new WeakMap();
+    const usv = (v) => String(v).toWellFormed();
+    const MEMBERS = [['documentURI', usv, ''], ['referrer', usv, ''], ['blockedURI', usv, ''],
+      ['violatedDirective', String, ''], ['effectiveDirective', String, ''], ['originalPolicy', String, ''],
+      ['sourceFile', usv, ''], ['sample', String, ''],
+      ['disposition', (v) => enumOf(v, ['enforce', 'report']), 'enforce'],
+      ['statusCode', (v) => new Uint16Array([v])[0], 0], ['lineNumber', (v) => v >>> 0, 0], ['columnNumber', (v) => v >>> 0, 0]];
+    const enumOf = (v, values) => {
+      const s = String(v);
+      if (!values.includes(s)) {
+        throw new TypeError(`Failed to construct 'SecurityPolicyViolationEvent': The provided value '${s}' is not a valid enum value of type SecurityPolicyViolationEventDisposition.`);
+      }
+      return s;
+    };
+    class SecurityPolicyViolationEvent extends G.Event {
+      constructor(type, eventInitDict = undefined) {
+        if (arguments.length < 1) throw new TypeError("Failed to construct 'SecurityPolicyViolationEvent': 1 argument required, but only 0 present.");
+        super(type, eventInitDict);
+        const o = eventInitDict === undefined || eventInitDict === null ? {} : eventInitDict;
+        const state = {};
+        // (The members of a dictionary are read in this order.)
+        for (const [name, convert, initial] of MEMBERS.toSorted((a, b) => (a[0] < b[0] ? -1 : 1))) {
+          const v = o[name];
+          state[name] = v === undefined ? initial : convert(v);
+        }
+        VIOLATIONS.set(this, state);
+      }
+    }
+    for (const [name] of MEMBERS) {
+      const { get } = Object.getOwnPropertyDescriptor({
+        get [name]() {
+          const state = VIOLATIONS.get(this);
+          if (!state) throw new TypeError('Illegal invocation');
+          return state[name];
+        },
+      }, name);
+      getter(SecurityPolicyViolationEvent.prototype, name, get);
+    }
+    Object.defineProperty(SecurityPolicyViolationEvent.prototype, Symbol.toStringTag, { value: 'SecurityPolicyViolationEvent', configurable: true });
+    Object.defineProperty(G, 'SecurityPolicyViolationEvent', { value: SecurityPolicyViolationEvent, writable: true, configurable: true, enumerable: false });
+  }
   if (G.SecurityPolicyViolationEvent) {
     const Violation = G.SecurityPolicyViolationEvent;
     // Fires the event of a violation, whose report has this body, at `target`.

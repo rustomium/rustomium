@@ -24,7 +24,7 @@ use oxide_js_bytecode::code::{CodeBlock, CodeKind};
 use crate::object::ObjectKind;
 use crate::value::{JsStr, ObjRef, PropertyKey, Value};
 use crate::vm::Vm;
-use crate::{Halt, Throw};
+use crate::{Halt, RealmId, Throw};
 
 /// Default `Error.stackTraceLimit`.
 pub const DEFAULT_STACK_TRACE_LIMIT: usize = 10;
@@ -222,6 +222,24 @@ impl Vm {
             frames: frames.into(),
             formatted: None,
         }))
+    }
+
+    /// The realm of the innermost frame of script code that is not a built-in
+    /// script (see [`Vm::script_location`]), if any.
+    pub fn script_realm(&self) -> Option<RealmId> {
+        let frame = self.frames_top_down().find(|fr| {
+            !fr.script_or_module
+                .is_some_and(|sm| self.is_builtin_script(sm))
+        })?;
+        match (frame.at, frame.func) {
+            (crate::jit::WalkAt::Frame(i), _) => Some(self.frames[i].realm),
+            // (Inlined code is of functions of script.)
+            (_, Some(f)) => match &self.obj_for_kind(f).kind {
+                ObjectKind::Function(fd) => Some(fd.realm),
+                _ => None,
+            },
+            _ => None,
+        }
     }
 
     /// `path:line:col` of the innermost frame of script code that is not a

@@ -1930,36 +1930,17 @@ pub(crate) fn script_path_for_document(vm: &Vm, doc: NodeId) -> Option<String> {
 }
 
 /// The window of the script that called into the current native function
-/// (the "incumbent"): found from the innermost non-prelude stack frame's
-/// script URL; the top-level window's scripts are not registered, so
-/// unknown URLs mean the top-level window. Functions run in their own
-/// realm, so the current realm cannot tell (a same-origin
-/// `parent.postMessage` runs the parent's function).
+/// (the "incumbent"): that of the innermost stack frame outside the
+/// preludes. The current realm cannot tell, as functions run in their own (a
+/// same-origin `parent.postMessage` runs the parent's function).
 pub(crate) fn incumbent(vm: &Vm) -> Option<WindowInfo> {
     incumbent_window(vm)
 }
 
 fn incumbent_window(vm: &Vm) -> Option<WindowInfo> {
     let env = env(vm);
-    let path = vm.capture_stack(None).and_then(|st| {
-        st.frames
-            .iter()
-            .filter_map(|f| f.path.as_deref().map(str::to_owned))
-            .find(|p| !p.starts_with("rustomium:"))
-    });
-    if let Some(path) = path {
-        let realm = env
-            .state
-            .borrow()
-            .script_realms
-            .iter()
-            .rev()
-            .find(|(p, _)| *p == path)
-            .map(|(_, r)| *r);
-        return match realm {
-            Some(r) => window_for_realm(&env, r),
-            None => env.windows.borrow().first().cloned(),
-        };
+    if let Some(realm) = vm.script_realm() {
+        return window_for_realm(&env, realm).or_else(|| env.windows.borrow().first().cloned());
     }
     current_window(vm)
 }
