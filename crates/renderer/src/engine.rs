@@ -1163,14 +1163,18 @@ impl Engine {
         let key = self.key(dom, document);
         if self.layout.is_none() || self.key != Some(key) {
             let traced = trace_enabled().then(std::time::Instant::now);
-            let mut styles = match (self.style_only.take(), self.key) {
-                (Some((k, styles)), _) if k.same_styles(&key) => styles,
+            let current = self.style_only.take_if(|(k, _)| k.same_styles(&key));
+            let mut styles = match (current, self.key) {
+                (Some((_, styles)), _) => styles,
                 // Only layout inputs changed: keep the styles.
                 (_, Some(k)) if k.same_styles(&key) && self.styles.is_some() => {
                     self.styles.take().expect("checked")
                 }
+                // (From the styles resolved without a layout, if they are
+                // newer than the layout's.)
                 _ => self.resolve_styles(dom, document),
             };
+            self.style_only = None;
             let styled = traced.map(|t| t.elapsed());
             if self.try_reuse_layout(dom, document, key, &mut styles) {
                 if let Some(t) = traced {
