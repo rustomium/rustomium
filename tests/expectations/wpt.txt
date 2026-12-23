@@ -51755,8 +51755,6 @@ css/css-transitions/events-001.html
 css/css-transitions/events-002.html
 css/css-transitions/events-003.html
 css/css-transitions/events-004.html
-css/css-transitions/events-004.html#repeating lists
-css/css-transitions/events-004.html#truncating lists
 css/css-transitions/events-005.html
 css/css-transitions/events-006.html
 css/css-transitions/events-008.html
@@ -53138,7 +53136,6 @@ css/css-transitions/transition-001.html#parse 'width 1s'
 css/css-transitions/transition-001.html#parse 'width ease-in 1s 2s'
 css/css-transitions/transition-base-response-001.html#em units respond to font-size transition
 css/css-transitions/transition-base-response-001.html#ex units respond to font-size transition
-css/css-transitions/transition-base-response-002.html#Transitioning font-size on root affects rem units
 css/css-transitions/transition-base-response-003.html#Identical elements are all responsive to font-size transition
 css/css-transitions/transition-behavior.html#transition-behavior changed to normal should stop the running discrete transitions.
 css/css-transitions/transition-behavior.html#transition-behavior:allow-discrete overlaps the previous normal value.
