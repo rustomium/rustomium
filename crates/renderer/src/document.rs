@@ -2600,12 +2600,13 @@ impl Document {
         self.font_layout_seen = layout_count;
         let (wanted, registered) = {
             let engine = self.engine.borrow();
+            self.webfonts.add_rules(rules);
             let used = engine
                 .last_layout()
-                .map(crate::webfonts::used_text)
+                .map(|tree| self.webfonts.unseen_text(tree))
                 .unwrap_or_default();
             let mut fonts = engine.fonts.borrow_mut();
-            self.webfonts.wanted(rules, &used, &mut fonts)
+            self.webfonts.wanted(&used, &mut fonts)
         };
         if registered {
             self.fonts_changed();

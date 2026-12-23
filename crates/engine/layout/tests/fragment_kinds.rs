@@ -224,3 +224,27 @@ fn wheel_scroll_containers_are_the_wheel_scrollable_ones() {
     assert_eq!(expected[0].node, node(&dom, "v"));
     assert_eq!(rustomium_layout::wheel_scroll_containers(&tree), expected);
 }
+
+#[test]
+fn lists_know_replaced_boxes_and_keep_a_mark_until_they_change() {
+    let html = "<div id=a><div id=a1><img id=i width=20 height=20></div></div>\
+                <div id=b><div id=sc><div id=long></div></div></div>";
+    let (dom, mut tree) = run(html, CSS);
+    let at = |id: &str| node(&dom, id);
+    assert!(list_of(&tree, at("a")).has(FragmentKinds::REPLACED));
+    assert!(!list_of(&tree, at("b")).has(FragmentKinds::REPLACED));
+    for id in ["a", "a1", "b", "sc"] {
+        assert!(!list_of(&tree, at(id)).mark(7), "{id}: not marked yet");
+        assert!(list_of(&tree, at(id)).mark(7), "{id}: marked");
+    }
+    // Another pass's mark is another one.
+    assert!(!list_of(&tree, at("a1")).mark(8));
+    assert!(!list_of(&tree, at("a1")).mark(7));
+    // A change of a fragment below forgets the marks above it only.
+    let offsets = HashMap::from([(at("sc"), (0.0, 120.0))]);
+    assert!(apply_scroll_offsets(&mut tree, &offsets));
+    assert!(!list_of(&tree, at("sc")).mark(7));
+    assert!(!list_of(&tree, at("b")).mark(7));
+    assert!(list_of(&tree, at("a")).mark(7));
+    assert!(list_of(&tree, at("a1")).mark(7));
+}
