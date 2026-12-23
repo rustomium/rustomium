@@ -12,7 +12,9 @@
 
 use serde::{Deserialize, Serialize};
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
+
+use vello::kurbo;
 
 use rustomium_text::{Font, ShapedText};
 
@@ -498,6 +500,18 @@ pub struct DisplayList {
     depth: usize,
     /// Set for a run (see [`DisplayList::fold_run`]).
     run: Option<Arc<RunInfo>>,
+    /// Where the items draw (see [`DisplayList::bounds`]); emptied by
+    /// every change.
+    bounds: OnceLock<ListBounds>,
+}
+
+/// Where a list draws, in its own coordinates.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum ListBounds {
+    /// Maybe anywhere.
+    Unknown,
+    Nowhere,
+    Within(kurbo::Rect),
 }
 
 /// What is known of a run without looking at its items.
@@ -599,6 +613,7 @@ impl DisplayList {
     /// pass [`DisplayList::may_fold_since`]. Returns the run.
     pub fn fold_run(&mut self, range: std::ops::Range<usize>) -> Arc<DisplayList> {
         let at = range.start;
+        self.bounds.take();
         let items: Vec<DisplayItem> = self.items.drain(range).collect();
         debug_assert!(items.iter().all(stands_alone));
         let mut resources = Vec::new();
@@ -609,6 +624,7 @@ impl DisplayList {
             run: Some(Arc::new(RunInfo {
                 resources: resources.into(),
             })),
+            bounds: OnceLock::new(),
         });
         self.items.insert(at, DisplayItem::List(run.clone()));
         run
@@ -625,6 +641,12 @@ impl DisplayList {
         self.run.as_deref().map(|r| &*r.resources)
     }
 
+    /// Where the items draw: found once for a list that does not change (one
+    /// embedded in others).
+    pub(crate) fn bounds(&self) -> ListBounds {
+        *(self.bounds).get_or_init(|| crate::encode::list_bounds(&self.items))
+    }
+
     /// The list with the items of its runs in their place.
     pub fn without_runs(&self) -> std::borrow::Cow<'_, DisplayList> {
         let is_run = |i: &DisplayItem| matches!(i, DisplayItem::List(l) if l.is_run());
@@ -635,6 +657,7 @@ impl DisplayList {
             items: expand_runs(&self.items),
             depth: self.depth,
             run: None,
+            bounds: OnceLock::new(),
         })
     }
 
@@ -650,6 +673,7 @@ impl DisplayList {
 
     /// Removes all items.
     pub fn clear(&mut self) {
+        self.bounds.take();
         self.items.clear();
         self.depth = 0;
     }
@@ -664,6 +688,7 @@ impl DisplayList {
             ref i if i.is_push() => self.depth += 1,
             _ => {}
         }
+        self.bounds.take();
         self.items.push(item);
     }
 
@@ -671,6 +696,7 @@ impl DisplayList {
     pub fn truncate(&mut self, len: usize) {
         // In reverse: each removed `Pop` reopens a group before the push
         // that started it is removed.
+        self.bounds.take();
         while self.items.len() > len {
             match self.items.pop() {
                 Some(DisplayItem::Pop) => self.depth += 1,
@@ -692,6 +718,7 @@ impl DisplayList {
     /// [`DisplayItem::List`].
     pub fn push_list(&mut self, other: Arc<DisplayList>) {
         assert_eq!(other.depth, 0, "embedded display list must be balanced");
+        self.bounds.take();
         self.items.push(DisplayItem::List(other));
     }
 
@@ -722,6 +749,7 @@ impl DisplayList {
             items,
             depth: self.depth,
             run: None,
+            bounds: OnceLock::new(),
         })
     }
 
@@ -767,6 +795,7 @@ impl DisplayList {
     pub fn wrap_since(&mut self, start: usize, push: DisplayItem) {
         assert!(push.is_push(), "wrapping needs a push");
         let start = start.min(self.items.len());
+        self.bounds.take();
         self.items.insert(start, push);
         self.items.push(DisplayItem::Pop);
     }
@@ -777,12 +806,14 @@ impl DisplayList {
             !item.is_push() && item != DisplayItem::Pop,
             "only drawing items are inserted"
         );
+        self.bounds.take();
         self.items.insert(index.min(self.items.len()), item);
     }
 
     /// Appends all items of `other` (which must be balanced).
     pub fn append(&mut self, other: &DisplayList) {
         assert_eq!(other.depth, 0, "appended display list must be balanced");
+        self.bounds.take();
         self.items.extend_from_slice(&other.items);
     }
 

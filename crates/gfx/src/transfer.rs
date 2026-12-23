@@ -337,7 +337,7 @@ impl ListEncoder {
         // Send only what changed since the previous frame.
         let last = self.last.take();
         out.items = match &last {
-            Some(last) => self.changes(last.items(), list.items(), &mut out),
+            Some(last) => self.changes(last.items(), list.items(), MAX_RESYNCS, &mut out),
             None => self.items(list, &mut out),
         };
         self.unchanged = last.is_some_and(|last| {
@@ -423,17 +423,17 @@ impl ListEncoder {
     }
 
     /// `new` as changes of `old`, the list in its place in the previous
-    /// frame.
+    /// frame. `searches`: how often to look for where they meet again.
     fn changes(
         &mut self,
         old: &[DisplayItem],
         new: &[DisplayItem],
+        mut searches: usize,
         out: &mut WireList,
     ) -> Vec<WireItem> {
         let mut items = Vec::new();
         let (mut i, mut j) = (0, 0);
         let mut suffix = None;
-        let mut searches = 0;
         loop {
             let kept = old[i..]
                 .iter()
@@ -462,7 +462,7 @@ impl ListEncoder {
                     .count()
             });
             let (old_end, new_end) = (old.len() - suffix, new.len() - suffix);
-            if i >= old_end || j >= new_end || searches == MAX_RESYNCS {
+            if i >= old_end || j >= new_end {
                 // (Repeated items can match on both sides of a change:
                 // the end starts after what was kept.)
                 let end = suffix.min(old.len() - i).min(new.len() - j);
@@ -477,17 +477,29 @@ impl ListEncoder {
                 }
                 return items;
             }
-            let mut met = None;
-            if let (DisplayItem::List(a), DisplayItem::List(b)) = (&old[i], &new[j])
-                && (!b.is_run() || {
-                    // (A run put in or taken out before others would have
-                    // each of them sent as changes of its neighbour.)
-                    searches += 1;
-                    let at = *met.insert(self.resync(&old[i..old_end], &new[j..new_end]));
-                    at.0 == at.1
-                })
-            {
-                let inner = self.changes(a.items(), b.items(), out);
+            if let (DisplayItem::List(a), DisplayItem::List(b)) = (&old[i], &new[j]) {
+                // (Lists put in or taken out before others would have each
+                // of them sent as changes of its neighbour.)
+                let at = |list: &Arc<DisplayList>, among: &[DisplayItem]| {
+                    among
+                        .iter()
+                        .take(RESYNC_REACH)
+                        .position(|i| matches!(i, DisplayItem::List(l) if Arc::ptr_eq(l, list)))
+                };
+                if let Some(added) = at(a, &new[j..new_end]) {
+                    for item in &new[j..j + added] {
+                        items.extend(self.item(item, out));
+                    }
+                    j += added;
+                    continue;
+                }
+                if let Some(removed) = at(b, &old[i..old_end]) {
+                    i += removed;
+                    continue;
+                }
+                // (A run is short, and often moves as a whole.)
+                let searches = if b.is_run() { RUN_RESYNCS } else { MAX_RESYNCS };
+                let inner = self.changes(a.items(), b.items(), searches, out);
                 items.push(WireItem::Patch {
                     from: position(i),
                     items: inner,
@@ -496,10 +508,14 @@ impl ListEncoder {
                 j += 1;
                 continue;
             }
-            let (removed, added) = met.unwrap_or_else(|| {
-                searches += 1;
+            let found = if searches > 0 {
                 self.resync(&old[i..old_end], &new[j..new_end])
-            });
+            } else {
+                None
+            };
+            // (Looking in vain costs the most: items that all moved.)
+            searches = searches.saturating_sub(if found.is_some() { 1 } else { 8 });
+            let (removed, added) = found.unwrap_or((1, 1));
             for item in &new[j..j + added] {
                 items.extend(self.item(item, out));
             }
@@ -509,9 +525,8 @@ impl ListEncoder {
     }
 
     /// Where two lists that differ at their start meet again: the number of
-    /// items to skip in each (the fewest, one of each if there is no such
-    /// place near).
-    fn resync(&mut self, old: &[DisplayItem], new: &[DisplayItem]) -> (usize, usize) {
+    /// items to skip in each (the fewest; `None`: no such place near).
+    fn resync(&mut self, old: &[DisplayItem], new: &[DisplayItem]) -> Option<(usize, usize)> {
         for skipped in 1..=2 * RESYNC_REACH {
             // An item changed in place is the usual case: both sides first.
             for d in 0..=skipped / 2 {
@@ -528,12 +543,12 @@ impl ListEncoder {
                         _ => false,
                     });
                     if met {
-                        return (a, b);
+                        return Some((a, b));
                     }
                 }
             }
         }
-        (1, 1)
+        None
     }
 
     /// Whether two items are drawn the same, images compared by content.
@@ -787,8 +802,10 @@ impl ListEncoder {
 /// How far apart (in items) two frames' lists may meet again after a change
 /// ([`ListEncoder::resync`]).
 const RESYNC_REACH: usize = 16;
-/// Most changes sent apart in one list: the rest is sent as one.
+/// Changes in one list after which its items are compared one to one.
 const MAX_RESYNCS: usize = 256;
+/// [`MAX_RESYNCS`] of a run.
+const RUN_RESYNCS: usize = 32;
 
 fn position(i: usize) -> u32 {
     // (Lists have at most `MAX_ITEMS`: the decoder refuses others.)

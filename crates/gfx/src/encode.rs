@@ -6,7 +6,7 @@ use vello::peniko::{self, Color as PColor, ColorStop, Extend, Fill, Gradient, Mi
 
 use crate::display_list::{
     BlendMode, Border, BoxShadow, Brush, DisplayItem, DisplayList, FillRule, GlyphRun,
-    GradientKind, ImageSmoothing, LineCap, LineJoin, Shape, StrokeStyle,
+    GradientKind, ImageSmoothing, LineCap, LineJoin, ListBounds, Shape, StrokeStyle,
 };
 use crate::geom::{Affine, Color, CornerRadii, Point, Rect, Vec2};
 use crate::image::Image;
@@ -624,9 +624,14 @@ fn showing(
         let shows = !moving.is_empty()
             || !clipped
                 && match item {
-                    DisplayItem::List(l) if nesting < MAX_LIST_NESTING => {
-                        showing(l.items(), transform, view, nesting + 1, None)
-                    }
+                    DisplayItem::List(l) => match l.bounds() {
+                        ListBounds::Nowhere => false,
+                        ListBounds::Within(b) if !may_show(b, transform, view) => false,
+                        _ => {
+                            nesting >= MAX_LIST_NESTING
+                                || showing(l.items(), transform, view, nesting + 1, None)
+                        }
+                    },
                     DisplayItem::RemoteFrame { rect, .. } => may_show(kr(*rect), transform, view),
                     other => item_bounds(other).is_none_or(|b| may_show(b, transform, view)),
                 };
@@ -685,6 +690,16 @@ pub fn difference(a: &DisplayList, b: &DisplayList, area: Rect) -> Difference {
             })
             .collect(),
     )
+}
+
+/// Where the items of a list draw (see [`DisplayList::bounds`]).
+pub(crate) fn list_bounds(items: &[DisplayItem]) -> ListBounds {
+    let everywhere = kurbo::Rect::new(-1e30, -1e30, 1e30, 1e30);
+    let mut bounds = None;
+    if !add_drawn(items, kurbo::Affine::IDENTITY, everywhere, 1, &mut bounds) {
+        return ListBounds::Unknown;
+    }
+    bounds.map_or(ListBounds::Nowhere, ListBounds::Within)
 }
 
 /// Adds where `items` draw within `view` to `bounds`; false if unknown.
@@ -890,10 +905,14 @@ fn drawn_bounds(
                 add(view, &mut bounds);
             }
             DisplayItem::List(l) => {
-                if nesting < MAX_LIST_NESTING
-                    && let Some(b) = drawn_bounds(l.items(), transform, view, nesting + 1)
-                {
-                    add(b, &mut bounds);
+                if nesting < MAX_LIST_NESTING {
+                    match l.bounds() {
+                        ListBounds::Unknown => add(view, &mut bounds),
+                        ListBounds::Nowhere => {}
+                        ListBounds::Within(b) => {
+                            add(transform.transform_rect_bbox(b), &mut bounds);
+                        }
+                    }
                 }
             }
             other => {
