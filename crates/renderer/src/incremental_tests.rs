@@ -24,6 +24,16 @@ pub(crate) struct Page {
     pub(crate) dom: Dom,
     pub(crate) document: NodeId,
     fonts: Rc<RefCell<FontContext>>,
+    scanned: Scanned,
+}
+
+/// The paint scans of a page so far, each of the changes only.
+#[derive(Default)]
+struct Scanned {
+    memo: rustomium_layout::ScanMemo,
+    boxes: std::collections::HashMap<NodeId, rustomium_layout::ShiftBox>,
+    /// What the last frame showed (scanned in full).
+    items: Vec<rustomium_layout::PaintedItem>,
 }
 
 impl Page {
@@ -66,6 +76,7 @@ impl Page {
             dom,
             document,
             fonts,
+            scanned: Scanned::default(),
         }
     }
 
@@ -126,6 +137,25 @@ impl Page {
                 full.dump(&self.dom)
             );
         }
+        // The scan of what changed, put into the last one, is a full scan.
+        let viewport = rustomium_layout::Rect::new(0.0, 0.0, 800.0, 600.0);
+        let last = &mut self.scanned;
+        let changes = incremental.paint_scan_changes(Some(viewport), &mut last.memo);
+        let scan = incremental.paint_scan(Some(viewport));
+        for n in &changes.gone {
+            last.boxes.remove(n);
+        }
+        last.boxes
+            .extend(changes.boxes.iter().map(|b| (b.node, *b)));
+        let boxes = scan.boxes.iter().map(|b| (b.node, *b)).collect();
+        assert_eq!(last.boxes, boxes, "{what}: boxes scanned");
+        for item in &scan.items {
+            assert!(
+                changes.items.contains(item) || last.items.contains(item),
+                "{what}: {item:?} is new and was not reported"
+            );
+        }
+        last.items = scan.items;
         // Element boxes hold the engine's shared values (animations and
         // paint-only changes patch fragments by pointer). Except the table
         // box of a table with captions whose position, `z-index` or
@@ -1121,6 +1151,17 @@ fn unchanged_flow_is_painted_from_kept_runs() {
     set_inline_style(&mut p.dom, mid, &[("color", "red", false)]);
     p.check("colour");
     let after = p.runs();
+    // (So does the scan for the performance timeline.)
+    let changes = {
+        let tree = p.engine.ensure_layout(&p.dom, p.document);
+        p.scanned.memo.clear();
+        tree.paint_scan_changes(None, &mut p.scanned.memo);
+        set_inline_style(&mut p.dom, mid, &[("color", "lime", false)]);
+        let tree = p.engine.ensure_layout(&p.dom, p.document);
+        tree.paint_scan_changes(None, &mut p.scanned.memo)
+    };
+    assert!(changes.boxes.len() < 80, "{}", changes.boxes.len());
+    p.scanned = Scanned::default();
     let changed = after.len() - same(&again, &after);
     assert!((1..=4).contains(&changed), "{changed} of {}", after.len());
     // A new block above the others at the same places, one removed.

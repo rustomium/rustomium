@@ -442,10 +442,16 @@ pub struct PaintedFrame {
     pub unchanged: bool,
     /// The viewport (document coordinates).
     pub viewport: RectF,
+    /// `content` and `boxes` leave out what is as it was in the frame of
+    /// the key asked about.
+    pub partial: bool,
     /// The painted content, in painting order (when asked for).
     pub content: Vec<PaintedContent>,
     /// The elements' boxes.
     pub boxes: Vec<PaintedBox>,
+    /// In a partial frame: elements that may have had a box in the frame
+    /// before and have none now.
+    pub gone: Vec<NodeId>,
 }
 /// One element's ResizeObserver box sizes, in CSS px.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]

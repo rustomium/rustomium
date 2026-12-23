@@ -337,6 +337,10 @@ pub(crate) struct Engine {
     pub(crate) hidden_resolves: u64,
     /// Display items of stacking contexts kept between paints.
     pub(crate) paint_cache: rustomium_paint::PaintCache,
+    /// The last frame looked at for the performance timeline: its key, what
+    /// the content in it depended on, its blocks (see
+    /// [`Engine::painted`]).
+    pub(crate) scanned: (u64, Option<u64>, rustomium_layout::ScanMemo),
     /// Vector content (SVG) kept between paints.
     vectors: RefCell<crate::svg::VectorCache>,
     /// Inside [`Engine::paint`] (layouts there are not forced by scripts).
@@ -459,6 +463,7 @@ impl Engine {
             drop(cache);
             e.paint_cache.clear();
             e.vectors = RefCell::default();
+            e.scanned = Default::default();
         });
         released
     }
@@ -608,6 +613,7 @@ impl Engine {
             hidden_cache: None,
             hidden_resolves: 0,
             paint_cache: rustomium_paint::PaintCache::new(),
+            scanned: Default::default(),
             vectors: RefCell::default(),
             painting: false,
             check: crate::style_check::Journal::default(),

@@ -375,7 +375,7 @@ pub fn update_rendering(vm: &mut Vm) -> JsResult<()> {
         let now = realm_time(&env, realm, clock);
         let mut batch: Vec<Value> = Vec::new();
         {
-            let (key, measured, content) = {
+            let (key, content) = {
                 let mut st = env.state.borrow_mut();
                 let w = st.timeline.window(realm);
                 if w.document.is_some_and(|d| d != document) {
@@ -390,14 +390,22 @@ pub fn update_rendering(vm: &mut Vm) -> JsResult<()> {
                 // What shows is not looked at once the paint entries are
                 // out (a scroll then takes no scan of the page).
                 let content = !(w.first_paint && w.first_contentful_paint && w.lcp_done);
-                (w.key, w.measured, content)
+                // (Until something contentful is painted, every frame is
+                // looked at in full: a `<canvas>` counts from when it has a
+                // context.)
+                let key = if w.measured && w.first_contentful_paint {
+                    w.key
+                } else {
+                    0
+                };
+                (key, content)
             };
             let painted = host.as_ref().and_then(|h| {
                 let dom = env.dom.borrow();
                 if !dom.contains(document) {
                     return None;
                 }
-                h.painted(&dom, document, if measured { key } else { 0 }, content)
+                h.painted(&dom, document, key, content)
             });
             if let Some(frame) = painted {
                 if frame.unchanged {
@@ -693,7 +701,13 @@ fn frame_entries(
         if let Some(l) = &lcp {
             w.lcp_size = l.0;
         }
-        w.boxes.clear();
+        if frame.partial {
+            for n in &frame.gone {
+                w.boxes.remove(n);
+            }
+        } else {
+            w.boxes.clear();
+        }
         w.boxes.extend(frame.boxes.iter().map(|b| (b.node, *b)));
         w.viewport = frame.viewport;
         w.measured = true;
