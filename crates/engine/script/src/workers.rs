@@ -394,12 +394,11 @@ fn run_module(
     url: &str,
 ) -> Result<(), Throw> {
     vm.script_path = url.to_owned();
-    let linked = vm.add_module(url.to_owned(), source).and_then(|m| {
-        *s.creator_policies.borrow_mut() = Some(creator.clone());
-        let r = vm.link_module(m);
-        *s.creator_policies.borrow_mut() = None;
-        r.map(|()| m)
-    });
+    // (Adding a module loads what it imports.)
+    *s.creator_policies.borrow_mut() = Some(creator.clone());
+    let added = vm.add_module(url.to_owned(), source);
+    *s.creator_policies.borrow_mut() = None;
+    let linked = added.and_then(|m| vm.link_module(m).map(|()| m));
     match linked.and_then(|m| vm.evaluate_module(m)) {
         Ok(promise) => {
             vm.root(&promise);

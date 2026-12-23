@@ -159,7 +159,7 @@ pub(crate) struct Shared {
     /// them: what they import is requested with the same. Only where there
     /// is a Content Security Policy.
     script_metadata: RefCell<std::collections::HashMap<String, Metadata>>,
-    /// While a worker's main module is linked: the policies of its creator,
+    /// While what a worker's main module imports is loaded: the policies of its creator,
     /// which decide about its static imports (`worker-src`).
     pub(crate) creator_policies: RefCell<Option<csp::PolicyList>>,
     /// The import map's `integrity` (module URL, integrity metadata).
@@ -688,6 +688,8 @@ impl Shared {
                 );
                 return Err(self.module_fetch_failed(&url));
             }
+            // (Its creator does not hear about redirects from here.)
+            guard = list.guard(&request, Default::default()).map(Box::new);
         } else if policy {
             let effective = module_directive(json);
             let request = self.metadata_of_import(referrer, &metadata);

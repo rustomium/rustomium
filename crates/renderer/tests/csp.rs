@@ -207,6 +207,20 @@ fn page(policy: &str, html: &str) -> Files {
                 "text/javascript",
                 b"postMessage('worker'); fetch('/from-worker.txt').then(() => postMessage('ok'), (e) => postMessage(e.name));".to_vec(),
             ),
+            // Module workers: the page's policy decides about what they import.
+            "js" if path == "/imports.js" => (
+                "text/javascript",
+                b"import '/empty.js'; postMessage('imported');".to_vec(),
+            ),
+            "js" if path == "/imports-cdn.js" => (
+                "text/javascript",
+                b"import '/to-cdn/empty.js'; postMessage('imported from the cdn');".to_vec(),
+            ),
+            "js" if path == "/imports-data.js" => (
+                "text/javascript",
+                b"import 'data:text/javascript,1'; postMessage('imported data');".to_vec(),
+            ),
+            "js" if path == "/empty.js" => ("text/javascript", Vec::new()),
             "js" => ("text/javascript", b"window.ran = (window.ran || 0) + 1;".to_vec()),
             "vtt" => ("text/vtt", b"WEBVTT\n".to_vec()),
             "txt" => ("text/plain", b"text".to_vec()),
@@ -268,6 +282,11 @@ fn only_what_the_policy_allows_is_requested() {
   new EventSource(cdn + '/events').onerror = () => got.push('events error');
   const w = new Worker('/worker.js');
   w.onmessage = (e) => got.push('worker says ' + e.data);
+  for (const name of ['/imports.js', '/imports-cdn.js', '/imports-data.js']) {
+    const m = new Worker(name, { type: 'module' });
+    m.onmessage = (e) => got.push('module worker ' + e.data);
+    m.onerror = () => got.push('module worker error');
+  }
   const blob = new Worker(URL.createObjectURL(new Blob(['postMessage(1)'])));
   blob.onerror = () => got.push('blob worker error');
   import('/module.js').then(() => got.push('import ok'), (e) => got.push('import ' + e.name));
@@ -331,6 +350,9 @@ fn only_what_the_policy_allows_is_requested() {
             "import ok",
             "media-src cdn/evil.mp4",
             "media-src cdn/evil.vtt",
+            "module worker error",
+            "module worker error",
+            "module worker imported",
             "object-src cdn/evil-object.html",
             "ran 3",
             "script-src-elem /to-cdn/lib.js",
