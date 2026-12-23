@@ -72509,7 +72509,6 @@ dom/events/event-global-extra.window.html#window.event and moving an element pos
 dom/events/event-global-extra.window.html#window.event for constructors from another global: EventTarget
 dom/events/event-global-extra.window.html#window.event for constructors from another global: XMLHttpRequest
 dom/events/event-global-extra.window.html#window.event should not be affected by nodes moving post-dispatch
-dom/events/event-global-is-still-set-when-coercing-beforeunload-result.html#window.event is still set when 'beforeunload' result is coerced to string
 dom/events/event-global-is-still-set-when-reporting-exception-onerror.html#window.onerror handler restores window.event after it reports an exception
 dom/events/event-global.html#window.event is undefined if the target is in a shadow tree (event dispatched inside shadow tree)
 dom/events/event-global.html#window.event is undefined inside window.onerror if the target is in a shadow tree (ErrorEvent dispatched inside shadow tree)
@@ -96860,13 +96859,10 @@ navigation-api/navigation-methods/reload-service-worker-fetch-event.html#reload(
 navigation-api/navigation-methods/return-value/back-204-205-download.html#back() promises to 204s never settle
 navigation-api/navigation-methods/return-value/back-204-205-download.html#back() promises to 205s never settle
 navigation-api/navigation-methods/return-value/back-204-205-download.html#back() promises to Content-Disposition: attachment responses never settle
-navigation-api/navigation-methods/return-value/back-beforeunload.html#back() inside onbeforeunload
 navigation-api/navigation-methods/return-value/back-forward-opaque-origin.html#navigation.back()/forward() in an opaque origin iframe
-navigation-api/navigation-methods/return-value/forward-beforeunload.html#forward() inside onbeforeunload
 navigation-api/navigation-methods/return-value/navigate-204-205-download.html#navigate() promises to 204s never settle
 navigation-api/navigation-methods/return-value/navigate-204-205-download.html#navigate() promises to 205s never settle
 navigation-api/navigation-methods/return-value/navigate-204-205-download.html#navigate() promises to Content-Disposition: attachment responses never settle
-navigation-api/navigation-methods/return-value/navigate-beforeunload.html#navigate() inside onbeforeunload
 navigation-api/navigation-methods/return-value/navigate-file-url.html
 navigation-api/navigation-methods/return-value/navigate-file-url.html#navigate() to a file: URL
 navigation-api/navigation-methods/return-value/navigate-initial-about-blank.html#navigate() in initial about:blank document
@@ -96876,15 +96872,10 @@ navigation-api/navigation-methods/return-value/navigate-javascript-url.html#navi
 navigation-api/navigation-methods/return-value/navigate-opaque-origin.html#navigation.navigate() in an opaque origin iframe
 navigation-api/navigation-methods/return-value/navigate-pagehide.html
 navigation-api/navigation-methods/return-value/navigate-pagehide.html#navigate() inside onpagehide
-navigation-api/navigation-methods/return-value/navigate-rejection-order-beforeunload-unserializablestate.html#navigate() with an unserializable state inside onbeforeunload "DataCloneError", not "InvalidStateError"
-navigation-api/navigation-methods/return-value/navigate-rejection-order-invalidurl-beforeunload.html#navigate() with an invalid URL inside onbeforeunload throws "SyntaxError", not "InvalidStateError"
 navigation-api/navigation-methods/return-value/navigate-unserializable-state.html#navigate() with an unserializable state (SharedArrayBuffer)
-navigation-api/navigation-methods/return-value/reload-beforeunload.html#reload() inside onbeforeunload
 navigation-api/navigation-methods/return-value/reload-pagehide.html
 navigation-api/navigation-methods/return-value/reload-pagehide.html#reload() inside onpagehide
-navigation-api/navigation-methods/return-value/reload-rejection-order-beforeunload-unserializablestate.html#reload() with an unserializable state inside onbeforeunload throws "DataCloneError", not "InvalidStateError"
 navigation-api/navigation-methods/return-value/reload-unserializable-state.html#reload() with an unserializable state (SharedArrayBuffer)
-navigation-api/navigation-methods/return-value/traverseTo-beforeunload.html#traverseTo() inside onbeforeunload
 navigation-api/navigation-methods/sandboxing-back-parent.html
 navigation-api/navigation-methods/sandboxing-back-parent.html#A sandboxed iframe cannot navigate its parent via its own navigation object by using back()
 navigation-api/navigation-methods/sandboxing-back-sibling.html
