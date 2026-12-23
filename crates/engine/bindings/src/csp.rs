@@ -832,6 +832,12 @@ pub(crate) fn sweep(state: &RefCell<LoopState>, dom: &Dom) {
 /// Queues the violations of `verdict`; returns whether it blocks.
 /// `blocked` is the URL or keyword of the violation, `sample` the code at
 /// fault, `what` what the console says was refused.
+/// The origin of `target` if it is not that of `url`.
+fn other_origin(url: &str, target: &str) -> Option<String> {
+    let target = crate::frames::origin_of_url(target, None);
+    (crate::frames::origin_of_url(url, None) != target).then_some(target)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn report(
     env: &Env,
@@ -849,7 +855,15 @@ fn report(
     }
     let url = url_of(env, owner);
     let document_url = rustomium_csp::reported_url(&url);
-    let blocked = rustomium_csp::reported_url(blocked);
+    let mut blocked = rustomium_csp::reported_url(blocked);
+    // (What a cross-origin frame was sent to is not for the page to know
+    // beyond its origin, as in Chrome.)
+    if matches!(effective, Effective::FrameSrc | Effective::ObjectSrc)
+        && blocked.starts_with("http")
+        && let Some(origin) = other_origin(&url, &blocked)
+    {
+        blocked = origin;
+    }
     for hit in &verdict.hits {
         let Some(policy) = list.policies.get(hit.policy as usize) else {
             continue;

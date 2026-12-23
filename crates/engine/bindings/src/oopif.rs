@@ -460,6 +460,9 @@ pub(crate) fn navigate_frame(vm: &mut Vm, w: &WindowInfo, frame: NodeId, url: &s
         }
         return false;
     }
+    if let Some(x) = env.windows.borrow().iter().find(|x| x.global == w.global) {
+        url.clone_into(&mut x.remote_url.borrow_mut());
+    }
     if current != 0 {
         push(
             &env,

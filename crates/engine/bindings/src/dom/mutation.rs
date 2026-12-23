@@ -58,6 +58,13 @@ fn after_insert(vm: &mut Vm, nodes: &[NodeId]) -> JsResult<()> {
             if !d.contains(n) || !d.is_connected(n) {
                 continue;
             }
+            // A script that was inserted empty runs once it has some text.
+            if let Some(p) = d.parent(n)
+                && d.is_html_element(p, "script")
+                && !out.contains(&p)
+            {
+                out.push(p);
+            }
             for x in d.descendants(n) {
                 if d.is_html_element(x, "script") {
                     out.push(x);

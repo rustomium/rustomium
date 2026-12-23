@@ -138,6 +138,12 @@ pub struct WindowInfo {
     /// The window id of an out-of-process frame (0: the frame's document
     /// is in this renderer): its document runs in another process.
     pub remote: Cell<u64>,
+    /// The URL an out-of-process frame was last sent to from here (its own
+    /// navigations are not known).
+    pub remote_url: RefCell<String>,
+    /// It shows the error document of a refused navigation: any other
+    /// navigation loads something, also to another place of the same URL.
+    pub refused: Cell<bool>,
     /// An `<object>` whose data could not be shown as a document: it shows
     /// its fallback content, and its document is neither exposed nor
     /// rendered.

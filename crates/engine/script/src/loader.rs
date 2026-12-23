@@ -2242,6 +2242,14 @@ pub(crate) fn run_one_task(vm: &mut Vm, s: &Rc<Shared>) -> JsResult<bool> {
     rustomium_bindings::storage::pump(vm);
     // Messages from workers and other agents become tasks.
     rustomium_bindings::workers::pump(vm);
+    // Violations of a policy were queued before what follows from them: a
+    // refused frame's `load`, whose handler may navigate it again and again.
+    if rustomium_bindings::reporting::has_reports(&s.env)
+        && rustomium_bindings::reporting::deliver(vm)?
+    {
+        microtask_checkpoint(vm, s)?;
+        return Ok(true);
+    }
     let task = {
         let mut st = s.state.borrow_mut();
         // `load` waits for async scripts (and the embedder's subresources);
@@ -2300,9 +2308,7 @@ pub(crate) fn run_one_task(vm: &mut Vm, s: &Rc<Shared>) -> JsResult<bool> {
         microtask_checkpoint(vm, s)?;
         return Ok(true);
     }
-    if rustomium_bindings::view::deliver_net_failures(vm)?
-        || rustomium_bindings::reporting::deliver(vm)?
-    {
+    if rustomium_bindings::view::deliver_net_failures(vm)? {
         microtask_checkpoint(vm, s)?;
         return Ok(true);
     }

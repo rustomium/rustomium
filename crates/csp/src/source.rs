@@ -362,6 +362,8 @@ pub fn matches_list(list: &[Source], url: &Url, origin: &SelfOrigin, redirected:
 
 /// "Does nonce match source list".
 pub fn nonce_matches(list: &[Source], nonce: &str) -> bool {
+    // (As browsers do.)
+    let nonce = nonce.trim_matches(|c: char| c.is_ascii_whitespace());
     !nonce.is_empty()
         && list
             .iter()

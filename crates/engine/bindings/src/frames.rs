@@ -498,6 +498,8 @@ pub fn connect_frame(vm: &mut Vm, frame: NodeId) {
         provisional: std::cell::Cell::new(false),
         id: std::cell::Cell::new(0),
         remote: std::cell::Cell::new(0),
+        remote_url: std::cell::RefCell::default(),
+        refused: std::cell::Cell::new(false),
         fallback: std::cell::Cell::new(false),
         domain: std::cell::RefCell::new(None),
     });
@@ -602,7 +604,13 @@ pub fn process_frame_attributes(vm: &mut Vm, frame: NodeId, initial: bool) {
     }
     match url {
         Some(mut u) if u != "about:blank" => {
-            if crate::csp::frame(&env, frame, &mut u) {
+            let same_document = !initial && goes_to_fragment(&env, &w, &u);
+            if same_document && w.remote.get() == 0 {
+                let current = document_url(&env, &w).unwrap_or_default();
+                navigate_frame_fragment(vm, &w, &current, &u);
+                return;
+            }
+            if !same_document && crate::csp::frame(&env, frame, &mut u) {
                 crate::oopif::navigate_frame(vm, &w, frame, "about:blank");
                 refuse_frame(vm, frame, &u);
                 return;
@@ -683,6 +691,7 @@ fn set_frame_document(
     };
     update_window(&env, w.global, |w| {
         w.document.set(Some(doc));
+        w.refused.set(false);
         *w.origin.borrow_mut() = origin.to_owned();
         w.sandbox.set(sandbox);
     });
@@ -713,6 +722,7 @@ pub fn refuse_frame(vm: &mut Vm, frame: NodeId, url: &str) {
     if let Some(w) = window_for_frame(&env(vm), frame) {
         update_window(&env(vm), w.global, |w| {
             *w.origin.borrow_mut() = opaque_origin();
+            w.refused.set(true);
         });
     }
 }
@@ -1264,21 +1274,13 @@ pub fn navigate_frame_with(
         return;
     }
     // A fragment navigation stays in the document (and its Window).
-    let current = w.document.get().and_then(|d| {
-        env.dom
-            .borrow()
-            .document_data(d)
-            .and_then(|d| d.url.as_deref().map(str::to_owned))
-    });
-    if let Some(current) = current
-        && !params.cross_document
-        && href.contains('#')
-        && strip_fragment(&current) == strip_fragment(&href)
-    {
+    let same_document = !params.cross_document && goes_to_fragment(&env, &w, &href);
+    if same_document && w.remote.get() == 0 {
+        let current = document_url(&env, &w).unwrap_or_default();
         navigate_frame_fragment(vm, &w, &current, &href);
         return;
     }
-    if crate::csp::frame(&env, frame, &mut href) {
+    if !same_document && crate::csp::frame(&env, frame, &mut href) {
         crate::oopif::navigate_frame(vm, &w, frame, "about:blank");
         refuse_frame(vm, frame, &href);
         return;
@@ -1312,6 +1314,25 @@ pub fn navigate_frame_with(
         // the frame still fires `load`.
         crate::state::FrameLoad::Failed => show_error_document(vm, frame, &href),
     }
+}
+
+/// The URL of the document of the window `w`.
+fn document_url(env: &Env, w: &WindowInfo) -> Option<String> {
+    let dom = env.dom.borrow();
+    let url = dom.document_data(w.document.get()?)?.url.as_deref()?;
+    Some(url.to_owned())
+}
+
+/// Whether `url` is a place in the document the frame window `w` shows: such
+/// a navigation loads nothing, and no policy has a say in it.
+fn goes_to_fragment(env: &Env, w: &WindowInfo, url: &str) -> bool {
+    if !url.contains('#') || w.refused.get() {
+        return false;
+    }
+    if w.remote.get() != 0 {
+        return strip_fragment(&w.remote_url.borrow()) == strip_fragment(url);
+    }
+    document_url(env, w).is_some_and(|u| strip_fragment(&u) == strip_fragment(url))
 }
 
 fn strip_fragment(url: &str) -> &str {
