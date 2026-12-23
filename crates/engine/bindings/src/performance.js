@@ -47,9 +47,9 @@
     for (const k of names) r[k] = o[k];
     return r;
   };
-  // DOMHighResTimeStamp values are coarsened to 5 µs (cross-origin
-  // isolated: 5 µs too; https://w3c.github.io/hr-time/#clock-resolution).
-  const coarse = (t) => Math.round(t * 200) / 200;
+  // The times of entries are coarsened as those of performance.now(): what
+  // happened before a call of it is not later than what it returns.
+  const coarse = (t) => Math.floor(t * 10 + 1e-6) * 0.1;
 
   // ------------------------------------------------------------ PerformanceEntry
   class PerformanceEntry {
