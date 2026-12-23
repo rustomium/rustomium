@@ -337,6 +337,8 @@ pub(crate) struct Engine {
     pub(crate) hidden_resolves: u64,
     /// Display items of stacking contexts kept between paints.
     pub(crate) paint_cache: rustomium_paint::PaintCache,
+    /// Vector content (SVG) kept between paints.
+    vectors: RefCell<crate::svg::VectorCache>,
     /// Inside [`Engine::paint`] (layouts there are not forced by scripts).
     painting: bool,
     /// Restyle / relayout verification bookkeeping (see
@@ -454,6 +456,9 @@ impl Engine {
             let mut cache = e.layout_cache.borrow_mut();
             released += cache.kept_size().memo_bytes;
             cache.drop_memos();
+            drop(cache);
+            e.paint_cache.clear();
+            e.vectors = RefCell::default();
         });
         released
     }
@@ -603,6 +608,7 @@ impl Engine {
             hidden_cache: None,
             hidden_resolves: 0,
             paint_cache: rustomium_paint::PaintCache::new(),
+            vectors: RefCell::default(),
             painting: false,
             check: crate::style_check::Journal::default(),
         }
@@ -2064,16 +2070,28 @@ impl Engine {
         let webgl = webgl.borrow();
         let raster = Images(&self.images, &self.css_images, &canvases, &webgl);
         // Inline `<svg>` and SVG images paint as vectors.
-        let provider = crate::svg::Provider::new(
-            &raster,
-            dom,
-            document,
-            self.styles.as_ref(),
-            &self.fonts,
-            &self.css_images,
-            self.viewport.scale,
-        )
-        .with_pdf(self.pdf.as_deref());
+        let new_provider = || {
+            crate::svg::Provider::new(
+                &raster,
+                dom,
+                document,
+                self.styles.as_ref(),
+                &self.fonts,
+                &self.css_images,
+                self.viewport.scale,
+            )
+            .with_pdf(self.pdf.as_deref())
+        };
+        let mut provider = new_provider();
+        if paint_cache_enabled() {
+            self.vectors.borrow_mut().begin(
+                dom,
+                document,
+                self.layout_generation,
+                self.viewport.scale,
+            );
+            provider = provider.with_vectors(&self.vectors);
+        }
         if let Some(pdf) = &self.pdf {
             pdf.set_near(pdf.pages_near(self.scroll.1, self.viewport.height));
         }
@@ -2107,6 +2125,11 @@ impl Engine {
         };
         if crate::style_check::paint_enabled() {
             // (The kept items against a paint without them.)
+            let provider = new_provider();
+            let options = PaintOptions {
+                images: Some(&provider),
+                ..options
+            };
             let fresh = rustomium_paint::paint_with_options(tree, options);
             self.check
                 .report_paint(dom, rustomium_paint::first_difference(&list, &fresh));

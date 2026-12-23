@@ -1149,6 +1149,83 @@ fn unchanged_flow_is_painted_from_kept_runs() {
     assert_eq!(mismatches, 0);
 }
 
+/// Inline SVG is rendered again only when something it is drawn from
+/// changed.
+#[test]
+fn unchanged_inline_svg_is_not_rendered_again() {
+    let mut p = Page::new(
+        "<style>#s { color: red } .big circle { r: 4px }</style>\
+         <svg width=0 height=0><defs><g id=shape><rect id=r width=5 height=5 /></g></defs></svg>\
+         <svg id=s width=20 height=20><use href=#shape /><circle id=c r=2 fill=currentColor /></svg>\
+         <svg width=20 height=20><circle r=3 /></svg><p id=t>text</p>",
+    );
+    fn vectors(p: &mut Page) -> Vec<std::sync::Arc<rustomium_gfx::DisplayList>> {
+        fn walk(
+            list: &rustomium_gfx::DisplayList,
+            out: &mut Vec<std::sync::Arc<rustomium_gfx::DisplayList>>,
+        ) {
+            for item in list.items() {
+                match item {
+                    rustomium_gfx::DisplayItem::List(l) if l.is_run() => walk(l, out),
+                    rustomium_gfx::DisplayItem::List(l) => out.push(l.clone()),
+                    _ => {}
+                }
+            }
+        }
+        let list = p.engine.paint(&p.dom, p.document).list;
+        let mut out = Vec::new();
+        walk(&list, &mut out);
+        out
+    }
+    let kept = |a: &[std::sync::Arc<_>], b: &[std::sync::Arc<_>]| -> Vec<bool> {
+        assert_eq!(a.len(), b.len());
+        a.iter()
+            .zip(b)
+            .map(|(a, b)| std::sync::Arc::ptr_eq(a, b))
+            .collect()
+    };
+    let a = vectors(&mut p);
+    assert_eq!(a.len(), 2, "{a:?}");
+    let t = p.id("t");
+    set_inline_style(&mut p.dom, t, &[("color", "blue", false)]);
+    p.check("elsewhere");
+    let b = vectors(&mut p);
+    assert_eq!(kept(&a, &b), [true, true]);
+    // An inherited colour.
+    let s = p.id("s");
+    set_inline_style(&mut p.dom, s, &[("color", "blue", false)]);
+    p.check("colour");
+    let c = vectors(&mut p);
+    assert_eq!(kept(&b, &c), [false, true]);
+    assert_ne!(b[0], c[0]);
+    // An element it refers to by id: its style, then an attribute.
+    let r = p.id("r");
+    set_inline_style(&mut p.dom, r, &[("fill", "lime", false)]);
+    p.check("fill of the used shape");
+    let d = vectors(&mut p);
+    assert_ne!(c[0], d[0]);
+    p.dom.set_attribute(r, "width", "9");
+    p.check("attribute of the used shape");
+    let e = vectors(&mut p);
+    assert_ne!(d[0], e[0]);
+    // Another element gets the id.
+    let shape = p.id("shape");
+    p.dom.set_attribute(shape, "id", "other");
+    p.check("id gone");
+    let f = vectors(&mut p);
+    assert_ne!(e[0], f[0]);
+    // A selector.
+    p.dom.set_attribute(s, "class", "big");
+    p.check("rule");
+    assert_ne!(f[0], vectors(&mut p)[0]);
+    let c = p.id("c");
+    let parent = p.dom.parent(c).unwrap();
+    p.dom.remove_child(parent, c).unwrap();
+    p.check("removed");
+    let (_, mismatches) = crate::style_check::paint_counts();
+    assert_eq!(mismatches, 0);
+}
+
 #[test]
 fn anonymous_table_objects_after_dom_changes() {
     let mut p = Page::new(
