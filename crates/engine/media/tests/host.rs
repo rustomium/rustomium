@@ -136,6 +136,7 @@ fn players_are_brokered_and_keys_are_capabilities() {
         video: false,
         play: false,
         mse: false,
+        csp: None,
     }));
     loop {
         match r.client.recv_timeout(WAIT) {

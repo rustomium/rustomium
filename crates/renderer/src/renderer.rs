@@ -471,6 +471,9 @@ impl FrameTrace {
 struct Renderer {
     /// Markup for the next internal page navigation (`NavigateHtml`).
     internal_html: Option<String>,
+    /// What the redirects of the next navigation are checked against, if it
+    /// is to this URL.
+    navigation_guard: Option<(String, Box<rustomium_csp::Guard>)>,
     out: Sender<FromRenderer>,
     resources: Resources,
     loader: Loader,
@@ -599,6 +602,7 @@ impl Renderer {
         let task_results = loader.task_results();
         Renderer {
             internal_html: None,
+            navigation_guard: None,
             out,
             resources,
             loader,
@@ -987,6 +991,9 @@ impl Renderer {
                 self.internal_html = Some(html);
                 self.navigate(id, &url);
                 self.internal_html = None;
+            }
+            ToRenderer::NavigationGuard { url, csp } => {
+                self.navigation_guard = Some((url, csp));
             }
             ToRenderer::NavigatePost {
                 id,
@@ -2172,6 +2179,7 @@ impl Renderer {
     /// Starts a navigation; `post` is a form submission body and its
     /// content type (POST request).
     fn navigate_with(&mut self, id: NavigationId, url: &str, post: Option<(Vec<u8>, String)>) {
+        let submission = self.navigation_guard.take().filter(|(u, _)| u == url);
         let Ok(url) = Url::parse(url) else {
             return;
         };
@@ -2225,6 +2233,20 @@ impl Renderer {
             );
             return;
         }
+        // A frame's navigations stay within the embedding page's policy.
+        let guard = self.oopif.context.as_ref().and_then(|c| c.csp.clone());
+        let mut url = url;
+        if let Some(g) = &guard {
+            g.upgrade(&mut url);
+            if g.blocks(&url) {
+                self.pending = None;
+                let why = "the embedding page's Content Security Policy".into();
+                let html = pages::error_page(&url.href(), &NetError::Blocked(why));
+                let ctx = self.context();
+                self.commit(Document::from_html(id, generation, url, &html, &ctx), true);
+                return;
+            }
+        }
         self.pending = Some(PendingNavigation {
             id,
             url: url.clone(),
@@ -2232,7 +2254,8 @@ impl Renderer {
         });
         let request = {
             let mut request = FetchRequest::navigate(url.href())
-                .with_cache(self.features.next_cache.unwrap_or_default());
+                .with_cache(self.features.next_cache.unwrap_or_default())
+                .with_csp(guard.or(submission.map(|(_, csp)| csp)));
             // A frame's navigations: the embedding page is the referrer.
             if let Some(c) = &self.oopif.context
                 && !c.referrer.is_empty()
@@ -2393,22 +2416,39 @@ impl Renderer {
             self.request_download_of_response(p.id, &url);
             return;
         }
-        // A frame of another process's page: `X-Frame-Options` as for
-        // in-process frames (against the top-level origin).
-        if let Some(c) = &self.oopif.context
-            && let Some(xfo) = head.headers.get("x-frame-options")
-            && oopif::frame_options_block(&xfo, &url, &c.top_origin)
-        {
+        let policies = rustomium_bindings::policies::Policies::from_headers(&url.href(), &|name| {
+            head.headers.get_combined(name)
+        });
+        // A frame of another process's page: `frame-ancestors`, else
+        // `X-Frame-Options` as for in-process frames (against the
+        // top-level origin).
+        let refused = self.oopif.context.as_ref().and_then(|c| {
+            if policies.csp.overrides_frame_options() {
+                let refused = policies.csp.frame_ancestors(&c.ancestors).blocked;
+                return refused.then_some("frame-ancestors");
+            }
+            let xfo = head.headers.get("x-frame-options")?;
+            oopif::frame_options_block(&xfo, &url, &c.top_origin).then_some("X-Frame-Options")
+        });
+        if let Some(why) = refused {
             let ctx = self.context();
             let generation = self.new_generation();
-            let html = pages::error_page(&url.href(), &NetError::Blocked("X-Frame-Options".into()));
+            let html = pages::error_page(&url.href(), &NetError::Blocked(why.into()));
             self.commit(
                 Document::from_html(p.id, generation, url, &html, &ctx),
                 true,
             );
             return;
         }
-        let ctx = self.context();
+        let mut ctx = self.context();
+        // (Without scripts, `<noscript>` shows.)
+        let sandbox = policies.csp.sandbox();
+        if sandbox
+            .iter()
+            .any(|s| oopif::sandbox_stops_scripts(Some(s)))
+        {
+            ctx.javascript = false;
+        }
         if kind == BodyKind::Ignore {
             // Not displayable as a document: show an internal page and
             // cancel the body download.
@@ -2424,10 +2464,6 @@ impl Renderer {
             );
             return;
         }
-        let policies =
-            rustomium_bindings::integrity::Policies::from_headers(&url.href(), &|name| {
-                head.headers.get_combined(name)
-            });
         let mut doc = Document::new(p.id, p.generation, url, kind, charset, head.status, &ctx);
         doc.set_policies(policies);
         self.commit(doc, false);
@@ -2529,12 +2565,14 @@ impl Renderer {
                 return;
             }
             let generation = doc.loads;
-            for (id, url) in frames {
-                match Url::parse(&url).ok().and_then(|u| doc.frame_request(&u)) {
+            for (id, url, options) in frames {
+                let url = Url::parse(&url).ok();
+                match url.and_then(|u| doc.frame_request(&u, options.csp)) {
                     Some(r) => {
                         doc.frame_fetches.insert(id);
                         let top = doc.url.origin().ascii_serialization();
-                        self.loader.fetch_frame(generation, id, r, top);
+                        self.loader
+                            .fetch_frame(generation, id, r, top, options.ancestors);
                     }
                     None => doc.frame_loaded(id, None),
                 }
@@ -2547,12 +2585,15 @@ impl Renderer {
                     json,
                     cors,
                     integrity,
+                    csp,
                 } = script;
                 let request = Url::parse(&url)
                     .ok()
                     .and_then(|u| doc.request_for(&u, crate::view::script_destination(json)))
                     .map(|r| {
-                        crate::document::from_origin(r, &origin, cors).with_integrity(&integrity)
+                        crate::document::from_origin(r, &origin, cors)
+                            .with_integrity(&integrity)
+                            .with_csp(csp)
                     });
                 match request {
                     Some(r) => {
@@ -2600,6 +2641,10 @@ impl Renderer {
                         body,
                         content_type,
                     }),
+                    NavigationRequest::Guard { url, mut csp } => {
+                        csp.owner = Default::default();
+                        self.send(FromRenderer::NavigationGuard { url, csp });
+                    }
                     NavigationRequest::Reload => self.send(FromRenderer::Reload),
                     NavigationRequest::History(delta) => self.send(FromRenderer::HistoryGo(delta)),
                     NavigationRequest::Open { url } => self.send(FromRenderer::OpenUrl {
@@ -2807,13 +2852,13 @@ impl Renderer {
     /// their `<link rel=icon>`), and `/favicon.ico` once the document is
     /// parsed without one.
     fn update_favicon(&mut self) {
-        let Some(doc) = self.doc.as_ref() else { return };
+        let Some(doc) = self.doc.as_mut() else { return };
         if let Some(icon) = doc.favicon()
             && self.last_favicon.as_deref() != Some(icon.1.as_str())
         {
             let (url, href) = &*icon;
             self.last_favicon = Some(href.clone());
-            if let Some(request) = doc.request_for(url, rustomium_net::Destination::Image) {
+            if let Some(request) = doc.icon_request(url) {
                 self.loader.fetch_favicon(doc.loads, request);
             }
         }

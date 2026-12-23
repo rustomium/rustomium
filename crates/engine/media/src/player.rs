@@ -691,6 +691,7 @@ impl Player {
             video,
             play,
             mse,
+            csp,
             ..
         } = cmd
         else {
@@ -730,6 +731,7 @@ impl Player {
                 } else {
                     Destination::Audio
                 },
+                csp,
             },
             self.preload,
             Box::new(move |e| {

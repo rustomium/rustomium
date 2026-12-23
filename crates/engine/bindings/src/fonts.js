@@ -130,7 +130,7 @@
           }
           return tryFrom(i + 1);
         }
-        if (typeof G.fetch !== 'function') return tryFrom(i + 1);
+        if (typeof G.fetch !== 'function' || !N.allowed(src.url, 'font-src')) return tryFrom(i + 1);
         return G.fetch(src.url, { mode: 'cors', credentials: 'same-origin' })
           .then((r) => {
             if (!r.ok) throw fail('The font could not be fetched (HTTP ' + r.status + ')', 'NetworkError');

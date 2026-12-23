@@ -97,7 +97,8 @@ pub(crate) fn prepare(document: &Url, req: &NetRequest) -> Result<Prepared, Stri
     let mut request = FetchRequest::get(url.href())
         .with_method(method.clone())
         .with_destination(Destination::Other)
-        .with_integrity(&req.integrity);
+        .with_integrity(&req.integrity)
+        .with_csp(req.csp.clone());
     for (k, v) in &headers {
         request = request.with_header(k, v);
     }

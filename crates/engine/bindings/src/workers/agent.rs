@@ -1324,6 +1324,8 @@ impl Cluster {
                             owner,
                             console_to_stderr: false,
                             runtime,
+                            policies: Default::default(),
+                            guard: None,
                         },
                     )
                     .is_some_and(|worker| {

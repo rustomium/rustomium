@@ -698,6 +698,7 @@ impl NodeMethods for Imp {
                 }
             });
         }
+        crate::csp::cloned(vm, this, copy);
         crate::dom::custom_elements::after_clone(vm, copy);
         Ok(copy)
     }

@@ -114,6 +114,7 @@ impl Page {
             video: true,
             play,
             mse: false,
+            csp: None,
         }));
     }
 

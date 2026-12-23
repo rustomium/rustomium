@@ -648,10 +648,19 @@ impl Guard {
     /// Checks the URL a request was redirected to: whether it is blocked,
     /// and the policies it violates.
     pub fn redirect(&self, url: &Url) -> (bool, Vec<u32>) {
+        self.check(url, true)
+    }
+
+    /// Whether another request of the same kind may be made for `url`.
+    pub fn blocks(&self, url: &Url) -> bool {
+        self.check(url, false).0
+    }
+
+    fn check(&self, url: &Url, redirected: bool) -> (bool, Vec<u32>) {
         let mut blocked = false;
         let mut hits = Vec::new();
         for e in &self.entries {
-            if !source::matches_list(&e.sources, url, &self.self_origin, true) {
+            if !source::matches_list(&e.sources, url, &self.self_origin, redirected) {
                 blocked |= e.enforce;
                 hits.push(e.policy);
             }

@@ -67,6 +67,10 @@ pub(crate) struct ChildFrame {
     sandbox: Option<String>,
     /// The iframe's `allow` attribute (permissions policy).
     pub(crate) allow: Option<String>,
+    /// The origins of the documents it is in, its parent's first.
+    ancestors: Vec<String>,
+    /// What the embedding page's policies say about its navigations.
+    csp: Option<Box<rustomium_csp::Guard>>,
     next_nav: u64,
     /// Its newest picture.
     last: Option<Arc<Frame>>,
@@ -282,6 +286,8 @@ impl Tab {
         name: String,
         sandbox: Option<String>,
         allow: Option<String>,
+        mut ancestors: Vec<String>,
+        csp: Option<Box<rustomium_csp::Guard>>,
     ) -> Result<(), String> {
         if tracing() {
             eprintln!(
@@ -324,6 +330,11 @@ impl Tab {
             self.send_to(sender, ToRenderer::RemoteFrameRefused { frame });
             return Ok(());
         }
+        // A renderer cannot hide the tab's page from the frame.
+        let top_origin = origin_of(&self.url);
+        if ancestors.last().is_none_or(|a| *a != top_origin) {
+            ancestors.push(top_origin);
+        }
         let node = FrameNode {
             window: frame,
             parent,
@@ -338,6 +349,8 @@ impl Tab {
             url: url.clone(),
             sandbox,
             allow,
+            ancestors,
+            csp,
             next_nav: 1,
             last: None,
             scroll: (0.0, 0.0),
@@ -428,6 +441,8 @@ impl Tab {
             allow: f.allow.clone(),
             top_origin,
             referrer,
+            ancestors: f.ancestors.clone(),
+            csp: f.csp.clone(),
         }));
         r.send(ToRenderer::FrameTree(tree));
         crate::broadcast::register_frame_renderer(&r, Some(&top_lock));
@@ -741,7 +756,11 @@ impl Tab {
                 name,
                 sandbox,
                 allow,
-            } => self.create_frame(sender, frame, parent, url, name, sandbox, allow)?,
+                ancestors,
+                csp,
+            } => self.create_frame(
+                sender, frame, parent, url, name, sandbox, allow, ancestors, csp,
+            )?,
             FromRenderer::NavigateWindow {
                 target,
                 url,

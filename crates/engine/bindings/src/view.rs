@@ -487,6 +487,14 @@ pub enum NavigationRequest {
         /// The body's `Content-Type`.
         content_type: String,
     },
+    /// What the redirects of the `Navigate` or `Post` that comes next, to
+    /// `url`, are checked against (Content Security Policy).
+    Guard {
+        /// Its URL.
+        url: String,
+        /// The checks.
+        csp: Box<crate::csp::Guard>,
+    },
     /// `history.pushState` / `replaceState` changed the document URL.
     UrlChanged {
         /// The new URL.
@@ -529,6 +537,8 @@ pub struct NetRequest {
     /// No service worker sees the request (a report on its way to an
     /// endpoint).
     pub skip_service_worker: bool,
+    /// What its redirects are checked against (Content Security Policy).
+    pub csp: Option<Box<crate::csp::Guard>>,
 }
 
 /// A response to a [`NetRequest`].
@@ -2013,19 +2023,22 @@ pub(crate) fn document_base(vm: &Vm) -> String {
     let Some(doc) = env.document() else {
         return url;
     };
-    let dom = env.dom.borrow();
-    if !dom.contains(doc) {
+    let base = {
+        let dom = env.dom.borrow();
+        if !dom.contains(doc) {
+            return url;
+        }
+        base_element(&mut env.lookups.base.borrow_mut(), &dom, doc)
+            .and_then(|n| Some((n, dom.get_attribute(n, "href")?.to_owned())))
+    };
+    let Some((element, href)) = base else {
         return url;
-    }
-    let base = base_element(&mut env.lookups.base.borrow_mut(), &dom, doc)
-        .and_then(|n| dom.get_attribute(n, "href").map(str::to_owned));
-    match base {
-        Some(b) => rustomium_url::Url::parse(&url)
-            .ok()
-            .and_then(|u| u.join(b.trim()).ok())
-            .map_or(url, |u| u.href()),
-        None => url,
-    }
+    };
+    rustomium_url::Url::parse(&url)
+        .ok()
+        .and_then(|u| u.join(href.trim()).ok())
+        .filter(|u| !crate::csp::from_script(vm, |env| crate::csp::base_refused(env, element, u)))
+        .map_or(url, |u| u.href())
 }
 
 pub(crate) fn bytes_of(vm: &mut Vm, v: &Value) -> JsResult<Option<Vec<u8>>> {
@@ -2114,7 +2127,8 @@ pub(crate) fn net_request_from_args(
 /// cache)`: starts a request; returns its id. `callback(error, response)`
 /// is called from a task later (`deliver_net_response`).
 fn n_net(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
-    let request = net_request_from_args(vm, c, 7)?;
+    let mut request = net_request_from_args(vm, c, 7)?;
+    let refused = crate::csp::connect(vm, &mut request.url, &mut request.csp);
     let callback = c.arg(6);
     let env = env(vm);
     let id = {
@@ -2124,6 +2138,13 @@ fn n_net(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
         st.net_callbacks.push((id, callback));
         id
     };
+    if refused {
+        env.state
+            .borrow_mut()
+            .net_failures
+            .push((id, crate::csp::CONNECTION_REFUSED.into()));
+        return Ok(Value::Number(id as f64));
+    }
     let started = host(vm).is_some_and(|h| h.net_request(id, request));
     if !started {
         // Fail asynchronously, like a network error.
@@ -2138,7 +2159,10 @@ fn n_net(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
 /// `N.netSync(method, url, headers, body, mode, credentials, cache)`: a
 /// blocking request; returns a response object or throws a string.
 fn n_net_sync(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
-    let request = net_request_from_args(vm, c, 6)?;
+    let mut request = net_request_from_args(vm, c, 6)?;
+    if crate::csp::connect(vm, &mut request.url, &mut request.csp) {
+        return Ok(Value::str(crate::csp::CONNECTION_REFUSED));
+    }
     let result = match host(vm) {
         Some(h) => h.net_request_sync(request),
         None => Err("network requests are not available".into()),
@@ -2312,6 +2336,10 @@ pub fn navigate_with(vm: &mut Vm, url: &str, params: &crate::navigation::NavPara
         return;
     }
     if let Some(h) = host(vm) {
+        if let Some(csp) = params.csp.clone() {
+            let url = href.clone();
+            h.navigate(NavigationRequest::Guard { url, csp });
+        }
         h.navigate(NavigationRequest::Navigate { url: href, replace });
     }
 }

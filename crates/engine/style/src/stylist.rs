@@ -2178,6 +2178,9 @@ impl Stylist {
             t
         });
         let text = joined.as_deref().unwrap_or(first);
+        if dom.style_element_refused(n) {
+            return None;
+        }
         // A sheet modified through the CSSOM (`insertRule`).
         let text = dom.style_cssom_text(n, text).unwrap_or(text);
         // The element's sheet as last seen, while its text is the same
@@ -2861,6 +2864,13 @@ fn owners_removed(dom: &Dom, version: u64, budget: usize) -> Option<bool> {
         }
     }
     Some(false)
+}
+
+/// The `style` attribute of element `n`, unless a Content Security Policy
+/// refused it.
+fn style_attribute<'a>(dom: &Dom, n: NodeId, e: &'a ElementData) -> Option<&'a str> {
+    e.attribute_ns(None, "style")
+        .filter(|text| !dom.style_attribute_refused(n, text))
 }
 
 /// Whether `n` is an HTML or SVG `<style>` or `<link>` element.
@@ -7747,7 +7757,7 @@ impl<'a> Resolver<'a, '_> {
         let (class, id, style) = (
             e.attribute_ns(None, "class"),
             e.attribute_ns(None, "id").filter(|id| id_matters(id)),
-            e.attribute_ns(None, "style"),
+            style_attribute(dom, element, e),
         );
         entry.sig = {
             let mut h = crate::fxhash::FxHasher::default();
@@ -7771,7 +7781,7 @@ impl<'a> Resolver<'a, '_> {
                         && x.namespace == e.namespace
                         && x.attribute_ns(None, "class") == class
                         && x.attribute_ns(None, "id").filter(|id| id_matters(id)) == id
-                        && x.attribute_ns(None, "style") == style
+                        && style_attribute(dom, c.element, x) == style
                 })
         };
         // (The entries alike, most recent first, and whether each is a
@@ -8074,8 +8084,7 @@ impl<'a> Resolver<'a, '_> {
         // The style attribute (and whether the block is the element's own
         // CSSOM block, which no other element has).
         let mut own_block = false;
-        let attr_block = e
-            .attribute_ns(None, "style")
+        let attr_block = style_attribute(dom, element, e)
             .filter(|_| {
                 (reuse.is_none() || new_attr)
                     && matches!(

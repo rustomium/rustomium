@@ -39,6 +39,8 @@ pub struct LoadParams {
     /// The URL stands for a `MediaStream` (`srcObject`) with these tracks:
     /// the load is a [`RendererToMedia::LoadStream`].
     pub stream: Option<Vec<crate::protocol::StreamTrack>>,
+    /// What redirects are checked against (Content Security Policy).
+    pub csp: Option<Box<rustomium_csp::Guard>>,
 }
 
 #[derive(Debug)]
@@ -278,6 +280,7 @@ impl MediaClient {
                 video: params.video,
                 play,
                 mse: params.mse,
+                csp: params.csp.clone(),
             },
             Command::Reset => RendererToMedia::Reset { key },
             Command::Play => RendererToMedia::Play { key },

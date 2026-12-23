@@ -45,6 +45,7 @@ fn documents_of(vm: &Vm, nodes: &[NodeId]) -> Vec<(NodeId, NodeId)> {
 /// Runs insertion steps for connected `script` elements among `nodes`
 /// (and media elements' `<source>` insertion steps).
 fn after_insert(vm: &mut Vm, nodes: &[NodeId]) -> JsResult<()> {
+    crate::csp::nodes_inserted(vm, nodes);
     crate::media::nodes_inserted(vm, nodes);
     for &n in nodes {
         if with_dom(vm, |d| d.contains(n) && d.is_connected(n)) {

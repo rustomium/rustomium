@@ -20,6 +20,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use encoding_rs::{Encoding, UTF_8};
+use rustomium_bindings::csp::{self, Effective, PolicyList};
 use rustomium_dom::{Dom, DomChange, Namespace, NodeData, NodeId, OwnedDomSink};
 use rustomium_gfx::Image;
 use rustomium_html_parser::{HtmlParser, TreeBuilderOptions};
@@ -262,7 +263,17 @@ pub(crate) struct Document {
     title: String,
     next_key: u64,
     resources: HashMap<u64, Resource>,
+    /// The key of each image, by its URL (and its document, if that has a
+    /// policy: a redirect may be allowed in one and not in another).
     image_keys: HashMap<String, u64>,
+    /// The Content Security Policies of the response, for a document whose
+    /// scripts do not run (else the page has them).
+    static_policies: PolicyList,
+    /// The policies the preload scanner met, if there are any.
+    scanned_policies: Option<PolicyList>,
+    /// The CSS images checked against policies, with their documents:
+    /// whether each may load.
+    checked_css_images: HashMap<(Option<NodeId>, Arc<str>), bool>,
     decoded: HashMap<u64, Image>,
     /// Image resources that failed to load or decode.
     failed_images: HashSet<u64>,
@@ -530,6 +541,9 @@ impl Document {
             next_key: 1,
             resources: HashMap::new(),
             image_keys: HashMap::new(),
+            static_policies: PolicyList::default(),
+            scanned_policies: None,
+            checked_css_images: HashMap::new(),
             decoded: HashMap::new(),
             failed_images: HashSet::new(),
             failed_sheets: HashSet::new(),
@@ -858,13 +872,120 @@ impl Document {
         }
     }
 
-    /// Sets the integrity policies of the document's response (before any
-    /// of its body is parsed).
-    pub(crate) fn set_policies(&mut self, policies: rustomium_bindings::integrity::Policies) {
+    /// Sets the policies of the document's response (before any of its body
+    /// is parsed).
+    pub(crate) fn set_policies(&mut self, policies: rustomium_bindings::policies::Policies) {
+        if policies.is_empty() {
+            return;
+        }
+        if !policies.csp.is_empty() {
+            self.scanned_policies = Some(policies.csp.clone());
+            if matches!(self.tree, Tree::Static(_)) {
+                self.static_policies = policies.csp;
+                return;
+            }
+        }
         self.with_page(|p| {
             let document = p.with_dom(|_, d| d);
-            rustomium_bindings::integrity::set_policies(p.env(), Some(document), policies);
+            rustomium_bindings::policies::set_policies(p.env(), Some(document), policies);
+            p.with_vm(csp::sandbox_page);
         });
+    }
+
+    /// The Content Security Policy's checks of a request `doc` makes (for
+    /// `element`, if any): `Err` if it is blocked, else what its redirects
+    /// are checked against. `url` becomes the one to request.
+    fn check_policy(
+        &mut self,
+        doc: NodeId,
+        element: Option<NodeId>,
+        effective: Effective,
+        integrity: &str,
+        url: &mut Url,
+    ) -> Result<Option<Box<csp::Guard>>, ()> {
+        if matches!(self.tree, Tree::Static(_)) {
+            let list = &self.static_policies;
+            if list.is_empty() {
+                return Ok(None);
+            }
+            if list.upgrades_insecure_requests() {
+                rustomium_csp::upgrade(url);
+            }
+            let request = csp::Request {
+                integrity,
+                ..csp::Request::plain(effective)
+            };
+            if list.request(&request, url, false).blocked {
+                return Err(());
+            }
+            return Ok(list.guard(&request, Default::default()).map(Box::new));
+        }
+        self.with_page(|p| {
+            let env = p.env();
+            if !csp::settle(env) {
+                return Ok(None);
+            }
+            let owner = Some(doc);
+            let mut href = url.href();
+            if let Some(u) = csp::upgraded(env, owner, &href)
+                && let Ok(parsed) = Url::parse(&u)
+            {
+                *url = parsed;
+                href = u;
+            }
+            let metadata = match element {
+                Some(e) => csp::Metadata::of(env, e, integrity, false),
+                None => csp::Metadata::default(),
+            };
+            if csp::request(env, owner, element, effective, &metadata, &href) {
+                return Err(());
+            }
+            Ok(csp::guard(env, owner, element, effective, &metadata))
+        })
+        .unwrap_or(Ok(None))
+    }
+
+    /// Whether a form of a document without scripts may be submitted to
+    /// `url` (`form-action`, `sandbox`): the URL to use, and what its
+    /// redirects are checked against.
+    #[allow(clippy::type_complexity)]
+    pub(crate) fn static_submission(
+        &mut self,
+        url: &str,
+    ) -> Option<(String, Option<Box<csp::Guard>>)> {
+        let sandboxed = self.static_policies.sandbox().iter().any(|flags| {
+            !flags
+                .split_ascii_whitespace()
+                .any(|f| f.eq_ignore_ascii_case("allow-forms"))
+        });
+        let document = self.dom().map(|(_, d)| d)?;
+        let mut target = Url::parse(url).ok()?;
+        if sandboxed || !matches!(self.tree, Tree::Static(_)) {
+            return (!sandboxed).then(|| (url.to_owned(), None));
+        }
+        let guard = self
+            .check_policy(document, None, Effective::FormAction, "", &mut target)
+            .ok()?;
+        Some((target.href(), guard))
+    }
+
+    /// Whether `doc` has a Content Security Policy.
+    fn has_policy(&mut self, doc: NodeId) -> bool {
+        !self.static_policies.is_empty()
+            || self
+                .with_page(|p| csp::policies_of(p.env(), Some(doc)).is_some())
+                .unwrap_or(false)
+    }
+
+    /// Whether the policy allows the page's icon (`img-src`).
+    pub(crate) fn icon_request(&mut self, url: &Url) -> Option<FetchRequest> {
+        let document = self.dom().map(|(_, d)| d)?;
+        let mut url = url.clone();
+        let guard = self
+            .check_policy(document, None, Effective::ImgSrc, "", &mut url)
+            .ok()?;
+        self.request_for(&url, Destination::Image)
+            .map(|r| r.with_csp(guard))
     }
 
     /// Runs the preload scanner over `text` (see [`crate::preload`]).
@@ -880,18 +1001,51 @@ impl Document {
             Some(b) => self.url.join(b).unwrap_or_else(|_| self.url.clone()),
             None => self.url.clone(),
         };
+        let mut policies = self.scanned_policies.take();
         for f in found {
-            let Ok(url) = base.join(&f.url) else { continue };
+            if f.kind == crate::preload::PreloadKind::Policy {
+                policies
+                    .get_or_insert_with(PolicyList::default)
+                    .add_meta(&f.url, &self.url.href());
+                continue;
+            }
+            let Ok(mut url) = base.join(&f.url) else {
+                continue;
+            };
             if !matches!(url.scheme(), "http" | "https") {
                 continue;
             }
             let destination = match f.kind {
                 crate::preload::PreloadKind::Script => Destination::Script,
-                crate::preload::PreloadKind::Style => Destination::Style,
+                _ => Destination::Style,
             };
             let cors = rustomium_script::CorsSetting::from_attribute(f.crossorigin.as_deref());
-            // (What the policy blocks is reported when the parser gets
+            // (What a policy blocks is reported when the parser gets
             // there.)
+            let mut guard = None;
+            if let Some(list) = &policies {
+                if list.upgrades_insecure_requests() {
+                    rustomium_csp::upgrade(&mut url);
+                }
+                let effective = match destination {
+                    Destination::Script => Effective::ScriptSrcElem,
+                    _ => Effective::StyleSrcElem,
+                };
+                let metadata = csp::Metadata {
+                    nonce: f.nonce.clone(),
+                    integrity: f.integrity.clone(),
+                    parser_inserted: destination == Destination::Script,
+                };
+                if csp::list_blocks(list, effective, &metadata, &url.href()) {
+                    continue;
+                }
+                guard = self
+                    .with_page(|p| {
+                        let document = p.with_dom(|_, d| d);
+                        csp::list_guard(p.env(), list, Some(document), effective, &metadata)
+                    })
+                    .flatten();
+            }
             let blocked = self.with_page(|p| {
                 let document = p.with_dom(|_, d| d);
                 rustomium_bindings::integrity::would_block(
@@ -909,10 +1063,14 @@ impl Document {
             if blocked != Some(true)
                 && let Some(r) = self.request_for(&url, destination)
             {
-                self.preloads
-                    .push(with_cors(r, cors).with_integrity(&f.integrity));
+                self.preloads.push(
+                    with_cors(r, cors)
+                        .with_integrity(&f.integrity)
+                        .with_csp(guard),
+                );
             }
         }
+        self.scanned_policies = policies;
     }
 
     fn feed_text(&mut self, text: &str) {
@@ -1211,7 +1369,13 @@ impl Document {
 
     /// The request for a frame document: a navigation request (only
     /// documents may load `file:` URLs, and only from `file:` pages).
-    pub(crate) fn frame_request(&self, url: &Url) -> Option<FetchRequest> {
+    ///
+    /// `csp` is what the frame's own document says about its redirects.
+    pub(crate) fn frame_request(
+        &self,
+        url: &Url,
+        csp: Option<Box<csp::Guard>>,
+    ) -> Option<FetchRequest> {
         match url.scheme() {
             "http" | "https" | "data" => {}
             "file" => return crate::renderer::local_subresource_request(&self.url, url),
@@ -1236,7 +1400,7 @@ impl Document {
                 Some(format!("{}/", doc_origin.ascii_serialization()))
             };
         }
-        Some(request)
+        Some(request.with_csp(csp))
     }
 
     /// A `fetch()` / XHR response arrived.
@@ -1717,7 +1881,7 @@ impl Document {
     /// the fetches to start.
     pub(crate) fn discover(&mut self, viewport: Viewport) -> Vec<ResourceRequest> {
         enum Found {
-            Base(String),
+            Base(NodeId, String),
             Sheet {
                 node: NodeId,
                 doc: NodeId,
@@ -1734,6 +1898,8 @@ impl Document {
                 cors: rustomium_script::CorsSetting,
             },
         }
+        // (Policies of `<meta>` elements apply to what follows them.)
+        self.with_page(|p| csp::settle(p.env()));
         let media = self.media_context(viewport);
         let mut found = Vec::new();
         let mut title = None;
@@ -1798,7 +1964,7 @@ impl Document {
                         if previous.is_none()
                             && let Some(href) = e.attribute("href")
                         {
-                            found.push(Found::Base(href.to_owned()));
+                            found.push(Found::Base(n, href.to_owned()));
                         }
                         seen_now.push((n, String::new()));
                     }
@@ -1990,11 +2156,13 @@ impl Document {
         let top = self.dom().map(|(_, d)| d);
         for f in found {
             match f {
-                Found::Base(href) => {
+                Found::Base(node, href) => {
                     // The first <base href> sets the document base URL.
                     if !self.base_set {
                         self.base_set = true;
-                        if let Ok(u) = self.url.join(href.trim()) {
+                        if let Ok(u) = self.url.join(href.trim())
+                            && !self.base_refused(node, &u)
+                        {
                             self.base = u;
                         }
                     }
@@ -2011,7 +2179,14 @@ impl Document {
                     if *count >= MAX_STYLESHEETS {
                         continue;
                     }
-                    let Ok(url) = self.base.join(&href) else {
+                    let Ok(mut url) = self.base.join(&href) else {
+                        image_events.push((node, "error"));
+                        continue;
+                    };
+                    let effective = Effective::StyleSrcElem;
+                    let checked =
+                        self.check_policy(doc, Some(node), effective, &integrity, &mut url);
+                    let Ok(guard) = checked else {
                         image_events.push((node, "error"));
                         continue;
                     };
@@ -2031,7 +2206,8 @@ impl Document {
                         Some(origin) => from_origin(request, &origin, cors),
                         None => with_cors(request, cors),
                     }
-                    .with_integrity(&integrity);
+                    .with_integrity(&integrity)
+                    .with_csp(guard);
                     let key = self.key();
                     *self.sheet_counts.entry(doc).or_default() += 1;
                     self.resources.insert(
@@ -2074,11 +2250,21 @@ impl Document {
                     self.engine.borrow_mut().unloaded_images.remove(&node);
                     // Nor does it wait for an earlier source.
                     self.engine.borrow_mut().fetching_images.remove(&node);
-                    let Ok(url) = self.base.join(&url) else {
+                    let Ok(mut url) = self.base.join(&url) else {
                         self.engine.borrow_mut().unloaded_images.insert(node);
                         continue;
                     };
-                    let href = url.href();
+                    let checked =
+                        self.check_policy(doc, Some(node), Effective::ImgSrc, "", &mut url);
+                    let Ok(guard) = checked else {
+                        self.engine.borrow_mut().broken_images.insert(node);
+                        image_events.push((node, "error"));
+                        continue;
+                    };
+                    let mut href = url.href();
+                    if self.has_policy(doc) {
+                        href = format!("{} {href}", doc.to_bits());
+                    }
                     if let Some(&key) = self.image_keys.get(&href) {
                         if let Some(Resource::Image { targets }) = self.resources.get_mut(&key) {
                             targets.push((node, density));
@@ -2118,7 +2304,7 @@ impl Document {
                         self.engine.borrow_mut().unloaded_images.insert(node);
                         continue;
                     };
-                    let request = with_cors(request, cors);
+                    let request = with_cors(request, cors).with_csp(guard);
                     self.with_page(|p| {
                         rustomium_bindings::timeline::load_started(p.env(), node);
                     });
@@ -2147,6 +2333,15 @@ impl Document {
         }
         self.fire_image_events(image_events);
         requests
+    }
+
+    /// Whether the policy forbids `url` as the base URL that the `base`
+    /// element `node` asks for.
+    fn base_refused(&mut self, node: NodeId, url: &Url) -> bool {
+        self.static_policies.base(url).blocked
+            || self
+                .with_page(|p| csp::base_refused(p.env(), node, url))
+                .unwrap_or(false)
     }
 
     /// Whether the integrity policy of `doc` blocks this style sheet.
@@ -2191,6 +2386,53 @@ impl Document {
         });
     }
 
+    /// The CSS images among `wanted` that the policies of their documents
+    /// allow (`img-src`), and what to request instead of some: the URL and
+    /// what its redirects are checked against.
+    #[allow(clippy::type_complexity)]
+    fn allowed_css_images(
+        &mut self,
+        wanted: Vec<(Option<NodeId>, Arc<str>)>,
+        base: &Url,
+    ) -> (
+        Vec<Arc<str>>,
+        HashMap<String, (Url, Option<Box<csp::Guard>>)>,
+    ) {
+        let mut requests = HashMap::new();
+        let policies = !self.static_policies.is_empty()
+            || self.with_page(|p| csp::settle(p.env())).unwrap_or(false);
+        let page = self.dom().map(|(_, d)| d);
+        let mut allowed = Vec::with_capacity(wanted.len());
+        for (doc, url) in wanted {
+            if !policies {
+                allowed.push(url);
+                continue;
+            }
+            let key = (doc, url);
+            let known = self.checked_css_images.get(&key).copied();
+            let ok = known.unwrap_or_else(|| {
+                let (Some(owner), Ok(mut u)) = (doc.or(page), base.join(key.1.trim())) else {
+                    return true;
+                };
+                let href = u.href();
+                match self.check_policy(owner, None, Effective::ImgSrc, "", &mut u) {
+                    Ok(guard) => {
+                        requests.entry(href).or_insert((u, guard));
+                        true
+                    }
+                    Err(()) => false,
+                }
+            });
+            if known.is_none() {
+                self.checked_css_images.insert(key.clone(), ok);
+            }
+            if ok {
+                allowed.push(key.1);
+            }
+        }
+        (allowed, requests)
+    }
+
     /// Starts fetches for the CSS images used by the last layout (see
     /// [`crate::css_images`]).
     pub(crate) fn discover_css_images(&mut self) -> Vec<ResourceRequest> {
@@ -2199,6 +2441,7 @@ impl Document {
             return Vec::new();
         }
         let base = self.base.clone();
+        let (wanted, mut checked) = self.allowed_css_images(wanted, &base);
         let mut css = std::mem::take(&mut self.css);
         let mut count = css.len();
         let mut requests = Vec::new();
@@ -2206,7 +2449,10 @@ impl Document {
             if count >= MAX_IMAGES {
                 return None;
             }
-            let request = self.request_for(url, Destination::Image)?;
+            let request = match checked.remove(&url.href()) {
+                Some((url, guard)) => self.request_for(&url, Destination::Image)?.with_csp(guard),
+                None => self.request_for(url, Destination::Image)?,
+            };
             count += 1;
             let key = self.key();
             self.pending.insert(key);
@@ -2348,7 +2594,12 @@ impl Document {
                         {
                             continue;
                         }
-                        let Ok(u) = base.join(import.url.trim()) else {
+                        let Ok(mut u) = base.join(import.url.trim()) else {
+                            continue;
+                        };
+                        let Ok(guard) =
+                            self.check_policy(doc, None, Effective::StyleSrcElem, "", &mut u)
+                        else {
                             continue;
                         };
                         if self.style_blocked(doc, &u, rustomium_script::CorsSetting::NoCors, "") {
@@ -2357,6 +2608,7 @@ impl Document {
                         let Some(request) = self.request_for(&u, Destination::Style) else {
                             continue;
                         };
+                        let request = request.with_csp(guard);
                         let child = self.key();
                         *self.sheet_counts.entry(doc).or_default() += 1;
                         self.resources.insert(
@@ -2705,8 +2957,28 @@ impl Document {
 
     /// A fetch for a web font: destination `font`, CORS mode (the network
     /// service checks cross-origin responses).
-    fn font_request(&mut self, r: crate::webfonts::FontRequest) -> Option<ResourceRequest> {
-        let mut request = self.request_for(&r.url, Destination::Font)?;
+    fn font_request(&mut self, mut r: crate::webfonts::FontRequest) -> Option<ResourceRequest> {
+        let document = self.dom().map(|(_, d)| d)?;
+        let guard = loop {
+            let checked = self.check_policy(document, None, Effective::FontSrc, "", &mut r.url);
+            if let Ok(guard) = checked {
+                break guard;
+            }
+            // The next source of the face, if there is one.
+            let key = self.key();
+            self.webfonts.started(r.face, key);
+            let (registered, next) = {
+                let engine = self.engine.borrow();
+                let mut fonts = engine.fonts.borrow_mut();
+                self.webfonts
+                    .loaded(key, Err("blocked by a policy".into()), &mut fonts)
+            };
+            if registered {
+                self.fonts_changed();
+            }
+            r = next?;
+        };
+        let mut request = self.request_for(&r.url, Destination::Font)?.with_csp(guard);
         if request.origin.is_some() {
             request.mode = rustomium_net::RequestMode::Cors;
             request.credentials = rustomium_net::CredentialsMode::SameOrigin;
@@ -3026,12 +3298,16 @@ impl Document {
         let base = dom
             .descendants(doc)
             .find(|&n| is_html(dom, n, "base") && dom.has_attribute(n, "href"))
-            .and_then(|b| dom.get_attribute(b, "href").map(str::to_owned));
+            .and_then(|b| Some((b, dom.get_attribute(b, "href")?.to_owned())));
         let doc_url = url
             .and_then(|u| Url::parse(&u).ok())
             .unwrap_or_else(|| self.base.clone());
-        base.and_then(|b| doc_url.join(b.trim()).ok())
-            .unwrap_or(doc_url)
+        base.and_then(|(b, href)| Some((b, doc_url.join(href.trim()).ok()?)))
+            .filter(|(b, url)| match &self.tree {
+                Tree::Scripted(p) => csp::base_allowed(p.env(), *b, url),
+                Tree::Static(_) => true,
+            })
+            .map_or(doc_url, |(_, url)| url)
     }
 
     /// Wheel input at a document position: scrolls a frame under it if

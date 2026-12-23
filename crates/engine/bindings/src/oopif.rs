@@ -54,6 +54,9 @@ pub struct FrameContext {
     pub allow: Option<String>,
     /// The origin of the tab's top-level document.
     pub top_origin: String,
+    /// The origins of the documents this frame is in, its parent's first
+    /// (`null` if opaque).
+    pub ancestors: Vec<String>,
 }
 
 /// Whether a cross-site frame may navigate the tab's top-level window
@@ -132,6 +135,11 @@ pub enum OopifOut {
         sandbox: Option<String>,
         /// The iframe's `allow` attribute.
         allow: Option<String>,
+        /// See [`FrameContext::ancestors`].
+        ancestors: Vec<String>,
+        /// What the embedder's policies say about the URLs of the frame's
+        /// navigations.
+        csp: Option<Box<crate::csp::Guard>>,
     },
     /// Navigate the window `target` (in another process) to `url`.
     Navigate {
@@ -480,9 +488,17 @@ pub(crate) fn navigate_frame(vm: &mut Vm, w: &WindowInfo, frame: NodeId, url: &s
                 .map(|a| a.chars().take(2048).collect()),
         )
     };
+    let ancestors = crate::csp::ancestor_origins(&env, frame);
+    // (Its reports would have to come back here: only the check crosses.)
+    let csp = crate::csp::frame_guard(&env, frame).map(|mut g| {
+        g.owner = Default::default();
+        g
+    });
     push(
         &env,
         OopifOut::CreateFrame {
+            ancestors,
+            csp,
             frame: id,
             parent: parent_id,
             url: url.to_owned(),

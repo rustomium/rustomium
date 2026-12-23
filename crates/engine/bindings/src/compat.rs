@@ -307,6 +307,11 @@ const NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
     ("removeAnimation", 1, n_remove_animation),
     ("setHook", 2, crate::view::n_set_hook),
     ("dispatch", 2, crate::view::n_dispatch),
+    ("trusted", 1, crate::view::n_trusted),
+    ("registerRealmHook", 2, crate::frames::n_register_realm_hook),
+    ("nonce", 1, crate::csp::n_nonce),
+    ("setNonce", 2, crate::csp::n_set_nonce),
+    ("styleRefused", 1, crate::csp::n_style_refused),
     (
         "lazySvgAnimated",
         0,

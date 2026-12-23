@@ -883,6 +883,7 @@ impl DocumentMethods for Imp {
             d.adopt(copy, this);
             copy
         });
+        crate::csp::cloned(vm, node, copy);
         crate::dom::custom_elements::after_clone(vm, copy);
         Ok(copy)
     }

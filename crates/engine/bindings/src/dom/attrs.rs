@@ -95,8 +95,16 @@ fn find_by_ns(dom: &Dom, el: NodeId, ns: &Option<Namespace>, local: &str) -> Opt
         .position(|a| a.namespace == *ns && &*a.local_name == local)
 }
 
-/// Runs the attribute change steps that scripts can observe.
+/// Runs the attribute change steps.
 fn changed(vm: &mut Vm, el: NodeId, local: &str, ns: &Option<Namespace>, old: Option<&str>) {
+    if ns.is_none() {
+        crate::csp::attribute_changed(vm, el, local, false);
+    }
+    notify_changed(vm, el, local, ns, old);
+}
+
+/// Runs the attribute change steps that scripts can observe.
+fn notify_changed(vm: &mut Vm, el: NodeId, local: &str, ns: &Option<Namespace>, old: Option<&str>) {
     mo::queue_attribute_record(vm, el, local, ns_str(ns).as_deref(), old);
     crate::dom::custom_elements::attribute_changed(vm, el, local, ns.as_ref(), old);
     if ns.is_none() {
@@ -195,7 +203,8 @@ pub fn set_style_value(vm: &mut Vm, el: NodeId, value: String) {
         })
     });
     if let Some(old) = old {
-        changed(vm, el, "style", &None, old.as_deref());
+        crate::csp::attribute_changed(vm, el, "style", true);
+        notify_changed(vm, el, "style", &None, old.as_deref());
     }
 }
 

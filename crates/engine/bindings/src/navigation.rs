@@ -22,7 +22,7 @@ use crate::state::env;
 
 /// How a navigation reaches [`crate::view::navigate_with`] /
 /// [`crate::frames::navigate_frame_with`].
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct NavParams {
     /// `"auto"`, `"push"`, `"replace"` or `"reload"`.
     pub handling: &'static str,
@@ -42,6 +42,9 @@ pub struct NavParams {
     /// The realm of the script that navigates a frame: `about:blank` gets
     /// its origin (without one, the frame's parent's).
     pub initiator: Option<oxide_js::vm::RealmId>,
+    /// What the redirects of a form submission are checked against
+    /// (`form-action`).
+    pub csp: Option<Box<crate::csp::Guard>>,
 }
 
 impl Default for NavParams {
@@ -53,6 +56,7 @@ impl Default for NavParams {
             post: false,
             hook: true,
             initiator: None,
+            csp: None,
             cross_document: false,
             user_initiated: false,
         }

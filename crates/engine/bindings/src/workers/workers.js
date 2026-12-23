@@ -314,7 +314,7 @@
         case 'x': out = new DOMException(rec[2], rec[3]); N.setErrorStack(out, rec[4]); break;
         case 'wasm':
           if (typeof G.WebAssembly !== 'object') throw fail('WebAssembly.Module could not be cloned.', 'DataCloneError');
-          out = new G.WebAssembly.Module(rec[2]);
+          out = N.wasmModule(rec[2]);
           break;
         case 'cryptokey': out = cryptoUnseal(rec[2]); break;
         case 'fsh':
@@ -607,6 +607,11 @@
         credentials = enumArg(options.credentials, ['omit', 'same-origin', 'include'], 'same-origin', 'SharedWorker');
       } else if (options !== undefined) name = String(options);
       super();
+      if (!N.workerAllowed(href)) {
+        SHARED.set(this, { port: new G.MessageChannel().port1 });
+        queueMicrotask(() => fire(this, new Event('error')));
+        return;
+      }
       const id = N.shared(href, name, type, credentials);
       SHARED.set(this, { port: new MessagePort(KEY, id) });
     }

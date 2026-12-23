@@ -551,6 +551,7 @@ fn load_params(vm: &Vm, el: NodeId) -> LoadParams {
         video,
         mse: false,
         stream: None,
+        csp: None,
     }
 }
 
@@ -708,8 +709,9 @@ fn apply(vm: &mut Vm, el: NodeId, actions: Vec<Action>) {
     for action in actions {
         match action {
             Action::Send(cmd) => {
+                let mut cmd = cmd;
                 let mut params = load_params(vm, el);
-                match &cmd {
+                match &mut cmd {
                     MediaCommand::Load { url, load, .. } => {
                         detach_media_source(vm, el);
                         let ms = env(vm).media.borrow().mse_urls.get(url).cloned();
@@ -725,22 +727,33 @@ fn apply(vm: &mut Vm, el: NodeId, actions: Vec<Action>) {
                                 .then(|| e.stream.clone())
                                 .flatten()
                         });
+                        // (A stream has no URL.)
+                        let refused = stream.is_none() && crate::csp::media(vm, el, url);
+                        params.csp = crate::csp::media_guard(vm, el);
                         if let Some(refs) = stream {
                             params.stream = Some(stream_tracks(vm, &refs));
                         }
-                        if let Some(ms) = ms {
-                            if attach_media_source(vm, el, ms) {
+                        if ms.is_some() || refused {
+                            let attached =
+                                !refused && ms.is_some_and(|ms| attach_media_source(vm, el, ms));
+                            if attached {
                                 params.mse = true;
                             } else {
                                 // The media source is attached elsewhere
-                                // (or ended): the load fails.
+                                // (or ended), or the policy forbids the
+                                // source: the load fails.
+                                let message = if refused {
+                                    "blocked by the Content Security Policy"
+                                } else {
+                                    "the MediaSource is not closed"
+                                };
                                 let (load, t) = (*load, now(vm));
                                 let a = with_state(vm, el, |s| {
                                     s.player_event(
                                         load,
                                         PlayerEvent::Error {
                                             code: rustomium_media::MediaErrorCode::SrcNotSupported,
-                                            message: "the MediaSource is not closed".into(),
+                                            message: message.into(),
                                         },
                                         t,
                                         &|_| false,
@@ -2494,6 +2507,7 @@ const NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
     ("setPitch", 2, n_set_pitch),
     ("canPlayType", 1, n_can_play_type),
     ("setFullscreenToggle", 1, n_set_fullscreen_toggle),
+    ("allowed", 2, crate::csp::n_allowed),
     ("setTrackHook", 1, n_set_track_hook),
     ("tracksActive", 1, n_tracks_active),
     ("trackChildren", 1, n_track_children),

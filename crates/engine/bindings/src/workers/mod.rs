@@ -111,6 +111,8 @@ pub enum ScriptDestination {
 /// A request for a worker script.
 #[derive(Debug, Clone)]
 pub struct ScriptRequest {
+    /// What its redirects are checked against (Content Security Policy).
+    pub csp: Option<Box<crate::csp::Guard>>,
     /// The absolute URL.
     pub url: String,
     /// The URL of the requesting client (document or worker): its origin
@@ -138,9 +140,8 @@ pub struct ScriptResponse {
     /// The `Service-Worker-Allowed` response header (service worker
     /// scripts: widens the maximum scope).
     pub service_worker_allowed: Option<String>,
-    /// The integrity policies of the response (a main script's are the
-    /// worker's).
-    pub policies: crate::integrity::Policies,
+    /// The policies of the response (a main script's are the worker's).
+    pub policies: crate::policies::Policies,
 }
 
 /// Embedder services for workers. Called on worker threads.
@@ -241,6 +242,11 @@ impl WorkerEnvironment for DataUrlEnvironment {
 static OBJECT_URLS: std::sync::LazyLock<std::sync::Mutex<HashMap<u64, usize>>> =
     std::sync::LazyLock::new(Default::default);
 
+/// The hashes of all object URLs there ever were (a script may revoke one
+/// before the request it started is made).
+static EVER_MINTED: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<u64>>> =
+    std::sync::LazyLock::new(Default::default);
+
 fn object_url_key(url: &str) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -259,6 +265,10 @@ pub fn note_object_url(url: &str, minted: bool) {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     if minted {
+        EVER_MINTED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(key);
         *urls.entry(key).or_default() += 1;
     } else if let Some(n) = urls.get_mut(&key) {
         *n -= 1;
@@ -266,6 +276,16 @@ pub fn note_object_url(url: &str, minted: bool) {
             urls.remove(&key);
         }
     }
+}
+
+/// Whether `url` is or was an object URL (see [`note_object_url`]): what
+/// `blob:` means to a Content Security Policy.
+pub(crate) fn was_object_url(url: &str) -> bool {
+    url.starts_with("data:")
+        && EVER_MINTED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains(&object_url_key(url))
 }
 
 /// Whether `url` is a live object URL (see [`note_object_url`]).
@@ -432,9 +452,12 @@ pub struct WorkerStart {
     /// A script body to use instead of fetching (service worker updates
     /// already fetched it).
     pub script: Option<ScriptResponse>,
-    /// The integrity policies of the creator, which a worker whose script
-    /// comes with no response (`data:`, `blob:`) has too.
-    pub policies: crate::integrity::Policies,
+    /// The policies of the creator, which a worker whose script comes with
+    /// no response (`data:`, `blob:`) has too.
+    pub policies: crate::policies::Policies,
+    /// What the redirects of the script are checked against (the creator's
+    /// `worker-src`).
+    pub guard: Option<Box<crate::csp::Guard>>,
     /// Audio worklets: the link to the audio context.
     pub worklet: Option<Arc<crate::audioworklet::WorkletBridge>>,
 }
@@ -985,6 +1008,14 @@ fn n_spawn(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     Ok(Value::Number(id as f64))
 }
 
+/// The policies a worker the current realm starts gets if its script comes
+/// without a response.
+fn inherited_policies(vm: &Vm) -> crate::policies::Policies {
+    let env = env(vm);
+    let owner = crate::integrity::owner_of_realm(&env, vm.realm);
+    crate::policies::inherited(&env, owner)
+}
+
 fn spawn_worker(
     vm: &mut Vm,
     agent: &Rc<AgentContext>,
@@ -1001,13 +1032,26 @@ fn spawn_worker(
     let realm = vm.realm;
     let origin = new_worker_origin(vm, &url);
     let secure_context = crate::crypto::is_secure_context(vm, realm);
-    let inherited = {
-        let env = env(vm);
-        let owner = crate::integrity::owner_of_realm(&env, realm);
-        crate::integrity::policies_of(&env, owner)
-            .map(|p| (*p).clone())
-            .unwrap_or_default()
-    };
+    let mut url = url;
+    let mut guard = None;
+    if crate::csp::worker(vm, &mut url, &mut guard) {
+        if kind == AgentKind::Dedicated {
+            agent.workers.borrow_mut().insert(
+                id,
+                WorkerRecord {
+                    realm,
+                    inbox,
+                    control,
+                },
+            );
+            agent.inbox.push(AgentMessage::Worker {
+                worker: id,
+                event: WorkerEvent::LoadFailed,
+            });
+        }
+        return Ok(id);
+    }
+    let inherited = inherited_policies(vm);
     let start = WorkerStart {
         id,
         url,
@@ -1019,6 +1063,7 @@ fn spawn_worker(
         secure_context,
         client_url: env(vm).url.borrow().clone(),
         policies: inherited,
+        guard,
         parent: (kind == AgentKind::Dedicated).then(|| agent.inbox.clone()),
         inbox: inbox.clone(),
         control: control.clone(),
@@ -1113,7 +1158,8 @@ pub(crate) fn spawn_audio_worklet(
         origin: realm_origin(vm),
         secure_context: crate::crypto::is_secure_context(vm, vm.realm),
         client_url: url,
-        policies: Default::default(),
+        policies: inherited_policies(vm),
+        guard: None,
         parent: Some(agent.inbox.clone()),
         inbox,
         control,
@@ -1180,7 +1226,11 @@ fn n_shared(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     let (mine, theirs) = cluster.new_channel(&agent.inbox);
     agent.ports.borrow_mut().insert(mine, vm.realm);
     cluster.port_ship(theirs);
+    // (Its constructor asked `N.workerAllowed` first.)
+    let guard = crate::csp::worker_guard(vm);
     let pending = remote::PendingShared {
+        policies: inherited_policies(vm),
+        guard,
         origin: origin.clone(),
         url: url.clone(),
         name: name.clone(),
@@ -1241,7 +1291,8 @@ fn start_and_connect(
                     .or_else(|| crate::crypto::url_is_secure(&p.client_url))
                     .unwrap_or(true),
                 client_url: p.client_url.clone(),
-                policies: Default::default(),
+                policies: p.policies.clone(),
+                guard: p.guard.clone(),
                 parent: None,
                 inbox: inbox.clone(),
                 control: control.clone(),
@@ -1506,8 +1557,21 @@ fn n_import_script(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
             ),
         ));
     }
+    let mut url = url;
+    let mut guard = None;
+    if crate::csp::imported_script(vm, &mut url, &mut guard) {
+        return Err(crate::rt::dom_exception(
+            vm,
+            "NetworkError",
+            &format!(
+                "Failed to execute 'importScripts': The script at '{url}' was blocked by the \
+                 Content Security Policy of the worker."
+            ),
+        ));
+    }
     let client_url = env(vm).url.borrow().clone();
     let request = ScriptRequest {
+        csp: guard,
         url: url.clone(),
         client_url,
         origin: realm_origin(vm),
@@ -1582,6 +1646,16 @@ pub fn is_javascript_mime(mime: &str) -> bool {
             | "text/x-ecmascript"
             | "text/x-javascript"
     )
+}
+
+/// `N.wasmModule(bytes)`: the `WebAssembly.Module` of an `ArrayBuffer` a
+/// module was serialized to (structured cloning compiles nothing new, so
+/// the Content Security Policy is not asked).
+fn n_wasm_module(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let bytes = crate::view::bytes_of(vm, &c.arg(0))?.unwrap_or_default();
+    Ok(Value::Object(
+        oxide_js::raw::wasm::jsapi::new_module_object(vm, &bytes)?,
+    ))
 }
 
 /// `N.wasmModuleBytes(value)`: the bytes of a `WebAssembly.Module` (an
@@ -1673,6 +1747,8 @@ const NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
     ("errorStack", 1, clone::n_error_stack),
     ("setErrorStack", 2, clone::n_set_error_stack),
     ("isDOMException", 1, clone::n_is_dom_exception),
+    ("workerAllowed", 1, crate::csp::n_worker_allowed),
+    ("wasmModule", 1, n_wasm_module),
     ("wasmModuleBytes", 1, n_wasm_module_bytes),
     ("trusted", 1, crate::view::n_trusted),
     ("dispatch", 2, crate::view::n_dispatch),

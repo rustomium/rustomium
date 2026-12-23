@@ -108,6 +108,8 @@ pub struct SourceConfig {
     pub referrer: Option<String>,
     /// `Destination::Audio` or `Destination::Video`.
     pub destination: Destination,
+    /// What its redirects are checked against (Content Security Policy).
+    pub csp: Option<Box<rustomium_csp::Guard>>,
 }
 
 #[derive(Debug)]
@@ -586,7 +588,8 @@ fn request(config: &SourceConfig, from: u64) -> FetchRequest {
         .with_destination(config.destination)
         .with_header("Range", &format!("bytes={from}-"))
         .with_cache(rustomium_net::CacheMode::NoStore)
-        .with_credit(0);
+        .with_credit(0)
+        .with_csp(config.csp.clone());
     if !config.origin.is_empty() {
         r.origin = Some(config.origin.clone());
     }

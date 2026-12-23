@@ -95,7 +95,9 @@ impl LayoutHost {
     /// The CSS image URLs (`background-image: url()` and the like) the
     /// layouts since the last call used, taken (computed URLs: relative
     /// ones are resolved against the document base URL).
-    pub fn take_wanted_css_images(&self) -> Vec<std::sync::Arc<str>> {
+    /// Each comes with the frame document that uses it, if that is not the
+    /// page's own.
+    pub fn take_wanted_css_images(&self) -> Vec<(Option<NodeId>, std::sync::Arc<str>)> {
         self.engine.borrow_mut().take_wanted_css_images()
     }
 

@@ -743,6 +743,8 @@ pub struct Dom {
     index_work: AtomicU64,
     /// Elements by id (see [`crate::ids`]).
     pub(crate) ids: crate::ids::IdIndex,
+    /// See [`crate::policy`].
+    pub(crate) policy: crate::policy::PolicyState,
 }
 
 /// The parsed `style` attributes left with elements (see
@@ -1164,6 +1166,7 @@ impl Dom {
             }
             self.forms.remove(id);
             self.shadow.remove(id);
+            self.policy.forget(id);
             self.free.insert(id.index);
             self.live -= 1;
         }
@@ -1200,6 +1203,9 @@ impl Dom {
                     .map(|a| a.value.clone())
             })
             .flatten();
+        let logged = self
+            .policy
+            .wants(namespace.as_ref(), local_name, &attributes);
         let element = self.alloc(
             Some(document),
             NodeData::Element(ElementData {
@@ -1213,6 +1219,9 @@ impl Dom {
                 attr_bits: ClassWord::default(),
             }),
         );
+        if logged {
+            self.policy.log(element);
+        }
         if is_template {
             let owner = self.template_contents_owner_document(document);
             let contents = self.alloc(

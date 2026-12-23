@@ -220,7 +220,13 @@ struct WorkerScripts {
 }
 
 impl WorkerScripts {
-    fn get(&self, url: &str, destination: ScriptDestination, module: bool) -> Option<String> {
+    fn get(
+        &self,
+        url: &str,
+        destination: ScriptDestination,
+        module: bool,
+        guard: Option<&rustomium_bindings::csp::Guard>,
+    ) -> Option<String> {
         let r = self
             .environment
             .fetch_script(&ScriptRequest {
@@ -230,6 +236,7 @@ impl WorkerScripts {
                 module,
                 credentials: self.credentials.clone(),
                 destination,
+                csp: guard.map(|g| Box::new(g.clone())),
             })
             .ok()?;
         let expected = match destination {
@@ -245,14 +252,14 @@ impl WorkerScripts {
 
 impl Host for WorkerScripts {
     fn fetch(&mut self, url: &str, _id: FetchId) -> FetchResponse {
-        match self.get(url, ScriptDestination::Script, false) {
+        match self.get(url, ScriptDestination::Script, false, None) {
             Some(s) => FetchResponse::Ready(s),
             None => FetchResponse::Failed,
         }
     }
 
     fn fetch_sync(&mut self, url: &str) -> Option<String> {
-        self.get(url, ScriptDestination::Script, true)
+        self.get(url, ScriptDestination::Script, true, None)
     }
 
     fn fetch_script_sync(
@@ -265,7 +272,7 @@ impl Host for WorkerScripts {
         } else {
             ScriptDestination::Script
         };
-        self.get(url, destination, true)
+        self.get(url, destination, true, options.csp)
             .filter(|s| rustomium_bindings::integrity::matches(options.integrity, s.as_bytes()))
     }
 }
@@ -347,6 +354,7 @@ fn fetch_main_script(start: &WorkerStart) -> Result<ScriptResponse, String> {
         module: start.module,
         credentials: start.credentials.clone(),
         destination,
+        csp: start.guard.clone(),
     })?;
     // Module and service worker scripts need a JavaScript MIME type.
     let strict = start.module || start.kind == AgentKind::Service;
@@ -375,9 +383,24 @@ fn run_classic(vm: &mut Vm, source: &str, url: &str) -> Result<Option<String>, T
 }
 
 /// Runs a module script as the worker's main script.
-fn run_module(vm: &mut Vm, source: &str, url: &str) -> Result<(), Throw> {
+///
+/// Its static imports are requests of its creator, whose policies `creator`
+/// are.
+fn run_module(
+    vm: &mut Vm,
+    s: &crate::loader::Shared,
+    creator: &rustomium_bindings::csp::PolicyList,
+    source: &str,
+    url: &str,
+) -> Result<(), Throw> {
     vm.script_path = url.to_owned();
-    match vm.run_module(url.to_owned(), source) {
+    let linked = vm.add_module(url.to_owned(), source).and_then(|m| {
+        *s.creator_policies.borrow_mut() = Some(creator.clone());
+        let r = vm.link_module(m);
+        *s.creator_policies.borrow_mut() = None;
+        r.map(|()| m)
+    });
+    match linked.and_then(|m| vm.evaluate_module(m)) {
         Ok(promise) => {
             vm.root(&promise);
             if let Err(t) = vm.run_jobs() {
@@ -508,18 +531,39 @@ fn run_worker_inner(start: &WorkerStart, busy: &mut Busy<'_>) {
     if kind == AgentKind::Service {
         w::service::script_loaded(&agent, &script);
     }
+    // CSP: "sandbox" does not make a sandboxed worker, it refuses it.
+    let sandboxed = script.policies.csp.sandbox().iter().any(|flags| {
+        let has = |name: &str| {
+            flags
+                .split_ascii_whitespace()
+                .any(|t| t.eq_ignore_ascii_case(name))
+        };
+        !has("allow-scripts") || !has("allow-same-origin")
+    });
+    if sandboxed {
+        let e = "the Content Security Policy of the script sandboxes it";
+        let text = format!("{label} failed to load {}: {e}", start.url);
+        if !agent.console_to_parent("error", text.clone()) && start.console_to_stderr {
+            eprintln!("[console.error] {text}");
+        }
+        agent.report_to_parent(WorkerEvent::LoadFailed);
+        if kind == AgentKind::Service {
+            w::service::script_failed(&agent, e);
+        }
+        return;
+    }
     let policies = if script.url.starts_with("data:") || script.url.starts_with("blob:") {
         start.policies.clone()
     } else {
         script.policies.clone()
     };
-    rustomium_bindings::integrity::set_policies(&page.env, None, policies);
+    rustomium_bindings::policies::set_policies(&page.env, None, policies);
     let url = script.url.clone();
     let module = start.module;
     let mut parse_error = None;
     page.guard(|vm, s| {
         if module {
-            run_module(vm, &script.body, &url)?;
+            run_module(vm, s, &start.policies.csp, &script.body, &url)?;
         } else {
             parse_error = run_classic(vm, &script.body, &url)?;
         }
@@ -796,6 +840,7 @@ fn add_module(
             module: true,
             credentials: credentials.to_owned(),
             destination: ScriptDestination::AudioWorklet,
+            csp: None,
         })
         .and_then(|r| {
             if r.content_type.is_empty() || w::is_javascript_mime(&r.content_type) {

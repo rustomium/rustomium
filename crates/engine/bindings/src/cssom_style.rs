@@ -219,6 +219,10 @@ fn current(dom: &mut rustomium_dom::Dom, el: NodeId) -> InlineStyle {
         .unwrap_or("");
     match kept {
         Some(s) if s.text() == text => s,
+        // (What the policy refused is no declaration.)
+        _ if dom.style_attribute_refused(el, text) => {
+            InlineStyle::unparsed(text.to_owned(), Vec::new())
+        }
         _ => InlineStyle::unparsed(text.to_owned(), parse_declarations(text)),
     }
 }

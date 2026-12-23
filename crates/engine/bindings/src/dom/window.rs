@@ -680,6 +680,9 @@ impl WindowMethods for Imp {
     ) -> JsResult<i32> {
         let cb = match handler {
             unions::DomStringOrFunction::Function(f) => f,
+            unions::DomStringOrFunction::DomString(s) if crate::csp::timer_refused(vm, &s) => {
+                return Ok(0);
+            }
             unions::DomStringOrFunction::DomString(s) => Value::str(&s),
         };
         Ok(add_page_timer(vm, cb, arguments, f64::from(timeout), false) as i32)
@@ -697,6 +700,9 @@ impl WindowMethods for Imp {
     ) -> JsResult<i32> {
         let cb = match handler {
             unions::DomStringOrFunction::Function(f) => f,
+            unions::DomStringOrFunction::DomString(s) if crate::csp::timer_refused(vm, &s) => {
+                return Ok(0);
+            }
             unions::DomStringOrFunction::DomString(s) => Value::str(&s),
         };
         Ok(add_page_timer(vm, cb, arguments, f64::from(timeout), true) as i32)

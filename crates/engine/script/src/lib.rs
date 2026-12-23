@@ -98,8 +98,8 @@ pub struct FrameDocument {
     /// The canonical name of the encoding `source` was decoded from
     /// (`document.characterSet`); `None` = UTF-8.
     pub encoding: Option<&'static str>,
-    /// The integrity policies of the response.
-    pub policies: rustomium_bindings::integrity::Policies,
+    /// The policies of the response.
+    pub policies: rustomium_bindings::policies::Policies,
 }
 
 impl FrameDocument {
@@ -205,6 +205,18 @@ pub struct ScriptOptions<'a> {
     pub cors: CorsSetting,
     /// The integrity metadata (empty: none).
     pub integrity: &'a str,
+    /// What its redirects are checked against (Content Security Policy).
+    pub csp: Option<&'a rustomium_bindings::csp::Guard>,
+}
+
+/// Who a frame's document is requested for.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FrameOptions {
+    /// What its redirects are checked against (Content Security Policy).
+    pub csp: Option<Box<rustomium_bindings::csp::Guard>>,
+    /// The origins of the documents the frame is in, its own first. The
+    /// page checks `frame-ancestors` of a [`FrameDocument`] itself.
+    pub ancestors: Vec<String>,
 }
 
 /// Services provided by the embedder.
@@ -240,6 +252,16 @@ pub trait Host: std::fmt::Debug {
     /// leaves the frame at `about:blank`.
     fn fetch_frame(&mut self, url: &str, id: FetchId) -> FetchResponse {
         self.fetch(url, id)
+    }
+    /// [`Host::fetch_frame`] with what the embedding documents have to say
+    /// about it; the default leaves that to the page.
+    fn fetch_frame_with(
+        &mut self,
+        url: &str,
+        id: FetchId,
+        _options: FrameOptions,
+    ) -> FetchResponse {
+        self.fetch_frame(url, id)
     }
     /// Fetches a script synchronously (a frame document's, imports that
     /// were not prefetched, dynamic `import()`); `None` if it failed.

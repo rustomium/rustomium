@@ -32,6 +32,7 @@ pub mod compression;
 pub mod cookies;
 pub mod credentials;
 pub mod crypto;
+pub mod csp;
 pub mod cssom_style;
 mod cssom_text;
 pub mod dom;
@@ -53,6 +54,8 @@ pub mod navigation;
 pub mod netstream;
 pub mod observers;
 pub mod oopif;
+pub mod policies;
+pub mod reporting;
 pub mod rt;
 pub mod scheduler;
 pub mod share;
@@ -170,6 +173,7 @@ fn install_with(
         webaudio: std::cell::RefCell::new(Default::default()),
     });
     vm.embedder = Some(env.clone());
+    vm.code_generation_hook = Some(csp::code_generation);
     vm.gc_hooks = Some(Box::new(rt::gc::DomGc::new(&env)));
     // Unhandled rejections are reported after microtask checkpoints
     // (`dom::events::report_unhandled_rejections`).

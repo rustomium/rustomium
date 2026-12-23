@@ -24,6 +24,7 @@ raw-window-handle.workspace = true
 rustomium-base.workspace = true
 rustomium-ipc.workspace = true
 rustomium-sandbox.workspace = true
+rustomium-csp.workspace = true
 rustomium-net = { workspace = true, features = ["http", "webrtc"] }
 rustomium-storage.workspace = true
 rustomium-renderer.workspace = true

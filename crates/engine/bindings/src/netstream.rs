@@ -227,8 +227,10 @@ pub(crate) fn n_net_stream(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     let Some(sink) = sink_for(vm, id) else {
         return Ok(Value::Number(0.0));
     };
+    let refused = crate::csp::connect(vm, &mut request.url, &mut request.csp);
     let mut fallback = None;
     let handle = match crate::view::host_of(vm) {
+        _ if refused => Err(crate::csp::CONNECTION_REFUSED.into()),
         Some(host) => match host.net_stream(request.clone(), options, sink.clone()) {
             Some(r) => r.map(Some),
             None => {

@@ -200,7 +200,7 @@ impl Lazy {
             Lazy::WebAudio => crate::webaudio::install_webaudio_prelude(vm),
             Lazy::WebRtc => crate::webrtc::install_webrtc_prelude(vm),
             Lazy::EventSource => crate::eventsource::install_eventsource_prelude(vm),
-            Lazy::Reporting => crate::integrity::install_reporting_prelude(vm),
+            Lazy::Reporting => crate::reporting::install_reporting_prelude(vm),
             Lazy::Capture => {
                 // Its tracks are WebRTC's; canvas capture reads 2D contexts.
                 load(vm, Lazy::WebRtc);

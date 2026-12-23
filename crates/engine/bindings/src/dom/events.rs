@@ -740,6 +740,7 @@ pub fn content_handler_changed(vm: &mut Vm, el: NodeId, event: &str) {
     let window_error =
         event == "error" && crate::frames::window_for_global(&env(vm), target).is_some();
     let handler = match source {
+        Some(_) if crate::csp::handler_refused(vm, el, event) => Value::Null,
         Some(s) => compile_handler(vm, el, event, &s, window_error),
         None => Value::Null,
     };

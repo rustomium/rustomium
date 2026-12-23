@@ -160,7 +160,7 @@ fn sink_for(vm: &Vm, id: u64) -> Option<SocketSink> {
 /// are reported as a close event later (the constructor already checked
 /// the URL and protocols).
 fn n_open(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
-    let url = arg_string(vm, &c.arg(0))?;
+    let mut url = arg_string(vm, &c.arg(0))?;
     let mut protocols = Vec::new();
     if let Value::Object(list) = c.arg(1) {
         let recv = Value::Object(list);
@@ -176,6 +176,8 @@ fn n_open(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
             protocols.push(arg_string(vm, &p)?);
         }
     }
+    // (WebSocket handshakes follow no redirects: no guard.)
+    let refused = crate::csp::connect(vm, &mut url, &mut None);
     let id = NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let client = env(vm).url.borrow().clone();
     let request = SocketRequest {
@@ -186,6 +188,7 @@ fn n_open(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     };
     let sink = sink_for(vm, id);
     let handle = match (&sink, crate::view::host_of(vm)) {
+        _ if refused => Err(crate::csp::CONNECTION_REFUSED.into()),
         (Some(sink), Some(host)) => host.websocket_connect(request, sink.clone()),
         _ => Err("WebSockets are not available here".into()),
     };

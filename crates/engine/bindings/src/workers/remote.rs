@@ -238,4 +238,8 @@ pub(crate) struct PendingShared {
     pub(crate) owner: u64,
     pub(crate) console_to_stderr: bool,
     pub(crate) runtime: HostRuntime,
+    /// The client's policies (see [`super::WorkerStart::policies`]).
+    pub(crate) policies: crate::policies::Policies,
+    /// See [`super::WorkerStart::guard`].
+    pub(crate) guard: Option<Box<crate::csp::Guard>>,
 }

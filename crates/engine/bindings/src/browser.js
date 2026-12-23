@@ -859,25 +859,6 @@
       }
       return handlerNames.has(name);
     };
-    // "Should Trusted Type policy creation be blocked by Content Security
-    // Policy?", for the `trusted-types` directives of `<meta>` policies
-    // (response headers are not applied yet).
-    const blockedByCsp = (name) => {
-      const d = G.document;
-      if (!d || typeof d.querySelectorAll !== 'function') return false;
-      for (const m of d.querySelectorAll('meta[http-equiv]')) {
-        if (m.getAttribute('http-equiv').trim().toLowerCase() !== 'content-security-policy') continue;
-        for (const directive of (m.getAttribute('content') || '').split(';')) {
-          const tokens = directive.trim().split(/[\t\n\f\r ]+/).filter((t) => t);
-          if (!tokens.length || tokens[0].toLowerCase() !== 'trusted-types') continue;
-          const values = tokens.slice(1);
-          const lower = values.map((v) => v.toLowerCase());
-          if (created.has(name) && !lower.includes("'allow-duplicates'")) return true;
-          if (!values.includes(name) && !values.includes('*')) return true;
-        }
-      }
-      return false;
-    };
     let factory = null;
     let defaultPolicy = null;
     const created = new Set();
@@ -901,7 +882,7 @@
           }
           if (v !== undefined && v !== null) options[k] = v;
         }
-        if (blockedByCsp(name)) {
+        if (N.trustedTypeRefused(name, created.has(name))) {
           throw new TypeError(`Failed to execute 'createPolicy' on 'TrustedTypePolicyFactory': Policy "${name}" disallowed.`);
         }
         const policy = new TrustedTypePolicy(TOKEN, name, options);

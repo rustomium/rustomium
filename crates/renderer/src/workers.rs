@@ -170,6 +170,7 @@ impl WorkerEnvironment for RendererWorkerEnvironment {
                 r
             }
         };
+        let fetch = fetch.with_csp(request.csp.clone());
         let response = self.net.fetch(fetch).map_err(|e| e.to_string())?;
         if !response.ok() {
             return Err(format!("HTTP {}", response.status));
@@ -523,23 +524,26 @@ fn head_of(r: &NetResponse) -> rustomium_net::protocol::ResponseHead {
     }
 }
 
-/// The integrity policies (and reporting endpoints) a response sets for the
-/// document or worker made from it.
+/// The policies a response sets for the document or worker made from it.
 pub(crate) fn policies_of(
     response: &rustomium_net::Response,
-) -> rustomium_bindings::integrity::Policies {
-    rustomium_bindings::integrity::Policies::from_headers(&response.url, &|name| {
+) -> rustomium_bindings::policies::Policies {
+    rustomium_bindings::policies::Policies::from_headers(&response.url, &|name| {
         response.headers.get_combined(name)
     })
 }
 
-/// Checks the digest and the signatures of a response a service worker made
-/// (the network service checks its own).
+/// Checks the origin (Content Security Policy), the digest and the
+/// signatures of a response a service worker gave (the network service
+/// checks its own).
 pub(crate) fn verify_worker_response(
     request: &FetchRequest,
     r: &NetResponse,
 ) -> Result<(), String> {
     use rustomium_integrity::signature;
+    if rustomium_bindings::csp::answer_refused(request.csp.as_deref(), &request.url, r) {
+        return Err("the response violates the Content Security Policy".into());
+    }
     let header = |name: &str| {
         let values: Vec<&str> = r
             .headers
@@ -674,6 +678,10 @@ fn use_answer(mut request: FetchRequest, answer: Result<NetResponse, String>) ->
         }
         // (A `fetch()` gets nothing of it anyway.)
         if !r.source.is_empty() && request.destination != Destination::Other {
+            if rustomium_bindings::csp::answer_refused(request.csp.as_deref(), &request.url, &r) {
+                let error = "the response violates the Content Security Policy";
+                return Answer::Final(Err(NetError::Blocked(error.into())));
+            }
             request.url = r.source;
             return Answer::Opaque(Box::new(request));
         }

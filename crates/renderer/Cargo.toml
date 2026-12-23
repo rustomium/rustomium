@@ -17,6 +17,7 @@ rustomium-base.workspace = true
 rustomium-alloc.workspace = true
 rustomium-ipc.workspace = true
 rustomium-net.workspace = true
+rustomium-csp.workspace = true
 rustomium-integrity.workspace = true
 rustomium-url.workspace = true
 rustomium-dom.workspace = true

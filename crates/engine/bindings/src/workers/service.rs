@@ -413,6 +413,10 @@ impl Registry {
                 .collect(),
             navigation_preload: reg.preload,
             preload_header: reg.preload_header.clone(),
+            policies: (!s.policies.csp.is_empty())
+                .then(|| serde_json::to_string(&s.policies.csp).ok())
+                .flatten()
+                .unwrap_or_default(),
         })
     }
 }
@@ -582,6 +586,10 @@ impl ServiceWorkers {
                         url: r.script.0,
                         content_type: r.script.1,
                         body: r.script.2,
+                        policies: crate::policies::Policies {
+                            csp: serde_json::from_str(&r.policies).unwrap_or_default(),
+                            ..Default::default()
+                        },
                         ..ScriptResponse::default()
                     }),
                     imported: r
@@ -650,6 +658,7 @@ impl ServiceWorkers {
             secure_context: crate::crypto::url_is_secure(&v.script_url).unwrap_or(false),
             client_url: reg.scope.clone(),
             policies: Default::default(),
+            guard: None,
             parent: None,
             inbox: inbox.clone(),
             control: control.clone(),
@@ -1662,6 +1671,12 @@ pub(crate) fn n_register(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
         return Err(security_error(
             vm,
             "Failed to register a ServiceWorker: The origin of the script or scope does not match the current origin.",
+        ));
+    }
+    if crate::csp::worker(vm, &mut script_url.href(), &mut None) {
+        return Err(security_error(
+            vm,
+            "Failed to register a ServiceWorker: The Content Security Policy of the document does not allow the script.",
         ));
     }
     // The maximum scope (the script's directory, or its

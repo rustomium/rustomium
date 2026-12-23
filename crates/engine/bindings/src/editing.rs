@@ -1468,10 +1468,11 @@ fn n_normalize_color(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     )
 }
 
-/// `N.editingSpec()`: the source of the execCommand engine
-/// (`editing_spec.js`, a factory evaluated on first use).
-fn n_editing_spec(_vm: &mut Vm, _c: &CallCtx<'_>) -> JsResult<Value> {
-    Ok(js_str(EDITING_SPEC))
+/// `N.editingSpec()`: the factory of the execCommand engine
+/// (`editing_spec.js`, evaluated on first use, whatever the page's Content
+/// Security Policy says of `eval`).
+fn n_editing_spec(vm: &mut Vm, _c: &CallCtx<'_>) -> JsResult<Value> {
+    vm.indirect_eval_unchecked(&EDITING_SPEC.into())
 }
 
 /// `N.undoMark()`: records an undo step (the selection's editing host

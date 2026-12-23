@@ -48,7 +48,7 @@ pub(crate) struct Outbox {
     /// A script registered a font (`FontFace`): restyle and relayout.
     pub(crate) fonts_changed: bool,
     /// Frame documents to load (`<iframe src>`).
-    pub(crate) frames: Vec<(FetchId, String)>,
+    pub(crate) frames: Vec<(FetchId, String, rustomium_script::FrameOptions)>,
     /// Text (and HTML) to put on the system clipboard.
     pub(crate) clipboard_write: Option<(String, Option<String>)>,
     /// `navigator.clipboard.write()` data for the browser.
@@ -93,6 +93,8 @@ pub(crate) struct ScriptFetch {
     pub(crate) cors: rustomium_script::CorsSetting,
     /// Its integrity metadata (empty: none).
     pub(crate) integrity: String,
+    /// What its redirects are checked against.
+    pub(crate) csp: Option<Box<rustomium_bindings::csp::Guard>>,
 }
 
 /// A media element's request for its player.
@@ -268,6 +270,7 @@ impl Host for ScriptHost {
                 json: false,
                 cors: rustomium_script::CorsSetting::NoCors,
                 integrity: "",
+                csp: None,
             },
         )
     }
@@ -293,6 +296,7 @@ impl Host for ScriptHost {
                     json: options.json,
                     cors: options.cors,
                     integrity: integrity.to_owned(),
+                    csp: options.csp.map(|g| Box::new(g.clone())),
                 });
                 FetchResponse::Pending(id)
             }
@@ -310,6 +314,7 @@ impl Host for ScriptHost {
                 json: false,
                 cors: rustomium_script::CorsSetting::Anonymous,
                 integrity: "",
+                csp: None,
             },
         )
     }
@@ -331,7 +336,9 @@ impl Host for ScriptHost {
                 if matches!(self.document.scheme(), "http" | "https") {
                     r.origin = Some(options.origin.to_owned());
                 }
-                crate::document::with_cors(r, options.cors).with_integrity(integrity)
+                crate::document::with_cors(r, options.cors)
+                    .with_integrity(integrity)
+                    .with_csp(options.csp.map(|g| Box::new(g.clone())))
             }
         };
         let response = crate::workers::fetch_sync(&self.net, options.client, request).ok()?;
@@ -344,11 +351,23 @@ impl Host for ScriptHost {
     }
 
     fn fetch_frame(&mut self, url: &str, id: FetchId) -> FetchResponse {
+        self.fetch_frame_with(url, id, rustomium_script::FrameOptions::default())
+    }
+
+    fn fetch_frame_with(
+        &mut self,
+        url: &str,
+        id: FetchId,
+        options: rustomium_script::FrameOptions,
+    ) -> FetchResponse {
         // Loaded asynchronously by the renderer's loader (see
         // `Loader::fetch_frame`); frames share this renderer for now.
         match Url::parse(url) {
             Ok(u) if script_allowed(&self.document, &u) => {
-                self.outbox.borrow_mut().frames.push((id, u.href()));
+                self.outbox
+                    .borrow_mut()
+                    .frames
+                    .push((id, u.href(), options));
                 FetchResponse::Pending(id)
             }
             _ => FetchResponse::Failed,

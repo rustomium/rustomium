@@ -71,6 +71,8 @@ pub enum FrameLoad {
     Pending,
     /// The load failed.
     Failed,
+    /// The document may not be shown there (`frame-ancestors`).
+    Refused,
 }
 
 /// `sandbox` attribute flags of a nested browsing context.
@@ -334,9 +336,13 @@ pub struct LoopState {
     /// Requests that failed before reaching the embedder (delivered as a
     /// task).
     pub net_failures: Vec<(u64, String)>,
-    /// Integrity policies and the reports of their violations (see
-    /// `integrity.rs`).
+    /// Integrity policies (see `integrity.rs`).
     pub integrity: crate::integrity::PolicyState,
+    /// Content Security Policies (see `csp.rs`).
+    pub(crate) csp: crate::csp::CspState,
+    /// Reports on their way to observers and endpoints (see
+    /// `reporting.rs`).
+    pub(crate) reporting: crate::reporting::ReportingState,
     /// The focused element (`document.activeElement`).
     pub focused: Option<NodeId>,
     /// Bumped by the embedder when layout inputs other than the DOM change

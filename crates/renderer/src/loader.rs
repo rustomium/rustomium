@@ -135,7 +135,7 @@ pub(crate) enum Event {
 
 /// What a frame's response becomes.
 enum FrameResult {
-    Document(rustomium_script::FrameDocument),
+    Document(Box<rustomium_script::FrameDocument>),
     /// A PDF: final URL and body.
     Pdf(String, Vec<u8>),
 }
@@ -408,6 +408,7 @@ impl Loader {
         id: rustomium_script::FetchId,
         request: FetchRequest,
         top_origin: String,
+        ancestors: Vec<String>,
     ) {
         let net = self.net.clone();
         let events = self.events.clone();
@@ -424,7 +425,11 @@ impl Loader {
                 if !response.ok() {
                     return None;
                 }
-                if let Some(xfo) = response.headers.get("x-frame-options") {
+                let policies = crate::workers::policies_of(&response);
+                // (`frame-ancestors` replaces it: the page checks that.)
+                if !policies.csp.overrides_frame_options()
+                    && let Some(xfo) = response.headers.get("x-frame-options")
+                {
                     let v = xfo.trim().to_ascii_lowercase();
                     let same = rustomium_url::Url::parse(&response.url)
                         .is_ok_and(|u| u.origin().ascii_serialization() == top_origin);
@@ -445,6 +450,11 @@ impl Loader {
                                 .is_some_and(|t| t.trim().eq_ignore_ascii_case("attachment"))
                         })
                 {
+                    // (The viewer is not the response's document: checked
+                    // here.)
+                    if policies.csp.frame_ancestors(&ancestors).blocked {
+                        return None;
+                    }
                     return Some(FrameResult::Pdf(response.url, response.body));
                 }
                 let displayable = essence.is_empty()
@@ -475,14 +485,16 @@ impl Loader {
                     let (text, _, _) = sniffed.encoding.decode(&response.body);
                     (text.into_owned(), None, sniffed.encoding)
                 };
-                Some(FrameResult::Document(rustomium_script::FrameDocument {
-                    policies: crate::workers::policies_of(&response),
-                    url: response.url,
-                    source,
-                    content_type: (!essence.is_empty()).then_some(essence),
-                    decode_error,
-                    encoding: (used != encoding_rs::UTF_8).then(|| used.name()),
-                }))
+                Some(FrameResult::Document(Box::new(
+                    rustomium_script::FrameDocument {
+                        policies,
+                        url: response.url,
+                        source,
+                        content_type: (!essence.is_empty()).then_some(essence),
+                        decode_error,
+                        encoding: (used != encoding_rs::UTF_8).then(|| used.name()),
+                    },
+                )))
             };
             let result = tokio::select! {
                 r = work => r,
@@ -498,7 +510,7 @@ impl Loader {
                 Some(FrameResult::Document(d)) => Event::Frame {
                     generation,
                     id,
-                    result: Some(d),
+                    result: Some(*d),
                 },
                 None => Event::Frame {
                     generation,

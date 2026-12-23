@@ -1,4 +1,4 @@
-// `ReportingObserver` (see integrity.rs), in window and worker realms,
+// `ReportingObserver` (see reporting.rs), in window and worker realms,
 // loaded on first use. The natives keep the reports the realm got for
 // observers with `buffered`; this file keeps the observers.
 //
@@ -15,11 +15,7 @@
   };
 
   // `Report` and its body are dictionaries: plain objects.
-  const report = (r) => ({
-    type: r[0],
-    url: r[1],
-    body: { documentURL: r[1], blockedURL: r[2], destination: r[3], reportOnly: r[4] },
-  });
+  const report = (r) => ({ type: r[0], url: r[1], body: r[2] });
 
   const invoke = () => {
     for (const o of observers.slice()) {

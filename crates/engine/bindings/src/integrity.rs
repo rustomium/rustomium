@@ -12,14 +12,10 @@
 //!   response ([`set_policies`]); documents without a response of their own
 //!   (`about:blank`, `srcdoc`, `blob:`) have their parent's. Every request
 //!   for a script or a style sheet asks [`blocks`].
-//! - **Reports.** Violations wait for a task ([`deliver_reports`]) that hands
-//!   them to the `ReportingObserver`s of the realm ([`REPORTING_PRELUDE`])
-//!   and posts them to the policy's endpoints.
+//! - **Reports.** Violations are reported by [`crate::reporting`].
 //!
-//! <https://w3c.github.io/webappsec-subresource-integrity/>,
-//! <https://w3c.github.io/reporting/>
+//! <https://w3c.github.io/webappsec-subresource-integrity/>
 
-use std::collections::VecDeque;
 use std::rc::Rc;
 
 use oxide_js::vm::{CallCtx, JsResult, RealmId, Value, Vm};
@@ -28,20 +24,11 @@ use rustomium_integrity::Metadata;
 pub use rustomium_integrity::policy::{Destination, Policies};
 use rustomium_integrity::policy::{IntegrityPolicy, strip_for_reports};
 
-use crate::state::{Env, env};
-use crate::view::NetRequest;
-
-/// `ReportingObserver`, in JavaScript.
-pub const REPORTING_PRELUDE: &str = include_str!("reporting.js");
-
-/// The realm hook that gets the reports.
-const HOOK: &str = "report";
+use crate::reporting::{self, Queued, Report};
+use crate::state::Env;
 
 /// The type of the reports of violated policies.
 const VIOLATION: &str = "integrity-violation";
-
-/// Reports kept for observers with `buffered`, per type and realm.
-const MAX_BUFFERED: usize = 100;
 
 /// Whether `bytes`, which came with no signature, match `metadata`.
 pub fn matches(metadata: &str, bytes: &[u8]) -> bool {
@@ -104,33 +91,11 @@ pub(crate) fn n_integrity_error(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value>
 /// Whose policy: a document's, or (`None`) the worker's.
 pub type Owner = Option<NodeId>;
 
-/// A violation on its way to observers and endpoints.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Report {
-    owner: Owner,
-    document_url: String,
-    blocked_url: String,
-    destination: &'static str,
-    report_only: bool,
-    endpoints: Vec<String>,
-}
-
-/// The integrity policies of the documents of a runtime, and the reports of
-/// their violations.
+/// The integrity policies of the documents of a runtime.
 #[derive(Debug, Default)]
 pub struct PolicyState {
     /// Only those that ask for something.
     policies: Vec<(Owner, Rc<Policies>)>,
-    queued: VecDeque<Report>,
-    /// The delivered reports, for observers with `buffered`.
-    buffered: Vec<(RealmId, Report)>,
-}
-
-impl PolicyState {
-    /// Forgets the buffered reports of a realm that is gone.
-    pub(crate) fn discard_realm(&mut self, realm: RealmId) {
-        self.buffered.retain(|(r, _)| *r != realm);
-    }
 }
 
 /// Sets the policies of `owner` (its response's headers).
@@ -146,7 +111,6 @@ pub fn set_policies(env: &Env, owner: Owner, policies: Policies) {
     list.push((owner, Rc::new(policies)));
 }
 
-/// The URL of a document, or the worker's.
 /// The URL of the document (or worker) `owner`.
 pub fn url_of(env: &Env, owner: Owner) -> String {
     match owner {
@@ -237,7 +201,7 @@ pub fn owner_of_realm(env: &Env, realm: RealmId) -> Owner {
 
 /// Whether the integrity policy of `owner` blocks a request for `url` made
 /// with CORS or not and with this `integrity` metadata; what violates it is
-/// reported ([`deliver_reports`]).
+/// reported (see [`crate::reporting`]).
 pub fn blocks(
     env: &Env,
     owner: Owner,
@@ -252,14 +216,25 @@ pub fn blocks(
     let (enforced, report_only) = policies.verdict(destination, url, cors, integrity);
     let document_url = strip_for_reports(&url_of(env, owner));
     let report = |policy: &IntegrityPolicy, report_only: bool| {
-        env.state.borrow_mut().integrity.queued.push_back(Report {
-            owner,
-            document_url: document_url.clone(),
-            blocked_url: strip_for_reports(url),
-            destination: destination.as_str(),
-            report_only,
-            endpoints: policies.endpoints_of(policy),
+        let body = serde_json::json!({
+            "documentURL": document_url,
+            "blockedURL": strip_for_reports(url),
+            "destination": destination.as_str(),
+            "reportOnly": report_only,
         });
+        reporting::queue(
+            env,
+            Queued {
+                owner,
+                report: Report {
+                    kind: VIOLATION,
+                    url: document_url.clone(),
+                    body,
+                },
+                endpoints: policies.endpoints_of(policy),
+                violation: None,
+            },
+        );
     };
     if enforced {
         report(&policies.enforced, false);
@@ -307,143 +282,6 @@ fn blocked_message(destination: Destination, url: &str) -> String {
             Destination::Style => "style sheet",
         }
     )
-}
-
-// ----------------------------------------------------------------- reports
-
-/// Whether [`deliver_reports`] has something to do.
-pub fn has_reports(env: &Env) -> bool {
-    !env.state.borrow().integrity.queued.is_empty()
-}
-
-/// A report as the prelude takes it: `[type, url, blockedURL, destination,
-/// reportOnly]` (the report's URL is the `documentURL` too).
-fn report_value(vm: &mut Vm, r: &Report) -> Value {
-    Value::Object(vm.new_array(vec![
-        Value::str(VIOLATION),
-        Value::str(&r.document_url),
-        Value::str(&r.blocked_url),
-        Value::str(r.destination),
-        Value::Bool(r.report_only),
-    ]))
-}
-
-/// The task that delivers the reports queued so far, to the observers of
-/// their realm and to their endpoints. Returns whether there were any.
-pub fn deliver_reports(vm: &mut Vm) -> JsResult<bool> {
-    let env = env(vm);
-    let reports = std::mem::take(&mut env.state.borrow_mut().integrity.queued);
-    let any = !reports.is_empty();
-    for report in reports {
-        send(vm, &report);
-        let realm = match report.owner {
-            Some(doc) => crate::frames::window_realm_for_document(&env, doc),
-            None => Some(vm.realm),
-        };
-        // (A document that is gone has no observers.)
-        let Some(realm) = realm else {
-            continue;
-        };
-        {
-            let mut st = env.state.borrow_mut();
-            let buffered = &mut st.integrity.buffered;
-            if buffered.iter().filter(|(r, _)| *r == realm).count() >= MAX_BUFFERED
-                && let Some(i) = buffered.iter().position(|(r, _)| *r == realm)
-            {
-                buffered.remove(i);
-            }
-            buffered.push((realm, report.clone()));
-        }
-        let Some(hook) = crate::frames::realm_hook(vm, realm, HOOK) else {
-            continue;
-        };
-        let value = report_value(vm, &report);
-        vm.root(&value);
-        let saved = std::mem::replace(&mut vm.realm, realm);
-        let result = vm.call(&hook, Value::Undefined, &[value]);
-        vm.realm = saved;
-        match result {
-            Ok(_) => {}
-            Err(oxide_js::vm::Throw::Halt(h)) => return Err(oxide_js::vm::Throw::Halt(h)),
-            Err(t) => crate::dom::events::report_exception(vm, t)?,
-        }
-    }
-    Ok(any)
-}
-
-/// Posts a report to its endpoints ("attempt to deliver reports to
-/// endpoint"); nobody waits for the answers.
-fn send(vm: &mut Vm, report: &Report) {
-    let Some(host) = crate::view::host_of(vm) else {
-        return;
-    };
-    for endpoint in &report.endpoints {
-        let body = serde_json::json!([{
-            "age": 0,
-            "type": VIOLATION,
-            "url": report.document_url,
-            "user_agent": rustomium_base::user_agent(),
-            "body": {
-                "documentURL": report.document_url,
-                "blockedURL": report.blocked_url,
-                "destination": report.destination,
-                "reportOnly": report.report_only,
-            },
-        }]);
-        let id = {
-            let env = env(vm);
-            let mut st = env.state.borrow_mut();
-            st.next_net_id += 1;
-            st.next_net_id
-        };
-        // (An answer without a callback is dropped.)
-        host.net_request(
-            id,
-            NetRequest {
-                method: "POST".into(),
-                url: endpoint.clone(),
-                headers: vec![("content-type".into(), "application/reports+json".into())],
-                body: Some(body.to_string().into_bytes()),
-                mode: "cors".into(),
-                credentials: "same-origin".into(),
-                client: url_of(&env(vm), report.owner),
-                skip_service_worker: true,
-                ..NetRequest::default()
-            },
-        );
-    }
-}
-
-/// `N.buffered()`: the reports the realm got so far.
-fn n_buffered(vm: &mut Vm, _c: &CallCtx<'_>) -> JsResult<Value> {
-    let realm = vm.realm;
-    let reports: Vec<Report> = env(vm)
-        .state
-        .borrow()
-        .integrity
-        .buffered
-        .iter()
-        .filter(|(r, _)| *r == realm)
-        .map(|(_, r)| r.clone())
-        .collect();
-    let mut values = Vec::with_capacity(reports.len());
-    for r in &reports {
-        let value = report_value(vm, r);
-        vm.root(&value);
-        values.push(value);
-    }
-    Ok(Value::Object(vm.new_array(values)))
-}
-
-const NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
-    ("queueTask", 1, crate::storage::n_queue_task),
-    ("registerHook", 2, crate::frames::n_register_realm_hook),
-    ("buffered", 0, n_buffered),
-];
-
-/// Runs [`REPORTING_PRELUDE`] in the current realm.
-pub(crate) fn install_reporting_prelude(vm: &mut Vm) {
-    crate::view::run_prelude_module(vm, "rustomium:reporting", REPORTING_PRELUDE, NATIVES);
 }
 
 #[cfg(test)]

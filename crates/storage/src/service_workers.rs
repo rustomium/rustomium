@@ -40,6 +40,10 @@ pub struct SwRecord {
     /// default, `true`).
     #[serde(default)]
     pub preload_header: String,
+    /// The Content Security Policies of the script's response, serialized
+    /// by the renderer (empty: none).
+    #[serde(default)]
+    pub policies: String,
 }
 
 /// A service worker registration operation.
@@ -196,6 +200,7 @@ mod tests {
 
     fn record(scope: &str) -> SwRecord {
         SwRecord {
+            policies: String::new(),
             scope: scope.into(),
             script_url: "https://a.test/sw.js".into(),
             module: false,
