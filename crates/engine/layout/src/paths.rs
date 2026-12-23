@@ -6,9 +6,7 @@
 //! its flat-tree ancestors, and anonymous ones. The passes that run every
 //! frame for a few elements (animations, observers) only go down these.
 
-use std::collections::HashSet;
-
-use rustomium_dom::{Dom, NodeId};
+use rustomium_dom::{Dom, NodeId, NodeSet};
 
 use crate::fragment::{Fragment, FragmentTree};
 
@@ -17,13 +15,13 @@ use crate::fragment::{Fragment, FragmentTree};
 #[derive(Debug, Clone, Default)]
 pub struct FragmentPaths {
     /// The elements and their flat-tree ancestors.
-    through: HashSet<NodeId>,
+    through: NodeSet,
 }
 
 impl FragmentPaths {
     /// The paths to the fragments of `nodes`.
     pub fn to(dom: &Dom, nodes: impl IntoIterator<Item = NodeId>) -> FragmentPaths {
-        let mut through = HashSet::new();
+        let mut through = NodeSet::default();
         for n in nodes {
             let mut at = Some(n);
             // (Below an ancestor already met, the rest is known.)

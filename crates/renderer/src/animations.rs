@@ -337,10 +337,20 @@ impl Engine {
         let Some((old, layout)) = self.styles_and_layout_mut() else {
             return;
         };
+        // (Only on the paths to what was restyled, when that is known: the
+        // fragments of the rest keep their values, and their lists stay
+        // shared with the kept layouts.)
+        let paths = old
+            .styles_epoch()
+            .and_then(|e| new.changed_since(e))
+            .map(|restyled| {
+                let restyled = restyled.into_iter().filter(|&n| dom.contains(n));
+                FragmentPaths::to(dom, restyled)
+            });
         rustomium_layout::restyle_fragments(
             layout,
             dom,
-            None,
+            paths.as_ref(),
             &mut |node, pseudo, text, current| {
                 let pseudo = style_pseudo(pseudo)?;
                 let was = style_for(old, node, pseudo)?;
@@ -349,7 +359,9 @@ impl Engine {
                     return None;
                 }
                 let _ = text;
-                style_for(&new, node, pseudo).cloned()
+                style_for(&new, node, pseudo)
+                    .filter(|s| !Arc::ptr_eq(s, current))
+                    .cloned()
             },
         );
         *old = new;

@@ -1317,8 +1317,9 @@ impl Engine {
             // Every fragment of a changed element must hold its old value
             // or values inherited from it (anonymous boxes); other derived
             // values, such as table wrappers', relay out.
-            if !rustomium_layout::restyle_fragments_inheriting(tree, dom, &|node, pseudo| {
-                changed.get(&key_of(node, pseudo)).cloned()
+            let paths = rustomium_layout::FragmentPaths::to(dom, changed.keys().map(|&(n, _)| n));
+            if !rustomium_layout::restyle_fragments_inheriting(tree, dom, &paths, &|n, pseudo| {
+                changed.get(&key_of(n, pseudo)).cloned()
             }) {
                 if trace_enabled() {
                     eprintln!("rustomium-renderer: relayout: derived values of a changed element");
