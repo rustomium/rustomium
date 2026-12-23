@@ -652,6 +652,24 @@ impl AgentContext {
         }
     }
 
+    /// Says that this worker's script could not be loaded: to its parent, or
+    /// to the clients of a shared worker.
+    pub fn report_load_failed(&self) {
+        if self.report_to_parent(WorkerEvent::LoadFailed) || self.kind() != AgentKind::Shared {
+            return;
+        }
+        let cluster = self.cluster();
+        for m in self.inbox.drain() {
+            if let AgentMessage::Connect { port } = m {
+                let message = SerializedMessage {
+                    value: SerializedValue::WorkerFailed,
+                    ports: Vec::new(),
+                };
+                cluster.port_post(port, message);
+            }
+        }
+    }
+
     /// Dedicated workers: forwards console output to the parent.
     pub fn console_to_parent(&self, level: &'static str, text: String) -> bool {
         match &*self.parent.borrow() {
@@ -1337,7 +1355,11 @@ fn start_and_connect(
         }
     };
     cluster.add_shared_owner(entry.inbox.id(), p.owner);
-    entry.inbox.push(AgentMessage::Connect { port: p.port });
+    if !entry.inbox.push(AgentMessage::Connect { port: p.port }) {
+        // It stopped meanwhile: another one takes its place.
+        cluster.worker_exited(&entry.inbox);
+        return start_and_connect(cluster, p);
+    }
     Ok(entry.inbox.id())
 }
 
@@ -1889,6 +1911,11 @@ fn handle_message(vm: &mut Vm, agent: &Rc<AgentContext>, m: AgentMessage) {
             let Some(hook) = deliver_hook(vm, realm) else {
                 return;
             };
+            if message.value == SerializedValue::WorkerFailed {
+                let id = Value::Number(port.0 as f64);
+                queue_task(vm, hook, vec![Value::str("shared-loadfailed"), id]);
+                return;
+            }
             let (record, ports) = message_args(vm, agent, realm, &message);
             queue_task(
                 vm,

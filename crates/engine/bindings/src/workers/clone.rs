@@ -145,6 +145,9 @@ pub enum SerializedValue {
     /// A `WebAssembly.Module`: its bytes (the receiving realm compiles them
     /// again).
     WasmModule(Arc<[u8]>),
+    /// No value: the shared worker at the other end of the port could not
+    /// be loaded (`error` event at the `SharedWorker`).
+    WorkerFailed,
     /// A transferred `MessagePort`: index into [`SerializedMessage::ports`].
     Port(u32),
     /// An `ImageData` (non-premultiplied RGBA8).
@@ -666,7 +669,9 @@ impl Writer {
         let s = |u: &WStr| Value::String(oxide_js::vm::JsStr::from_units(u));
         let tag = |t: &str| Value::str(t);
         match v {
-            S::Undefined => return Self::arr(vm, vec![tag("p"), Value::Undefined]),
+            S::Undefined | S::WorkerFailed => {
+                return Self::arr(vm, vec![tag("p"), Value::Undefined]);
+            }
             S::Null => return Self::arr(vm, vec![tag("p"), Value::Null]),
             S::Bool(b) => return Self::arr(vm, vec![tag("p"), Value::Bool(*b)]),
             S::Number(n) => return Self::arr(vm, vec![tag("p"), Value::Number(*n)]),
@@ -842,6 +847,7 @@ impl Writer {
                 Value::Number(*link as f64),
             ],
             S::Undefined
+            | S::WorkerFailed
             | S::Null
             | S::Bool(_)
             | S::Number(_)
@@ -931,6 +937,7 @@ fn put_value(out: &mut Vec<u8>, v: &SerializedValue, depth: usize) {
     }
     match v {
         S::Undefined => out.push(0),
+        S::WorkerFailed => out.push(33),
         S::Null => out.push(1),
         S::Bool(b) => out.push(if *b { 3 } else { 2 }),
         S::Number(n) => {
@@ -1203,6 +1210,7 @@ impl WireReader<'_> {
         }
         Some(match self.byte()? {
             0 => S::Undefined,
+            33 => S::WorkerFailed,
             1 => S::Null,
             2 => S::Bool(false),
             3 => S::Bool(true),

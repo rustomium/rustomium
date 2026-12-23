@@ -482,7 +482,10 @@ impl ClusterState {
             }
             return;
         }
-        match (&entry.owner, entry.enabled) {
+        // (The page hears about a worker that failed also if it does not
+        // listen to the port.)
+        let failed = message.value == super::SerializedValue::WorkerFailed;
+        match (&entry.owner, entry.enabled || failed) {
             (Some(owner), true) => {
                 if !owner.push(AgentMessage::Port { port: id, message }) {
                     entry.owner = None;

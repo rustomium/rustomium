@@ -1,5 +1,6 @@
-//! Violations found by whoever followed the redirects of a request, waiting
-//! for the document that made it.
+//! Violations found by whoever followed the redirects of a request (or asks
+//! for more in its name, as a worker does with the imports of its script),
+//! waiting for the document that made it.
 //!
 //! The network client puts them here as the response (or the failure)
 //! arrives, on its own threads; the document takes them in the task that
@@ -14,7 +15,7 @@ use crate::{Effective, Guard, GuardOwner};
 /// More than this many are dropped: their document is gone.
 const MAX_PENDING: usize = 1000;
 
-/// A violation by a redirect.
+/// A violation by a redirect, or by a request in the document's name.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Redirected {
     /// Who made the request.
@@ -23,6 +24,8 @@ pub struct Redirected {
     pub effective: Effective,
     /// Its URL (never the one it was redirected to).
     pub url: String,
+    /// Whether it is the URL that is forbidden, not where it redirected to.
+    pub direct: bool,
     /// The indices of the violated policies.
     pub policies: Vec<u32>,
 }
@@ -30,8 +33,24 @@ pub struct Redirected {
 static COUNT: AtomicUsize = AtomicUsize::new(0);
 static PENDING: Mutex<Vec<Redirected>> = Mutex::new(Vec::new());
 
-/// Adds the violations of the request for `url` that `guard` belongs to.
+/// Adds the violations of the request for `url` that `guard` belongs to, by
+/// where it was redirected to.
 pub fn push(guard: &Guard, url: &str, policies: &[u32]) {
+    add(guard, url, policies, false);
+}
+
+/// Checks another request that the owner of `guard` is asked about, for
+/// `url`: whether it is blocked. The violations are added.
+pub fn request(guard: &Guard, url: &str) -> bool {
+    let Ok(parsed) = rustomium_url::Url::parse(url) else {
+        return false;
+    };
+    let (blocked, policies) = guard.request(&parsed);
+    add(guard, url, &policies, true);
+    blocked
+}
+
+fn add(guard: &Guard, url: &str, policies: &[u32], direct: bool) {
     if policies.is_empty() {
         return;
     }
@@ -43,6 +62,7 @@ pub fn push(guard: &Guard, url: &str, policies: &[u32]) {
         owner: guard.owner,
         effective: guard.effective,
         url: url.to_owned(),
+        direct,
         policies: policies.to_vec(),
     });
     COUNT.store(list.len(), Ordering::Release);

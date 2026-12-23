@@ -111,7 +111,10 @@ impl Policy {
         let mut directives: Vec<Directive> = Vec::new();
         for token in text.split(';') {
             let token = token.trim_matches(|c: char| c.is_ascii_whitespace());
-            if token.is_empty() || !token.is_ascii() {
+            // (A byte the grammar does not know spoils its directive, not only
+            // the source expression it is in.)
+            let known = |b: u8| b.is_ascii_graphic() || b.is_ascii_whitespace();
+            if token.is_empty() || !token.bytes().all(known) {
                 continue;
             }
             let mut words = token.split_ascii_whitespace();
@@ -651,6 +654,12 @@ impl Guard {
         self.check(url, true)
     }
 
+    /// Checks the URL of another request of the same kind, like
+    /// [`Guard::redirect`].
+    pub fn request(&self, url: &Url) -> (bool, Vec<u32>) {
+        self.check(url, false)
+    }
+
     /// Whether another request of the same kind may be made for `url`.
     pub fn blocks(&self, url: &Url) -> bool {
         self.check(url, false).0
@@ -696,9 +705,13 @@ pub fn sample(text: &str) -> String {
 }
 
 /// The URL of a violation as events and reports show it; keywords (`inline`,
-/// `eval`) stay as they are.
+/// `eval`) stay as they are. That of a WebSocket is the URL of its request,
+/// which has an HTTP scheme.
 pub fn reported_url(url: &str) -> String {
     match Url::parse(url) {
+        Ok(u) if matches!(u.scheme(), "ws" | "wss") => {
+            strip_for_reports(&format!("http{}", &u.href()["ws".len()..]))
+        }
         Ok(_) => strip_for_reports(url),
         Err(_) => url.to_owned(),
     }

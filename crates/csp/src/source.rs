@@ -323,7 +323,10 @@ fn matches_one(source: &Source, url: &Url, origin: &SelfOrigin, redirected: bool
                 && (redirected || path_matches(&h.path, &url.pathname()))
         }
         Source::SelfOrigin => {
-            if url.scheme() == "blob" || origin.scheme.is_empty() {
+            // (A document with an opaque origin has no `'self'`.)
+            if url.scheme() == "blob"
+                || matches!(origin.scheme.as_str(), "" | "about" | "blob" | "data")
+            {
                 return false;
             }
             let same_host = url.hostname() == origin.host;

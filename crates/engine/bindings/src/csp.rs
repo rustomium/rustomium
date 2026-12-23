@@ -26,7 +26,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use oxide_js::vm::{CallCtx, CodeGeneration, ErrorType, JsResult, RealmId, Value, Vm};
 use rustomium_csp::{Disposition, Verdict};
-pub use rustomium_csp::{Effective, Guard, Inline, PolicyList, Request};
+pub use rustomium_csp::{Effective, Guard, Inline, PolicyList, Request, pending};
 use rustomium_dom::{Dom, DomChange, Namespace, NodeData, NodeId};
 use rustomium_url::Url;
 
@@ -64,6 +64,9 @@ pub(crate) struct CspState {
     /// Elements that were there before a `<meta>` policy: only the first so
     /// many policies of their document apply to them.
     exempt: HashMap<NodeId, u32>,
+    /// The script of a frame's document that runs while its parser would
+    /// not have read further: what follows it is not there yet.
+    parsing: Option<NodeId>,
     /// Elements whose inline style and handlers were checked.
     checked: HashSet<NodeId>,
     styles: Vec<StyleElement>,
@@ -186,6 +189,12 @@ fn settled_policies(env: &Env, owner: Owner, element: Option<NodeId>) -> Option<
     }
 }
 
+/// Says that `script` runs as a script its parser inserted in a document
+/// that was parsed whole (`None`: no longer): what was said before.
+pub fn set_parsing(env: &Env, script: Option<NodeId>) -> Option<NodeId> {
+    std::mem::replace(&mut env.state.borrow_mut().csp.parsing, script)
+}
+
 /// The document whose policies apply to `element`.
 fn owner_of_element(env: &Env, element: NodeId) -> Owner {
     Some(env.dom.borrow().node_document(element))
@@ -244,6 +253,28 @@ fn settle_with(env: &Env, script: bool) -> bool {
     !env.state.borrow().csp.entries.is_empty()
 }
 
+/// The URL whose origin is `'self'` in a policy `document` declares: its
+/// own, or that of the document it is from if it has none of its own.
+fn origin_url(env: &Env, document: NodeId) -> String {
+    let mut document = document;
+    loop {
+        let url = url_of(env, Some(document));
+        if !url.starts_with("about:") && !url.starts_with("blob:") {
+            return url;
+        }
+        let origin = crate::frames::document_origin(env, document);
+        if origin.contains("://") {
+            return origin;
+        }
+        // (Sandboxed: as for the policy of a response.)
+        let container = crate::frames::window_for_document(env, document).and_then(|w| w.frame);
+        let Some(container) = container else {
+            return url;
+        };
+        document = env.dom.borrow().node_document(container);
+    }
+}
+
 /// Adds the policy of the `meta` element `n` to its document, if it is time.
 fn settle_meta(env: &Env, n: NodeId, script: bool) {
     enum Now {
@@ -296,7 +327,7 @@ fn settle_meta(env: &Env, n: NodeId, script: bool) {
     };
     let before = old.as_ref().map_or(0, |l| l.policies.len());
     let mut list = old.map_or_else(PolicyList::default, |l| (*l).clone());
-    list.add_meta(&content, &url_of(env, Some(document)));
+    list.add_meta(&content, &origin_url(env, document));
     if list.policies.len() == before {
         return;
     }
@@ -308,8 +339,14 @@ fn settle_meta(env: &Env, n: NodeId, script: bool) {
     // The policy does not apply to what was there first.
     let earlier: Vec<NodeId> = {
         let dom = env.dom.borrow();
+        let parsing = env.state.borrow().csp.parsing;
+        let parsing = parsing.filter(|&s| dom.is_connected(s) && dom.node_document(s) == document);
+        let mut read = true;
         dom.descendants(document)
-            .take_while(|&x| script || x != n)
+            .take_while(|&x| match parsing {
+                Some(s) if script => std::mem::replace(&mut read, x != s),
+                _ => script || x != n,
+            })
             .filter(|&x| dom.element(x).is_some())
             .collect()
     };
@@ -1265,11 +1302,15 @@ pub(crate) fn take_redirected(env: &Env) {
                 })
                 .collect(),
         };
-        let what = format!(
-            "{} '{}' was redirected; the redirect",
-            noun(r.effective),
-            r.url
-        );
+        let what = if r.direct {
+            format!("Importing '{}' into a worker", r.url)
+        } else {
+            format!(
+                "{} '{}' was redirected; the redirect",
+                noun(r.effective),
+                r.url
+            )
+        };
         report(
             env,
             owner,

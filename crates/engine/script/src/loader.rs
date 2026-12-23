@@ -159,9 +159,9 @@ pub(crate) struct Shared {
     /// them: what they import is requested with the same. Only where there
     /// is a Content Security Policy.
     script_metadata: RefCell<std::collections::HashMap<String, Metadata>>,
-    /// While what a worker's main module imports is loaded: the policies of its creator,
+    /// While what a worker's main module imports is loaded: what its creator's policies say,
     /// which decide about its static imports (`worker-src`).
-    pub(crate) creator_policies: RefCell<Option<csp::PolicyList>>,
+    pub(crate) creator_guard: RefCell<Option<Option<Box<csp::Guard>>>>,
     /// The import map's `integrity` (module URL, integrity metadata).
     module_integrity: RefCell<Vec<(String, String)>>,
     /// Script-created parsers of same-origin frame documents
@@ -212,7 +212,7 @@ impl Shared {
             module_unfetched: Cell::new(false),
             import_map: RefCell::new(Vec::new()),
             script_metadata: RefCell::default(),
-            creator_policies: RefCell::default(),
+            creator_guard: RefCell::default(),
             module_integrity: RefCell::new(Vec::new()),
             frame_parsers: RefCell::new(std::collections::HashMap::new()),
             frame_writes: RefCell::new(std::collections::HashMap::new()),
@@ -673,11 +673,11 @@ impl Shared {
         // loaded for a document with another policy.
         let key = (owner, url.clone());
         let mut guard = None;
-        let creator = self.creator_policies.borrow();
-        if let Some(list) = &*creator {
-            let request = csp::Request::plain(Effective::WorkerSrc);
-            if rustomium_url::Url::parse(&url)
-                .is_ok_and(|u| list.request(&request, &u, false).blocked)
+        let creator = self.creator_guard.borrow();
+        if let Some(creator) = &*creator {
+            // (The creator hears about it, also about redirects.)
+            if let Some(creator) = creator
+                && rustomium_bindings::csp::pending::request(creator, &url)
             {
                 integrity::console_error(
                     &self.env,
@@ -688,8 +688,7 @@ impl Shared {
                 );
                 return Err(self.module_fetch_failed(&url));
             }
-            // (Its creator does not hear about redirects from here.)
-            guard = list.guard(&request, Default::default()).map(Box::new);
+            guard = creator.clone();
         } else if policy {
             let effective = module_directive(json);
             let request = self.metadata_of_import(referrer, &metadata);
@@ -1138,7 +1137,10 @@ fn run_frame_document(vm: &mut Vm, s: &Rc<Shared>, frame: NodeId, scripting: boo
                 .and_then(|d| d.url.as_deref().map(str::to_owned))
                 .unwrap_or_else(|| "about:blank".into());
             for el in scripts {
-                run_frame_script(vm, s, el, &base, &doc_url, w.realm)?;
+                let before = csp::set_parsing(&s.env, Some(el));
+                let run = run_frame_script(vm, s, el, &base, &doc_url, w.realm);
+                csp::set_parsing(&s.env, before);
+                run?;
             }
         }
         let d = rustomium_bindings::rt::wrap_node(vm, doc);

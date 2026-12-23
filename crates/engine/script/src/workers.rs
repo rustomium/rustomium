@@ -39,10 +39,11 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use oxide_js::vm::{Throw, Value, Vm};
+use rustomium_bindings::csp;
 use rustomium_bindings::dom::events;
 use rustomium_bindings::workers::{
     self as w, AgentKind, Cluster, ScriptDestination, ScriptRequest, ScriptResponse, Spawner,
-    WorkerEnvironment, WorkerEvent, WorkerInfo, WorkerStart,
+    WorkerEnvironment, WorkerInfo, WorkerStart,
 };
 use rustomium_bindings::{NetRequest, NetResponse, ViewHost};
 
@@ -375,30 +376,39 @@ fn run_classic(vm: &mut Vm, source: &str, url: &str) -> Result<Option<String>, T
     let realm = vm.realm;
     match vm.eval_script_in(source, realm) {
         Ok(_) => Ok(None),
-        Err(oxide_js::vm::eval::ScriptError::Syntax(msg)) => Ok(Some(msg)),
+        Err(oxide_js::vm::eval::ScriptError::Syntax(msg)) => {
+            Ok(Some(format!("SyntaxError: {msg}")))
+        }
         Err(oxide_js::vm::eval::ScriptError::Throw(t)) => {
             events::report_exception(vm, t).map(|()| None)
         }
     }
 }
 
-/// Runs a module script as the worker's main script.
+/// Runs a module script as the worker's main script, or in a worklet.
 ///
 /// Its static imports are requests of its creator, whose policies `creator`
-/// are.
+/// stands for. The result is why it, or what it imports, could not be
+/// loaded or parsed, if so (name and message).
 fn run_module(
     vm: &mut Vm,
     s: &crate::loader::Shared,
-    creator: &rustomium_bindings::csp::PolicyList,
+    creator: Option<Box<rustomium_bindings::csp::Guard>>,
     source: &str,
     url: &str,
-) -> Result<(), Throw> {
+) -> Result<Option<(String, String)>, Throw> {
     vm.script_path = url.to_owned();
     // (Adding a module loads what it imports.)
-    *s.creator_policies.borrow_mut() = Some(creator.clone());
+    *s.creator_guard.borrow_mut() = Some(creator);
     let added = vm.add_module(url.to_owned(), source);
-    *s.creator_policies.borrow_mut() = None;
-    let linked = added.and_then(|m| vm.link_module(m).map(|()| m));
+    *s.creator_guard.borrow_mut() = None;
+    let linked = match added {
+        Ok(m) => vm.link_module(m).map(|()| m),
+        Err(Throw::Value(e)) => {
+            return Ok(Some(describe_error(vm, &e)));
+        }
+        Err(t) => return Err(t),
+    };
     match linked.and_then(|m| vm.evaluate_module(m)) {
         Ok(promise) => {
             vm.root(&promise);
@@ -411,11 +421,11 @@ fn run_module(
             {
                 events::report_exception(vm, Throw::Value(e))?;
             }
-            Ok(())
         }
-        Err(Throw::Halt(h)) => Err(Throw::Halt(h)),
-        Err(t) => events::report_exception(vm, t),
+        Err(Throw::Halt(h)) => return Err(Throw::Halt(h)),
+        Err(t) => events::report_exception(vm, t)?,
     }
+    Ok(None)
 }
 
 /// The body of a worker thread.
@@ -520,7 +530,7 @@ fn run_worker_inner(start: &WorkerStart, busy: &mut Busy<'_>) {
             if !agent.console_to_parent("error", text.clone()) && start.console_to_stderr {
                 eprintln!("[console.error] {text}");
             }
-            agent.report_to_parent(WorkerEvent::LoadFailed);
+            agent.report_load_failed();
             if kind == AgentKind::Service {
                 w::service::script_failed(&agent, &e);
             }
@@ -530,27 +540,8 @@ fn run_worker_inner(start: &WorkerStart, busy: &mut Busy<'_>) {
     if kind == AgentKind::Service {
         w::service::script_loaded(&agent, &script);
     }
-    // CSP: "sandbox" does not make a sandboxed worker, it refuses it.
-    let sandboxed = script.policies.csp.sandbox().iter().any(|flags| {
-        let has = |name: &str| {
-            flags
-                .split_ascii_whitespace()
-                .any(|t| t.eq_ignore_ascii_case(name))
-        };
-        !has("allow-scripts") || !has("allow-same-origin")
-    });
-    if sandboxed {
-        let e = "the Content Security Policy of the script sandboxes it";
-        let text = format!("{label} failed to load {}: {e}", start.url);
-        if !agent.console_to_parent("error", text.clone()) && start.console_to_stderr {
-            eprintln!("[console.error] {text}");
-        }
-        agent.report_to_parent(WorkerEvent::LoadFailed);
-        if kind == AgentKind::Service {
-            w::service::script_failed(&agent, e);
-        }
-        return;
-    }
+    // (A `sandbox` directive has no effect on a worker, as in other browsers:
+    // https://github.com/w3c/webappsec-csp/issues/279.)
     let policies = if script.url.starts_with("data:") || script.url.starts_with("blob:") {
         start.policies.clone()
     } else {
@@ -562,7 +553,14 @@ fn run_worker_inner(start: &WorkerStart, busy: &mut Busy<'_>) {
     let mut parse_error = None;
     page.guard(|vm, s| {
         if module {
-            run_module(vm, s, &start.policies.csp, &script.body, &url)?;
+            // (A worker of another process has nobody to tell.)
+            let creator = start.guard.clone().or_else(|| {
+                let request = csp::Request::plain(csp::Effective::WorkerSrc);
+                let guard = start.policies.csp.guard(&request, Default::default());
+                guard.map(Box::new)
+            });
+            parse_error = run_module(vm, s, creator, &script.body, &url)?
+                .map(|(name, message)| format!("{name}: {message}"));
         } else {
             parse_error = run_classic(vm, &script.body, &url)?;
         }
@@ -571,11 +569,11 @@ fn run_worker_inner(start: &WorkerStart, busy: &mut Busy<'_>) {
     // A main script that does not parse fires a simple `error` event at
     // the `Worker` (HTML "run a worker", step "parse error").
     if let Some(msg) = parse_error {
-        let text = format!("{label} {url}: Uncaught SyntaxError: {msg}");
+        let text = format!("{label} {url}: Uncaught {msg}");
         if !agent.console_to_parent("error", text.clone()) && start.console_to_stderr {
             eprintln!("[console.error] {text}");
         }
-        agent.report_to_parent(WorkerEvent::LoadFailed);
+        agent.report_load_failed();
         if kind == AgentKind::Service {
             w::service::script_failed(&agent, &msg);
         }
@@ -796,11 +794,12 @@ fn worklet_controls(
                 request,
                 url,
                 credentials,
+                csp,
             } => {
                 let error = match modules.get(&url) {
                     Some(e) => e.clone(),
                     None => {
-                        let e = add_module(page, start, &url, &credentials);
+                        let e = add_module(page, start, &url, &credentials, csp);
                         modules.insert(url, e.clone());
                         e
                     }
@@ -829,6 +828,7 @@ fn add_module(
     start: &WorkerStart,
     url: &str,
     credentials: &str,
+    csp: Option<Box<csp::Guard>>,
 ) -> Option<(String, String)> {
     let fetched = start
         .environment
@@ -839,7 +839,7 @@ fn add_module(
             module: true,
             credentials: credentials.to_owned(),
             destination: ScriptDestination::AudioWorklet,
-            csp: None,
+            csp: csp.clone(),
         })
         .and_then(|r| {
             if r.content_type.is_empty() || w::is_javascript_mime(&r.content_type) {
@@ -860,20 +860,7 @@ fn add_module(
     let mut error = None;
     page.guard(|vm, s| {
         vm.script_path = script.url.clone();
-        match vm.run_module(script.url.clone(), &script.body) {
-            Ok(promise) => {
-                vm.root(&promise);
-                crate::loader::microtask_checkpoint(vm, s)?;
-                if let Value::Object(p) = promise
-                    && let oxide_js::vm::object::ObjectKind::Promise(d) = &vm.obj_for_kind(p).kind
-                    && let oxide_js::vm::object::PromiseState::Rejected(e) = d.state.clone()
-                {
-                    error = Some(describe_error(vm, &e));
-                }
-            }
-            Err(Throw::Halt(h)) => return Err(Throw::Halt(h)),
-            Err(Throw::Value(e)) => error = Some(describe_error(vm, &e)),
-        }
+        error = run_module(vm, s, csp, &script.body, &script.url)?;
         Ok(())
     });
     error

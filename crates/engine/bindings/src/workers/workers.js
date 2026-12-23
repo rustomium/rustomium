@@ -592,6 +592,7 @@
   }
 
   const SHARED = new WeakMap();
+  const sharedByPort = new Map();
   class SharedWorker extends EventTarget {
     constructor(url, options) {
       if (!new.target) throw new TypeError("Failed to construct 'SharedWorker': Please use the 'new' operator.");
@@ -614,6 +615,7 @@
       }
       const id = N.shared(href, name, type, credentials);
       SHARED.set(this, { port: new MessagePort(KEY, id) });
+      sharedByPort.set(id, this);
     }
     get port() { return brand(SHARED, this, 'SharedWorker').port; }
   }
@@ -671,6 +673,12 @@
       }
       case 'worker-loadfailed': {
         const w = workersById.get(id);
+        if (w) N.dispatch(w, trustedEvent(new Event('error', { cancelable: false })));
+        return;
+      }
+      case 'shared-loadfailed': {
+        const w = sharedByPort.get(id);
+        sharedByPort.delete(id);
         if (w) N.dispatch(w, trustedEvent(new Event('error', { cancelable: false })));
         return;
       }
