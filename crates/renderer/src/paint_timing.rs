@@ -85,18 +85,23 @@ impl Engine {
         }
         self.layout_count.hash(&mut h);
         content.hash(&mut h);
+        let mut shown = 0;
         if content {
             // (The boxes only depend on the layout.)
-            self.scroll.0.to_bits().hash(&mut h);
-            self.scroll.1.to_bits().hash(&mut h);
-            self.viewport.width.to_bits().hash(&mut h);
-            self.viewport.height.to_bits().hash(&mut h);
-            self.images.len().hash(&mut h);
-            self.broken_images.len().hash(&mut h);
-            self.css_images.len().hash(&mut h);
-            self.canvas_images.borrow().len().hash(&mut h);
-            self.webgl_surfaces.borrow().len().hash(&mut h);
+            let mut h_shown = std::collections::hash_map::DefaultHasher::new();
+            let h = &mut h_shown;
+            self.scroll.0.to_bits().hash(h);
+            self.scroll.1.to_bits().hash(h);
+            self.viewport.width.to_bits().hash(h);
+            self.viewport.height.to_bits().hash(h);
+            self.images.len().hash(h);
+            self.broken_images.len().hash(h);
+            self.css_images.len().hash(h);
+            self.canvas_images.borrow().len().hash(h);
+            self.webgl_surfaces.borrow().len().hash(h);
+            shown = h_shown.finish();
         }
+        shown.hash(&mut h);
         // Never 0 (the key of "no frame yet").
         let new_key = h.finish() | 1;
         let viewport = Rect::new(
@@ -113,11 +118,29 @@ impl Engine {
                 ..Default::default()
             });
         }
-        let scan = self.last_layout()?.paint_scan(content.then_some(viewport));
         // A layout older than the DOM (the frame painted before the last
         // changes) has boxes of nodes removed since: they are not in the
         // frame's document any more.
         let stale = !fresh && !self.layout_dom_current(dom, document);
+        let (last, last_shown, mut memo) = std::mem::take(&mut self.scanned);
+        // Only what changed since the frame asked about, if that is the
+        // last one looked at (for its content: also with the same images
+        // and at the same place).
+        let partial = key != 0 && key == last && (!content || last_shown == Some(shown));
+        if !partial {
+            memo.clear();
+        }
+        let viewport_shown = content.then_some(viewport);
+        let scan = self
+            .last_layout()?
+            .paint_scan_changes(viewport_shown, &mut memo);
+        // (Without the boxes of nodes removed since, the frame is no base
+        // for the next.)
+        self.scanned = if stale {
+            Default::default()
+        } else {
+            (new_key, content.then_some(shown), memo)
+        };
         let connected =
             |n: NodeId| !stale || (dom.contains(n) && dom.shadow_including_root(n) == document);
         let mut content = Vec::with_capacity(scan.items.len());
@@ -192,6 +215,8 @@ impl Engine {
         Some(PaintedFrame {
             key: new_key,
             unchanged: false,
+            partial,
+            gone: scan.gone,
             viewport: rect_f(viewport),
             content,
             boxes: scan

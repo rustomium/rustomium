@@ -16,15 +16,16 @@
 //! - `<image>` elements inside SVG load `data:` URLs, and (inline SVG
 //!   only) URLs fetched like CSS images (`image_hrefs`).
 
-use std::cell::{OnceCell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
-use rustomium_dom::{Dom, Namespace, NodeId};
+use rustomium_dom::{Dom, DomChange, Namespace, NodeId};
 use rustomium_gfx::{DisplayList, Image, RgbaImage};
 use rustomium_paint::ImageProvider;
 use rustomium_style::ComputedStyles;
+use rustomium_style::computed::{ComputedValues, ElementStyles, StyleLookup};
 use rustomium_svg::{IdMap, ImageLoader, RenderOptions, SvgImage};
 use rustomium_text::FontContext;
 
@@ -460,6 +461,150 @@ pub(crate) fn image_hrefs_cached(
     hrefs
 }
 
+/// Vector content of inline `<svg>` elements and SVG images kept between
+/// paints of a document: it is rendered again only when something it was
+/// rendered from changed (a page repaints for every small change, and has
+/// icons by the hundred). A list kept is the same allocation at every
+/// paint, which is how [`rustomium_paint::PaintCache`] knows it.
+#[derive(Debug, Default)]
+pub(crate) struct VectorCache {
+    inline: HashMap<NodeId, InlineVector>,
+    images: HashMap<(u64, u32, u32), ImageVector>,
+    /// The DOM version up to which changes were looked at.
+    version: u64,
+    /// What else all of it was made for (see [`VectorCache::begin`]).
+    made_for: Option<(NodeId, u64, u32)>,
+    /// Paints so far (what a paint does not ask for is dropped after the
+    /// next).
+    generation: u64,
+}
+
+#[derive(Debug)]
+struct InlineVector {
+    size: (u32, u32),
+    /// The elements whose styles were read, with their values.
+    styles: Vec<(NodeId, Option<Arc<ComputedValues>>)>,
+    /// The ids looked up, with the elements they named.
+    ids: Vec<rustomium_svg::IdAnswer>,
+    list: Arc<DisplayList>,
+    used: u64,
+}
+
+#[derive(Debug)]
+struct ImageVector {
+    list: Arc<DisplayList>,
+    used: u64,
+}
+
+impl VectorCache {
+    /// Starts a paint of `document` with fonts of `fonts` (a number that
+    /// changes when they may have) at `scale`: forgets what cannot be
+    /// used any more.
+    pub(crate) fn begin(&mut self, dom: &Dom, document: NodeId, fonts: u64, scale: f32) {
+        let made_for = Some((document, fonts, scale.to_bits()));
+        if self.made_for != made_for {
+            self.made_for = made_for;
+            self.inline.clear();
+            self.images.clear();
+        }
+        if !self.inline.is_empty() {
+            match changed_svgs(dom, self.version) {
+                None => self.inline.clear(),
+                Some(changed) if changed.is_empty() => {}
+                // (One that refers to no id is drawn from its own content.)
+                Some(changed) => self
+                    .inline
+                    .retain(|n, v| v.ids.is_empty() && !changed.contains(n)),
+            }
+        }
+        self.version = dom.version();
+        self.generation += 1;
+        let last = self.generation - 1;
+        self.inline.retain(|_, v| v.used >= last);
+        self.images.retain(|_, v| v.used >= last);
+    }
+}
+
+/// The outermost `<svg>` elements whose content the DOM changes since
+/// `since` may have changed (`None`: unknown).
+fn changed_svgs(dom: &Dom, since: u64) -> Option<Vec<NodeId>> {
+    let is_svg = |n: NodeId| {
+        dom.element(n)
+            .is_some_and(|e| e.namespace == Some(Namespace::Svg))
+    };
+    let parent = |n: NodeId| dom.parent(n).filter(|&p| dom.contains(p));
+    let mut out: Vec<NodeId> = Vec::new();
+    for &(_, c) in dom.changes_since(since)? {
+        // (The node changed, or one of its children: a text's parent is
+        // what draws it. An `<svg>` put into HTML is new, or was moved as
+        // it was.)
+        let n = match c {
+            DomChange::Data(n) | DomChange::Children(n) | DomChange::Inserted(n) => n,
+            DomChange::Removed { parent, .. } => parent,
+        };
+        if !dom.contains(n) {
+            continue;
+        }
+        let Some(mut n) = Some(n)
+            .filter(|&n| is_svg(n))
+            .or_else(|| parent(n).filter(|&p| is_svg(p)))
+        else {
+            continue;
+        };
+        while let Some(p) = parent(n).filter(|&p| is_svg(p)) {
+            n = p;
+        }
+        if !out.contains(&n) {
+            out.push(n);
+        }
+        if out.len() > 64 {
+            return None;
+        }
+    }
+    Some(out)
+}
+
+/// The document's styles, recording which were read.
+struct ReadStyles<'a> {
+    styles: &'a ComputedStyles,
+    read: RefCell<Vec<(NodeId, Option<Arc<ComputedValues>>)>>,
+}
+
+fn primary(styles: &ComputedStyles, node: NodeId) -> Option<&Arc<ComputedValues>> {
+    styles.element_styles(node).map(|s| &s.primary)
+}
+
+impl StyleLookup for ReadStyles<'_> {
+    fn element_styles(&self, element: NodeId) -> Option<&ElementStyles> {
+        let s = self.styles.element_styles(element);
+        self.read
+            .borrow_mut()
+            .push((element, s.map(|s| s.primary.clone())));
+        s
+    }
+}
+
+/// [`InlineImages`] and `<foreignObject>` content, noting that they were
+/// asked for: what is drawn with them is not kept.
+struct Unkept<'a, T> {
+    inner: &'a T,
+    asked: &'a Cell<bool>,
+}
+
+impl<T: ImageLoader> ImageLoader for Unkept<'_, T> {
+    fn image(&self, href: &str) -> Option<Image> {
+        self.asked.set(true);
+        self.inner.image(href)
+    }
+}
+
+impl<T: rustomium_svg::ForeignObjects> rustomium_svg::ForeignObjects for Unkept<'_, T> {
+    fn paint(&self, node: NodeId, width: f32, height: f32) -> Option<Arc<DisplayList>> {
+        self.asked.set(true);
+        self.inner.paint(node, width, height)
+    }
+}
+
 /// The paint-time image provider: wraps the engine's raster images and
 /// adds vector content for inline `<svg>` and SVG images.
 pub(crate) struct Provider<'a> {
@@ -477,6 +622,8 @@ pub(crate) struct Provider<'a> {
     /// The PDF viewer of a document built from a PDF (draws its page
     /// boxes, see [`crate::pdf`]).
     pdf: Option<&'a crate::pdf::PdfView>,
+    /// Vector content kept between paints.
+    vectors: Option<&'a RefCell<VectorCache>>,
 }
 
 impl<'a> Provider<'a> {
@@ -500,7 +647,86 @@ impl<'a> Provider<'a> {
             ids: OnceCell::new(),
             foreign_depth: std::cell::Cell::new(0),
             pdf: None,
+            vectors: None,
         }
+    }
+
+    /// Keeps vector content in `vectors` (which [`VectorCache::begin`]
+    /// prepared for this paint).
+    pub(crate) fn with_vectors(mut self, vectors: &'a RefCell<VectorCache>) -> Self {
+        self.vectors = Some(vectors);
+        self
+    }
+
+    /// The content kept for inline `<svg>` `node`, if rendering it would
+    /// give the same.
+    fn kept_inline(&self, node: NodeId, size: (u32, u32)) -> Option<Arc<DisplayList>> {
+        let styles = self.styles?;
+        let mut cache = self.vectors?.try_borrow_mut().ok()?;
+        let generation = cache.generation;
+        let v = cache.inline.get_mut(&node)?;
+        let same_style =
+            |(n, old): &(NodeId, Option<Arc<ComputedValues>>)| match (old, primary(styles, *n)) {
+                (Some(a), Some(b)) => Arc::ptr_eq(a, b) || **a == **b,
+                (None, None) => true,
+                _ => false,
+            };
+        let holds = v.size == size
+            && v.styles.iter().all(same_style)
+            && (v.ids.is_empty() || {
+                let ids = self.ids.get_or_init(|| IdMap::lazy(self.document));
+                v.ids.iter().all(|(id, n)| ids.get(self.dom, id) == *n)
+            });
+        if !holds {
+            return None;
+        }
+        v.used = generation;
+        Some(v.list.clone())
+    }
+
+    /// Renders inline `<svg>` `node`, keeping the result if it can be.
+    fn render_inline(&self, node: NodeId, width: f32, height: f32) -> Option<Arc<DisplayList>> {
+        let styles = ReadStyles {
+            styles: self.styles?,
+            read: RefCell::default(),
+        };
+        let ids = IdMap::recording(self.document);
+        let loader = InlineImages {
+            css_images: self.css_images,
+        };
+        let asked = Cell::new(false);
+        let options = RenderOptions {
+            fonts: Some(&**self.fonts),
+            images: Some(&Unkept {
+                inner: &loader,
+                asked: &asked,
+            }),
+            foreign: Some(&Unkept {
+                inner: self,
+                asked: &asked,
+            }),
+            document_url: None,
+            raster_scale: self.scale,
+        };
+        let list =
+            rustomium_svg::render_inline(self.dom, node, &styles, &ids, width, height, &options);
+        let list = Arc::new(list);
+        if !asked.get()
+            && let Some(mut cache) = self.vectors.and_then(|v| v.try_borrow_mut().ok())
+        {
+            let used = cache.generation;
+            cache.inline.insert(
+                node,
+                InlineVector {
+                    size: (width.to_bits(), height.to_bits()),
+                    styles: styles.read.into_inner(),
+                    ids: ids.into_asked(),
+                    list: list.clone(),
+                    used,
+                },
+            );
+        }
+        Some(list)
     }
 
     /// Draws the page boxes of the PDF viewer `pdf` (only for documents
@@ -538,23 +764,19 @@ impl ImageProvider for Provider<'_> {
             return pdf.page_content(page, width, height, self.scale);
         }
         if self.is_inline_svg(node) {
-            let styles = self.styles?;
-            let ids = self.ids.get_or_init(|| IdMap::lazy(self.document));
-            let loader = InlineImages {
-                css_images: self.css_images,
-            };
-            let options = RenderOptions {
-                fonts: Some(&**self.fonts),
-                images: Some(&loader),
-                foreign: Some(self),
-                document_url: None,
-                raster_scale: self.scale,
-            };
-            let list =
-                rustomium_svg::render_inline(self.dom, node, styles, ids, width, height, &options);
-            return Some(Arc::new(list));
+            return self
+                .kept_inline(node, (width.to_bits(), height.to_bits()))
+                .or_else(|| self.render_inline(node, width, height));
         }
         let image = self.base.image(node)?;
+        let key = (image.id(), width.to_bits(), height.to_bits());
+        if let Some(mut cache) = self.vectors.and_then(|v| v.try_borrow_mut().ok()) {
+            let used = cache.generation;
+            if let Some(v) = cache.images.get_mut(&key) {
+                v.used = used;
+                return Some(v.list.clone());
+            }
+        }
         let svg = vector_source(&image)?;
         let loader = DataUrls;
         let foreign = ImageForeign {
@@ -568,7 +790,13 @@ impl ImageProvider for Provider<'_> {
             document_url: None,
             raster_scale: self.scale,
         };
-        Some(Arc::new(svg.render(width, height, &options)))
+        let list = Arc::new(svg.render(width, height, &options));
+        if let Some(mut cache) = self.vectors.and_then(|v| v.try_borrow_mut().ok()) {
+            let used = cache.generation;
+            let list = list.clone();
+            cache.images.insert(key, ImageVector { list, used });
+        }
+        Some(list)
     }
 
     fn filter(

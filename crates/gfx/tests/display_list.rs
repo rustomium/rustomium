@@ -424,3 +424,56 @@ fn without_images_drops_images_at_every_level() {
     }
     assert!(Arc::ptr_eq(&plain.without_images(), &plain));
 }
+
+/// A list with runs draws as its items do, whatever groups are around.
+#[test]
+fn runs_draw_as_their_items() {
+    let build = |runs: bool| {
+        let mut dl = DisplayList::new();
+        dl.push_opacity(0.5);
+        dl.push_clip(Shape::Rect(Rect::new(2.0, 2.0, 50.0, 50.0)));
+        let start = dl.len();
+        dl.fill_rect(Rect::new(0.0, 0.0, 20.0, 20.0), RED);
+        dl.push_transform(Affine::translate(10.0, 10.0));
+        dl.fill_rounded_rect(Rect::new(0.0, 0.0, 20.0, 20.0), 6.0, BLUE);
+        dl.pop();
+        assert!(dl.may_fold_since(start));
+        if runs {
+            let run = dl.fold_run(start..dl.len());
+            assert!(run.is_run());
+        }
+        dl.pop();
+        dl.push_blend(BlendMode::Multiply);
+        let start = dl.len();
+        dl.fill_rect(Rect::new(15.0, 15.0, 20.0, 20.0), GREEN);
+        if runs {
+            dl.fold_run(start..dl.len());
+        }
+        dl.pop();
+        dl.pop();
+        // (What blends with what is under it is in no run.)
+        assert!(!dl.may_fold_since(0));
+        // A run with a group and a run in it, and no deeper.
+        let start = dl.len();
+        dl.fill_rect(Rect::new(30.0, 0.0, 20.0, 20.0), RED);
+        dl.push_opacity(0.5);
+        let inner = dl.len();
+        dl.fill_rect(Rect::new(35.0, 5.0, 20.0, 20.0), BLUE);
+        dl.fill_rect(Rect::new(40.0, 10.0, 20.0, 20.0), GREEN);
+        if runs {
+            dl.fold_run(inner..dl.len());
+        }
+        dl.pop();
+        assert!(dl.may_fold_since(start));
+        if runs {
+            dl.fold_run(start..dl.len());
+            assert!(!dl.may_fold_since(start));
+        }
+        dl
+    };
+    let (flat, runs) = (build(false), build(true));
+    assert_eq!(render(&flat, 60, 60).data, render(&runs, 60, 60).data);
+    assert_eq!(*runs.without_runs(), flat);
+    // (Runs are not told apart from other lists when compared.)
+    assert_ne!(runs, flat);
+}

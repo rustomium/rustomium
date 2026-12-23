@@ -11,7 +11,10 @@
 //! `PushScrollerOffsets`) must be balanced by `Pop`.
 
 use serde::{Deserialize, Serialize};
-use std::sync::Arc;
+use std::fmt;
+use std::sync::{Arc, OnceLock};
+
+use vello::kurbo;
 
 use rustomium_text::{Font, ShapedText};
 
@@ -478,11 +481,112 @@ impl DisplayItem {
     }
 }
 
+/// `items` with the items of runs in their place.
+pub(crate) fn expand_runs(items: &[DisplayItem]) -> Vec<DisplayItem> {
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        match item {
+            DisplayItem::List(l) if l.is_run() => out.extend(expand_runs(l.items())),
+            other => out.push(other.clone()),
+        }
+    }
+    out
+}
+
 /// An ordered list of display items.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Default)]
 pub struct DisplayList {
     items: Vec<DisplayItem>,
     depth: usize,
+    /// Set for a run (see [`DisplayList::fold_run`]).
+    run: Option<Arc<RunInfo>>,
+    /// Where the items draw (see [`DisplayList::bounds`]); emptied by
+    /// every change.
+    bounds: OnceLock<ListBounds>,
+}
+
+/// Where a list draws, in its own coordinates.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum ListBounds {
+    /// Maybe anywhere.
+    Unknown,
+    Nowhere,
+    Within(kurbo::Rect),
+}
+
+/// What is known of a run without looking at its items.
+struct RunInfo {
+    /// An item for each font and image its items use.
+    resources: Box<[DisplayItem]>,
+    /// 1, or one more than the runs in it.
+    level: u8,
+}
+
+impl PartialEq for DisplayList {
+    fn eq(&self, other: &Self) -> bool {
+        self.depth == other.depth && self.items == other.items
+    }
+}
+
+impl fmt::Debug for DisplayList {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DisplayList")
+            .field("items", &self.items)
+            .field("depth", &self.depth)
+            .finish()
+    }
+}
+
+/// Whether `item` draws the same embedded in a list of its own as beside
+/// the items around it, whatever they are: not groups that blend with or
+/// mask what is around them, or that the browser looks for.
+fn stands_alone(item: &DisplayItem) -> bool {
+    !matches!(
+        item,
+        DisplayItem::PushMask(_)
+            | DisplayItem::PushScrollOffset(_)
+            | DisplayItem::PushScrollerOffsets(_)
+            | DisplayItem::Video { .. }
+            | DisplayItem::RemoteFrame { .. }
+    ) && !matches!(item, DisplayItem::PushBlend(m) if *m != BlendMode::Normal)
+}
+
+/// Most runs in one another (every one is a list embedded in a list).
+const MAX_RUN_LEVELS: u8 = 2;
+
+/// How many runs deep `item` is.
+fn run_level(item: &DisplayItem) -> u8 {
+    match item {
+        DisplayItem::List(l) => l.run.as_deref().map_or(0, |r| r.level),
+        _ => 0,
+    }
+}
+
+/// Adds an item for each font and image `items` use to `out`, once.
+fn add_resources(
+    items: &[DisplayItem],
+    seen: &mut std::collections::HashSet<(bool, u64)>,
+    out: &mut Vec<DisplayItem>,
+) {
+    for item in items {
+        match item {
+            DisplayItem::Glyphs(run) => {
+                if seen.insert((false, run.font.id())) {
+                    out.push(DisplayItem::Glyphs(GlyphRun {
+                        glyphs: Vec::new(),
+                        ..run.clone()
+                    }));
+                }
+            }
+            DisplayItem::Image { image, .. } | DisplayItem::TiledImage { image, .. } => {
+                if seen.insert((true, image.id())) {
+                    out.push(item.clone());
+                }
+            }
+            DisplayItem::List(l) => add_resources(l.items(), seen, out),
+            _ => {}
+        }
+    }
 }
 
 impl DisplayList {
@@ -501,6 +605,85 @@ impl DisplayList {
         self.items.len()
     }
 
+    /// Whether every item from `start` on may be part of a run (see
+    /// [`DisplayList::fold_run`]).
+    pub fn may_fold_since(&self, start: usize) -> bool {
+        self.may_fold(start..self.items.len())
+    }
+
+    /// Whether the items of `range` may be part of a run (see
+    /// [`DisplayList::fold_run`]).
+    pub fn may_fold(&self, range: std::ops::Range<usize>) -> bool {
+        self.items.get(range).is_some_and(|items| {
+            (items.iter()).all(|i| stands_alone(i) && run_level(i) < MAX_RUN_LEVELS)
+        })
+    }
+
+    /// Whether any item of `range` draws.
+    pub fn draws_in(&self, range: std::ops::Range<usize>) -> bool {
+        self.items
+            .get(range)
+            .is_some_and(|items| (items.iter()).any(|i| !i.is_push() && *i != DisplayItem::Pop))
+    }
+
+    /// Makes the items `range` a *run*: a [`DisplayItem::List`] that
+    /// stands for them in this list. A painter that knows it paints the
+    /// same items again gives the same run, so what compares lists (the
+    /// transfer, damage) sees at once that nothing changed in it. The
+    /// items draw as before; they must be balanced, draw something and
+    /// pass [`DisplayList::may_fold`]. Returns the run.
+    pub fn fold_run(&mut self, range: std::ops::Range<usize>) -> Arc<DisplayList> {
+        let at = range.start;
+        self.bounds.take();
+        let items: Vec<DisplayItem> = self.items.drain(range).collect();
+        debug_assert!(items.iter().all(stands_alone));
+        let level = 1 + items.iter().map(run_level).max().unwrap_or(0);
+        let mut resources = Vec::new();
+        add_resources(&items, &mut Default::default(), &mut resources);
+        let run = Arc::new(DisplayList {
+            items,
+            depth: 0,
+            run: Some(Arc::new(RunInfo {
+                resources: resources.into(),
+                level,
+            })),
+            bounds: OnceLock::new(),
+        });
+        self.items.insert(at, DisplayItem::List(run.clone()));
+        run
+    }
+
+    /// Whether the list is a run of the list it is embedded in (see
+    /// [`DisplayList::fold_run`]).
+    pub fn is_run(&self) -> bool {
+        self.run.is_some()
+    }
+
+    /// For a run: an item for each font and image it uses.
+    pub(crate) fn run_resources(&self) -> Option<&[DisplayItem]> {
+        self.run.as_deref().map(|r| &*r.resources)
+    }
+
+    /// Where the items draw: found once for a list that does not change (one
+    /// embedded in others).
+    pub(crate) fn bounds(&self) -> ListBounds {
+        *(self.bounds).get_or_init(|| crate::encode::list_bounds(&self.items))
+    }
+
+    /// The list with the items of its runs in their place.
+    pub fn without_runs(&self) -> std::borrow::Cow<'_, DisplayList> {
+        let is_run = |i: &DisplayItem| matches!(i, DisplayItem::List(l) if l.is_run());
+        if !self.items.iter().any(is_run) {
+            return std::borrow::Cow::Borrowed(self);
+        }
+        std::borrow::Cow::Owned(DisplayList {
+            items: expand_runs(&self.items),
+            depth: self.depth,
+            run: None,
+            bounds: OnceLock::new(),
+        })
+    }
+
     /// Whether there are no items.
     pub fn is_empty(&self) -> bool {
         self.items.is_empty()
@@ -513,6 +696,7 @@ impl DisplayList {
 
     /// Removes all items.
     pub fn clear(&mut self) {
+        self.bounds.take();
         self.items.clear();
         self.depth = 0;
     }
@@ -527,6 +711,7 @@ impl DisplayList {
             ref i if i.is_push() => self.depth += 1,
             _ => {}
         }
+        self.bounds.take();
         self.items.push(item);
     }
 
@@ -534,6 +719,7 @@ impl DisplayList {
     pub fn truncate(&mut self, len: usize) {
         // In reverse: each removed `Pop` reopens a group before the push
         // that started it is removed.
+        self.bounds.take();
         while self.items.len() > len {
             match self.items.pop() {
                 Some(DisplayItem::Pop) => self.depth += 1,
@@ -555,6 +741,7 @@ impl DisplayList {
     /// [`DisplayItem::List`].
     pub fn push_list(&mut self, other: Arc<DisplayList>) {
         assert_eq!(other.depth, 0, "embedded display list must be balanced");
+        self.bounds.take();
         self.items.push(DisplayItem::List(other));
     }
 
@@ -584,6 +771,8 @@ impl DisplayList {
         Arc::new(DisplayList {
             items,
             depth: self.depth,
+            run: None,
+            bounds: OnceLock::new(),
         })
     }
 
@@ -614,7 +803,7 @@ impl DisplayList {
                     DisplayItem::Video { player, .. } if !out.contains(player) => {
                         out.push(*player);
                     }
-                    DisplayItem::List(l) if nesting < 8 => walk(l, out, nesting + 1),
+                    DisplayItem::List(l) if nesting < 24 => walk(l, out, nesting + 1),
                     _ => {}
                 }
             }
@@ -629,6 +818,7 @@ impl DisplayList {
     pub fn wrap_since(&mut self, start: usize, push: DisplayItem) {
         assert!(push.is_push(), "wrapping needs a push");
         let start = start.min(self.items.len());
+        self.bounds.take();
         self.items.insert(start, push);
         self.items.push(DisplayItem::Pop);
     }
@@ -639,12 +829,14 @@ impl DisplayList {
             !item.is_push() && item != DisplayItem::Pop,
             "only drawing items are inserted"
         );
+        self.bounds.take();
         self.items.insert(index.min(self.items.len()), item);
     }
 
     /// Appends all items of `other` (which must be balanced).
     pub fn append(&mut self, other: &DisplayList) {
         assert_eq!(other.depth, 0, "appended display list must be balanced");
+        self.bounds.take();
         self.items.extend_from_slice(&other.items);
     }
 

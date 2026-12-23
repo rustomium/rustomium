@@ -24,6 +24,16 @@ pub(crate) struct Page {
     pub(crate) dom: Dom,
     pub(crate) document: NodeId,
     fonts: Rc<RefCell<FontContext>>,
+    scanned: Scanned,
+}
+
+/// The paint scans of a page so far, each of the changes only.
+#[derive(Default)]
+struct Scanned {
+    memo: rustomium_layout::ScanMemo,
+    boxes: std::collections::HashMap<NodeId, rustomium_layout::ShiftBox>,
+    /// What the last frame showed (scanned in full).
+    items: Vec<rustomium_layout::PaintedItem>,
 }
 
 impl Page {
@@ -66,6 +76,7 @@ impl Page {
             dom,
             document,
             fonts,
+            scanned: Scanned::default(),
         }
     }
 
@@ -126,6 +137,25 @@ impl Page {
                 full.dump(&self.dom)
             );
         }
+        // The scan of what changed, put into the last one, is a full scan.
+        let viewport = rustomium_layout::Rect::new(0.0, 0.0, 800.0, 600.0);
+        let last = &mut self.scanned;
+        let changes = incremental.paint_scan_changes(Some(viewport), &mut last.memo);
+        let scan = incremental.paint_scan(Some(viewport));
+        for n in &changes.gone {
+            last.boxes.remove(n);
+        }
+        last.boxes
+            .extend(changes.boxes.iter().map(|b| (b.node, *b)));
+        let boxes = scan.boxes.iter().map(|b| (b.node, *b)).collect();
+        assert_eq!(last.boxes, boxes, "{what}: boxes scanned");
+        for item in &scan.items {
+            assert!(
+                changes.items.contains(item) || last.items.contains(item),
+                "{what}: {item:?} is new and was not reported"
+            );
+        }
+        last.items = scan.items;
         // Element boxes hold the engine's shared values (animations and
         // paint-only changes patch fragments by pointer). Except the table
         // box of a table with captions whose position, `z-index` or
@@ -190,7 +220,37 @@ impl Page {
                 );
             }
         }
+        // Painted from what is kept, it is what a full paint gives (the
+        // engine compares). Frames are left out: those of the tests show
+        // the page itself.
+        let frames = std::mem::take(&mut self.engine.frame_docs);
+        self.engine.paint(&self.dom, self.document);
+        self.engine.frame_docs = frames;
+        let (reports, ..) = crate::style_check::reports();
+        let (_, paint_mismatches) = crate::style_check::paint_counts();
+        assert_eq!(paint_mismatches, 0, "{what}: {reports:#?}");
         stats.kept_contexts + stats.kept_blocks
+    }
+
+    /// Paints: the runs (see `DisplayList::fold_run`) of the display list.
+    fn runs(&mut self) -> Vec<std::sync::Arc<rustomium_gfx::DisplayList>> {
+        fn walk(
+            list: &rustomium_gfx::DisplayList,
+            out: &mut Vec<std::sync::Arc<rustomium_gfx::DisplayList>>,
+        ) {
+            for item in list.items() {
+                if let rustomium_gfx::DisplayItem::List(l) = item {
+                    if l.is_run() {
+                        out.push(l.clone());
+                    }
+                    walk(l, out);
+                }
+            }
+        }
+        let list = self.engine.paint(&self.dom, self.document).list;
+        let mut out = Vec::new();
+        walk(&list, &mut out);
+        out
     }
 }
 
@@ -1059,6 +1119,152 @@ fn kept_stacking_contexts_paint_as_a_full_paint_does() {
     // (`#b` is kept while only `#a` changes.)
     let stats = p.engine.paint_cache.stats();
     assert!(stats.hits >= 4, "{stats:?}");
+}
+
+/// Content in the flow that did not change paints as the same runs, and
+/// what is painted is what a full paint gives.
+#[test]
+fn unchanged_flow_is_painted_from_kept_runs() {
+    let mut html = String::from(
+        "<style>p { background: #eee; margin: 2px } .f { float: left; width: 30px }\
+         .x { display: flex } .fixed { background: url(a.png) fixed, #ddd }</style><body>",
+    );
+    for i in 0..60 {
+        html += &format!(
+            "<div id=d{i}><p id=p{i}>text <b>{i}</b> and <i>more</i><p>second<div class=f>fl</div>\
+             <div class=x><span>a</span><span>b</span></div></div>"
+        );
+    }
+    let mut p = Page::new(&html);
+    let same = |a: &[std::sync::Arc<rustomium_gfx::DisplayList>],
+                b: &[std::sync::Arc<rustomium_gfx::DisplayList>]| {
+        b.iter()
+            .filter(|r| a.iter().any(|o| std::sync::Arc::ptr_eq(o, r)))
+            .count()
+    };
+    let first = p.runs();
+    assert!(first.len() > 20, "{}", first.len());
+    let again = p.runs();
+    assert_eq!(same(&first, &again), first.len());
+    // A colour: only the runs with it are new.
+    let mid = p.id("p30");
+    set_inline_style(&mut p.dom, mid, &[("color", "red", false)]);
+    p.check("colour");
+    let after = p.runs();
+    // (So does the scan for the performance timeline.)
+    let changes = {
+        let tree = p.engine.ensure_layout(&p.dom, p.document);
+        p.scanned.memo.clear();
+        tree.paint_scan_changes(None, &mut p.scanned.memo);
+        set_inline_style(&mut p.dom, mid, &[("color", "lime", false)]);
+        let tree = p.engine.ensure_layout(&p.dom, p.document);
+        tree.paint_scan_changes(None, &mut p.scanned.memo)
+    };
+    assert!(changes.boxes.len() < 80, "{}", changes.boxes.len());
+    p.scanned = Scanned::default();
+    let changed = after.len() - same(&again, &after);
+    assert!((1..=4).contains(&changed), "{changed} of {}", after.len());
+    // A new block above the others at the same places, one removed.
+    let (d59, d58) = (p.id("d59"), p.id("d58"));
+    let parent = p.dom.parent(d59).unwrap();
+    p.dom.remove_child(parent, d58).unwrap();
+    p.check("removed");
+    let e = p.element("p", "new");
+    p.dom.insert_before(parent, e, Some(d59)).unwrap();
+    p.check("inserted");
+    let d0 = p.id("d0");
+    let e = p.element("p", "first");
+    p.dom.insert_before(parent, e, Some(d0)).unwrap();
+    p.check("all moved");
+    let p10 = p.id("p10");
+    p.dom.set_attribute(p10, "class", "fixed");
+    p.check("fixed background");
+    p.engine.scroll = (0.0, 200.0);
+    p.check("scrolled");
+    let before = p.runs();
+    p.dom.set_attribute(p10, "class", "");
+    p.check("fixed background gone");
+    let after = p.runs();
+    assert!(after.len() - same(&before, &after) <= 4);
+    let (_, mismatches) = crate::style_check::paint_counts();
+    assert_eq!(mismatches, 0);
+}
+
+/// Inline SVG is rendered again only when something it is drawn from
+/// changed.
+#[test]
+fn unchanged_inline_svg_is_not_rendered_again() {
+    let mut p = Page::new(
+        "<style>#s { color: red } .big circle { r: 4px }</style>\
+         <svg width=0 height=0><defs><g id=shape><rect id=r width=5 height=5 /></g></defs></svg>\
+         <svg id=s width=20 height=20><use href=#shape /><circle id=c r=2 fill=currentColor /></svg>\
+         <svg width=20 height=20><circle r=3 /></svg><p id=t>text</p>",
+    );
+    fn vectors(p: &mut Page) -> Vec<std::sync::Arc<rustomium_gfx::DisplayList>> {
+        fn walk(
+            list: &rustomium_gfx::DisplayList,
+            out: &mut Vec<std::sync::Arc<rustomium_gfx::DisplayList>>,
+        ) {
+            for item in list.items() {
+                match item {
+                    rustomium_gfx::DisplayItem::List(l) if l.is_run() => walk(l, out),
+                    rustomium_gfx::DisplayItem::List(l) => out.push(l.clone()),
+                    _ => {}
+                }
+            }
+        }
+        let list = p.engine.paint(&p.dom, p.document).list;
+        let mut out = Vec::new();
+        walk(&list, &mut out);
+        out
+    }
+    let kept = |a: &[std::sync::Arc<_>], b: &[std::sync::Arc<_>]| -> Vec<bool> {
+        assert_eq!(a.len(), b.len());
+        a.iter()
+            .zip(b)
+            .map(|(a, b)| std::sync::Arc::ptr_eq(a, b))
+            .collect()
+    };
+    let a = vectors(&mut p);
+    assert_eq!(a.len(), 2, "{a:?}");
+    let t = p.id("t");
+    set_inline_style(&mut p.dom, t, &[("color", "blue", false)]);
+    p.check("elsewhere");
+    let b = vectors(&mut p);
+    assert_eq!(kept(&a, &b), [true, true]);
+    // An inherited colour.
+    let s = p.id("s");
+    set_inline_style(&mut p.dom, s, &[("color", "blue", false)]);
+    p.check("colour");
+    let c = vectors(&mut p);
+    assert_eq!(kept(&b, &c), [false, true]);
+    assert_ne!(b[0], c[0]);
+    // An element it refers to by id: its style, then an attribute.
+    let r = p.id("r");
+    set_inline_style(&mut p.dom, r, &[("fill", "lime", false)]);
+    p.check("fill of the used shape");
+    let d = vectors(&mut p);
+    assert_ne!(c[0], d[0]);
+    p.dom.set_attribute(r, "width", "9");
+    p.check("attribute of the used shape");
+    let e = vectors(&mut p);
+    assert_ne!(d[0], e[0]);
+    // Another element gets the id.
+    let shape = p.id("shape");
+    p.dom.set_attribute(shape, "id", "other");
+    p.check("id gone");
+    let f = vectors(&mut p);
+    assert_ne!(e[0], f[0]);
+    // A selector.
+    p.dom.set_attribute(s, "class", "big");
+    p.check("rule");
+    assert_ne!(f[0], vectors(&mut p)[0]);
+    let c = p.id("c");
+    let parent = p.dom.parent(c).unwrap();
+    p.dom.remove_child(parent, c).unwrap();
+    p.check("removed");
+    let (_, mismatches) = crate::style_check::paint_counts();
+    assert_eq!(mismatches, 0);
 }
 
 #[test]

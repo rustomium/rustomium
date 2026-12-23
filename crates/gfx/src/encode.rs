@@ -6,7 +6,7 @@ use vello::peniko::{self, Color as PColor, ColorStop, Extend, Fill, Gradient, Mi
 
 use crate::display_list::{
     BlendMode, Border, BoxShadow, Brush, DisplayItem, DisplayList, FillRule, GlyphRun,
-    GradientKind, ImageSmoothing, LineCap, LineJoin, Shape, StrokeStyle,
+    GradientKind, ImageSmoothing, LineCap, LineJoin, ListBounds, Shape, StrokeStyle,
 };
 use crate::geom::{Affine, Color, CornerRadii, Point, Rect, Vec2};
 use crate::image::Image;
@@ -436,7 +436,9 @@ pub(crate) fn video_brush(
 }
 
 /// Deepest nesting of [`DisplayItem::List`] that is drawn.
-const MAX_LIST_NESTING: usize = 8;
+/// (Frames in frames, each with up to two runs around: see
+/// [`DisplayList::fold_run`].)
+const MAX_LIST_NESTING: usize = 24;
 
 /// Whether `bounds` (local coordinates, mapped by `transform`) may touch
 /// the device area `view`: items entirely outside it are not encoded (a
@@ -528,6 +530,23 @@ pub fn items_showing_in(items: &[DisplayItem], root: Affine, area: Rect) -> Vec<
     keep
 }
 
+/// The items of `items` that [`items_showing_in`] keeps, those of runs
+/// (see [`DisplayList::fold_run`]) in their place.
+pub fn clone_items_showing_in(items: &[DisplayItem], root: Affine, area: Rect) -> Vec<DisplayItem> {
+    let kept = |items: &[DisplayItem]| -> Vec<DisplayItem> {
+        let keep = items_showing_in(items, root, area);
+        let items = items.iter().zip(keep);
+        items.filter(|(_, k)| *k).map(|(i, _)| i.clone()).collect()
+    };
+    let out = kept(items);
+    let is_run = |i: &DisplayItem| matches!(i, DisplayItem::List(l) if l.is_run());
+    if out.iter().any(is_run) {
+        kept(&crate::display_list::expand_runs(&out))
+    } else {
+        out
+    }
+}
+
 /// A group open in [`showing`].
 struct ShowingGroup {
     start: usize,
@@ -607,9 +626,14 @@ fn showing(
         let shows = !moving.is_empty()
             || !clipped
                 && match item {
-                    DisplayItem::List(l) if nesting < MAX_LIST_NESTING => {
-                        showing(l.items(), transform, view, nesting + 1, None)
-                    }
+                    DisplayItem::List(l) => match l.bounds() {
+                        ListBounds::Nowhere => false,
+                        ListBounds::Within(b) if !may_show(b, transform, view) => false,
+                        _ => {
+                            nesting >= MAX_LIST_NESTING
+                                || showing(l.items(), transform, view, nesting + 1, None)
+                        }
+                    },
                     DisplayItem::RemoteFrame { rect, .. } => may_show(kr(*rect), transform, view),
                     other => item_bounds(other).is_none_or(|b| may_show(b, transform, view)),
                 };
@@ -668,6 +692,16 @@ pub fn difference(a: &DisplayList, b: &DisplayList, area: Rect) -> Difference {
             })
             .collect(),
     )
+}
+
+/// Where the items of a list draw (see [`DisplayList::bounds`]).
+pub(crate) fn list_bounds(items: &[DisplayItem]) -> ListBounds {
+    let everywhere = kurbo::Rect::new(-1e30, -1e30, 1e30, 1e30);
+    let mut bounds = None;
+    if !add_drawn(items, kurbo::Affine::IDENTITY, everywhere, 1, &mut bounds) {
+        return ListBounds::Unknown;
+    }
+    bounds.map_or(ListBounds::Nowhere, ListBounds::Within)
 }
 
 /// Adds where `items` draw within `view` to `bounds`; false if unknown.
@@ -818,8 +852,19 @@ fn differing(
 
 /// The part of `view` (device space) that the group starting after a push
 /// draws into: the bounds of its items up to the matching `Pop`, or `None`
-/// if it draws nothing there. Nested lists count as covering the view.
+/// if it draws nothing there.
 fn group_bounds(
+    items: &[DisplayItem],
+    root: kurbo::Affine,
+    view: kurbo::Rect,
+    nesting: usize,
+) -> Option<kurbo::Rect> {
+    // A pixel of margin for antialiasing.
+    drawn_bounds(items, root, view, nesting).map(|b| b.inflate(1.0, 1.0).intersect(view))
+}
+
+/// [`group_bounds`] without a margin.
+fn drawn_bounds(
     items: &[DisplayItem],
     root: kurbo::Affine,
     view: kurbo::Rect,
@@ -861,9 +906,15 @@ fn group_bounds(
                 stack.push(None);
                 add(view, &mut bounds);
             }
-            DisplayItem::List(_) => {
+            DisplayItem::List(l) => {
                 if nesting < MAX_LIST_NESTING {
-                    add(view, &mut bounds);
+                    match l.bounds() {
+                        ListBounds::Unknown => add(view, &mut bounds),
+                        ListBounds::Nowhere => {}
+                        ListBounds::Within(b) => {
+                            add(transform.transform_rect_bbox(b), &mut bounds);
+                        }
+                    }
                 }
             }
             other => {
@@ -879,8 +930,7 @@ fn group_bounds(
             }
         }
     }
-    // A pixel of margin for antialiasing.
-    bounds.map(|b| b.inflate(1.0, 1.0).intersect(view))
+    bounds
 }
 
 /// `view`: the device area that can still show (the target, narrowed by

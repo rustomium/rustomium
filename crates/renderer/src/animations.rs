@@ -593,6 +593,7 @@ mod tests {
                     assert_eq!(sizes.len(), 3, "{what}: the old result and two parts");
                     assert!((sizes[1] + sizes[2]) * 4 < sizes[0], "{what}: {sizes:?}");
                     crate::svg::forget_filter_results();
+                    p.engine.paint_cache.clear();
                     let whole = p.engine.paint(&p.dom, p.document);
                     let mut sizes = Vec::new();
                     images(&whole.list, &mut sizes);
@@ -611,6 +612,60 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A filtered backdrop is kept while what is under the box is the same,
+    /// and made again when that, or the box, changes.
+    #[test]
+    fn an_unchanged_backdrop_is_not_filtered_again() {
+        fn images(list: &DisplayList, out: &mut Vec<u64>) {
+            for item in list.items() {
+                match item {
+                    DisplayItem::Image { image, .. } => out.push(image.id()),
+                    DisplayItem::List(l) => images(l, out),
+                    _ => {}
+                }
+            }
+        }
+        let mut p = Page::new(
+            "<style>body { margin: 0 }
+             #o { position: fixed; left: 0; top: 0; width: 200px; height: 30px;
+                  color: red; backdrop-filter: blur(3px) }</style>
+             <p id=under>Some text under it</p><div id=o></div>
+             <p id=far style='margin-top: 300px'>Text elsewhere</p>",
+        );
+        let filtered = |p: &mut Page| {
+            let list = p.engine.paint(&p.dom, p.document).list;
+            // (What a paint that keeps nothing gives.)
+            let mut kept = std::mem::take(&mut p.engine.paint_cache);
+            crate::svg::forget_filter_results();
+            let whole = p.engine.paint(&p.dom, p.document).list;
+            std::mem::swap(&mut p.engine.paint_cache, &mut kept);
+            let draw = |l: &DisplayList| {
+                CpuRenderer::new()
+                    .render(l, 800, 600, 1.0, Color::WHITE)
+                    .data
+            };
+            assert_eq!(draw(&list), draw(&whole));
+            let mut ids = Vec::new();
+            images(&list, &mut ids);
+            assert_eq!(ids.len(), 1, "one filtered backdrop");
+            ids[0]
+        };
+        let first = filtered(&mut p);
+        let (far, under, o) = (p.id("far"), p.id("under"), p.id("o"));
+        p.dom
+            .set_attribute(far, "style", "margin-top: 300px; color: blue");
+        assert_eq!(filtered(&mut p), first, "changed elsewhere");
+        p.dom.set_attribute(under, "style", "color: lime");
+        let second = filtered(&mut p);
+        assert_ne!(second, first, "changed under it");
+        p.dom
+            .set_attribute(o, "style", "backdrop-filter: blur(6px)");
+        let third = filtered(&mut p);
+        assert_ne!(third, second, "another filter");
+        p.dom.set_attribute(o, "style", "width: 180px");
+        assert_ne!(filtered(&mut p), third, "another size");
     }
 
     /// The colour of a link animates: only it and what inherits from it

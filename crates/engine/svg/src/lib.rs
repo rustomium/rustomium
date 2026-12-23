@@ -119,12 +119,17 @@ impl std::fmt::Debug for RenderOptions<'_> {
 /// resolving `href="#id"` and `url(#id)`. Build once per document state
 /// and reuse it for every `<svg>` root; [`IdMap::lazy`] asks the index
 /// that the document keeps.
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Default)]
 pub struct IdMap {
     root: Option<NodeId>,
     /// `None`: a lazy map.
     ids: Option<HashMap<Box<str>, NodeId>>,
+    /// What was asked, for [`IdMap::recording`] maps.
+    asked: Option<std::sync::Mutex<Vec<IdAnswer>>>,
 }
+
+/// An id asked of an [`IdMap`] and the element it named.
+pub type IdAnswer = (Box<str>, Option<NodeId>);
 
 impl IdMap {
     /// Indexes the `id` attributes of the elements under `root` (inclusive).
@@ -132,6 +137,7 @@ impl IdMap {
         IdMap {
             root: Some(root),
             ids: Some(Self::index(dom, root)),
+            asked: None,
         }
     }
 
@@ -141,7 +147,24 @@ impl IdMap {
         IdMap {
             root: Some(root),
             ids: None,
+            asked: None,
         }
+    }
+
+    /// [`IdMap::lazy`] that remembers what it is asked
+    /// ([`IdMap::into_asked`]), for keeping what was rendered with it.
+    pub fn recording(root: NodeId) -> IdMap {
+        IdMap {
+            asked: Some(Default::default()),
+            ..Self::lazy(root)
+        }
+    }
+
+    /// The ids asked of a [`IdMap::recording`] map, with the answers.
+    pub fn into_asked(self) -> Vec<IdAnswer> {
+        self.asked
+            .and_then(|a| a.into_inner().ok())
+            .unwrap_or_default()
     }
 
     fn index(dom: &Dom, root: NodeId) -> HashMap<Box<str>, NodeId> {
@@ -158,6 +181,16 @@ impl IdMap {
 
     /// The element with id `id` (`dom`: the document the map indexes).
     pub fn get(&self, dom: &Dom, id: &str) -> Option<NodeId> {
+        let found = self.find(dom, id);
+        if let Some(asked) = &self.asked
+            && let Ok(mut asked) = asked.lock()
+        {
+            asked.push((id.into(), found));
+        }
+        found
+    }
+
+    fn find(&self, dom: &Dom, id: &str) -> Option<NodeId> {
         if let Some(ids) = &self.ids {
             return ids.get(id).copied();
         }

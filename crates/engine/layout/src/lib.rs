@@ -107,7 +107,7 @@ pub use geom::{Edges, Point, Rect, Size};
 pub use incremental::{IncrementalStats, KeptSize, LayoutCache};
 pub use observe::{BoxKey, ObservedAncestor, ObservedBox, accumulate_transform, map_rect};
 pub use paged::{MAX_PAGES, paginate};
-pub use paint_timing::{PaintScan, PaintedItem, PaintedKind, ShiftBox};
+pub use paint_timing::{PaintScan, PaintedItem, PaintedKind, ScanMemo, ShiftBox};
 pub use paths::FragmentPaths;
 pub use replaced::IMAGE_PLACEHOLDER;
 pub use scroll::{

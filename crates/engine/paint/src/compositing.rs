@@ -114,8 +114,7 @@ fn samples_around(filters: &[FilterFunction]) -> bool {
 /// The backdrop of a box with border box `border_box` (current
 /// coordinates, which `ctm` maps to the document's): the items of `list`
 /// from `root` up to `end`, closed, in the current coordinates, clipped to
-/// the border box, and mirrored at its edges when `filters` sample around
-/// pixels. `None` when there is nothing (or the transforms are singular).
+/// what can show in the border box. `None` when there is nothing (or the transforms are singular).
 pub(crate) fn backdrop(
     list: &DisplayList,
     root: BackdropRoot,
@@ -123,7 +122,6 @@ pub(crate) fn backdrop(
     depth: usize,
     ctm: Affine,
     border_box: GRect,
-    filters: &[FilterFunction],
 ) -> Option<DisplayList> {
     let items = list.items().get(root.start..end)?;
     if border_box.is_empty()
@@ -145,20 +143,28 @@ pub(crate) fn backdrop(
         border_box.x1 + margin,
         border_box.y1 + margin,
     );
-    let keep = rustomium_gfx::items_showing_in(items, rel, area);
     let mut content = DisplayList::new();
     content.push_transform(rel);
-    for (i, keep) in items.iter().zip(keep) {
-        if keep {
-            content.push(i.clone());
-        }
+    for item in rustomium_gfx::clone_items_showing_in(items, rel, area) {
+        content.push(item);
     }
     for _ in root.depth..depth {
         content.pop();
     }
     content.pop();
+    Some(content)
+}
+
+/// The input of the `filters` of a backdrop: its [`backdrop`] `content`
+/// (over white if it is the `page`'s) in the border box, and mirrored at
+/// its edges when they sample around pixels.
+pub(crate) fn filter_input(
+    content: &std::sync::Arc<DisplayList>,
+    page: bool,
+    border_box: GRect,
+    filters: &[FilterFunction],
+) -> DisplayList {
     // (Shared by the tiles: the backdrop is everything painted so far.)
-    let content = std::sync::Arc::new(content);
     let mut out = DisplayList::new();
     let tiles: &[(i32, i32)] = if samples_around(filters) {
         &[
@@ -198,7 +204,7 @@ pub(crate) fn backdrop(
             out.push_transform(Affine([sx, 0.0, 0.0, sy, ex, ey]));
         }
         out.push_clip(Shape::Rect(border_box));
-        if root.page {
+        if page {
             out.fill_rect(border_box, Color::WHITE);
         }
         out.push_list(content.clone());
@@ -207,7 +213,36 @@ pub(crate) fn backdrop(
             out.pop();
         }
     }
-    Some(out)
+    out
+}
+
+/// The result of a `backdrop-filter`, kept while what it was made from is
+/// the same.
+pub(crate) struct KeptBackdrop {
+    pub(crate) content: std::sync::Arc<DisplayList>,
+    pub(crate) page: bool,
+    pub(crate) border_box: GRect,
+    pub(crate) ctm: Affine,
+    pub(crate) viewport: GRect,
+    pub(crate) filters: Vec<FilterFunction>,
+    pub(crate) color: rustomium_style::computed::Rgba,
+    pub(crate) out: std::sync::Arc<DisplayList>,
+    /// The last paint that used it.
+    pub(crate) used: u64,
+}
+
+impl KeptBackdrop {
+    /// Whether filtering for `other` (its `out` and `used` aside) gives
+    /// the same.
+    pub(crate) fn holds_for(&self, other: &KeptBackdrop) -> bool {
+        self.page == other.page
+            && self.border_box == other.border_box
+            && self.ctm == other.ctm
+            && self.viewport == other.viewport
+            && self.color == other.color
+            && self.filters == other.filters
+            && self.content.same_as(&other.content)
+    }
 }
 
 #[cfg(test)]
@@ -260,23 +295,17 @@ mod tests {
             page: false,
         };
         let bb = GRect::new(10.0, 10.0, 30.0, 30.0);
-        let plain = backdrop(&l, root, l.len(), 1, Affine::IDENTITY, bb, &[]).unwrap();
+        let content = backdrop(&l, root, l.len(), 1, Affine::IDENTITY, bb).unwrap();
+        assert_eq!(content.depth(), 0);
+        let content = std::sync::Arc::new(content);
+        let plain = filter_input(&content, false, bb, &[]);
         assert_eq!(plain.depth(), 0);
-        let blurred = backdrop(
-            &l,
-            root,
-            l.len(),
-            1,
-            Affine::IDENTITY,
-            bb,
-            &[FilterFunction::Blur(2.0)],
-        )
-        .unwrap();
+        let blurred = filter_input(&content, false, bb, &[FilterFunction::Blur(2.0)]);
         assert_eq!(blurred.depth(), 0);
         assert!(blurred.len() > plain.len() * 8);
         // Nothing drawn: no backdrop.
         let mut e = DisplayList::new();
         e.push_opacity(0.5);
-        assert!(backdrop(&e, root, e.len(), 1, Affine::IDENTITY, bb, &[]).is_none());
+        assert!(backdrop(&e, root, e.len(), 1, Affine::IDENTITY, bb).is_none());
     }
 }

@@ -138,3 +138,44 @@ fn contexts_that_keep_changing_rest() {
     }
     assert!(cache.stats().not_kept > 0, "{:?}", cache.stats());
 }
+
+/// A sticky box that stays where it is (at the end of its container)
+/// while its scroller scrolls: what the compositor moves it by is new.
+#[test]
+fn sticky_boxes_at_their_limit_paint_again_when_scrolled() {
+    let (dom, doc) = Dom::parse_html(
+        "<style>
+            #s { position: relative; z-index: 0; overflow: scroll; height: 100px }
+            .in { height: 60px }
+            .top { position: sticky; top: 0; height: 20px }
+            .top b { display: inline-block; width: 5px; height: 5px; background: red }
+            .far { height: 2000px }
+         </style>
+         <div id=s><div class=in><div class=top><b></b><b></b><b></b><b></b><b></b><b></b><b></b>
+         <b></b><b></b><b></b></div></div><div class=far></div></div>",
+        Default::default(),
+    );
+    let s = dom
+        .descendants(doc)
+        .find(|&n| {
+            dom.element(n)
+                .is_some_and(|e| e.attribute("id") == Some("s"))
+        })
+        .expect("#s");
+    let images = Images::default();
+    let mut cache = PaintCache::new();
+    let mut tree = tree_of(&dom, doc);
+    for y in [0.0, 100.0, 140.0, 150.0, 20.0] {
+        rustomium_layout::apply_scroll_offsets(&mut tree, &[(s, (0.0, y))].into());
+        rustomium_layout::apply_sticky_offsets(&mut tree, rustomium_layout::Point::ZERO);
+        check(&tree, &images, &mut cache);
+        check(&tree, &images, &mut cache);
+    }
+    // Moving at every paint (what is in it is not kept meanwhile), then
+    // at rest.
+    for y in [1.0, 5.0, 9.0, 13.0, 17.0, 21.0, 21.0, 21.0] {
+        rustomium_layout::apply_scroll_offsets(&mut tree, &[(s, (0.0, y))].into());
+        rustomium_layout::apply_sticky_offsets(&mut tree, rustomium_layout::Point::ZERO);
+        check(&tree, &images, &mut cache);
+    }
+}

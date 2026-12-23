@@ -337,7 +337,7 @@ impl ListEncoder {
         // Send only what changed since the previous frame.
         let last = self.last.take();
         out.items = match &last {
-            Some(last) => self.changes(last.items(), list.items(), &mut out),
+            Some(last) => self.changes(last.items(), list.items(), MAX_RESYNCS, &mut out),
             None => self.items(list, &mut out),
         };
         self.unchanged = last.is_some_and(|last| {
@@ -423,17 +423,17 @@ impl ListEncoder {
     }
 
     /// `new` as changes of `old`, the list in its place in the previous
-    /// frame.
+    /// frame. `searches`: how often to look for where they meet again.
     fn changes(
         &mut self,
         old: &[DisplayItem],
         new: &[DisplayItem],
+        mut searches: usize,
         out: &mut WireList,
     ) -> Vec<WireItem> {
         let mut items = Vec::new();
         let (mut i, mut j) = (0, 0);
         let mut suffix = None;
-        let mut searches = 0;
         loop {
             let kept = old[i..]
                 .iter()
@@ -462,7 +462,7 @@ impl ListEncoder {
                     .count()
             });
             let (old_end, new_end) = (old.len() - suffix, new.len() - suffix);
-            if i >= old_end || j >= new_end || searches == MAX_RESYNCS {
+            if i >= old_end || j >= new_end {
                 // (Repeated items can match on both sides of a change:
                 // the end starts after what was kept.)
                 let end = suffix.min(old.len() - i).min(new.len() - j);
@@ -478,7 +478,28 @@ impl ListEncoder {
                 return items;
             }
             if let (DisplayItem::List(a), DisplayItem::List(b)) = (&old[i], &new[j]) {
-                let inner = self.changes(a.items(), b.items(), out);
+                // (Lists put in or taken out before others would have each
+                // of them sent as changes of its neighbour.)
+                let at = |list: &Arc<DisplayList>, among: &[DisplayItem]| {
+                    among
+                        .iter()
+                        .take(RESYNC_REACH)
+                        .position(|i| matches!(i, DisplayItem::List(l) if Arc::ptr_eq(l, list)))
+                };
+                if let Some(added) = at(a, &new[j..new_end]) {
+                    for item in &new[j..j + added] {
+                        items.extend(self.item(item, out));
+                    }
+                    j += added;
+                    continue;
+                }
+                if let Some(removed) = at(b, &old[i..old_end]) {
+                    i += removed;
+                    continue;
+                }
+                // (A run is short, and often moves as a whole.)
+                let searches = if b.is_run() { RUN_RESYNCS } else { MAX_RESYNCS };
+                let inner = self.changes(a.items(), b.items(), searches, out);
                 items.push(WireItem::Patch {
                     from: position(i),
                     items: inner,
@@ -487,8 +508,14 @@ impl ListEncoder {
                 j += 1;
                 continue;
             }
-            searches += 1;
-            let (removed, added) = self.resync(&old[i..old_end], &new[j..new_end]);
+            let found = if searches > 0 {
+                self.resync(&old[i..old_end], &new[j..new_end])
+            } else {
+                None
+            };
+            // (Looking in vain costs the most: items that all moved.)
+            searches = searches.saturating_sub(if found.is_some() { 1 } else { 8 });
+            let (removed, added) = found.unwrap_or((1, 1));
             for item in &new[j..j + added] {
                 items.extend(self.item(item, out));
             }
@@ -498,9 +525,8 @@ impl ListEncoder {
     }
 
     /// Where two lists that differ at their start meet again: the number of
-    /// items to skip in each (the fewest, one of each if there is no such
-    /// place near).
-    fn resync(&mut self, old: &[DisplayItem], new: &[DisplayItem]) -> (usize, usize) {
+    /// items to skip in each (the fewest; `None`: no such place near).
+    fn resync(&mut self, old: &[DisplayItem], new: &[DisplayItem]) -> Option<(usize, usize)> {
         for skipped in 1..=2 * RESYNC_REACH {
             // An item changed in place is the usual case: both sides first.
             for d in 0..=skipped / 2 {
@@ -517,12 +543,12 @@ impl ListEncoder {
                         _ => false,
                     });
                     if met {
-                        return (a, b);
+                        return Some((a, b));
                     }
                 }
             }
         }
-        (1, 1)
+        None
     }
 
     /// Whether two items are drawn the same, images compared by content.
@@ -577,7 +603,7 @@ impl ListEncoder {
                 self.image(image, out);
             }
             DisplayItem::List(l) => {
-                for item in l.items() {
+                for item in l.run_resources().unwrap_or(l.items()) {
                     self.keep_resources(item, out);
                 }
             }
@@ -776,8 +802,10 @@ impl ListEncoder {
 /// How far apart (in items) two frames' lists may meet again after a change
 /// ([`ListEncoder::resync`]).
 const RESYNC_REACH: usize = 16;
-/// Most changes sent apart in one list: the rest is sent as one.
+/// Changes in one list after which its items are compared one to one.
 const MAX_RESYNCS: usize = 256;
+/// [`MAX_RESYNCS`] of a run.
+const RUN_RESYNCS: usize = 32;
 
 fn position(i: usize) -> u32 {
     // (Lists have at most `MAX_ITEMS`: the decoder refuses others.)
@@ -1797,5 +1825,74 @@ mod tests {
             ]))
             .is_ok()
         );
+    }
+
+    /// Runs put in, taken out and changed among others are sent as such,
+    /// and the lists decoded are those encoded.
+    #[test]
+    fn lists_of_runs_send_what_changed() {
+        let font = font();
+        let run = |k: u16| {
+            let mut l = DisplayList::new();
+            for i in 0..32u16 {
+                l.fill_rect(
+                    Rect::new(f32::from(k), f32::from(i), 5.0, 5.0),
+                    Color::BLACK,
+                );
+            }
+            l.glyph_run(GlyphRun {
+                font: font.clone(),
+                size: 16.0,
+                origin: Point::new(f32::from(k), 20.0),
+                glyphs: vec![Glyph {
+                    id: u32::from(k),
+                    x: 0.0,
+                    y: 0.0,
+                }],
+                brush: Color::BLACK.into(),
+            });
+            l.fold_run(0..33)
+        };
+        let of = |runs: &[Arc<DisplayList>]| {
+            let mut l = DisplayList::new();
+            for r in runs {
+                l.push(DisplayItem::List(r.clone()));
+            }
+            l
+        };
+        let mut runs: Vec<_> = (0..60).map(run).collect();
+        let mut enc = ListEncoder::new();
+        let mut dec = ListDecoder::new();
+        let send = |enc: &mut ListEncoder, dec: &mut ListDecoder, runs: &[Arc<DisplayList>]| {
+            let list = of(runs);
+            let wire = enc.encode(&list);
+            let size = format!("{:?}", wire.items).len();
+            let back = dec.decode(wire).expect("decoded");
+            // (The fonts are the same in another allocation.)
+            let what = |l: &DisplayList| -> Vec<(usize, DisplayItem, u32)> {
+                l.items()
+                    .iter()
+                    .map(|i| match i {
+                        DisplayItem::List(l) => match &l.items()[32] {
+                            DisplayItem::Glyphs(g) => {
+                                (l.len(), l.items()[0].clone(), g.glyphs[0].id)
+                            }
+                            other => panic!("{other:?}"),
+                        },
+                        other => panic!("{other:?}"),
+                    })
+                    .collect()
+            };
+            assert_eq!(what(&back), what(&list));
+            size
+        };
+        let full = send(&mut enc, &mut dec, &runs);
+        assert!(send(&mut enc, &mut dec, &runs) * 100 < full);
+        // One in, one out, one changed, far from each other.
+        runs.insert(5, run(100));
+        runs.remove(40);
+        runs[50] = run(101);
+        let some = send(&mut enc, &mut dec, &runs);
+        assert!(some * 10 < full, "{some} of {full}");
     }
 }
