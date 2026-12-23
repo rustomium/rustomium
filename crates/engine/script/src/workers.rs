@@ -227,13 +227,18 @@ impl WorkerScripts {
         destination: ScriptDestination,
         module: bool,
         guard: Option<&rustomium_bindings::csp::Guard>,
+        origin: &str,
     ) -> Option<String> {
         let r = self
             .environment
             .fetch_script(&ScriptRequest {
                 url: url.to_owned(),
                 client_url: self.client_url.clone(),
-                origin: self.origin.clone(),
+                origin: if origin.is_empty() {
+                    self.origin.clone()
+                } else {
+                    origin.to_owned()
+                },
                 module,
                 credentials: self.credentials.clone(),
                 destination,
@@ -254,14 +259,14 @@ impl WorkerScripts {
 
 impl Host for WorkerScripts {
     fn fetch(&mut self, url: &str, _id: FetchId) -> FetchResponse {
-        match self.get(url, ScriptDestination::Script, false, None) {
+        match self.get(url, ScriptDestination::Script, false, None, "") {
             Some(s) => FetchResponse::Ready(s),
             None => FetchResponse::Failed,
         }
     }
 
     fn fetch_sync(&mut self, url: &str) -> Option<String> {
-        self.get(url, ScriptDestination::Script, true, None)
+        self.get(url, ScriptDestination::Script, true, None, "")
     }
 
     fn fetch_script_sync(
@@ -274,7 +279,7 @@ impl Host for WorkerScripts {
             crate::ModuleType::Text => ScriptDestination::Text,
             crate::ModuleType::Script => ScriptDestination::Script,
         };
-        self.get(url, destination, true, options.csp)
+        self.get(url, destination, true, options.csp, options.origin)
             .filter(|s| rustomium_bindings::integrity::matches(options.integrity, s.as_bytes()))
     }
 }
@@ -395,14 +400,17 @@ fn run_module(
     vm: &mut Vm,
     s: &crate::loader::Shared,
     creator: Option<Box<rustomium_bindings::csp::Guard>>,
+    creator_origin: &str,
     source: &str,
     url: &str,
 ) -> Result<Option<(String, String)>, Throw> {
     vm.script_path = url.to_owned();
     // (Adding a module loads what it imports.)
     *s.creator_guard.borrow_mut() = Some(creator);
+    creator_origin.clone_into(&mut s.creator_origin.borrow_mut());
     let added = vm.add_module(url.to_owned(), source);
     *s.creator_guard.borrow_mut() = None;
+    s.creator_origin.borrow_mut().clear();
     let linked = match added {
         Ok(m) => vm.link_module(m).map(|()| m),
         Err(Throw::Value(e)) => {
@@ -550,6 +558,16 @@ fn run_worker_inner(start: &WorkerStart, busy: &mut Busy<'_>) {
     };
     rustomium_bindings::policies::set_policies(&page.env, None, policies);
     let url = script.url.clone();
+    // A redirect moved it (`self.location`).
+    if kind != AgentKind::Service && url.starts_with("http") {
+        let mut location = url.clone();
+        if !location.contains('#')
+            && let Some((_, fragment)) = start.url.split_once('#')
+        {
+            location = format!("{location}#{fragment}");
+        }
+        *page.env.url.borrow_mut() = location;
+    }
     let module = start.module;
     let mut parse_error = None;
     page.guard(|vm, s| {
@@ -560,7 +578,7 @@ fn run_worker_inner(start: &WorkerStart, busy: &mut Busy<'_>) {
                 let guard = start.policies.csp.guard(&request, Default::default());
                 guard.map(Box::new)
             });
-            parse_error = run_module(vm, s, creator, &script.body, &url)?
+            parse_error = run_module(vm, s, creator, &start.creator_origin, &script.body, &url)?
                 .map(|(name, message)| format!("{name}: {message}"));
         } else {
             parse_error = run_classic(vm, &script.body, &url)?;
@@ -863,7 +881,7 @@ fn add_module(
     let mut error = None;
     page.guard(|vm, s| {
         vm.script_path = script.url.clone();
-        error = run_module(vm, s, csp, &script.body, &script.url)?;
+        error = run_module(vm, s, csp, &start.creator_origin, &script.body, &script.url)?;
         Ok(())
     });
     error

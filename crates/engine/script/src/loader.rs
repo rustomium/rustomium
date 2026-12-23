@@ -162,6 +162,8 @@ pub(crate) struct Shared {
     /// While what a worker's main module imports is loaded: what its creator's policies say,
     /// which decide about its static imports (`worker-src`).
     pub(crate) creator_guard: RefCell<Option<Option<Box<csp::Guard>>>>,
+    /// The creator's origin, whose requests these are, meanwhile.
+    pub(crate) creator_origin: RefCell<String>,
     /// The import map's `integrity` (module URL, integrity metadata).
     module_integrity: RefCell<Vec<(String, String)>>,
     /// Script-created parsers of same-origin frame documents
@@ -213,6 +215,7 @@ impl Shared {
             import_map: RefCell::new(Vec::new()),
             script_metadata: RefCell::default(),
             creator_guard: RefCell::default(),
+            creator_origin: RefCell::default(),
             module_integrity: RefCell::new(Vec::new()),
             frame_parsers: RefCell::new(std::collections::HashMap::new()),
             frame_writes: RefCell::new(std::collections::HashMap::new()),
@@ -375,9 +378,10 @@ impl Shared {
 
     /// The origin of [`crate::ScriptOptions`] for a script of `owner`.
     fn origin_of(&self, owner: integrity::Owner) -> String {
-        owner.map_or_else(String::new, |doc| {
-            rustomium_bindings::frames::document_origin(&self.env, doc)
-        })
+        owner.map_or_else(
+            || self.creator_origin.borrow().clone(),
+            |doc| rustomium_bindings::frames::document_origin(&self.env, doc),
+        )
     }
 
     /// Whether the integrity policy of `owner` blocks this script.

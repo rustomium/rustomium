@@ -435,6 +435,9 @@ pub struct WorkerStart {
     pub secure_context: bool,
     /// The creator's URL (the client of the script fetch).
     pub client_url: String,
+    /// The creator's origin: what the main module imports is requested by
+    /// the creator, also if the worker has an origin of its own.
+    pub creator_origin: String,
     /// Where events for the `Worker` object go (dedicated workers).
     pub parent: Option<Arc<Inbox>>,
     /// The worker's own inbox.
@@ -989,6 +992,11 @@ fn n_info(vm: &mut Vm, _c: &CallCtx<'_>) -> JsResult<Value> {
     Ok(Value::Object(a))
 }
 
+/// `N.workerUrl()`: the URL of this worker (after redirects).
+fn n_worker_url(vm: &mut Vm, _c: &CallCtx<'_>) -> JsResult<Value> {
+    Ok(Value::str(&env(vm).url.borrow()))
+}
+
 /// `N.setDeliver(fn)`: the current realm's delivery hook.
 fn n_set_deliver(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     let realm = vm.realm;
@@ -1082,6 +1090,7 @@ fn spawn_worker(
         origin,
         secure_context,
         client_url: env(vm).url.borrow().clone(),
+        creator_origin: realm_origin(vm),
         policies: inherited,
         guard,
         parent: (kind == AgentKind::Dedicated).then(|| agent.inbox.clone()),
@@ -1178,6 +1187,7 @@ pub(crate) fn spawn_audio_worklet(
         origin: realm_origin(vm),
         secure_context: crate::crypto::is_secure_context(vm, vm.realm),
         client_url: url,
+        creator_origin: realm_origin(vm),
         policies: inherited_policies(vm),
         guard: None,
         parent: Some(agent.inbox.clone()),
@@ -1311,6 +1321,7 @@ fn start_and_connect(
                     .or_else(|| crate::crypto::url_is_secure(&p.client_url))
                     .unwrap_or(true),
                 client_url: p.client_url.clone(),
+                creator_origin: p.origin.clone(),
                 policies: p.policies.clone(),
                 guard: p.guard.clone(),
                 parent: None,
@@ -1630,12 +1641,25 @@ fn n_import_script(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
         }
     };
     service::record_imported_script(&agent, &response);
+    // https://html.spec.whatwg.org/#muted-errors
+    let origin = realm_origin(vm);
+    let muted = response.url.starts_with("http")
+        && crate::frames::origin_of_url(&response.url, None) != origin;
     let saved = std::mem::replace(&mut vm.script_path, response.url.clone());
     let realm = vm.realm;
     let r = vm.eval_script_in(&response.body, realm);
     vm.script_path = saved;
     match r {
         Ok(_) => Ok(Value::Undefined),
+        // (The worker may not learn what is in a script of another origin.)
+        Err(
+            oxide_js::vm::eval::ScriptError::Syntax(_)
+            | oxide_js::vm::eval::ScriptError::Throw(oxide_js::vm::Throw::Value(_)),
+        ) if muted => Err(crate::rt::dom_exception(
+            vm,
+            "NetworkError",
+            &format!("Failed to execute 'importScripts': The script at '{url}' threw an error."),
+        )),
         Err(oxide_js::vm::eval::ScriptError::Syntax(m)) => {
             Err(vm.throw_error(oxide_js::vm::ErrorType::Syntax, &m))
         }
@@ -1746,6 +1770,7 @@ const NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
     ("kind", 0, n_kind),
     ("loadedGlobal", 1, n_loaded_global),
     ("info", 0, n_info),
+    ("workerUrl", 0, n_worker_url),
     ("setDeliver", 1, n_set_deliver),
     ("origin", 0, n_origin),
     ("spawn", 4, n_spawn),

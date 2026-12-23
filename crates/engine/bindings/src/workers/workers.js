@@ -860,24 +860,35 @@
 
     // WorkerLocation (https://html.spec.whatwg.org/multipage/workers.html#worker-locations)
     const LOC = new WeakMap();
+    // (A redirect of the script moves the worker after this ran.)
+    const locationOf = (o) => {
+      brand(LOC, o);
+      const href = N.workerUrl();
+      let parsed = LOC.get(o);
+      if (parsed.href !== href) {
+        parsed = { href, url: new URL(href) };
+        LOC.set(o, parsed);
+      }
+      return parsed.url;
+    };
     class WorkerLocation {
-      constructor(token, href) { if (token !== KEY) illegal(); LOC.set(this, new URL(href)); }
-      get href() { return brand(LOC, this).href; }
-      get origin() { return brand(LOC, this).origin; }
-      get protocol() { return brand(LOC, this).protocol; }
-      get host() { return brand(LOC, this).host; }
-      get hostname() { return brand(LOC, this).hostname; }
-      get port() { return brand(LOC, this).port; }
-      get pathname() { return brand(LOC, this).pathname; }
-      get search() { return brand(LOC, this).search; }
-      get hash() { return brand(LOC, this).hash; }
-      toString() { return brand(LOC, this).href; }
+      constructor(token) { if (token !== KEY) illegal(); LOC.set(this, {}); }
+      get href() { return locationOf(this).href; }
+      get origin() { return locationOf(this).origin; }
+      get protocol() { return locationOf(this).protocol; }
+      get host() { return locationOf(this).host; }
+      get hostname() { return locationOf(this).hostname; }
+      get port() { return locationOf(this).port; }
+      get pathname() { return locationOf(this).pathname; }
+      get search() { return locationOf(this).search; }
+      get hash() { return locationOf(this).hash; }
+      toString() { return locationOf(this).href; }
     }
     tag(WorkerLocation, 'WorkerLocation');
     for (const k of ['href', 'origin', 'protocol', 'host', 'hostname', 'port', 'pathname', 'search', 'hash', 'toString']) {
       Object.defineProperty(WorkerLocation.prototype, k, Object.assign(Object.getOwnPropertyDescriptor(WorkerLocation.prototype, k), { enumerable: true }));
     }
-    const location = new WorkerLocation(KEY, workerUrl);
+    const location = new WorkerLocation(KEY);
 
     // WorkerNavigator (https://html.spec.whatwg.org/multipage/workers.html#workernavigator)
     class WorkerNavigator { constructor(token) { if (token !== KEY) illegal(); } }

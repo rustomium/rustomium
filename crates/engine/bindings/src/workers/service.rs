@@ -657,6 +657,7 @@ impl ServiceWorkers {
             origin: reg.origin.clone(),
             secure_context: crate::crypto::url_is_secure(&v.script_url).unwrap_or(false),
             client_url: reg.scope.clone(),
+            creator_origin: reg.origin.clone(),
             policies: Default::default(),
             guard: None,
             parent: None,

@@ -906,3 +906,40 @@ fn worker_imports_obey_the_integrity_policy() {
         }
     }
 }
+
+/// What a script of another origin throws is not told to the worker.
+#[test]
+fn errors_of_imported_scripts_of_other_origins_are_muted() {
+    let (mut page, env) = page_with(&[
+        (
+            "w.js",
+            "for (const u of ['throw.js', 'syntax.js', 'https://b.test/throw.js', 'https://b.test/syntax.js']) {
+               try { importScripts(u); } catch (e) { postMessage([u, e.constructor.name, e.name].join(' ')); }
+             }
+             postMessage('DONE');",
+        ),
+        ("throw.js", "throw new RangeError('secret');"),
+        ("syntax.js", "(;"),
+    ]);
+    for (path, body) in [
+        ("throw.js", "throw new RangeError('secret');"),
+        ("syntax.js", "(;"),
+    ] {
+        let url = format!("https://b.test/{path}");
+        env.insert(&url, "text/javascript", body.as_bytes());
+    }
+    let out = run(
+        &mut page,
+        "<script>const w = new Worker('w.js'); w.onmessage = (e) => console.log(e.data);</script>",
+    );
+    assert_eq!(
+        out,
+        [
+            "throw.js RangeError RangeError",
+            "syntax.js SyntaxError SyntaxError",
+            "https://b.test/throw.js DOMException NetworkError",
+            "https://b.test/syntax.js DOMException NetworkError",
+            "DONE",
+        ]
+    );
+}
