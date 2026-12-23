@@ -471,6 +471,8 @@ impl FrameTrace {
 }
 
 struct Renderer {
+    /// What was computed for the last document, not freed yet.
+    retired: Option<crate::engine::RetiredEngine>,
     /// Markup for the next internal page navigation (`NavigateHtml`).
     internal_html: Option<String>,
     /// What the redirects of the next navigation are checked against, if it
@@ -614,6 +616,7 @@ impl Renderer {
             generation: 0,
             pending: None,
             doc: None,
+            retired: None,
             frame_id: 0,
             scroll_seq: 0,
             frame_trace: FrameTrace::default(),
@@ -753,6 +756,20 @@ impl Renderer {
                 Err(RecvTimeoutError::Disconnected) => return,
             }
             self.update();
+            // What the last document left is freed once this one shows and
+            // nothing waits.
+            if self.retired.is_some()
+                && held.is_none()
+                && self
+                    .doc
+                    .as_ref()
+                    .is_none_or(|d| d.first_paint_done || self.hidden)
+            {
+                match events.try_recv() {
+                    Ok(event) => held = Some(event),
+                    Err(_) => self.retired = None,
+                }
+            }
             crate::stats::add_busy(busy.elapsed());
         }
     }
@@ -2363,7 +2380,9 @@ impl Renderer {
         self.images_released = false;
         // Web fonts and media players belong to the previous document.
         self.media_new_document();
-        self.doc = None;
+        if let Some(old) = self.doc.take() {
+            self.retired = Some(old.engine.borrow_mut().retire());
+        }
         self.fonts.borrow_mut().clear_web_fonts();
         self.doc = Some(doc);
         // An out-of-process iframe's document sees what of it shows.

@@ -163,6 +163,14 @@ impl LayoutKey {
     }
 }
 
+/// See [`Engine::retire`].
+pub(crate) struct RetiredEngine {
+    _styles: [Option<ComputedStyles>; 3],
+    _layout: Option<FragmentTree>,
+    _layout_cache: rustomium_layout::LayoutCache,
+    _paint_cache: rustomium_paint::PaintCache,
+}
+
 /// Styles that include unrendered elements (see [`Engine::hidden_styles`]).
 struct HiddenStyles {
     /// The key and the container sizes (their generation) they were
@@ -675,6 +683,31 @@ impl Engine {
     /// incremental layout keeps it, and the layouts of the boxes whose
     /// fonts did not change: see `rustomium_layout::layout_incremental`).
     pub(crate) fn invalidate_fonts(&mut self) {
+        self.layout_generation += 1;
+    }
+
+    /// What was computed for the document (styles, boxes, layout, kept
+    /// display items), to be dropped when there is time: only memory, that
+    /// takes a few milliseconds to free on a large page.
+    pub(crate) fn retire(&mut self) -> RetiredEngine {
+        self.metrics_index = None;
+        self.key = None;
+        RetiredEngine {
+            _styles: [
+                self.styles.take(),
+                self.style_only.take().map(|s| s.1),
+                self.hidden_cache.take().map(|h| h.styles),
+            ],
+            _layout: self.layout.take(),
+            _layout_cache: self.layout_cache.take(),
+            _paint_cache: std::mem::take(&mut self.paint_cache),
+        }
+    }
+
+    /// The frame elements that show a document changed
+    /// ([`Engine::frame_docs`]): the next layout relays out, building the
+    /// boxes of those that changed (see [`crate::box_inputs`]).
+    pub(crate) fn invalidate_frames(&mut self) {
         self.layout_generation += 1;
     }
 
