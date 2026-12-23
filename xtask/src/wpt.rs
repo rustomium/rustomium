@@ -224,6 +224,8 @@ const TREES: &[&str] = &[
     // Subresource Integrity, `Integrity-Policy`, response signatures and
     // `Unencoded-Digest`.
     "subresource-integrity",
+    // Content Security Policy.
+    "content-security-policy",
     "css",
     "svg",
     "dom",
@@ -389,6 +391,7 @@ const WORKER_VARIANT_DIRS: &[&str] = &[
     "eventsource",
     "fetch/api",
     "subresource-integrity",
+    "content-security-policy",
     "scheduler",
     "web-locks",
     "webcodecs",
