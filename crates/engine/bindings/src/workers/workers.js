@@ -953,7 +953,11 @@
     global('WorkerGlobalScope', WorkerGlobalScope);
     global('WorkerLocation', WorkerLocation);
     global('WorkerNavigator', WorkerNavigator);
-    if (kind === 'service') delete G.Worker;
+    if (kind === 'service') {
+      // Not exposed to service workers.
+      for (const k of ['Worker', 'XMLHttpRequest', 'XMLHttpRequestEventTarget', 'XMLHttpRequestUpload']) delete G[k];
+      for (const k of ['createObjectURL', 'revokeObjectURL']) delete G.URL[k];
+    }
   });
 
   // ------------------------------------------------------------ service workers
