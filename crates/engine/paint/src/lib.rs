@@ -79,7 +79,7 @@ use rustomium_gfx::{
     StrokeStyle, Vec2,
 };
 use rustomium_layout::{
-    BoxFragment, BoxFragmentKind, Fragment, FragmentTree, Point, Rect, TextFragment,
+    BoxFragment, BoxFragmentKind, Fragment, FragmentKinds, FragmentTree, Point, Rect, TextFragment,
 };
 use rustomium_style::compositing::BlendMode;
 use rustomium_style::computed::{
@@ -663,6 +663,21 @@ fn is_positioned(b: &BoxFragment) -> bool {
     b.style.position != Position::Static
 }
 
+/// Whether `children` or fragments below them paint apart from the flow:
+/// what [`FragmentKinds::LAYERS`] stands for.
+fn holds_layers(children: &[Fragment]) -> bool {
+    children.iter().any(|f| match f {
+        Fragment::Box(b) => {
+            creates_stacking_context(b)
+                || is_positioned(b)
+                || b.abspos_slots.is_some()
+                || holds_layers(&b.children)
+        }
+        Fragment::Line(l) => holds_layers(&l.children),
+        Fragment::Text(_) => false,
+    })
+}
+
 /// An absolutely positioned box painted at its slot: its node and pseudo.
 type SlotKey = (NodeId, Option<rustomium_layout::PseudoElement>);
 
@@ -1191,12 +1206,22 @@ impl<'o> Painter<'_, 'o> {
         out: &mut Vec<Entry<'o>>,
         depth: usize,
     ) {
-        if depth > MAX_PAINT_DEPTH {
+        if depth > MAX_PAINT_DEPTH || !self.has_layers(f) {
             return;
         }
         let abs = f.rect.translate(origin.x, origin.y);
         let slots = f.abspos_slots.as_deref().map_or(&[][..], Vec::as_slice);
         self.collect_children(&f.children, slots, abs.origin(), clip, out, depth);
+    }
+
+    /// Whether [`Painter::collect`] may find something in `f`. (Elements
+    /// of the top layer are layers whatever their style.)
+    fn has_layers(&self, f: &BoxFragment) -> bool {
+        let found = !self.top_layer.is_empty()
+            || f.abspos_slots.is_some()
+            || f.children.has(FragmentKinds::LAYERS);
+        debug_assert!(found || !holds_layers(&f.children), "layers unknown");
+        found
     }
 
     fn collect_children(
@@ -1234,6 +1259,9 @@ impl<'o> Painter<'_, 'o> {
                     self.collect_box(b, origin, clip.clone(), out, depth);
                 }
                 Fragment::Line(l) => {
+                    if self.top_layer.is_empty() && !l.children.has(FragmentKinds::LAYERS) {
+                        continue;
+                    }
                     let abs = l.rect.translate(origin.x, origin.y);
                     self.collect_children(
                         &l.children,
@@ -1288,6 +1316,9 @@ impl<'o> Painter<'_, 'o> {
                 z: 0,
                 real: false,
             }));
+        }
+        if !self.has_layers(b) {
+            return;
         }
         let abs = b.rect.translate(origin.x, origin.y);
         let child_clip = if let Some((id, painted)) = scroller(b) {

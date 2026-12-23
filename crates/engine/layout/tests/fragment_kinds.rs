@@ -65,7 +65,8 @@ fn lists_know_the_kinds_below_them() {
     let kinds = |id: &str| list_of(&tree, node(&dom, id)).kinds();
     let has = |id: &str, k: FragmentKinds| list_of(&tree, node(&dom, id)).has(k);
     assert_eq!(kinds("plain"), FragmentKinds::NONE);
-    assert_eq!(kinds("a"), FragmentKinds::STICKY);
+    let sticky = FragmentKinds::STICKY.union(FragmentKinds::LAYERS);
+    assert_eq!(kinds("a"), sticky);
     assert_eq!(kinds("b"), FragmentKinds::SCROLLS);
     assert_eq!(kinds("sc"), FragmentKinds::NONE);
     assert!(has("a", FragmentKinds::STICKY));
@@ -77,7 +78,8 @@ fn lists_know_the_kinds_below_them() {
     assert_eq!(kinds("d"), FragmentKinds::CONTAINER);
     let all = FragmentKinds::STICKY
         .union(FragmentKinds::SCROLLS)
-        .union(FragmentKinds::CONTAINER);
+        .union(FragmentKinds::CONTAINER)
+        .union(FragmentKinds::LAYERS);
     assert_eq!(tree.root.children.kinds(), all);
     assert_eq!(tree.stale_fragment_kinds(), None);
     // The passes find their boxes.
@@ -90,7 +92,8 @@ fn lists_forget_when_they_change() {
     let (dom, mut tree) = run(HTML, CSS);
     let all = FragmentKinds::STICKY
         .union(FragmentKinds::SCROLLS)
-        .union(FragmentKinds::CONTAINER);
+        .union(FragmentKinds::CONTAINER)
+        .union(FragmentKinds::LAYERS);
     assert_eq!(tree.root.children.kinds(), all);
     let (st, sc, long, fix) = (
         node(&dom, "st"),
@@ -223,6 +226,26 @@ fn wheel_scroll_containers_are_the_wheel_scrollable_ones() {
     assert_eq!(expected.len(), 1);
     assert_eq!(expected[0].node, node(&dom, "v"));
     assert_eq!(rustomium_layout::wheel_scroll_containers(&tree), expected);
+}
+
+#[test]
+fn lists_know_the_boxes_that_paint_apart() {
+    // (The painter checks in debug builds that it misses none.)
+    let css = "body { margin: 0 } div { display: block } #st { position: sticky }";
+    let (dom, tree) = run(
+        "<div id=flow><div id=f1><div id=f2></div></div></div>\
+         <div id=o><div style='opacity: .5'></div></div>\
+         <div id=p><div style='position: relative'></div></div>\
+         <div id=z style='display: flex'><div style='z-index: 1'></div></div>\
+         <div id=s><div id=st></div></div>",
+        css,
+    );
+    let has = |id: &str| list_of(&tree, node(&dom, id)).has(FragmentKinds::LAYERS);
+    assert!(!has("flow"));
+    for id in ["o", "p", "z", "s"] {
+        assert!(has(id), "{id}");
+    }
+    assert_eq!(tree.stale_fragment_kinds(), None);
 }
 
 #[test]

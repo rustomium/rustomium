@@ -450,8 +450,12 @@ impl FragmentKinds {
     pub const REPLACED: FragmentKinds = FragmentKinds(128);
     /// Boxes with shadows.
     pub const SHADOWS: FragmentKinds = FragmentKinds(256);
+    /// Boxes that may paint apart from the flow around them (in a layer
+    /// or stacking context of their own), and boxes with slots of such
+    /// boxes ([`BoxFragment::abspos_slots`]).
+    pub const LAYERS: FragmentKinds = FragmentKinds(512);
     /// Everything (what is assumed of subtrees too deep to look into).
-    pub const ALL: FragmentKinds = FragmentKinds(511);
+    pub const ALL: FragmentKinds = FragmentKinds(1023);
 
     /// Whether the sets have a kind in common.
     pub fn intersects(self, other: FragmentKinds) -> bool {
@@ -499,8 +503,25 @@ impl BoxFragment {
         if !bg.box_shadow.is_empty() {
             k = k.union(FragmentKinds::SHADOWS);
         }
+        if self.transform.is_some() || self.abspos_slots.is_some() || may_layer(&self.style) {
+            k = k.union(FragmentKinds::LAYERS);
+        }
         k
     }
+}
+
+/// Whether a box with `style` may paint in a layer of its own (more boxes
+/// than do: `z-index` only counts for some).
+fn may_layer(style: &ComputedValues) -> bool {
+    style.position != rustomium_style::computed::Position::Static
+        || style.opacity < 1.0
+        || style.z_index.is_some()
+        || style.transforms.is_transformed()
+        || style.svg.filter.is_some()
+        || style.svg.clip_shape.is_some()
+        || style.compositing.creates_stacking_context()
+        || style.compositing.will_change("z-index")
+        || !style.backgrounds.mask.layers.is_none()
 }
 
 impl Fragment {
@@ -673,6 +694,9 @@ impl FragmentList {
         }
         if !bg.box_shadow.is_empty() {
             k = k.union(FragmentKinds::SHADOWS);
+        }
+        if may_layer(style) {
+            k = k.union(FragmentKinds::LAYERS);
         }
         k
     }
