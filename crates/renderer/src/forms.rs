@@ -258,6 +258,15 @@ fn measure_widget(
     ))
 }
 
+/// `root` and its descendants, those in shadow trees too.
+fn with_shadow_trees(dom: &Dom, root: NodeId) -> Box<dyn Iterator<Item = NodeId> + '_> {
+    if dom.has_shadow_roots() {
+        Box::new(dom.shadow_including_descendants(root).into_iter())
+    } else {
+        Box::new(dom.descendants(root))
+    }
+}
+
 /// Natural sizes of the widgets of a document (measured after style
 /// resolution, before layout), every one measured again.
 pub(crate) fn measure_widgets(
@@ -271,7 +280,7 @@ pub(crate) fn measure_widgets(
         return out;
     }
     rustomium_base::stats::count("layout.widget_walks");
-    for n in dom.descendants(document) {
+    for n in with_shadow_trees(dom, document) {
         if let Some((size, _)) = measure_widget(dom, n, styles, fonts) {
             out.insert(n, size);
         }
@@ -325,7 +334,7 @@ impl WidgetCache {
                 self.measured_with.clear();
                 if dom.contains(document) {
                     rustomium_base::stats::count("layout.widget_walks");
-                    for n in dom.descendants(document) {
+                    for n in with_shadow_trees(dom, document) {
                         if let Some((size, values)) = measure_widget(dom, n, styles, fonts) {
                             self.sizes.insert(n, size);
                             self.measured_with.insert(n, values);
@@ -426,17 +435,9 @@ impl WidgetCache {
             .filter(|(n, t)| dom.contains(**n) && content_text(dom, **n) != **t)
             .map(|(n, _)| *n)
             .collect();
-        // (In this document's tree: not another document of the arena, not
-        // a shadow tree, as the full walk.)
-        let in_document = |n: NodeId| {
-            dom.contains(n) && {
-                let mut root = n;
-                while let Some(p) = dom.parent(root) {
-                    root = p;
-                }
-                root == document
-            }
-        };
+        // (In this document's trees, as the full walk: not another document
+        // of the arena.)
+        let in_document = |n: NodeId| dom.contains(n) && dom.shadow_including_root(n) == document;
         let mut out: Vec<NodeId> = Vec::new();
         let mut seen = rustomium_dom::NodeSet::default();
         let mut up = rustomium_dom::NodeSet::default();
@@ -472,7 +473,7 @@ impl WidgetCache {
                 at = dom.parent(a);
             }
             if let rustomium_dom::DomChange::Inserted(n) = change {
-                for d in dom.descendants(n) {
+                for d in with_shadow_trees(dom, n) {
                     if down.insert(d) && is_widget(d) {
                         add(d, &mut out);
                     }

@@ -667,7 +667,7 @@ fn sweep_seeds() {
             }
         }
     }
-    eprintln!("failed: {} {failed:?}", failed.len());
+    assert!(failed.is_empty(), "{} failed: {failed:?}", failed.len());
 }
 
 /// Partial builds off: every pass builds all boxes, and verification runs
@@ -893,4 +893,44 @@ fn sweep_colors() {
     for seed in first.parse().expect("seed")..last.parse().expect("seed") {
         recolor(seed, 100);
     }
+}
+
+/// Form controls in a shadow tree are the same boxes as elsewhere, and stay
+/// so when they move out of it. (Fuzz seed 5110.)
+#[test]
+fn form_controls_in_a_shadow_tree() {
+    const CONTROLS: &str = "<div id=d><textarea></textarea><input><select><option>one</select>\
+                            <input type=checkbox><button>b</button></div>";
+    let mut p = Page::new(&format!(
+        "<!doctype html><body><div id=light>{CONTROLS}</div><div id=host></div><p id=to></p></body>"
+    ));
+    p.engine.partial_box_trees = true;
+    let host = p.id("host");
+    let root = p.dom.attach_shadow_root(
+        host,
+        rustomium_dom::ShadowRootData::new(host, rustomium_dom::ShadowRootMode::Open),
+    );
+    let frag = rustomium_dom::parse_fragment(&mut p.dom, host, CONTROLS);
+    let div = p.dom.first_child(frag).expect("the controls");
+    p.dom.append_child(root, div).expect("append");
+    p.check("shadow tree attached");
+    let light = p.id("light");
+    let light = p.dom.first_child(light).expect("the controls");
+    let sizes = |p: &Page, of: NodeId| -> Vec<rustomium_layout::Rect> {
+        let layout = p.engine.last_layout().expect("a layout");
+        p.dom
+            .children(of)
+            .map(|n| layout.bounding_box(n).expect("a box"))
+            .map(|r| rustomium_layout::Rect { y: 0.0, ..r })
+            .collect()
+    };
+    let expected = sizes(&p, light);
+    assert_eq!(sizes(&p, div), expected);
+    let to = p.id("to");
+    p.dom.append_child(to, div).expect("move");
+    p.check("moved out of the shadow tree");
+    assert_eq!(sizes(&p, div), expected);
+    p.dom.append_child(root, div).expect("move");
+    p.check("and back");
+    assert_eq!(sizes(&p, div), expected);
 }
