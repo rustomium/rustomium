@@ -361,10 +361,10 @@ impl PolicyList {
                 );
             }
         }
-        if !out.is_empty() {
-            if let Ok(u) = Url::parse(url) {
-                out.self_origin = SelfOrigin::of(&u);
-            }
+        if !out.is_empty()
+            && let Ok(u) = Url::parse(url)
+        {
+            out.self_origin = SelfOrigin::of(&u);
         }
         // (A `<meta>` policy may name them too.)
         out.endpoints = header("reporting-endpoints")

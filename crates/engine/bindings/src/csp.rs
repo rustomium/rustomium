@@ -925,7 +925,6 @@ pub(crate) fn sweep(state: &RefCell<LoopState>, dom: &Dom) {
 /// Queues the violations of `verdict`; returns whether it blocks.
 /// `blocked` is the URL or keyword of the violation, `sample` the code at
 /// fault, `what` what the console says was refused.
-
 #[allow(clippy::too_many_arguments)]
 fn report(
     env: &Env,

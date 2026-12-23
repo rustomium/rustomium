@@ -1024,10 +1024,10 @@ fn json_modules_are_requested_as_json() {
             _id: FetchId,
             options: ScriptOptions<'_>,
         ) -> FetchResponse {
-            FetchResponse::Ready(self.see(url, options.json))
+            FetchResponse::Ready(self.see(url, options.kind == rustomium_script::ModuleType::Json))
         }
         fn fetch_script_sync(&mut self, url: &str, options: ScriptOptions<'_>) -> Option<String> {
-            Some(self.see(url, options.json))
+            Some(self.see(url, options.kind == rustomium_script::ModuleType::Json))
         }
     }
     let seen = Seen::default();
