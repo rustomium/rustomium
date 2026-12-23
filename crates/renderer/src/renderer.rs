@@ -41,6 +41,7 @@ use crate::protocol::{
 use crate::{Frame, Resources};
 
 mod accessibility;
+mod bfcache;
 mod devtools;
 mod features;
 mod forms_input;
@@ -346,6 +347,8 @@ struct PendingNavigation {
     id: NavigationId,
     url: Url,
     generation: u64,
+    /// A form was posted.
+    post: bool,
 }
 
 /// Pointer and keyboard state for event dispatch.
@@ -482,6 +485,8 @@ struct Renderer {
     session: Option<crate::protocol::SessionHistory>,
     /// See `unload.rs`.
     leaving_state: unload::Leaving,
+    /// Documents kept for Back and Forward (`bfcache.rs`).
+    cache: bfcache::Cache,
     out: Sender<FromRenderer>,
     resources: Resources,
     loader: Loader,
@@ -621,6 +626,7 @@ impl Renderer {
             viewport: Viewport::default(),
             generation: 0,
             pending: None,
+            cache: bfcache::Cache::default(),
             doc: None,
             frame_id: 0,
             scroll_seq: 0,
@@ -800,6 +806,9 @@ impl Renderer {
             at(now + SETTLE_POLL);
         }
         if let Some(t) = self.trim_at {
+            at(t);
+        }
+        if let Some(t) = self.kept_deadline() {
             at(t);
         }
         if let Some((t, _)) = &self.user_snap {
@@ -1010,6 +1019,7 @@ impl Renderer {
                 self.navigation_guard = Some((url, csp));
             }
             ToRenderer::BeforeUnload => self.before_unload(),
+            ToRenderer::DropKept => self.drop_kept(0),
             ToRenderer::SessionHistory(h) => self.session = Some(h),
             ToRenderer::Traverse { index, url } => self.traverse(index, url),
             ToRenderer::NavigatePost {
@@ -1041,7 +1051,7 @@ impl Renderer {
             ToRenderer::Screen(info) => {
                 // The `device-*` media features changed: styles and
                 // `matchMedia` lists are evaluated again.
-                if crate::view::set_screen(info.sanitized())
+                if self.screen_changed(info)
                     && let Some(doc) = self.doc.as_mut()
                 {
                     self.discovered = None;
@@ -2250,11 +2260,15 @@ impl Renderer {
                 url: url.href(),
                 error: false,
                 same_document: true,
+                restored: false,
             });
             if let Some(y) = offset {
                 self.send(FromRenderer::ScrollTo { x: 0.0, y });
             }
             self.send_complete(id);
+            return;
+        }
+        if post.is_none() && self.restore(id, &url) {
             return;
         }
         self.navigation_starts();
@@ -2296,6 +2310,7 @@ impl Renderer {
             id,
             url: url.clone(),
             generation,
+            post: post.is_some(),
         });
         let request = {
             let mut request = FetchRequest::navigate(url.href())
@@ -2352,7 +2367,8 @@ impl Renderer {
     }
 
     fn commit(&mut self, mut doc: Document, error: bool) {
-        self.unload();
+        let session = self.session.take();
+        self.leave(session.as_ref());
         // The navigable's target name (`window.name`) stays for the next
         // document of the same site; a cross-site navigation clears it.
         let name = self.doc.as_mut().and_then(|old| {
@@ -2369,7 +2385,7 @@ impl Renderer {
         if name.is_some() {
             doc.with_page(|p| rustomium_bindings::frames::set_top_name(p.env(), name));
         }
-        if let Some(h) = self.session.take() {
+        if let Some(h) = &session {
             let seed = h.seed(&doc.url);
             doc.with_page(|p| rustomium_bindings::navigation::set_top_session(p.env(), seed));
         }
@@ -2378,22 +2394,14 @@ impl Renderer {
             url: doc.url.href(),
             error,
             same_document: false,
+            restored: false,
         });
-        self.last_title = None;
-        self.last_favicon = None;
-        if self.hover.take().is_some() {
-            self.send(FromRenderer::Hover(None));
+        self.new_document_state();
+        self.keep();
+        if let Some(h) = &session {
+            self.forget_kept(h);
         }
-        self.input = InputState::default();
-        self.features_new_document();
-        self.trim_at = None;
-        self.trim_full = false;
-        self.trim_epoch = None;
-        self.images_released = false;
-        // Web fonts and media players belong to the previous document.
-        self.media_new_document();
-        self.doc = None;
-        self.fonts.borrow_mut().clear_web_fonts();
+        doc.screen_seen = self.cache.screen;
         self.doc = Some(doc);
         // An out-of-process iframe's document sees what of it shows.
         self.apply_frame_visibility();
@@ -2515,8 +2523,15 @@ impl Renderer {
             );
             return;
         }
+        let html = kind == BodyKind::Html;
         let mut doc = Document::new(p.id, p.generation, url, kind, charset, head.status, &ctx);
         doc.set_policies(policies);
+        // (`no-store`: it may show what must be gone after a logout.)
+        let no_store = head
+            .headers
+            .get_combined("cache-control")
+            .is_some_and(|v| v.to_ascii_lowercase().contains("no-store"));
+        doc.cacheable = html && !p.post && head.status == 200 && !no_store;
         self.commit(doc, false);
     }
 
@@ -2793,6 +2808,7 @@ impl Renderer {
         self.pdf_sync_toolbars();
         self.accessibility_update();
         self.maybe_trim_memory();
+        self.expire_kept();
     }
 
     /// Runs the memory trim when due, and schedules the next one: after
@@ -2815,6 +2831,7 @@ impl Renderer {
                 // single-page app) and need its cached code again; its
                 // entries not reused for a trim interval are dropped.
                 let (released, kept) = doc.trim_memory(full, !self.hidden);
+                self.trim_kept(full);
                 // Hand what the trim freed back to the OS (a no-op unless
                 // rustomium-alloc is the global allocator).
                 rustomium_alloc::trim();

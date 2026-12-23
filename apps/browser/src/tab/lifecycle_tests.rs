@@ -85,6 +85,39 @@ onload = () => {
 };
 </script>"#;
 
+/// Can be kept for Back and Forward, unless its query asks for something
+/// that prevents it. Shows its events and what the timer did meanwhile.
+const KEEP: &str = r#"<!doctype html><title>keep</title><body style="height:3000px"><script>
+const notes = [], what = location.search.slice(1);
+let ticks = 0, before = 0;
+setInterval(() => ticks++, 10);
+addEventListener('pagehide', (e) => { notes.push('hide:' + e.persisted); before = ticks; });
+document.addEventListener('visibilitychange', () => notes.push(document.visibilityState));
+addEventListener('pageshow', (e) => {
+  if (!e.persisted) return;
+  notes.push('show', 'ran ' + (ticks - before), history.length);
+  document.title = notes.join();
+});
+if (what === 'unload') addEventListener('unload', () => {});
+if (what === 'channel') self.c = new BroadcastChannel('c');
+if (what === 'worker') self.w = new Worker(URL.createObjectURL(new Blob([''])));
+if (what === 'audio') self.a = new AudioContext();
+</script>"#;
+
+/// The same for an application with two views.
+const KEEP_APP: &str = r#"<!doctype html><script>
+const notes = [];
+const show = () => { document.title = notes.join('|') + ' ' + location.search + ' ' + history.length; };
+addEventListener('popstate', (e) => { notes.push('pop ' + e.state); show(); });
+addEventListener('pageshow', (e) => { if (e.persisted) { notes.push('back ' + history.state); show(); } });
+addEventListener('load', () => setTimeout(() => {
+  history.replaceState(1, '');
+  history.pushState(2, '', '?2');
+  notes.push('ready');
+  show();
+}));
+</script>"#;
+
 fn page(path: &str) -> Option<&'static str> {
     Some(match path.split('?').next().unwrap_or(path) {
         "/spa" => SPA,
@@ -94,6 +127,9 @@ fn page(path: &str) -> Option<&'static str> {
         "/leave" => LEAVE,
         "/dirty" => DIRTY,
         "/frames" => FRAMES,
+        "/keep" => KEEP,
+        "/keep/app" => KEEP_APP,
+        "/keep/plain" => "<!doctype html><title>kept plain</title><p>plain",
         "/plain" => "<!doctype html><title>plain</title>",
         _ => return None,
     })
@@ -127,9 +163,14 @@ fn answer(mut stream: TcpStream, log: &Log) {
     }
     log.lock().unwrap().push(entry);
     let (status, html) = page(&path).map_or(("404 Not Found", ""), |p| ("200 OK", p));
+    let cache = if path.starts_with("/keep") && !path.ends_with("?no-store") {
+        "no-cache"
+    } else {
+        "no-store"
+    };
     let _ = write!(
         stream,
-        "HTTP/1.1 {status}\r\nContent-Type: text/html\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{html}",
+        "HTTP/1.1 {status}\r\nContent-Type: text/html\r\nCache-Control: {cache}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{html}",
         html.len()
     );
 }
@@ -384,4 +425,104 @@ fn a_navigating_frame_is_asked_once() {
     tab.navigate(&format!("{base}/frames"), NavAction::Push, 0.0);
     let title = drive(&mut tab, |t, _| t.starts_with("1 "));
     assert_ne!(title, "1 /three");
+}
+
+/// Loads `url` in the tab and waits until it is there and at rest.
+fn load(tab: &mut Tab, url: &str, title: &str) {
+    tab.navigate(url, NavAction::Push, 0.0);
+    drive(tab, |t, tab| t == title && !tab.loading);
+}
+
+/// Back to a page shows it as it was left, without a request: its timers
+/// stood still, and it hears of it. So does Forward.
+#[test]
+fn back_shows_the_kept_page() {
+    let (base, log) = server();
+    let mut tab = tab();
+    load(&mut tab, &format!("{base}/keep"), "keep");
+    load(&mut tab, &format!("{base}/keep/plain"), "kept plain");
+    std::thread::sleep(Duration::from_millis(300));
+    tab.back(0.0);
+    let title = drive(&mut tab, |t, tab| t.contains("show") && !tab.loading);
+    assert_eq!(title, "hide:true,hidden,visible,show,ran 0,2");
+    assert_eq!(tab.url, format!("{base}/keep"));
+    assert!(!tab.history.can_go_back() && tab.history.can_go_forward());
+    tab.forward(0.0);
+    drive(&mut tab, |t, tab| t == "kept plain" && !tab.loading);
+    tab.back(0.0);
+    drive(&mut tab, |t, _| t.matches("show").count() == 2);
+    assert_eq!(requests(&log, "/keep"), 1);
+    assert_eq!(requests(&log, "/keep/plain"), 1);
+}
+
+/// A kept page is shown at the scroll offset it was left at.
+#[test]
+fn a_kept_page_comes_back_scrolled() {
+    let (base, _log) = server();
+    let mut tab = tab();
+    load(&mut tab, &format!("{base}/keep"), "keep");
+    tab.navigate(&format!("{base}/keep/plain"), NavAction::Push, 700.0);
+    drive(&mut tab, |t, tab| t == "kept plain" && !tab.loading);
+    tab.back(0.0);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut scrolls = Vec::new();
+    while scrolls.is_empty() || tab.loading {
+        assert!(Instant::now() < deadline, "not scrolled");
+        for u in tab.poll() {
+            if let TabUpdate::ScrollTo(_, y) = u {
+                scrolls.push(y);
+            }
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(scrolls, [700.0]);
+}
+
+/// The views of a kept application are still its own.
+#[test]
+fn a_kept_application_keeps_its_views() {
+    let (base, log) = server();
+    let mut tab = tab();
+    load(&mut tab, &format!("{base}/keep/app"), "ready ?2 2");
+    load(&mut tab, &format!("{base}/keep/plain"), "kept plain");
+    tab.back(0.0);
+    drive(&mut tab, |t, tab| t == "ready|back 2 ?2 3" && !tab.loading);
+    tab.back(0.0);
+    drive(&mut tab, |t, _| t == "ready|back 2|pop 1 3");
+    assert!(!tab.history.can_go_back());
+    tab.go(2, 0.0);
+    drive(&mut tab, |t, tab| t == "kept plain" && !tab.loading);
+    // The entry it is at now.
+    tab.go(-2, 0.0);
+    drive(&mut tab, |t, _| t == "ready|back 2|pop 1|back 1 3");
+    assert_eq!(requests(&log, "/keep/app"), 1);
+}
+
+/// Pages that hold something, may not be stored or were left by a reload
+/// are loaded again.
+#[test]
+fn some_pages_are_not_kept() {
+    for what in ["unload", "channel", "worker", "audio", "no-store"] {
+        let (base, log) = server();
+        let mut tab = tab();
+        load(&mut tab, &format!("{base}/keep?{what}"), "keep");
+        load(&mut tab, &format!("{base}/keep/plain"), "kept plain");
+        tab.back(0.0);
+        drive(&mut tab, |t, tab| t == "keep" && !tab.loading);
+        assert_eq!(requests(&log, "/keep"), 2, "{what}");
+    }
+}
+
+/// Clearing browsing data takes the kept pages with it.
+#[test]
+fn kept_pages_are_forgotten() {
+    let (base, log) = server();
+    let mut tab = tab();
+    load(&mut tab, &format!("{base}/keep"), "keep");
+    load(&mut tab, &format!("{base}/keep/plain"), "kept plain");
+    // (The count itself is every tab's.)
+    tab.cleared = tab.cleared.wrapping_sub(1);
+    tab.back(0.0);
+    drive(&mut tab, |t, tab| t == "keep" && !tab.loading);
+    assert_eq!(requests(&log, "/keep"), 2);
 }

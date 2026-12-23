@@ -2023,6 +2023,7 @@
       default:
     }
   }
+  N.registerBusyHook(() => connections.size + openRequests.size + transactions.size > 0);
   // Results for this realm's requests only; storage events for all.
   N.registerHook(function storageEvent(e) {
     try {

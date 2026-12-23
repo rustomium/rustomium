@@ -427,6 +427,13 @@ pub(super) struct MediaState {
     keys: HashMap<u64, u64>,
 }
 
+impl MediaState {
+    /// Whether the page has no players.
+    pub(super) fn is_empty(&self) -> bool {
+        self.elements.is_empty()
+    }
+}
+
 impl Renderer {
     /// Routes the page's queued player commands.
     pub(super) fn send_media(&mut self) {

@@ -24,6 +24,7 @@
 
 pub mod accessibility;
 pub mod audioworklet;
+pub mod bfcache;
 pub mod browser;
 pub mod canvas;
 pub mod capture;

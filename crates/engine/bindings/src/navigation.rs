@@ -123,6 +123,12 @@ pub fn traverse(vm: &mut Vm, index: usize, url: &str) -> bool {
     top_hook(vm, "traverse", &args).is_some_and(|v| v.to_boolean())
 }
 
+/// The top-level document is back, in the tab's history `seed` (as for
+/// [`set_top_session`]).
+pub fn restore(vm: &mut Vm, seed: &str) {
+    top_hook(vm, "restore", &[Value::str(seed)]);
+}
+
 /// The browser goes to the fragment `url` of the document: its history gets
 /// the entry (`replace`: in place of the current one).
 pub(crate) fn fragment_entry(vm: &mut Vm, url: &str, replace: bool) {

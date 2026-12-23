@@ -452,6 +452,13 @@ pub struct WebAudio {
     waves: HashMap<u64, (ObjRef, Arc<WaveTables>)>,
 }
 
+impl WebAudio {
+    /// Whether there are none.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.contexts.is_empty()
+    }
+}
+
 impl std::fmt::Debug for WebAudio {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("WebAudio")

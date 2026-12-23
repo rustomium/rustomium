@@ -167,6 +167,13 @@ pub struct Peers {
     map: HashMap<u64, Entry>,
 }
 
+impl Peers {
+    /// Whether there are none.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.map.is_empty()
+    }
+}
+
 /// Ids are unique in the process (events go through shared inboxes).
 static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 

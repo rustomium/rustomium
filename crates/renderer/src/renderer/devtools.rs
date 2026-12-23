@@ -37,6 +37,13 @@ pub(super) struct DevToolsState {
     pub(super) nodes: dom::NodeIds,
 }
 
+impl DevToolsState {
+    /// Whether a session watches the page.
+    pub(super) fn attached(&self) -> bool {
+        !(self.runtime.is_empty() && self.dom.is_empty() && self.css.is_empty())
+    }
+}
+
 type Reply = Result<Value, (i64, String)>;
 
 fn not_found(method: &str) -> (i64, String) {

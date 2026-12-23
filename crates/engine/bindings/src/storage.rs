@@ -674,6 +674,17 @@ fn n_register_hook(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     Ok(Value::Undefined)
 }
 
+/// `N.registerBusyHook(fn)`: whether the realm has a database open.
+fn n_register_busy_hook(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let realm = vm.realm;
+    let env = env(vm);
+    let mut st = env.state.borrow_mut();
+    st.realm_hooks
+        .retain(|(r, n, _)| !(*r == realm && n == "storageBusy"));
+    st.realm_hooks.push((realm, "storageBusy".into(), c.arg(0)));
+    Ok(Value::Undefined)
+}
+
 // ------------------------------------------------------------ events
 
 fn op_result_value(vm: &mut Vm, r: OpResult) -> Value {
@@ -920,6 +931,7 @@ const NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
     ("queueTask", 1, n_queue_task),
     ("microtasks", 0, n_microtasks),
     ("registerHook", 1, n_register_hook),
+    ("registerBusyHook", 1, n_register_busy_hook),
     ("sealedBytes", 1, crate::crypto::n_sealed_bytes),
     ("sealedFromBytes", 1, crate::crypto::n_sealed_from_bytes),
 ];

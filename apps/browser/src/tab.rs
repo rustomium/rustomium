@@ -2,6 +2,7 @@
 //! navigation in flight.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use rustomium_net::{NetClient, SiteLock};
@@ -258,6 +259,10 @@ pub(crate) struct Tab {
     leaving: leaving::Leaving,
     /// The next frame of this navigation starts a new document (scroll to top).
     reset_scroll_for: Option<NavigationId>,
+    /// The document came back from the renderer's cache.
+    restored: bool,
+    /// [`CLEARED`] as the renderer's cache knows it.
+    cleared: u64,
     /// The scroll offset last reported to the renderer.
     last_scroll: (f32, f32),
     /// The body of a form submission for the next navigation (POST).
@@ -403,6 +408,8 @@ impl Tab {
             traversing: None,
             leaving: leaving::Leaving::default(),
             reset_scroll_for: None,
+            restored: false,
+            cleared: CLEARED.load(Ordering::Relaxed),
             last_scroll: (0.0, 0.0),
             post: None,
             navigation_guard: None,
@@ -629,6 +636,7 @@ impl Tab {
             return;
         }
         self.redirect_swaps = 0;
+        self.forget_cleared();
         if let Some(e) = self.history.current_mut() {
             e.scroll_y = scroll_y;
         }
@@ -680,6 +688,15 @@ impl Tab {
                 r.send(ToRenderer::NavigationGuard { url, csp });
             }
             r.send(msg);
+        }
+    }
+
+    /// Has the renderer forget the documents it keeps for Back and Forward
+    /// if browsing data was cleared since: they may show it.
+    fn forget_cleared(&mut self) {
+        let cleared = CLEARED.load(Ordering::Relaxed);
+        if std::mem::replace(&mut self.cleared, cleared) != cleared {
+            self.send_existing(ToRenderer::DropKept);
         }
     }
 
@@ -1107,6 +1124,7 @@ impl Tab {
 
     /// Reads the renderer's messages.
     pub(crate) fn poll(&mut self) -> Vec<TabUpdate> {
+        self.forget_cleared();
         let mut out = Vec::new();
         while let Some(renderer) = self.renderer.as_ref() {
             let msg = match renderer.try_recv() {
@@ -1179,6 +1197,7 @@ impl Tab {
                 url,
                 error,
                 same_document: same_doc,
+                restored,
             } => {
                 let Some((pid, action, _)) = self.pending.clone() else {
                     return;
@@ -1210,6 +1229,11 @@ impl Tab {
                         // (The same URL again adds no entry.)
                         self.url_changed(&url, action != NavAction::Push || url == self.url);
                     }
+                    (NavAction::GoTo(i), _)
+                        if restored && self.history.get(i).is_some_and(|e| e.url == url) =>
+                    {
+                        self.history.restored(i);
+                    }
                     (NavAction::Push, _) => self.history.push(&url),
                     (NavAction::GoTo(i), _) | (NavAction::Reload, Some(i)) => {
                         self.history.go_to(i, &url);
@@ -1233,6 +1257,7 @@ impl Tab {
                     // The previous document's frames are gone.
                     self.retire_all_frames();
                     self.reset_scroll_for = Some(id);
+                    self.restored = restored;
                     self.title.clear();
                     out.push(TabUpdate::Title(url.clone()));
                     // A page of the same site keeps the previous page's
@@ -1336,7 +1361,13 @@ impl Tab {
                 }
                 if self.reset_scroll_for == Some(frame.navigation) {
                     self.reset_scroll_for = None;
-                    out.push(TabUpdate::ScrollTo(0.0, 0.0));
+                    // (A document that is back is shown where it was left.)
+                    let y = if self.restored {
+                        self.restore_scroll.take().unwrap_or(0.0)
+                    } else {
+                        0.0
+                    };
+                    out.push(TabUpdate::ScrollTo(0.0, y));
                 }
                 self.frames_presented += 1;
                 self.main_frame = Some(frame);
@@ -1830,6 +1861,9 @@ pub(crate) fn wait_retired(limit: Duration) {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let _ = RETIRED.wait_timeout_while(retiring, limit, |n| *n > 0);
 }
+
+/// How often browsing data was cleared.
+pub(crate) static CLEARED: AtomicU64 = AtomicU64::new(0);
 
 /// Shuts a renderer down without blocking the caller.
 fn retire(renderer: RendererHandle) {

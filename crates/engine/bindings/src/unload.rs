@@ -115,16 +115,52 @@ fn fire_before_unload(vm: &mut Vm, global: ObjRef) -> bool {
 
 /// Unloads the page's documents: the last its scripts run.
 pub fn unload(vm: &mut Vm) {
+    leave(vm, false);
+}
+
+/// The page's documents are left but kept, to come back with [`show`]: they
+/// get no `unload`.
+pub fn hide(vm: &mut Vm) {
+    leave(vm, true);
+}
+
+/// The page's documents are back after `away` ms: its timers go on where
+/// they were.
+pub fn show(vm: &mut Vm, away: f64, hidden: bool) {
+    {
+        let env = env(vm);
+        let mut st = env.state.borrow_mut();
+        for t in &mut st.timers {
+            t.due += away;
+        }
+        st.hidden = hidden;
+    }
+    let mut all = windows(vm);
+    all.reverse();
+    for w in all {
+        let saved = std::mem::replace(&mut vm.realm, w.realm);
+        if !hidden && let Some(d) = w.document.get() {
+            let target = crate::rt::wrap_node(vm, d);
+            let _ = events::fire_event(vm, target, "visibilitychange", true, false);
+        }
+        let _ = events::fire_page_transition(vm, w.global, "pageshow", true);
+        vm.realm = saved;
+    }
+}
+
+fn leave(vm: &mut Vm, kept: bool) {
     let was_hidden = std::mem::replace(&mut env(vm).state.borrow_mut().hidden, false);
     for w in windows(vm) {
         leaving(vm, &w, |vm| {
-            let _ = events::fire_page_transition(vm, w.global, "pagehide");
+            let _ = events::fire_page_transition(vm, w.global, "pagehide", kept);
             if !was_hidden && let Some(d) = w.document.get() {
                 env(vm).state.borrow_mut().hidden = true;
                 let target = crate::rt::wrap_node(vm, d);
                 let _ = events::fire_event(vm, target, "visibilitychange", true, false);
             }
-            let _ = events::fire_event(vm, w.global, "unload", false, false);
+            if !kept {
+                let _ = events::fire_event(vm, w.global, "unload", false, false);
+            }
             env(vm).state.borrow_mut().hidden = was_hidden;
         });
     }

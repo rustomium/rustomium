@@ -24,7 +24,7 @@ pub(super) struct Leaving {
 impl Renderer {
     /// Runs `f`, events of leaving the page: navigations its scripts start
     /// meanwhile are ignored.
-    fn leaving<R>(&mut self, f: impl FnOnce(&mut Page) -> R) -> Option<R> {
+    pub(super) fn leaving<R>(&mut self, f: impl FnOnce(&mut Page) -> R) -> Option<R> {
         self.process_outbox();
         let doc = self.doc.as_mut()?;
         crate::netstream::set_unloading(true);
@@ -73,6 +73,7 @@ impl Renderer {
         self.navigation_starts();
         self.unload();
         self.doc = None;
+        self.drop_kept(0);
         crate::netstream::finish_kept(LAST_REQUESTS);
     }
 

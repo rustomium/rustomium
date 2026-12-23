@@ -118,6 +118,13 @@ pub struct Sockets {
     map: HashMap<u64, Entry>,
 }
 
+impl Sockets {
+    /// Whether there are none.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.map.is_empty()
+    }
+}
+
 /// Socket ids are unique in the process (events travel through inboxes
 /// shared by a renderer's runtimes).
 static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);

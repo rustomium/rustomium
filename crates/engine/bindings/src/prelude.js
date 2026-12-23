@@ -3726,6 +3726,29 @@
     traverseToEntry(she, null, true);
     return true;
   });
+  // The document is back (it was kept when the tab left it), at entry
+  // `index` of the tab's history as it is now: what came after may differ.
+  N.navRegisterHook('restore', (json) => {
+    ensureNav();
+    const seed = JSON.parse(json);
+    const own = new Map(S.list.filter((e) => e.doc === DOC_ID).map((e) => [e.id, e]));
+    const doc = `b${seed.entries[seed.index].doc}`;
+    const all = sessionFromSeed(seed).list;
+    const from = seed.entries[seed.active].url ? all[seed.active] : null;
+    const list = all.map((e) => {
+      if (e.doc !== doc) return e;
+      const mine = own.get(e.id);
+      if (mine) return mine;
+      e.doc = DOC_ID;
+      return e;
+    });
+    S = { list, active: seed.index };
+    NAV.ongoingEvent = null;
+    NAV.upcomingNonTraverse = null;
+    NAV.upcomingTraverse.clear();
+    if (!navDisabled) navActivation = { from: from && from.origin === list[seed.index].origin ? from : null, type: 'traverse', entry: list[seed.index] };
+    navSave();
+  });
   // The browser goes to a fragment of this document (the address bar): it
   // has the entry, and sets the URL after this.
   N.navRegisterHook('fragment', (url, handling) => {

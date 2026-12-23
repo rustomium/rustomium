@@ -338,6 +338,15 @@ pub(crate) fn loads_restamped(old: u64, new: u64) {
     }
 }
 
+/// `page`, set up before, is the renderer's page again: what it loads runs
+/// under `generation`.
+pub(crate) fn page_restored(page: &Page, generation: u64, url: &str) {
+    if let Some(workers) = WORKERS.with(|w| w.borrow().clone()) {
+        *lock(&workers.interception.current) =
+            Some((generation, page.agent().inbox.id(), url.to_owned()));
+    }
+}
+
 /// Connects a new page to the renderer's workers: its cluster, worker
 /// environment, wake-ups and (routed) storage.
 pub(crate) fn setup_page(page: &mut Page, generation: u64, url: &Url) {

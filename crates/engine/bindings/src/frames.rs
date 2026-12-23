@@ -889,7 +889,7 @@ fn queue_removed_frame_unload(vm: &mut Vm, global: ObjRef) {
         0,
         |vm: &mut Vm, c: &oxide_js::vm::CallCtx<'_>| {
             if let Some(Value::Object(g)) = vm.native_slots(c.callee).first().cloned() {
-                crate::dom::events::fire_page_transition(vm, g, "pagehide")?;
+                crate::dom::events::fire_page_transition(vm, g, "pagehide", false)?;
                 crate::dom::events::fire_event(vm, g, "unload", false, false)?;
             }
             Ok(Value::Undefined)
@@ -930,7 +930,7 @@ fn discard_window(vm: &mut Vm, w: &WindowInfo, detached: bool) {
         if let Some(f) = realm_hook(vm, w.realm, "unloading") {
             let _ = vm.call(&f, Value::Undefined, &[Value::Bool(true)]);
         }
-        let _ = crate::dom::events::fire_page_transition(vm, w.global, "pagehide");
+        let _ = crate::dom::events::fire_page_transition(vm, w.global, "pagehide", false);
         let _ = crate::dom::events::fire_event(vm, w.global, "unload", false, false);
         if let Some(f) = realm_hook(vm, w.realm, "unloading") {
             let _ = vm.call(&f, Value::Undefined, &[Value::Bool(false)]);

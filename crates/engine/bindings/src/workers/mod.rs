@@ -521,6 +521,21 @@ pub struct AgentContext {
     wait_mark: Cell<Option<std::time::Instant>>,
     /// Service worker client state of this agent (see [`service`]).
     pub(crate) service: RefCell<service::ClientState>,
+    /// It connected to a shared worker.
+    shared_worker: Cell<bool>,
+}
+
+impl AgentContext {
+    /// What of the agent others wait for or that runs without it.
+    pub(crate) fn holds(&self) -> Option<&'static str> {
+        if !self.workers.borrow().is_empty() || self.shared_worker.get() {
+            Some("a worker")
+        } else if !self.channels.borrow().is_empty() {
+            Some("a BroadcastChannel")
+        } else {
+            None
+        }
+    }
 }
 
 impl std::fmt::Debug for AgentContext {
@@ -764,6 +779,7 @@ pub fn attach_with(env: &Rc<Env>, cluster: Arc<Cluster>, inbox: Arc<Inbox>) -> R
         console_to_stderr: Cell::new(false),
         wait_mark: Cell::new(None),
         service: RefCell::new(service::ClientState::default()),
+        shared_worker: Cell::new(false),
     });
     AGENTS.with(|a| {
         let mut a = a.borrow_mut();
@@ -1253,6 +1269,7 @@ fn n_shared(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
             "Workers are not supported here.",
         ));
     };
+    agent.shared_worker.set(true);
     let (mine, theirs) = cluster.new_channel(&agent.inbox);
     agent.ports.borrow_mut().insert(mine, vm.realm);
     cluster.port_ship(theirs);

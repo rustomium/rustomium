@@ -178,6 +178,13 @@ pub struct Streams {
     fallbacks: HashMap<u64, u64>,
 }
 
+impl Streams {
+    /// Whether one is an event source.
+    pub(crate) fn has_event_source(&self) -> bool {
+        self.map.values().any(|e| e.parser.is_some())
+    }
+}
+
 /// Cancels what stands in for the stream of `entry` (its handle is dropped
 /// with it).
 fn cancel(vm_host: Option<std::rc::Rc<dyn crate::ViewHost>>, env: &crate::Env, entry: &Entry) {

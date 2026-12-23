@@ -636,6 +636,9 @@ pub enum ToRenderer {
     /// The page is about to be left: fire `beforeunload`. Answered with
     /// [`FromRenderer::BeforeUnloadDone`].
     BeforeUnload,
+    /// Forget the documents kept for Back and Forward (browsing data was
+    /// cleared).
+    DropKept,
     /// Unload the page and exit.
     Shutdown,
     /// Embedder settings (see [`EmbedderSettings`]).
@@ -1374,6 +1377,9 @@ pub enum FromRenderer {
         error: bool,
         /// Whether the document stayed (a fragment navigation).
         same_document: bool,
+        /// Whether it is a document the tab left before, kept since (going
+        /// back or forward to one of its entries).
+        restored: bool,
     },
     /// The document title changed.
     Title(String),
@@ -2313,6 +2319,7 @@ impl ToRenderer {
             ToRenderer::StopFind => "StopFind",
             ToRenderer::Pdf(_) => "Pdf",
             ToRenderer::BeforeUnload => "BeforeUnload",
+            ToRenderer::DropKept => "DropKept",
             ToRenderer::Shutdown => "Shutdown",
             ToRenderer::Embedder { .. } => "Embedder",
             ToRenderer::LoadHtml { .. } => "LoadHtml",
@@ -2586,7 +2593,8 @@ b"
                 id: NavigationId(1),
                 url: "https://example.com/".into(),
                 error: false,
-                same_document: false
+                same_document: false,
+                restored: false
             }
             .validate()
             .is_ok()

@@ -759,6 +759,7 @@ pub(crate) fn clear_data(req: &ClearRequest) {
     let Some(d) = data() else {
         return;
     };
+    crate::tab::CLEARED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let since = req.range.since(now());
     if req.history {
         let _ = lock(&d.history).delete_range(since, None);

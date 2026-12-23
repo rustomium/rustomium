@@ -1666,6 +1666,40 @@ impl Page {
         });
     }
 
+    /// Why the page cannot be kept when it is left, if it cannot (see
+    /// [`rustomium_bindings::bfcache`]).
+    pub fn cache_blocker(&mut self) -> Option<&'static str> {
+        if self.shared.halted() {
+            return Some("a stopped script");
+        }
+        rustomium_bindings::bfcache::blocker(self.rt.vm_mut())
+    }
+
+    /// The page is left and kept: fires `pagehide` and `visibilitychange`.
+    /// It must not run again before [`Page::show`].
+    pub fn hide(&mut self) {
+        self.guard(|vm, s| {
+            rustomium_bindings::unload::hide(vm);
+            loader::microtask_checkpoint(vm, s)
+        });
+    }
+
+    /// The page is back after `away` ms, in a tab whose session history is
+    /// now `session`: fires `visibilitychange` (unless `hidden`) and
+    /// `pageshow`.
+    pub fn show(&mut self, away: f64, hidden: bool, session: &str) {
+        self.env.state.borrow_mut().timer_alignment = if hidden {
+            HIDDEN_TIMER_ALIGNMENT_MS
+        } else {
+            0.0
+        };
+        self.guard(|vm, s| {
+            rustomium_bindings::navigation::restore(vm, session);
+            rustomium_bindings::unload::show(vm, away, hidden);
+            loader::microtask_checkpoint(vm, s)
+        });
+    }
+
     /// The browser goes back or forward to entry `index` of the tab's
     /// history, at `url`: returns whether this document has it (it goes
     /// there in a task).

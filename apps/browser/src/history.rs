@@ -173,6 +173,13 @@ impl History {
         self.index = Some(index);
     }
 
+    /// The document of entry `index` is back, at that entry.
+    pub(crate) fn restored(&mut self, index: usize) {
+        if index < self.entries.len() {
+            self.index = Some(index);
+        }
+    }
+
     /// Whether the current document made entry `index`.
     pub(crate) fn same_document(&self, index: usize) -> bool {
         match (self.current(), self.entries.get(index)) {

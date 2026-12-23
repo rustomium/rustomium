@@ -309,6 +309,11 @@ pub(crate) struct Document {
     pub(crate) net_inflight: HashSet<u64>,
     /// Frame documents in flight.
     pub(crate) frame_fetches: HashSet<FetchId>,
+    /// Whether the response allows keeping the document for Back and
+    /// Forward.
+    pub(crate) cacheable: bool,
+    /// The screen changes seen (`renderer/bfcache.rs`).
+    pub(crate) screen_seen: u64,
     /// This document is an out-of-process frame: a PDF viewer gets its
     /// own toolbar (the browser's belongs to the tab).
     in_frame: bool,
@@ -559,6 +564,8 @@ impl Document {
             frames_rendered: HashSet::new(),
             script_fetches: HashSet::new(),
             net_inflight: HashSet::new(),
+            cacheable: false,
+            screen_seen: 0,
             frame_fetches: HashSet::new(),
             in_frame: ctx.oopif.as_ref().is_some_and(|o| o.context.is_some()),
             input_done: false,
@@ -1803,6 +1810,15 @@ impl Document {
 
     /// Whether the document is parsed and nothing it asked for is on its
     /// way.
+    /// Whether the document finished loading, and nothing it asked for
+    /// through the renderer is on its way.
+    pub(crate) fn loaded(&self) -> bool {
+        self.nothing_loading()
+            && self.net_inflight.is_empty()
+            && self.page_load_fired()
+            && !self.script_crashed
+    }
+
     fn nothing_loading(&self) -> bool {
         self.parse_done()
             && self.pending.is_empty()

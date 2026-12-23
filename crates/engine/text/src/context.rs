@@ -348,6 +348,11 @@ pub struct FontContext {
     web: WebFonts,
     /// Bumped whenever the available fonts change (see [`FontContext::generation`]).
     generation: u64,
+    /// The highest generation so far: a document that comes back brings its
+    /// own (see [`FontContext::restore_web_fonts`]).
+    last_generation: u64,
+    /// The highest scope so far, likewise.
+    last_scope: u64,
     /// The last generation bumps with the CSS family whose faces changed
     /// (lowercase), or `None` when other fonts did (see
     /// [`FontContext::families_changed_since`]).
@@ -379,6 +384,22 @@ struct WebFonts {
     variations: HashMap<u64, Vec<([u8; 4], f32)>>,
     /// Registered faces, for unregistering.
     registered: Vec<(FamilyId, FontWidth, FontStyle, FontWeight)>,
+}
+
+/// The web fonts of a document that may come back (see
+/// [`FontContext::keep_web_fonts`]).
+pub struct KeptWebFonts {
+    web: WebFonts,
+    generation: u64,
+    family_changes: std::collections::VecDeque<(u64, Option<String>)>,
+}
+
+impl fmt::Debug for KeptWebFonts {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("KeptWebFonts")
+            .field("faces", &self.web.registered.len())
+            .finish_non_exhaustive()
+    }
 }
 
 impl fmt::Debug for FontContext {
@@ -440,6 +461,8 @@ impl FontContext {
             next_id: 1,
             web: WebFonts::default(),
             generation: 0,
+            last_generation: 0,
+            last_scope: 0,
             family_changes: Default::default(),
             shape_cache: Default::default(),
             word_cache: Default::default(),
@@ -498,7 +521,8 @@ impl FontContext {
     fn fonts_changed(&mut self, family: Option<String>) {
         /// Generation bumps remembered.
         const MAX_FAMILY_CHANGES: usize = 64;
-        self.generation += 1;
+        self.last_generation += 1;
+        self.generation = self.last_generation;
         if self.family_changes.len() >= MAX_FAMILY_CHANGES {
             self.family_changes.pop_front();
         }
@@ -730,16 +754,48 @@ impl FontContext {
 
     /// Unregisters every web font (a new document starts).
     pub fn clear_web_fonts(&mut self) {
-        let web = std::mem::take(&mut self.web);
-        for (family, width, style, weight) in web.registered {
+        let kept = self.keep_web_fonts();
+        self.drop_web_fonts(kept);
+    }
+
+    /// Takes the current document's web fonts away, to come back with it
+    /// ([`FontContext::restore_web_fonts`]) or go
+    /// ([`FontContext::drop_web_fonts`]): a new document starts.
+    pub fn keep_web_fonts(&mut self) -> KeptWebFonts {
+        let kept = KeptWebFonts {
+            web: std::mem::take(&mut self.web),
+            generation: self.generation,
+            family_changes: std::mem::take(&mut self.family_changes),
+        };
+        self.last_scope += 1;
+        self.web.scope = self.last_scope;
+        self.forget_choices();
+        self.fonts_changed(None);
+        kept
+    }
+
+    /// The document that `kept` belongs to is the current one again (the
+    /// one before was taken away by [`FontContext::keep_web_fonts`]): what
+    /// it laid out is still right.
+    pub fn restore_web_fonts(&mut self, kept: KeptWebFonts) {
+        self.web = kept.web;
+        self.generation = kept.generation;
+        self.family_changes = kept.family_changes;
+        self.forget_choices();
+    }
+
+    /// Unregisters the fonts of a document that does not come back.
+    pub fn drop_web_fonts(&mut self, kept: KeptWebFonts) {
+        for (family, width, style, weight) in kept.web.registered {
             self.collection
                 .unregister_font(family, width, style, weight);
         }
-        self.web.scope = web.scope + 1;
+    }
+
+    fn forget_choices(&mut self) {
         self.stacks.clear();
         self.fallbacks.clear();
         self.char_fallbacks.clear();
-        self.fonts_changed(None);
     }
 
     /// Whether a web font is registered for the CSS family `family`.
