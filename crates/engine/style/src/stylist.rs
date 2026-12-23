@@ -3703,6 +3703,45 @@ impl Stylist {
         } else {
             Default::default()
         };
+        // Whether element `n`, inserted by change `at`, came between elements
+        // that were adjacent before these changes (`a + b`): not when all
+        // elements before it came with these changes too (what a sibling
+        // inserted reaches is its own invalidation). Its previous siblings
+        // now are those it had, unless others were removed later.
+        let last_removal: crate::fxhash::FxHashMap<NodeId, usize> = if shortcuts {
+            let removals = changes.iter().enumerate();
+            removals
+                .filter_map(|(i, &(_, c))| match c {
+                    DomChange::Removed { parent, .. } => Some((parent, i)),
+                    _ => None,
+                })
+                .collect()
+        } else {
+            Default::default()
+        };
+        let insertion_splits = |n: NodeId, parent: NodeId, at: usize| {
+            // (Of many siblings inserted, each does not look at them all.)
+            const LOOK_BACK: usize = 8;
+            if last_removal.get(&parent).is_some_and(|&r| r > at) {
+                return true;
+            }
+            let mut before = element_sibling(n, false);
+            for _ in 0..LOOK_BACK {
+                match before {
+                    None => return false,
+                    Some(b) if inserted_now.contains(&b) => before = element_sibling(b, false),
+                    Some(_) => return true,
+                }
+            }
+            true
+        };
+        // Whether elements that were not adjacent before these changes are
+        // where an element was removed before `first`.
+        let removal_joins = |first: Option<NodeId>| {
+            first
+                .and_then(|f| element_sibling(f, false))
+                .is_some_and(|p| !inserted_now.contains(&p))
+        };
         let under_inserted = |n: NodeId| {
             !inserted_now.is_empty()
                 && dom.contains(n)
@@ -3748,7 +3787,7 @@ impl Stylist {
         // and filled again a hundred times, as `innerHTML` in a loop does,
         // added every child once per removal.)
         let mut all_children: crate::fxhash::FxHashSet<NodeId> = Default::default();
-        for &(version, change) in changes {
+        for (at, &(version, change)) in changes.iter().enumerate() {
             let style_only = inline_ok
                 && matches!(change, DomChange::Data(_))
                 && dom.is_style_attribute_change(version);
@@ -3839,7 +3878,9 @@ impl Stylist {
                             None
                         };
                         // The gap it leaves (`a + b`, `a + b + c`) …
-                        apply_gap(parent, first, &mut roots, &mut soft);
+                        if removal_joins(first) {
+                            apply_gap(parent, first, &mut roots, &mut soft);
+                        }
                         // … and what referenced it (`.a ~ .b`).
                         let mut i = inv.sibling_structure(e);
                         if let Some(x) = old_any.and_then(|o| o.sibling_structure(e)) {
@@ -3961,7 +4002,9 @@ impl Stylist {
                                 // references it (`.a ~ .b`); `:nth-*(… of
                                 // S)` counts are positions, which the
                                 // children's restyle above covers.
-                                if let Some(p) = dom.parent(n) {
+                                if let Some(p) = dom.parent(n)
+                                    && insertion_splits(n, p, at)
+                                {
                                     apply_gap(p, element_sibling(n, true), &mut roots, &mut soft);
                                 }
                                 let e = dom.element(n);
