@@ -1961,7 +1961,7 @@ fn is_base(dom: &rustomium_dom::Dom, n: NodeId) -> bool {
 /// `base` element and no `base` element changed; a removed `base` element
 /// is noticed when the cached answer is checked.
 fn base_element(
-    cache: &mut Option<BaseCache>,
+    cache: &mut Vec<BaseCache>,
     dom: &rustomium_dom::Dom,
     doc: NodeId,
 ) -> Option<NodeId> {
@@ -1970,10 +1970,9 @@ fn base_element(
             .find(|&n| dom.is_html_element(n, "base") && dom.has_attribute(n, "href"))
     };
     let version = dom.version();
-    let reuse = cache.as_ref().is_some_and(|c| {
-        if c.document != doc {
-            return false;
-        }
+    let known = cache.iter().position(|c| c.document == doc);
+    let reuse = known.is_some_and(|i| {
+        let c = &cache[i];
         if c.version != version {
             let Some(changes) = dom.changes_since(c.version) else {
                 return false;
@@ -1995,16 +1994,24 @@ fn base_element(
         c.base.is_none_or(|b| is_base(dom, b) && dom.root(b) == doc)
     });
     if reuse {
-        let c = cache.as_mut()?;
+        let c = &mut cache[known?];
         c.version = version;
         return c.base;
     }
     let base = find();
-    *cache = Some(BaseCache {
+    let found = BaseCache {
         document: doc,
         version,
         base,
-    });
+    };
+    match known {
+        Some(i) => cache[i] = found,
+        None => {
+            // (A page and its frames.)
+            cache.truncate(15);
+            cache.insert(0, found);
+        }
+    }
     base
 }
 
@@ -2023,22 +2030,26 @@ pub(crate) fn document_base(vm: &Vm) -> String {
     let Some(doc) = env.document() else {
         return url;
     };
-    let base = {
-        let dom = env.dom.borrow();
-        if !dom.contains(doc) {
-            return url;
-        }
-        base_element(&mut env.lookups.base.borrow_mut(), &dom, doc)
-            .and_then(|n| Some((n, dom.get_attribute(n, "href")?.to_owned())))
-    };
-    let Some((element, href)) = base else {
+    if !env.dom.borrow().contains(doc) {
         return url;
+    }
+    base_element_url(vm, doc, &url).unwrap_or(url)
+}
+
+/// The base URL the `base` element of `doc` sets, parsed against
+/// `fallback`: `None` without one, and if it is refused.
+pub(crate) fn base_element_url(vm: &Vm, doc: NodeId, fallback: &str) -> Option<String> {
+    let env = env(vm);
+    let (element, href) = {
+        let dom = env.dom.borrow();
+        let element = base_element(&mut env.lookups.base.borrow_mut(), &dom, doc)?;
+        (element, dom.get_attribute(element, "href")?.to_owned())
     };
-    rustomium_url::Url::parse(&url)
-        .ok()
-        .and_then(|u| u.join(href.trim()).ok())
-        .filter(|u| !crate::csp::from_script(vm, |env| crate::csp::base_refused(env, element, u)))
-        .map_or(url, |u| u.href())
+    let url = rustomium_url::Url::parse(fallback).ok()?;
+    let url = url.join(href.trim()).ok()?;
+    let refused = matches!(url.scheme(), "data" | "javascript")
+        || crate::csp::from_script(vm, |env| crate::csp::base_refused(env, element, &url));
+    (!refused).then(|| url.href())
 }
 
 pub(crate) fn bytes_of(vm: &mut Vm, v: &Value) -> JsResult<Option<Vec<u8>>> {

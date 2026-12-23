@@ -400,7 +400,7 @@ pub(crate) struct LookupCaches {
     /// tests).
     pub(crate) document_names: RefCell<Option<crate::dom::idmap::IdMap>>,
     /// The `base` element that sets the document's base URL.
-    pub(crate) base: RefCell<Option<crate::view::BaseCache>>,
+    pub(crate) base: RefCell<Vec<crate::view::BaseCache>>,
 }
 
 /// The binding state of one JS runtime: the DOM arena, the windows and

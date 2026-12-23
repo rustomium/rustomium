@@ -598,7 +598,7 @@ impl g::HTMLBaseElementMethods for Imp {
     fn href(vm: &mut Vm, this: NodeId) -> JsResult<String> {
         let url = rt::reflect::get_attr(vm, this, "href").unwrap_or_default();
         let doc = with_dom(vm, |d| d.node_document(this));
-        let base = crate::dom::document::document_base_url(vm, doc);
+        let base = crate::dom::document::fallback_base_url(vm, doc);
         Ok(
             match rustomium_url::Url::parse(&base).and_then(|b| b.join(url.trim())) {
                 Ok(u) => u.href(),

@@ -161,8 +161,15 @@ pub(crate) fn set_document_domain(vm: &mut Vm, doc: NodeId, value: &str) -> JsRe
     Ok(())
 }
 
-/// The document base URL (the first `<base href>` resolved, else the URL).
+/// The document base URL: that of the first `<base href>`, unless a policy
+/// refuses it, else the fallback base URL.
 pub fn document_base_url(vm: &Vm, doc: NodeId) -> String {
+    let fallback = fallback_base_url(vm, doc);
+    crate::view::base_element_url(vm, doc, &fallback).unwrap_or(fallback)
+}
+
+/// The fallback base URL of `doc`.
+pub(crate) fn fallback_base_url(vm: &Vm, doc: NodeId) -> String {
     let url = document_url(vm, doc);
     // The fallback base URL of `about:blank` / `about:srcdoc` frame
     // documents is their container document's base URL.
