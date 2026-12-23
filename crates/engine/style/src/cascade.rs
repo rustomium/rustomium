@@ -1769,23 +1769,23 @@ impl Computer<'_, '_> {
         };
         if inherit {
             // (At this element's zoom.)
-            let parent = self
-                .parent()
-                .rezoomed(self.ctx.zoom / self.inputs.parent.effective_zoom);
-            copy_field(id, &parent, cv);
-        } else {
-            let mut initial = ComputedValues::initial().rezoomed(self.ctx.zoom);
-            // `currentcolor` initial values.
-            initial.text_decoration_color = cv.color;
-            for s in [
-                &mut initial.border.top,
-                &mut initial.border.right,
-                &mut initial.border.bottom,
-                &mut initial.border.left,
-            ] {
-                s.color = cv.color;
+            let rezoom = self.ctx.zoom / self.inputs.parent.effective_zoom;
+            if rezoom == 1.0 {
+                copy_field(id, self.inputs.parent, cv);
+            } else {
+                copy_field(id, &self.inputs.parent.rezoomed(rezoom), cv);
             }
-            copy_field(id, &initial, cv);
+            return;
+        }
+        // `currentcolor` initial values.
+        match id {
+            LonghandId::TextDecorationColor => cv.text_decoration_color = cv.color,
+            LonghandId::BorderTopColor => cv.border.top.color = cv.color,
+            LonghandId::BorderRightColor => cv.border.right.color = cv.color,
+            LonghandId::BorderBottomColor => cv.border.bottom.color = cv.color,
+            LonghandId::BorderLeftColor => cv.border.left.color = cv.color,
+            _ if self.ctx.zoom == 1.0 => copy_field(id, ComputedValues::initial_ref(), cv),
+            _ => copy_field(id, &ComputedValues::initial().rezoomed(self.ctx.zoom), cv),
         }
     }
 
