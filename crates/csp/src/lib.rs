@@ -365,9 +365,13 @@ impl PolicyList {
             if let Ok(u) = Url::parse(url) {
                 out.self_origin = SelfOrigin::of(&u);
             }
-            out.endpoints = header("reporting-endpoints")
-                .map(|v| rustomium_integrity::policy::reporting_endpoints(url, &v))
-                .unwrap_or_default();
+        }
+        // (A `<meta>` policy may name them too.)
+        out.endpoints = header("reporting-endpoints")
+            .map(|v| rustomium_integrity::policy::reporting_endpoints(url, &v))
+            .unwrap_or_default();
+        if let Some(groups) = header("report-to") {
+            out.endpoints.extend(report_to_groups(url, &groups));
         }
         out
     }
@@ -651,6 +655,28 @@ impl PolicyList {
             .collect();
         (false, urls)
     }
+}
+
+/// The groups of the older header `Report-To`, which other browsers still
+/// read: their names and first URLs. Only for the response they came with.
+fn report_to_groups(url: &str, header: &str) -> Vec<(String, String)> {
+    let trustworthy = |u: &Url| rustomium_integrity::policy::trustworthy(u);
+    let Some(base) = Url::parse(url).ok().filter(trustworthy) else {
+        return Vec::new();
+    };
+    let Ok(groups) = serde_json::from_str::<Vec<serde_json::Value>>(&format!("[{header}]")) else {
+        return Vec::new();
+    };
+    groups
+        .iter()
+        .filter(|g| g["max_age"].as_u64().is_some_and(|age| age > 0))
+        .filter_map(|g| {
+            let endpoint = g["endpoints"].get(0)?["url"].as_str()?;
+            let endpoint = base.join(endpoint).ok().filter(trustworthy)?;
+            let name = g["group"].as_str().unwrap_or("default");
+            Some((name.to_owned(), endpoint.href()))
+        })
+        .collect()
 }
 
 /// Which document made a guarded request: opaque numbers of the renderer.

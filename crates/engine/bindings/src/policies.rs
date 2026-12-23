@@ -26,9 +26,10 @@ impl Policies {
         }
     }
 
-    /// Whether there are none.
+    /// Whether there are none (and no endpoints for one the document
+    /// declares itself).
     pub fn is_empty(&self) -> bool {
-        self.integrity.is_empty() && self.csp.is_empty()
+        self.integrity.is_empty() && self.csp.is_empty() && self.csp.endpoints.is_empty()
     }
 }
 

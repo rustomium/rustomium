@@ -397,11 +397,7 @@ fn documents_without_a_url_of_their_own_inherit() {
     );
     assert_eq!(
         r.log,
-        [
-            "frame-src https://b.test/x.html",
-            "own policy",
-            "srcdoc nonce"
-        ]
+        ["frame-src https://b.test", "own policy", "srcdoc nonce"]
     );
     assert!(!r.requested.iter().any(|u| u.contains("b.test")));
 }
@@ -517,4 +513,209 @@ fn pages_without_a_policy_are_left_alone() {
     assert!(!rustomium_bindings::csp::settle(r.page.env()));
     let document = r.page.with_dom(|_, d| d);
     assert!(rustomium_bindings::csp::policies_of(r.page.env(), Some(document)).is_none());
+}
+
+/// `require-trusted-types-for 'script'`: strings are refused at the sinks,
+/// trusted values and what a default policy makes of strings are not.
+#[test]
+fn trusted_types_at_the_sinks() {
+    let html = |script: &str| {
+        format!(
+            r#"{WATCH}<div id=d></div><script nonce=n>
+        const attempt = (name, f) => {{
+          try {{ f(); console.log(name + ' done'); }} catch (e) {{ console.log(name + ' ' + e.name); }}
+        }};
+        {script}</script>"#
+        )
+    };
+    let policy = "script-src 'nonce-n' 'unsafe-eval'; require-trusted-types-for 'script'";
+    let log = run(
+        policy,
+        &html(
+            "const p = trustedTypes.createPolicy('p', { createHTML: (s) => s, createScript: (s) => s });
+             attempt('html', () => { d.innerHTML = '<b>x</b>'; });
+             attempt('trusted html', () => { d.innerHTML = p.createHTML('<b>x</b>'); });
+             attempt('attribute', () => { d.setAttribute('onclick', 'f()'); });
+             attempt('eval', () => eval('1'));
+             attempt('trusted eval', () => eval(p.createScript('1')));
+             attempt('text', () => { d.textContent = 'x'; });",
+        ),
+    );
+    assert_eq!(
+        log,
+        [
+            "attribute TypeError",
+            "eval EvalError",
+            "html TypeError",
+            "text done",
+            "trusted eval done",
+            "trusted html done",
+            "violation require-trusted-types-for trusted-types-sink document enforce",
+            "violation require-trusted-types-for trusted-types-sink document enforce",
+            "violation require-trusted-types-for trusted-types-sink document enforce",
+        ]
+    );
+    let log = run(
+        policy,
+        &html(
+            "trustedTypes.createPolicy('default', { createHTML: (s) => s.replace('x', 'y') });
+             attempt('html', () => { d.innerHTML = 'x'; });
+             console.log(d.innerHTML);",
+        ),
+    );
+    assert_eq!(log, ["html done", "y"]);
+    // Report-only blocks nothing.
+    let r = run_with(
+        "",
+        policy,
+        &[],
+        &html("attempt('html', () => { d.innerHTML = 'x'; });"),
+    );
+    assert_eq!(
+        r.log,
+        [
+            "html done",
+            "violation require-trusted-types-for trusted-types-sink document report",
+        ]
+    );
+}
+
+/// `javascript:` URLs run in the document that is there, unless a policy or
+/// another origin forbids it.
+#[test]
+fn javascript_urls() {
+    let html = format!(
+        r#"{WATCH}<iframe src="javascript:parent.console.log('frame')"></iframe>
+        <form id=f action="javascript:console.log('form')"></form>
+        <script nonce=n>
+          location.href = "javascript:console.log('location')";
+          onload = () => f.submit();
+        </script>"#
+    );
+    assert_eq!(run("", &html), ["form", "frame", "location"]);
+    assert_eq!(
+        run("script-src 'nonce-n'", &html),
+        [
+            "violation script-src-elem inline document enforce",
+            "violation script-src-elem inline document enforce",
+            "violation script-src-elem inline iframe enforce",
+        ]
+    );
+    // (The form's own directive.)
+    assert_eq!(
+        run("form-action 'none'", &html),
+        [
+            "frame",
+            "location",
+            "violation form-action javascript document enforce",
+        ]
+    );
+    // The document of another origin is not run into.
+    let r = run_with(
+        "",
+        "",
+        &[("https://b.test/", "", "<p>other")],
+        r#"<iframe id=i src="https://b.test/"></iframe>
+        <script>
+          onload = () => { i.src = "javascript:parent.console.log('in')"; };
+        </script>"#,
+    );
+    assert_eq!(r.log, [""; 0]);
+}
+
+/// Reports give the lines of the document, and of the script that set the
+/// source of an element.
+#[test]
+fn violations_say_where() {
+    let log = run(
+        "script-src 'nonce-n'; connect-src 'none'",
+        "<script nonce=n>\naddEventListener('securitypolicyviolation', (e) =>\n \
+         console.log(e.blockedURI + ' ' + e.lineNumber + ':' + e.columnNumber));</script>\n\
+         <p><script nonce=n>\n\n try { eval('1'); } catch {}</script>\n<script>x</script>",
+    );
+    assert_eq!(log, ["eval 6:8", "inline 7:9"]);
+}
+
+/// A style that a script gave to an element goes with its clone; one that
+/// was refused does not come back.
+#[test]
+fn clones_keep_what_scripts_set() {
+    let log = run(
+        "script-src 'nonce-n'; style-src 'none'",
+        r#"<div id=a></div><div id=b style="color: red"></div>
+        <script nonce=n>
+          a.style.color = 'green';
+          console.log('a ' + a.cloneNode(true).style.color);
+          console.log('b ' + b.cloneNode(true).style.color);
+        </script>"#,
+    );
+    assert_eq!(log, ["a green", "b "]);
+}
+
+/// Dangling markup must not lend a script the nonce of the next.
+#[test]
+fn nonces_of_mangled_tags_do_not_count() {
+    let log = run(
+        "script-src 'nonce-n'",
+        &format!(
+            "{WATCH}<script x x nonce=n>console.log('twice')</script>\
+             <script x='<script' nonce=n>console.log('swallowed')</script>"
+        ),
+    );
+    assert_eq!(
+        log,
+        [
+            "violation script-src-elem inline script enforce",
+            "violation script-src-elem inline script enforce",
+        ]
+    );
+}
+
+#[test]
+fn objects_and_modules_of_other_types() {
+    let log = run(
+        "script-src 'nonce-n' https:; object-src 'none'; connect-src 'none'",
+        &format!(
+            r#"{WATCH}<object type=application/x-any></object>
+        <script nonce=n>
+          for (const type of ['text', 'json']) {{
+            import('https://cdn.test/' + type, {{ with: {{ type }} }})
+              .catch((e) => console.log(type + ' ' + e.name));
+          }}
+        </script>"#
+        ),
+    );
+    assert_eq!(
+        log,
+        [
+            "json TypeError",
+            "text TypeError",
+            "violation connect-src https://cdn.test/json document enforce",
+            "violation connect-src https://cdn.test/text document enforce",
+            "violation object-src  document enforce",
+        ]
+    );
+}
+
+/// The handlers of a frame's elements see the frame's window, and a script
+/// that writes from a promise job writes where the parser is.
+#[test]
+fn scripts_run_in_the_right_window_and_place() {
+    let r = run_with(
+        "",
+        "",
+        &[(
+            "https://a.test/frame.html",
+            "",
+            "<script>window.name2 = 'inner'</script>\
+             <img onerror=\"parent.console.log('handler ' + window.name2)\">\
+             <script>document.querySelector('img').dispatchEvent(new Event('error'))</script>",
+        )],
+        r#"<script>window.name2 = 'outer';
+          Promise.resolve().then(() => document.write('<p id=w>'));</script>
+        <iframe src=/frame.html></iframe>
+        <p id=after>
+        <script>console.log(!!document.getElementById('w') && !!document.getElementById('after'));</script>"#,
+    );
+    assert_eq!(r.log, ["handler inner", "true"]);
 }

@@ -7,7 +7,8 @@
 //!
 //! <https://w3c.github.io/reporting/>
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
+use std::hash::{Hash, Hasher};
 
 use oxide_js::vm::{CallCtx, JsResult, RealmId, Throw, Value, Vm};
 use rustomium_dom::NodeId;
@@ -73,6 +74,8 @@ pub(crate) struct ReportingState {
     queued: VecDeque<Queued>,
     /// The delivered reports, for observers with `buffered`.
     buffered: Vec<(RealmId, Report)>,
+    /// Hashes of the violations that were posted.
+    posted: HashSet<u64>,
 }
 
 impl ReportingState {
@@ -237,6 +240,33 @@ fn report_value(vm: &mut Vm, r: &Report) -> Value {
 /// endpoint") and to the URLs of `report-uri`; nobody waits for the
 /// answers.
 fn post(vm: &mut Vm, item: &Queued) {
+    let Some(violation) = &item.violation else {
+        return post_all(vm, item);
+    };
+    // The same violation of the same document is posted once, as in other
+    // browsers: a loop would flood the site.
+    if !(item.endpoints.is_empty() && violation.report_uri.is_empty()) {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (
+            item.owner,
+            item.report.body.to_string(),
+            &violation.report_uri,
+        )
+            .hash(&mut h);
+        item.endpoints.hash(&mut h);
+        if env(vm)
+            .state
+            .borrow_mut()
+            .reporting
+            .posted
+            .insert(h.finish())
+        {
+            post_all(vm, item);
+        }
+    }
+}
+
+fn post_all(vm: &mut Vm, item: &Queued) {
     if !item.endpoints.is_empty() {
         let body = json!([{
             "age": 0,

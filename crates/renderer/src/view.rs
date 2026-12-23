@@ -229,9 +229,7 @@ fn data_script(url: &Url, integrity: &str) -> Option<String> {
 }
 
 /// The destination of a script, or of a JSON module.
-pub(crate) fn script_destination(
-    kind: rustomium_script::ModuleType,
-) -> rustomium_net::Destination {
+pub(crate) fn script_destination(kind: rustomium_script::ModuleType) -> rustomium_net::Destination {
     match kind {
         rustomium_script::ModuleType::Json => rustomium_net::Destination::Json,
         rustomium_script::ModuleType::Text => rustomium_net::Destination::Text,
@@ -345,7 +343,8 @@ impl Host for ScriptHost {
         };
         let response = crate::workers::fetch_sync(&self.net, options.client, request).ok()?;
         crate::loader::check_integrity(&response, integrity).ok()?;
-        if options.kind == rustomium_script::ModuleType::Json && !crate::loader::is_json(&response) {
+        if options.kind == rustomium_script::ModuleType::Json && !crate::loader::is_json(&response)
+        {
             return None;
         }
         // Module scripts are always UTF-8.

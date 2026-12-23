@@ -372,7 +372,14 @@ pub(crate) fn allow_javascript_url(
     };
     match changed {
         Some(u) => *url = u.href(),
-        None => return Ok(!crate::csp::sink_refused(vm, realm, "Location href", source)),
+        None => {
+            return Ok(!crate::csp::sink_refused(
+                vm,
+                realm,
+                "Location href",
+                source,
+            ));
+        }
     }
     Ok(true)
 }

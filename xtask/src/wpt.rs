@@ -648,9 +648,7 @@ impl Host for WptHost {
                         rustomium_script::workers::is_json_mime(&s.content_type())
                     }
                     rustomium_script::ModuleType::Text => true,
-                    rustomium_script::ModuleType::Script => {
-                        !blocked_script_type(&s.content_type())
-                    }
+                    rustomium_script::ModuleType::Script => !blocked_script_type(&s.content_type()),
                 } =>
             {
                 FetchResponse::Ready(String::from_utf8_lossy(&s.body).into_owned())

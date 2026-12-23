@@ -192,9 +192,14 @@ const TRUSTED: &str = "Trusted";
 /// The trusted type a union member is, if it is one.
 fn trusted_type(t: &Type) -> Option<&str> {
     match &t.kind {
-        TypeKind::Named(n) => ["TrustedHTML", "TrustedScript", "TrustedScriptURL", "TrustedType"]
-            .contains(&n.as_str())
-            .then_some(n.as_str()),
+        TypeKind::Named(n) => [
+            "TrustedHTML",
+            "TrustedScript",
+            "TrustedScriptURL",
+            "TrustedType",
+        ]
+        .contains(&n.as_str())
+        .then_some(n.as_str()),
         _ => None,
     }
 }
@@ -481,10 +486,14 @@ impl<'m> Gen<'m> {
             }
             // A nullable union containing a dictionary converts null to the
             // dictionary, but such unions do not occur in the exposed IDL.
-            if let (Some(sink), Some(kind)) = (self.sink.borrow().as_deref(), inner.ext_attrs.ident(TRUSTED))
-            {
+            if let (Some(sink), Some(kind)) = (
+                self.sink.borrow().as_deref(),
+                inner.ext_attrs.ident(TRUSTED),
+            ) {
                 // (Null is an empty string to the sink.)
-                return format!("{rt}::conv::trusted_nullable_string(vm, {v}, {kind:?}, {sink:?})?");
+                return format!(
+                    "{rt}::conv::trusted_nullable_string(vm, {v}, {kind:?}, {sink:?})?"
+                );
             }
             return format!(
                 "{{ let __v: &Value = {v}; if __v.is_nullish() {{ None }} else {{ Some({}) }} }}",

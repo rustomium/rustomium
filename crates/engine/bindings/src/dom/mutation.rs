@@ -45,8 +45,7 @@ fn documents_of(vm: &Vm, nodes: &[NodeId]) -> Vec<(NodeId, NodeId)> {
 /// Whether `n` is an HTML or SVG `script` element.
 pub(crate) fn is_script(d: &Dom, n: NodeId) -> bool {
     d.element(n).is_some_and(|e| {
-        &*e.local_name == "script"
-            && matches!(e.namespace, Some(Namespace::Html | Namespace::Svg))
+        &*e.local_name == "script" && matches!(e.namespace, Some(Namespace::Html | Namespace::Svg))
     })
 }
 

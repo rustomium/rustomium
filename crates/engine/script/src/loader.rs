@@ -466,7 +466,14 @@ impl Shared {
         };
         let owner = Some(self.env.dom.borrow().node_document(el));
         rustomium_bindings::timeline::load_started(&self.env, el);
-        self.start_fetch_with(owner, url, ModuleType::Script, cors, metadata, guard.as_deref())
+        self.start_fetch_with(
+            owner,
+            url,
+            ModuleType::Script,
+            cors,
+            metadata,
+            guard.as_deref(),
+        )
     }
 
     /// Whether an inline script must not run: the Content Security Policy
@@ -1253,7 +1260,14 @@ fn run_frame_script(
                 Err(()) => None,
                 Ok(guard) => {
                     rustomium_bindings::timeline::load_started(&s.env, el);
-                    s.fetch_now(Some(owner), &url, ModuleType::Script, cors, &integrity, guard.as_deref())
+                    s.fetch_now(
+                        Some(owner),
+                        &url,
+                        ModuleType::Script,
+                        cors,
+                        &integrity,
+                        guard.as_deref(),
+                    )
                 }
             };
             match fetched {

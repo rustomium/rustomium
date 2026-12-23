@@ -59,6 +59,9 @@ struct StyleElement {
 pub(crate) struct CspState {
     /// Only owners with a policy.
     entries: Vec<Entry>,
+    /// The reporting endpoints of the owners without a policy: a `<meta>`
+    /// may add one.
+    endpoints: Vec<(Owner, Vec<(String, String)>)>,
     /// The `<meta>` elements that may still declare a policy.
     metas: Vec<NodeId>,
     /// Elements that were there before a `<meta>` policy: only the first so
@@ -118,6 +121,10 @@ impl CspState {
 /// Sets the policies of `owner`, which its response came with.
 pub fn set_policies(env: &Env, owner: Owner, list: PolicyList) {
     if list.is_empty() {
+        if !list.endpoints.is_empty() {
+            let csp = &mut env.state.borrow_mut().csp;
+            csp.endpoints.push((owner, list.endpoints));
+        }
         return;
     }
     for p in &list.policies {
@@ -351,7 +358,17 @@ fn settle_meta(env: &Env, n: NodeId, script: bool) {
             .map_or((None, false), |e| (Some(e.list.clone()), e.from_header))
     };
     let before = old.as_ref().map_or(0, |l| l.policies.len());
-    let mut list = old.map_or_else(PolicyList::default, |l| (*l).clone());
+    let mut list = old.map_or_else(
+        || {
+            let csp = &env.state.borrow().csp;
+            let own = csp.endpoints.iter().rfind(|e| e.0 == Some(document));
+            PolicyList {
+                endpoints: own.map(|e| e.1.clone()).unwrap_or_default(),
+                ..PolicyList::default()
+            }
+        },
+        |l| (*l).clone(),
+    );
     list.add_meta(&content, &origin_url(env, document));
     if list.policies.len() == before {
         return;
@@ -582,14 +599,14 @@ fn usable_nonce(env: &Env, n: NodeId) -> Option<String> {
         let e = dom.element(n)?;
         dom.had_duplicate_attributes(n)
             || &*e.local_name == "script"
-            && e.attributes.iter().any(|a| {
-                [&*a.local_name, a.value.as_str()].iter().any(|t| {
-                    t.contains('<') && {
-                        let t = t.to_ascii_lowercase();
-                        ["<script", "<style", "<link"].iter().any(|m| t.contains(m))
-                    }
+                && e.attributes.iter().any(|a| {
+                    [&*a.local_name, a.value.as_str()].iter().any(|t| {
+                        t.contains('<') && {
+                            let t = t.to_ascii_lowercase();
+                            ["<script", "<style", "<link"].iter().any(|m| t.contains(m))
+                        }
+                    })
                 })
-            })
     };
     (!suspicious)
         .then(|| nonce(env, n))
@@ -947,7 +964,9 @@ fn report(
         let Some(policy) = list.policies.get(hit.policy as usize) else {
             continue;
         };
-        let (reporting_api, urls) = list.report_urls(policy, &url);
+        // (`about:srcdoc` is no base for a relative URL.)
+        let base = owner.map_or_else(|| url.clone(), |d| origin_url(env, d));
+        let (reporting_api, urls) = list.report_urls(policy, &base);
         let always = effective == Effective::TrustedTypes;
         let sample = match sample {
             // (That of a sink is made of two parts.)
@@ -1504,12 +1523,7 @@ fn inline(
 /// document of `realm`.
 ///
 /// `frame`: the frame element whose attribute it is, which hears of it.
-pub(crate) fn javascript_url(
-    vm: &Vm,
-    realm: RealmId,
-    frame: Option<NodeId>,
-    url: &str,
-) -> bool {
+pub(crate) fn javascript_url(vm: &Vm, realm: RealmId, frame: Option<NodeId>, url: &str) -> bool {
     let env = env(vm);
     if !settle(&env) {
         return false;
@@ -1559,12 +1573,9 @@ pub(crate) fn code_generation(
     code: CodeGeneration<'_>,
 ) -> JsResult<()> {
     let untrusted = match code {
-        CodeGeneration::Eval(s, false) => crate::trusted_types::compilation_refused(
-            vm,
-            realm,
-            &s.to_rust_string(),
-            "eval",
-        )?,
+        CodeGeneration::Eval(s, false) => {
+            crate::trusted_types::compilation_refused(vm, realm, &s.to_rust_string(), "eval")?
+        }
         // (Without the parentheses.)
         CodeGeneration::Function(s, false) => crate::trusted_types::compilation_refused(
             vm,

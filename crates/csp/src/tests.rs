@@ -439,3 +439,41 @@ fn urls_of_reports() {
     assert_eq!(reported_url("data:text/plain,secret"), "data");
     assert_eq!(reported_url("https://u:p@a.com/x?y#z"), "https://a.com/x?y");
 }
+
+#[test]
+fn trusted_types_requirement() {
+    let required = |h: &str| list(h).requires_trusted_types(false);
+    assert!(required("require-trusted-types-for 'script'"));
+    assert!(required("require-trusted-types-for 'SCRIPT'"));
+    assert!(!required("require-trusted-types-for script"));
+    assert!(!required("require-trusted-types-for"));
+}
+
+#[test]
+fn objects_without_a_url() {
+    let blocked = |h: &str| list(h).object_without_url().blocked;
+    assert!(blocked("object-src 'none'"));
+    assert!(blocked("object-src"));
+    assert!(blocked("default-src 'none'"));
+    assert!(!blocked("object-src 'self'"));
+    assert!(!blocked("object-src 'none' https://a.test"));
+    assert!(!blocked("img-src 'none'"));
+}
+
+#[test]
+fn older_reporting_groups() {
+    let l = PolicyList::from_headers("https://a.test/dir/", &|name| {
+        match name {
+            "content-security-policy" => Some("img-src 'none'; report-to g h"),
+            "report-to" => Some(
+                r#"{"group":"g","max_age":10,"endpoints":[{"url":"/r"}]}, {"group":"h","max_age":10,"endpoints":[{"url":"/s"}]}"#,
+            ),
+            _ => None,
+        }
+        .map(str::to_owned)
+    });
+    assert_eq!(
+        l.report_urls(&l.policies[0], "https://a.test/dir/"),
+        (true, vec!["https://a.test/r".to_owned()])
+    );
+}

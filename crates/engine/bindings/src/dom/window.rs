@@ -106,11 +106,7 @@ fn add_handler(
         } else {
             "Window"
         };
-        let what = if repeat {
-            "setInterval"
-        } else {
-            "setTimeout"
-        };
+        let what = if repeat { "setInterval" } else { "setTimeout" };
         text = crate::trusted_types::compliant(
             vm,
             realm,
