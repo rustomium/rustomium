@@ -16,7 +16,9 @@ use std::rc::Rc;
 use oxide_js_vm::bigint::BigInt;
 use oxide_js_vm::object::{HostClass, HostData, HostPayload, JsObject};
 use oxide_js_vm::shape::attrs;
-use oxide_js_vm::{CallCtx, JsResult, ObjRef, ObjectKind, PropertyKey, Throw, Value, Vm};
+use oxide_js_vm::{
+    CallCtx, CodeGeneration, JsResult, ObjRef, ObjectKind, PropertyKey, Throw, Value, Vm,
+};
 
 use crate::backend::Backend;
 use crate::decode::{CompileError, ExternKind, ImportDesc};
@@ -629,7 +631,28 @@ fn module_object(vm: &mut Vm, m: Rc<ModuleRt>, proto: Option<ObjRef>) -> ObjRef 
     o
 }
 
-/// A `WebAssembly.Module` object for `bytes` (compiled with the VM's tier).
+/// HostEnsureCanCompileWasmBytes.
+fn ensure_can_compile(vm: &mut Vm) -> JsResult<()> {
+    match vm.code_generation_hook {
+        Some(allow) => allow(vm, vm.realm, CodeGeneration::Wasm),
+        None => Ok(()),
+    }
+}
+
+/// The `WebAssembly.CompileError` of an embedder that refuses to compile a
+/// module (see [`Vm::code_generation_hook`]).
+pub fn compile_refused(vm: &mut Vm, message: &str) -> Throw {
+    Throw::Value(new_error(vm, K_COMPILE_ERROR, message))
+}
+
+/// [`new_module_object`] for a script that asks for it.
+fn checked_module_object(vm: &mut Vm, bytes: &[u8]) -> JsResult<ObjRef> {
+    ensure_can_compile(vm)?;
+    new_module_object(vm, bytes)
+}
+
+/// A `WebAssembly.Module` object for `bytes` (compiled with the VM's tier),
+/// without asking [`Vm::code_generation_hook`].
 pub fn new_module_object(vm: &mut Vm, bytes: &[u8]) -> JsResult<ObjRef> {
     match compile_module(vm, bytes) {
         Ok(m) => Ok(module_object(vm, m, None)),
@@ -862,7 +885,7 @@ fn ns_compile(vm: &mut Vm, c: &CallCtx<'_>) -> R {
             return Err(vm.type_error("WebAssembly.compile: 1 argument required"));
         }
         let bytes = buffer_source_bytes(vm, &c.arg(0))?;
-        Ok(Value::Object(new_module_object(vm, &bytes)?))
+        Ok(Value::Object(checked_module_object(vm, &bytes)?))
     })();
     promise_with(vm, r)
 }
@@ -881,7 +904,7 @@ fn ns_instantiate(vm: &mut Vm, c: &CallCtx<'_>) -> R {
             return Err(vm.type_error("WebAssembly.instantiate: 1 argument required"));
         }
         let bytes = buffer_source_bytes(vm, &src)?;
-        let mo = new_module_object(vm, &bytes)?;
+        let mo = checked_module_object(vm, &bytes)?;
         // The imports are read once compilation is done (in a later job).
         let (p, resolve, reject) = vm.new_intrinsic_capability();
         let job = vm.new_native_closure(
@@ -934,6 +957,7 @@ fn module_ctor(vm: &mut Vm, c: &CallCtx<'_>) -> R {
     };
     require_args(vm, c, 1, "WebAssembly.Module")?;
     let bytes = buffer_source_bytes(vm, &c.arg(0))?;
+    ensure_can_compile(vm)?;
     let proto = proto_from_ctor(vm, nt, K_MODULE)?;
     match compile_module(vm, &bytes) {
         Ok(m) => Ok(Value::Object(module_object(vm, m, Some(proto)))),

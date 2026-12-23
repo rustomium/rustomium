@@ -12,7 +12,7 @@ use oxide_js_parser::{EvalContext, Goal, ParseOptions};
 use crate::interp::{Frame, Outcome};
 use crate::object::{ObjectKind, RealmId};
 use crate::value::{JsStr, ObjRef, Value};
-use crate::vm::{ErrorType, JsResult, Throw, Vm};
+use crate::vm::{CodeGeneration, ErrorType, JsResult, Throw, Vm};
 
 /// Error from evaluating a script.
 #[derive(Debug, Clone)]
@@ -168,6 +168,10 @@ impl Vm {
             return Ok(src);
         };
         self.check_stack()?;
+        if let Some(allow) = self.code_generation_hook {
+            let realm = self.frames[fi].realm;
+            allow(self, realm, CodeGeneration::Eval(&s))?;
+        }
         let site = crate::codecache::eval_site(Some(info));
         let code = match self.code_cache.eval(&s, site) {
             Some(c) => c,
@@ -248,8 +252,17 @@ impl Vm {
         let Value::String(s) = src else {
             return Ok(src.clone());
         };
+        if let Some(allow) = self.code_generation_hook {
+            allow(self, self.realm, CodeGeneration::Eval(s))?;
+        }
+        self.indirect_eval_unchecked(s)
+    }
+
+    /// [`Vm::indirect_eval`] of source the embedder vouches for:
+    /// [`Vm::code_generation_hook`] is not asked.
+    pub fn indirect_eval_unchecked(&mut self, src: &JsStr) -> JsResult<Value> {
         self.check_stack()?;
-        let code = self.compile_indirect_eval(s)?;
+        let code = self.compile_indirect_eval(src)?;
         self.run_indirect_eval(code, self.realm)
     }
 
@@ -259,6 +272,9 @@ impl Vm {
     /// holds the completion of running the code.
     pub fn shadow_realm_eval(&mut self, src: &JsStr, realm: RealmId) -> JsResult<JsResult<Value>> {
         self.check_stack()?;
+        if let Some(allow) = self.code_generation_hook {
+            allow(self, self.realm, CodeGeneration::Eval(src))?;
+        }
         let code = self.compile_indirect_eval(src)?;
         Ok(self.run_indirect_eval(code, realm))
     }
@@ -343,6 +359,10 @@ impl Vm {
             DynamicFunctionKind::Async => "async function",
             DynamicFunctionKind::AsyncGenerator => "async function*",
         };
+        if let Some(allow) = self.code_generation_hook {
+            let source = format!("({prefix} anonymous({p}\n) {{\n{body}\n}})");
+            allow(self, self.realm, CodeGeneration::Function(&source))?;
+        }
         // The parameters and body (not just the joined source: the checks
         // below depend on how it splits) identify the code.
         let key = format!("{prefix}:{}:{p}{body}", p.len());

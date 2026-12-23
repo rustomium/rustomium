@@ -100,6 +100,21 @@ pub enum Throw {
 /// Result of an operation that may throw.
 pub type JsResult<T> = Result<T, Throw>;
 
+/// Code that is about to be generated from data (see
+/// [`Vm::code_generation_hook`]).
+#[derive(Debug, Clone, Copy)]
+pub enum CodeGeneration<'a> {
+    /// The source given to `eval()`.
+    Eval(&'a JsStr),
+    /// The source `Function()` and the like put together.
+    Function(&'a str),
+    /// The bytes of a WebAssembly module.
+    Wasm,
+}
+
+/// Decides whether a realm may compile a string (see [`CodeGeneration`]).
+pub type CodeGenerationHook = fn(&mut Vm, RealmId, CodeGeneration<'_>) -> JsResult<()>;
+
 /// Native error constructors.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ErrorType {
@@ -579,6 +594,12 @@ pub struct Vm {
     /// with `true` it may block until such work is due. `None` (default):
     /// `run_jobs` returns when the queue is empty.
     pub idle_hook: Option<fn(&mut Vm, bool) -> JsResult<bool>>,
+    /// Asked before a string is compiled (`eval`, `Function`) or bytes are
+    /// ([`CodeGeneration::Wasm`]) for the given realm: an exception refuses
+    /// it (HostEnsureCanCompileStrings, HostEnsureCanCompileWasmBytes).
+    /// Scripts the embedder runs itself are not asked about. `None`
+    /// (default): everything may be compiled.
+    pub code_generation_hook: Option<CodeGenerationHook>,
     /// Allocates the zeroed memory of a fixed-length `SharedArrayBuffer`
     /// of the given length so that other agents can map it (see
     /// [`ExternalBytes::share`](crate::object::ExternalBytes::share)).
@@ -782,6 +803,7 @@ impl Vm {
             kind_template: JsObject::new(None, ObjectKind::Ordinary),
             host_data: HashMap::new(),
             idle_hook: None,
+            code_generation_hook: None,
             shared_memory: None,
             script_path: String::new(),
             builtin_script_prefix: None,
