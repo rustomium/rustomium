@@ -165,6 +165,9 @@ pub(crate) fn frame_boxes(tree: &FragmentTree, frames: &[NodeId]) -> HashMap<Nod
         {
             let content = abs.deflate(b.border).deflate(b.padding);
             out.insert(n, content);
+            if out.len() == frames.len() {
+                break;
+            }
         }
         if frag.subtree_has(FragmentKinds::REPLACED) {
             for c in frag.children() {
