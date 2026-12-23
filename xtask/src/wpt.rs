@@ -1181,7 +1181,10 @@ impl rustomium_bindings::workers::WorkerEnvironment for WptWorkerEnv {
         &self,
         request: &rustomium_bindings::workers::ScriptRequest,
     ) -> Result<rustomium_bindings::workers::ScriptResponse, String> {
+        // (Redirects of worker scripts are not emulated.)
+        let path = |url: &str| url.split(['?', '#']).next().unwrap_or(url).to_owned();
         let served = crate::wpt_serve::serve_page(&self.root, &request.client_url, &request.url)
+            .filter(|s| path(&s.url) == path(&request.url))
             .ok_or_else(|| format!("404 {}", request.url))?;
         if rustomium_csp::pending::check(request.csp.as_deref(), &request.url, &served.url) {
             return Err("blocked by the Content Security Policy".into());
