@@ -697,8 +697,8 @@
   // ------------------------------------------------------------ Resource Timing entries
   // Fetches of the page's scripts (fetch(), XMLHttpRequest) are timed
   // from the call to the response; elements' resources (images,
-  // scripts, style sheets, frames) when their load or error event fires
-  // (their fetch start is not known here: the entry starts then).
+  // scripts, style sheets, frames) from their request, if it was noted,
+  // to their load or error event.
   const loadTimes = new WeakMap();
   const baseURL = () => (G.document ? G.document.baseURI : G.location ? String(G.location.href) : undefined);
   const selfOrigin = () => (G.location ? G.location.origin : '');
@@ -795,7 +795,10 @@
       const t = now();
       if (ev.type === 'load') loadTimes.set(el, t);
       const url = resourceURL(el);
-      if (url) addResource(url, INITIATORS[el.localName], t, t, 0, '', ev.type === 'load' ? 200 : 0);
+      const start = N.loadStart(el);
+      // (The clock is coarse, but a request takes time.)
+      const end = start === undefined ? t : Math.max(t, start + 0.1);
+      if (url) addResource(url, INITIATORS[el.localName], start === undefined ? t : start, end, 0, '', ev.type === 'load' ? 200 : 0);
     };
     G.addEventListener('load', loaded, true);
     G.addEventListener('error', loaded, true);

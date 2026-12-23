@@ -508,10 +508,22 @@ impl Engine {
     /// The CSS images used by the last layouts of this engine and of its
     /// frame engines (nested at any depth), taken: frame documents' CSS
     /// images load through the page's document like its own.
-    pub(crate) fn take_wanted_css_images(&mut self) -> Vec<Arc<str>> {
-        let mut out = std::mem::take(&mut self.wanted_css_images);
+    /// Each comes with the frame document that uses it (`None`: the
+    /// page's own).
+    pub(crate) fn take_wanted_css_images(&mut self) -> Vec<(Option<NodeId>, Arc<str>)> {
+        let mut out: Vec<_> = std::mem::take(&mut self.wanted_css_images)
+            .into_iter()
+            .map(|url| (None, url))
+            .collect();
         for child in self.children.values_mut() {
-            out.extend(child.engine.take_wanted_css_images());
+            let document = child.document;
+            out.extend(
+                child
+                    .engine
+                    .take_wanted_css_images()
+                    .into_iter()
+                    .map(|(d, url)| (d.or(Some(document)), url)),
+            );
         }
         out
     }

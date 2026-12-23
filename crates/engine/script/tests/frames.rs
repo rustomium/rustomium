@@ -859,3 +859,52 @@ fn document_domain_relaxes_same_site_access() {
         ]
     );
 }
+
+/// The document of an object URL is of its creator's origin; that of a
+/// `data:` URL is not.
+#[test]
+fn object_url_frames_share_the_origin_of_their_creator() {
+    let mut p = page(
+        "https://a.test/index.html",
+        &[
+            ("data:text/html;base64,PHA+aGk=", "<p>hi"),
+            ("data:text/html,other", "other"),
+        ],
+        &[],
+    );
+    p.load(
+        r#"<body><script>
+          const add = (src) => { const f = document.createElement('iframe'); f.src = src;
+            f.onload = () => console.log(src.length > 21, !!f.contentDocument); document.body.append(f); };
+          add(URL.createObjectURL(new Blob(['<p>hi'], { type: 'text/html' })));
+          add('data:text/html,other');
+        </script>"#,
+        5000.0,
+    );
+    let mut out = log(&mut p);
+    out.sort();
+    assert_eq!(out, ["false false", "true true"]);
+}
+
+/// A relative URL is relative to the document of the script, also where it
+/// navigates a frame of another origin.
+#[test]
+fn frames_of_other_origins_navigate_to_urls_of_the_script() {
+    let mut p = page(
+        "https://a.test/dir/index.html",
+        &[
+            ("https://b.test/x.html", "x"),
+            (
+                "https://a.test/dir/y.html",
+                "<script>parent.console.log('here')</script>",
+            ),
+        ],
+        &[],
+    );
+    p.load(
+        r#"<iframe id=f src="https://b.test/x.html"></iframe>
+        <script>onload = () => { f.contentWindow.location = 'y.html'; };</script>"#,
+        5000.0,
+    );
+    assert_eq!(log(&mut p), ["here"]);
+}

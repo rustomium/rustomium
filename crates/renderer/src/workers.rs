@@ -127,7 +127,7 @@ impl WorkerEnvironment for RendererWorkerEnvironment {
                 url: request.url.clone(),
                 content_type,
                 body: String::from_utf8_lossy(&body).into_owned(),
-                service_worker_allowed: None,
+                ..ScriptResponse::default()
             });
         }
         let client =
@@ -144,15 +144,21 @@ impl WorkerEnvironment for RendererWorkerEnvironment {
                     .ok_or_else(|| format!("{s}: scripts need a {s}: client"))?
             }
             _ => {
-                let mut r = FetchRequest::get(url.href()).with_destination(Destination::Script);
+                let mut r =
+                    FetchRequest::get(url.href()).with_destination(match request.destination {
+                        ScriptDestination::Json => Destination::Json,
+                        ScriptDestination::Text => Destination::Text,
+                        _ => Destination::Script,
+                    });
                 r.origin = Some(request.origin.clone());
                 // Worker main scripts are same-origin requests; module
                 // imports use CORS; importScripts() is no-cors.
                 r.mode = match request.destination {
                     ScriptDestination::Script if !request.module => RequestMode::NoCors,
-                    ScriptDestination::Script | ScriptDestination::AudioWorklet => {
-                        RequestMode::Cors
-                    }
+                    ScriptDestination::Script
+                    | ScriptDestination::Json
+                    | ScriptDestination::Text
+                    | ScriptDestination::AudioWorklet => RequestMode::Cors,
                     _ => RequestMode::SameOrigin,
                 };
                 r.credentials = match request.credentials.as_str() {
@@ -166,6 +172,7 @@ impl WorkerEnvironment for RendererWorkerEnvironment {
                 r
             }
         };
+        let fetch = fetch.with_csp(request.csp.clone());
         let response = self.net.fetch(fetch).map_err(|e| e.to_string())?;
         if !response.ok() {
             return Err(format!("HTTP {}", response.status));
@@ -182,6 +189,7 @@ impl WorkerEnvironment for RendererWorkerEnvironment {
                 response.url.clone()
             },
             content_type,
+            policies: policies_of(&response),
             body: response.text(),
             service_worker_allowed,
         })
@@ -191,6 +199,7 @@ impl WorkerEnvironment for RendererWorkerEnvironment {
         if let Some((content_type, body)) =
             rustomium_bindings::workers::decode_data_url(&request.url)
         {
+            rustomium_bindings::integrity::check_unsigned(&request.integrity, &request.url)?;
             return Ok(NetResponse {
                 status: 200,
                 status_text: "OK".into(),
@@ -223,6 +232,11 @@ impl WorkerEnvironment for RendererWorkerEnvironment {
         if let Some((content_type, body)) =
             rustomium_bindings::workers::decode_data_url(&request.url)
         {
+            if let Err(e) =
+                rustomium_bindings::integrity::check_unsigned(&request.integrity, &request.url)
+            {
+                return Some(Err(e));
+            }
             rustomium_bindings::netstream::send_whole(
                 &sink,
                 NetResponse {
@@ -424,6 +438,24 @@ impl Interception {
     }
 }
 
+impl Interception {
+    /// The controlling version and client id of the document at `client` in
+    /// the current page: the page's, or a frame's.
+    fn controller_of(&self, client: &str) -> Option<(u64, String)> {
+        let (generation, inbox, page) = lock(&self.current).clone()?;
+        if client == page {
+            return self.controller(generation);
+        }
+        match self.registry.client_of_agent_url(inbox, client) {
+            Some((id, controller)) => controller.map(|v| (v, id)),
+            None => self
+                .registry
+                .controller_for_navigation(client)
+                .map(|v| (v, String::new())),
+        }
+    }
+}
+
 /// The interception state for the loader's tasks (renderer thread).
 pub(crate) fn interception() -> Option<Arc<Interception>> {
     WORKERS.with(|w| w.borrow().as_ref().map(|w| w.interception.clone()))
@@ -471,8 +503,7 @@ fn net_request(request: &FetchRequest) -> NetRequest {
         mode: mode_name(request.mode).to_owned(),
         credentials: credentials_name(request.credentials).to_owned(),
         cache: cache_name(request.cache).to_owned(),
-        client: String::new(),
-        origin: String::new(),
+        ..NetRequest::default()
     }
 }
 
@@ -493,6 +524,59 @@ fn head_of(r: &NetResponse) -> rustomium_net::protocol::ResponseHead {
             _ => rustomium_net::ResponseType::Basic,
         },
     }
+}
+
+/// The policies a response sets for the document or worker made from it.
+pub(crate) fn policies_of(
+    response: &rustomium_net::Response,
+) -> rustomium_bindings::policies::Policies {
+    rustomium_bindings::policies::Policies::from_headers(&response.url, &|name| {
+        response.headers.get_combined(name)
+    })
+}
+
+/// Checks the origin (Content Security Policy), the digest and the
+/// signatures of a response a service worker gave (the network service
+/// checks its own).
+pub(crate) fn verify_worker_response(
+    request: &FetchRequest,
+    r: &NetResponse,
+) -> Result<(), String> {
+    use rustomium_integrity::signature;
+    if rustomium_bindings::csp::answer_refused(request.csp.as_deref(), &request.url, r) {
+        return Err("the response violates the Content Security Policy".into());
+    }
+    let header = |name: &str| {
+        let values: Vec<&str> = r
+            .headers
+            .iter()
+            .filter(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str())
+            .collect();
+        (!values.is_empty()).then(|| values.join(", "))
+    };
+    if request.signed_by.is_empty() && !signature::asks_for_checks(&header) {
+        return Ok(());
+    }
+    // (A response a script constructed has no URL of its own.)
+    let url = if r.url.is_empty() {
+        &request.url
+    } else {
+        &r.url
+    };
+    let url = Url::parse(url).map_err(|_| format!("invalid URL {url}"))?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::SystemTime::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64);
+    let exchange = signature::Exchange {
+        method: &request.method,
+        url: &url,
+        status: r.status,
+        header: &header,
+        body: &r.body,
+        now,
+    };
+    signature::check_signed_by(&exchange, &request.signed_by)
 }
 
 fn response_of(r: NetResponse) -> rustomium_net::Response {
@@ -532,13 +616,89 @@ pub(crate) async fn fetch(
                 let _ = tx.send(r);
             }),
         );
-        match rx.await {
-            Ok(Some(Ok(r))) => return Ok(response_of(r)),
-            Ok(Some(Err(e))) => return Err(rustomium_net::NetError::Http(e)),
-            _ => {}
+        if let Ok(Some(answer)) = rx.await {
+            return match use_answer(request, answer) {
+                Answer::Final(result) => result,
+                Answer::Opaque(again) => net.fetch_async(*again).await.map(opaque),
+            };
         }
     }
     net.fetch_async(request).await
+}
+
+/// How long a script of a frame waits for the frame's service worker.
+const SYNC_WORKER_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// [`fetch`], waiting, for a document at `client` (frames load their
+/// scripts synchronously).
+pub(crate) fn fetch_sync(
+    net: &NetClient,
+    client: &str,
+    request: FetchRequest,
+) -> Result<rustomium_net::Response, rustomium_net::NetError> {
+    let http = request.url.starts_with("http://") || request.url.starts_with("https://");
+    if let Some(i) = interception().filter(|_| http)
+        && let Some((version, id)) = i.controller_of(client)
+    {
+        let (tx, rx) = mpsc::channel();
+        let answer = Box::new(move |r| {
+            let _ = tx.send(r);
+        });
+        i.registry
+            .dispatch_fetch(version, net_request(&request), id, false, answer);
+        // (A worker that waits for the page, which waits here, is given up.)
+        if let Ok(Some(answer)) = rx.recv_timeout(SYNC_WORKER_WAIT) {
+            return match use_answer(request, answer) {
+                Answer::Final(result) => result,
+                Answer::Opaque(again) => net.fetch(*again).map(opaque),
+            };
+        }
+    }
+    net.fetch(request)
+}
+
+/// What to do with a service worker's answer to a subresource request.
+enum Answer {
+    /// This is the response.
+    Final(Result<rustomium_net::Response, rustomium_net::NetError>),
+    /// The answer is opaque. The network service keeps such a body from the
+    /// worker, which cannot pass it on: the page requests it, for what it
+    /// needs it for.
+    Opaque(Box<FetchRequest>),
+}
+
+fn use_answer(mut request: FetchRequest, answer: Result<NetResponse, String>) -> Answer {
+    use rustomium_net::NetError;
+    let r = match answer {
+        Ok(r) => r,
+        Err(e) => return Answer::Final(Err(NetError::Http(e))),
+    };
+    if r.kind == "opaque" {
+        if request.mode != RequestMode::NoCors {
+            let error = "the service worker answered with an opaque response";
+            return Answer::Final(Err(NetError::Blocked(error.into())));
+        }
+        // (A `fetch()` gets nothing of it anyway.)
+        if !r.source.is_empty() && request.destination != Destination::Other {
+            if rustomium_bindings::csp::answer_refused(request.csp.as_deref(), &request.url, &r) {
+                let error = "the response violates the Content Security Policy";
+                return Answer::Final(Err(NetError::Blocked(error.into())));
+            }
+            request.url = r.source;
+            return Answer::Opaque(Box::new(request));
+        }
+    }
+    Answer::Final(match verify_worker_response(&request, &r) {
+        Ok(()) => Ok(response_of(r)),
+        Err(e) => Err(NetError::Blocked(e)),
+    })
+}
+
+/// A response the page may use, but not look into (wherever it was
+/// redirected to).
+fn opaque(mut response: rustomium_net::Response) -> rustomium_net::Response {
+    response.response_type = rustomium_net::ResponseType::Opaque;
+    response
 }
 
 /// Hands a request of the current page to its controlling service worker,
@@ -621,6 +781,7 @@ fn preload_response(r: &rustomium_net::Response) -> NetResponse {
             .filter(|(k, _)| k != "set-cookie" && k != "set-cookie2")
             .collect(),
         body: r.body.clone(),
+        source: String::new(),
     }
 }
 

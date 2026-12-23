@@ -452,6 +452,14 @@ pub enum ToRenderer {
         /// The document's markup.
         html: String,
     },
+    /// What the redirects of the next navigation, if it is to `url`, are
+    /// checked against ([`FromRenderer::NavigationGuard`]).
+    NavigationGuard {
+        /// Its URL.
+        url: String,
+        /// The checks.
+        csp: Box<rustomium_csp::Guard>,
+    },
     /// Load `url` with a POST request (a form submission the renderer asked
     /// for with [`FromRenderer::NavigatePost`]).
     NavigatePost {
@@ -832,7 +840,16 @@ pub struct FrameContext {
     /// The referrer of the frame's navigations (the embedding page's
     /// origin, as the default referrer policy sends across sites).
     pub referrer: String,
+    /// The origins of the documents the frame is in, its parent's first
+    /// (`frame-ancestors`).
+    pub ancestors: Vec<String>,
+    /// What the embedding documents' policies say about the URLs of the
+    /// frame's navigations (`frame-src`).
+    pub csp: Option<Box<rustomium_csp::Guard>>,
 }
+
+/// Most documents a frame may be nested in.
+const MAX_FRAME_ANCESTORS: usize = 256;
 
 /// An out-of-process frame as every renderer of the tab knows it (see
 /// [`ToRenderer::FrameTree`]).
@@ -1355,6 +1372,15 @@ pub enum FromRenderer {
         /// The body's `Content-Type`.
         content_type: String,
     },
+    /// What the redirects of the navigation that follows, to `url`, are
+    /// checked against: the page's Content Security Policy (`form-action`).
+    NavigationGuard {
+        /// Its URL.
+        url: String,
+        /// The checks (nobody hears about violations: the navigation may
+        /// happen in another process).
+        csp: Box<rustomium_csp::Guard>,
+    },
     /// `location.reload()`.
     Reload,
     /// `history.go(delta)` / `back()` / `forward()`.
@@ -1580,6 +1606,10 @@ pub enum FromRenderer {
         sandbox: Option<String>,
         /// The iframe's `allow` attribute (permissions policy).
         allow: Option<String>,
+        /// See [`FrameContext::ancestors`].
+        ancestors: Vec<String>,
+        /// See [`FrameContext::csp`].
+        csp: Option<Box<rustomium_csp::Guard>>,
     },
     /// Navigate the window `target` of another process (the renderer's own
     /// remote frame, the tab's top window, its parent) to `url`.
@@ -1902,9 +1932,14 @@ impl Validate for FromRenderer {
                 name,
                 sandbox,
                 allow,
+                ancestors,
                 ..
             } => {
                 check_url(url)?;
+                if ancestors.len() > MAX_FRAME_ANCESTORS || ancestors.iter().any(|a| a.len() > 2048)
+                {
+                    return Err(ValidationError::new("bad frame ancestors"));
+                }
                 if name.len() > 2048
                     || sandbox.as_ref().is_some_and(|s| s.len() > 2048)
                     || allow.as_ref().is_some_and(|s| s.len() > 2048)
@@ -1913,7 +1948,8 @@ impl Validate for FromRenderer {
                 }
                 Ok(())
             }
-            FromRenderer::NavigateWindow { url, .. } => check_url(url),
+            FromRenderer::NavigateWindow { url, .. }
+            | FromRenderer::NavigationGuard { url, .. } => check_url(url),
             FromRenderer::AxUpdate(u) => u.validate(),
             FromRenderer::FrameMessage(m) => {
                 if m.links.len() > MAX_MESSAGE_LINKS
@@ -2145,6 +2181,7 @@ impl ToRenderer {
             ToRenderer::Accessibility(_) => "Accessibility",
             ToRenderer::FrameAck { .. } => "FrameAck",
             ToRenderer::Navigate { .. } => "Navigate",
+            ToRenderer::NavigationGuard { .. } => "NavigationGuard",
             ToRenderer::NavigateHtml { .. } => "NavigateHtml",
             ToRenderer::NavigatePost { .. } => "NavigatePost",
             ToRenderer::Stop => "Stop",
@@ -2204,7 +2241,9 @@ impl ToRenderer {
 impl Validate for ToRenderer {
     fn validate(&self) -> Result<(), ValidationError> {
         match self {
-            ToRenderer::Navigate { url, .. } => check_url(url),
+            ToRenderer::Navigate { url, .. } | ToRenderer::NavigationGuard { url, .. } => {
+                check_url(url)
+            }
             ToRenderer::NavigateHtml { url, html, .. } => {
                 check_url(url)?;
                 if !url.starts_with("rustomium:") || html.len() > 64 * 1024 * 1024 {

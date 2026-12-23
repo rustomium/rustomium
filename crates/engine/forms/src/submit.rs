@@ -455,7 +455,7 @@ pub struct Submission {
 /// Plans the submission of `form` (HTML §4.10.21.3 steps after the
 /// `submit` event and validation): which URL to navigate to, with which
 /// method and body. `None` if nothing is to be navigated (`dialog`
-/// method, `javascript:` actions, unsupported schemes).
+/// method, unsupported schemes).
 pub fn plan(
     dom: &Dom,
     form: NodeId,
@@ -506,6 +506,14 @@ pub fn plan_with(
                 target,
             })
         }
+        // ("Get action URL")
+        ("javascript", _) => Some(Submission {
+            url: url.href(),
+            method: Method::Get,
+            body: None,
+            content_type: None,
+            target,
+        }),
         ("http" | "https", Method::Get) | ("data" | "file", Method::Post) => {
             // "Mutate action URL" (POST to file:/data: just gets the action).
             if method == Method::Get {

@@ -100,6 +100,23 @@ pub enum Throw {
 /// Result of an operation that may throw.
 pub type JsResult<T> = Result<T, Throw>;
 
+/// Code that is about to be generated from data (see
+/// [`Vm::code_generation_hook`]).
+#[derive(Debug, Clone, Copy)]
+pub enum CodeGeneration<'a> {
+    /// The source given to `eval()`; whether as a value of
+    /// [`Vm::code_like_hook`].
+    Eval(&'a JsStr, bool),
+    /// The source `Function()` and the like put together; whether all of it
+    /// was given as such values.
+    Function(&'a str, bool),
+    /// The bytes of a WebAssembly module.
+    Wasm,
+}
+
+/// Decides whether a realm may compile a string (see [`CodeGeneration`]).
+pub type CodeGenerationHook = fn(&mut Vm, RealmId, CodeGeneration<'_>) -> JsResult<()>;
+
 /// Native error constructors.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ErrorType {
@@ -514,6 +531,8 @@ pub struct Vm {
     pub scripts: Vec<crate::module::ScriptRecord>,
     /// Module loader: maps (referrer path, specifier) to source text.
     pub module_loader: Option<crate::module::ModuleLoader>,
+    /// Refuses `import()` (it is not available in service workers).
+    pub no_dynamic_import: bool,
     pub(crate) gc_count: usize,
     /// Collection pause times.
     pub(crate) gc_pauses: GcPauseStats,
@@ -577,6 +596,15 @@ pub struct Vm {
     /// with `true` it may block until such work is due. `None` (default):
     /// `run_jobs` returns when the queue is empty.
     pub idle_hook: Option<fn(&mut Vm, bool) -> JsResult<bool>>,
+    /// Asked before a string is compiled (`eval`, `Function`) or bytes are
+    /// ([`CodeGeneration::Wasm`]) for the given realm: an exception refuses
+    /// it (HostEnsureCanCompileStrings, HostEnsureCanCompileWasmBytes).
+    /// Scripts the embedder runs itself are not asked about. `None`
+    /// (default): everything may be compiled.
+    pub code_generation_hook: Option<CodeGenerationHook>,
+    /// The code an object given to `eval` or `Function` stands for
+    /// (HostGetCodeForEval), if it does. `None` (default): none does.
+    pub code_like_hook: Option<fn(&mut Vm, &Value) -> Option<JsStr>>,
     /// Allocates the zeroed memory of a fixed-length `SharedArrayBuffer`
     /// of the given length so that other agents can map it (see
     /// [`ExternalBytes::share`](crate::object::ExternalBytes::share)).
@@ -584,6 +612,9 @@ pub struct Vm {
     pub shared_memory: Option<fn(usize) -> Box<dyn crate::object::ExternalBytes>>,
     /// Path used as the referrer for `import()` in scripts.
     pub script_path: String,
+    /// Where in that file (line and column, from 1) the text of the next script
+    /// to run starts: an inline script (see [`Vm::script_location`]).
+    pub script_start: Option<(u32, u32)>,
     /// Scripts and modules whose path starts with this prefix implement
     /// built-ins in JavaScript (an embedder's platform APIs): their
     /// functions read as `function name() { [native code] }` through
@@ -757,6 +788,7 @@ impl Vm {
             modules: Vec::new(),
             scripts: Vec::new(),
             module_loader: None,
+            no_dynamic_import: false,
             gc_count: 0,
             gc_pauses: GcPauseStats::default(),
             gc_phase_ns: [0; 4],
@@ -779,8 +811,11 @@ impl Vm {
             kind_template: JsObject::new(None, ObjectKind::Ordinary),
             host_data: HashMap::new(),
             idle_hook: None,
+            code_generation_hook: None,
+            code_like_hook: None,
             shared_memory: None,
             script_path: String::new(),
+            script_start: None,
             builtin_script_prefix: None,
             halt_location: None,
             heap_limit: None,

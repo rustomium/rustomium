@@ -1029,7 +1029,7 @@ fn call_argument(vm: &mut Vm, a: &Json) -> Result<Value, RpcError> {
     }
 }
 
-fn json_to_js(vm: &mut Vm, v: &Json, depth: u32) -> Value {
+pub(crate) fn json_to_js(vm: &mut Vm, v: &Json, depth: u32) -> Value {
     match v {
         Json::Null => Value::Null,
         Json::Bool(b) => Value::Bool(*b),

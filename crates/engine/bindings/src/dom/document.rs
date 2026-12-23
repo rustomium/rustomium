@@ -161,8 +161,15 @@ pub(crate) fn set_document_domain(vm: &mut Vm, doc: NodeId, value: &str) -> JsRe
     Ok(())
 }
 
-/// The document base URL (the first `<base href>` resolved, else the URL).
+/// The document base URL: that of the first `<base href>`, unless a policy
+/// refuses it, else the fallback base URL.
 pub fn document_base_url(vm: &Vm, doc: NodeId) -> String {
+    let fallback = fallback_base_url(vm, doc);
+    crate::view::base_element_url(vm, doc, &fallback).unwrap_or(fallback)
+}
+
+/// The fallback base URL of `doc`.
+pub(crate) fn fallback_base_url(vm: &Vm, doc: NodeId) -> String {
     let url = document_url(vm, doc);
     // The fallback base URL of `about:blank` / `about:srcdoc` frame
     // documents is their container document's base URL.
@@ -399,7 +406,7 @@ impl DocumentMethods for Imp {
         html: String,
         _options: crate::generated::dicts::ParseHTMLUnsafeOptions,
     ) -> JsResult<NodeId> {
-        Ok(with_dom_mut(vm, |d| {
+        let doc = with_dom_mut(vm, |d| {
             let doc = rustomium_dom::parse_document(
                 d,
                 &html,
@@ -412,7 +419,9 @@ impl DocumentMethods for Imp {
                 x.content_type = Some("text/html".into());
             }
             doc
-        }))
+        });
+        crate::trusted_types::note_parsed_scripts(vm, doc);
+        Ok(doc)
     }
     fn move_before(vm: &mut Vm, this: NodeId, node: NodeId, child: Option<NodeId>) -> JsResult<()> {
         crate::dom::mutation::move_before(vm, node, this, child)
@@ -883,6 +892,8 @@ impl DocumentMethods for Imp {
             d.adopt(copy, this);
             copy
         });
+        crate::csp::cloned(vm, node, copy);
+        crate::trusted_types::scripts_cloned(vm, node, copy);
         crate::dom::custom_elements::after_clone(vm, copy);
         Ok(copy)
     }
@@ -1083,7 +1094,7 @@ impl DocumentMethods for Imp {
     }
 }
 
-fn document_write(vm: &mut Vm, this: NodeId, text: String) -> JsResult<()> {
+pub(crate) fn document_write(vm: &mut Vm, this: NodeId, text: String) -> JsResult<()> {
     if !with_dom(vm, |d| d.is_html_document(this)) {
         return Err(rt::dom_exception(
             vm,

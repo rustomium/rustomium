@@ -126,6 +126,9 @@ pub(crate) struct ShadowStates {
     /// The text of the loaded stylesheet of `<link>` elements (their
     /// CSSOM rules), set by the embedder that loads them.
     link_sheets: NodeMap<String>,
+    /// `<link>` elements whose `disabled` attribute was removed ("explicitly
+    /// enabled"): an alternative style sheet applies then.
+    enabled_links: NodeMap<()>,
     /// Changes with every change of `link_sheets` (caches of the CSSOM).
     link_sheets_epoch: u64,
     /// `CSS.registerProperty()` registrations of each document, in order.
@@ -163,6 +166,7 @@ impl ShadowStates {
         take(&mut self.custom, id);
         take(&mut self.cssom, id);
         take(&mut self.link_sheets, id);
+        take(&mut self.enabled_links, id);
         take(&mut self.manual, id);
         take(&mut self.assigned, id);
         take(&mut self.adopted, id);
@@ -756,6 +760,30 @@ impl Dom {
             None => self.shadow.link_sheets.remove(&link),
         };
         self.shadow.link_sheets_epoch += 1;
+    }
+
+    /// Records that the `disabled` attribute of the `<link>` element `link`
+    /// was removed.
+    pub fn set_link_enabled(&mut self, link: NodeId) {
+        self.shadow.enabled_links.insert(link, ());
+    }
+
+    /// Whether the `<link>` element `link` asks for a style sheet to load:
+    /// not while it is `disabled`, nor for an alternative one unless it was
+    /// explicitly enabled.
+    /// <https://html.spec.whatwg.org/multipage/links.html#link-type-stylesheet>
+    pub fn link_wants_sheet(&self, link: NodeId) -> bool {
+        let Some(e) = self.element(link) else {
+            return false;
+        };
+        let rel = e.attribute("rel").unwrap_or("");
+        let has = |token: &str| {
+            rel.split_ascii_whitespace()
+                .any(|r| r.eq_ignore_ascii_case(token))
+        };
+        has("stylesheet")
+            && e.attribute("disabled").is_none()
+            && (!has("alternate") || self.shadow.enabled_links.contains_key(&link))
     }
 
     /// Changes with every [`Dom::set_link_sheet_text`].

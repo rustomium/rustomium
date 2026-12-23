@@ -5016,6 +5016,7 @@ dependencies = [
  "rustomium-base",
  "rustomium-bindings",
  "rustomium-canvas",
+ "rustomium-csp",
  "rustomium-devtools",
  "rustomium-extensions",
  "rustomium-features",
@@ -5090,10 +5091,12 @@ dependencies = [
  "rustomium-accessibility",
  "rustomium-base",
  "rustomium-canvas",
+ "rustomium-csp",
  "rustomium-css-parser",
  "rustomium-dom",
  "rustomium-forms",
  "rustomium-gfx",
+ "rustomium-integrity",
  "rustomium-media",
  "rustomium-storage",
  "rustomium-style",
@@ -5122,6 +5125,16 @@ dependencies = [
  "rustomium-text",
  "skrifa 0.50.0",
  "zune-jpeg",
+]
+
+[[package]]
+name = "rustomium-csp"
+version = "0.0.0"
+dependencies = [
+ "rustomium-integrity",
+ "rustomium-url",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -5201,6 +5214,15 @@ name = "rustomium-html-parser"
 version = "0.0.0"
 
 [[package]]
+name = "rustomium-integrity"
+version = "0.0.0"
+dependencies = [
+ "ed25519-dalek",
+ "rustomium-url",
+ "sha2",
+]
+
+[[package]]
 name = "rustomium-ipc"
 version = "0.0.0"
 dependencies = [
@@ -5229,6 +5251,7 @@ dependencies = [
  "ring",
  "rubato",
  "rustomium-base",
+ "rustomium-csp",
  "rustomium-ipc",
  "rustomium-media-native",
  "rustomium-net",
@@ -5270,6 +5293,8 @@ dependencies = [
  "rustls",
  "rustls-platform-verifier",
  "rustomium-base",
+ "rustomium-csp",
+ "rustomium-integrity",
  "rustomium-ipc",
  "rustomium-url",
  "rustomium-webrtc",
@@ -5320,11 +5345,13 @@ dependencies = [
  "rustomium-alloc",
  "rustomium-base",
  "rustomium-bindings",
+ "rustomium-csp",
  "rustomium-css-parser",
  "rustomium-dom",
  "rustomium-forms",
  "rustomium-gfx",
  "rustomium-html-parser",
+ "rustomium-integrity",
  "rustomium-ipc",
  "rustomium-layout",
  "rustomium-media",
@@ -5376,8 +5403,10 @@ dependencies = [
  "oxide-js",
  "rustomium-base",
  "rustomium-bindings",
+ "rustomium-csp",
  "rustomium-dom",
  "rustomium-html-parser",
+ "rustomium-integrity",
  "rustomium-storage",
  "rustomium-url",
  "rustomium-webgl",
@@ -5489,6 +5518,7 @@ version = "0.1.0-alpha.1"
 dependencies = [
  "oxide-js",
  "pollster",
+ "rustomium-csp",
  "rustomium-gfx",
  "rustomium-ipc",
  "rustomium-media",
@@ -7642,12 +7672,14 @@ dependencies = [
  "rustomium-alloc",
  "rustomium-base",
  "rustomium-bindings",
+ "rustomium-csp",
  "rustomium-css-parser",
  "rustomium-dom",
  "rustomium-features",
  "rustomium-forms",
  "rustomium-gfx",
  "rustomium-html-parser",
+ "rustomium-integrity",
  "rustomium-ipc",
  "rustomium-layout",
  "rustomium-media",

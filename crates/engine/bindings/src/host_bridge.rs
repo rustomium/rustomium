@@ -137,6 +137,13 @@ fn n_call(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     Ok(Value::Bool(accepted))
 }
 
+/// `N.eval(source)`: evaluates a script of the embedder, which the page's
+/// Content Security Policy does not apply to.
+fn n_eval(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let source = vm.to_string(&c.arg(0))?;
+    vm.indirect_eval_unchecked(&source)
+}
+
 /// Installs the bridge under `global` (see the module documentation) in
 /// the current realm, which must be the main window's. Invalid names are
 /// replaced by [`DEFAULT_GLOBAL`]. Failures are reported to the console.
@@ -148,8 +155,11 @@ pub fn install_host_bridge(vm: &mut Vm, global: &str) {
     };
     let natives = vm.new_object();
     vm.root(&Value::Object(natives));
-    let list: [(&'static str, u32, oxide_js::vm::NativeFn); 2] =
-        [("call", 4, n_call), ("setHook", 2, crate::view::n_set_hook)];
+    let list: [(&'static str, u32, oxide_js::vm::NativeFn); 3] = [
+        ("call", 4, n_call),
+        ("eval", 1, n_eval),
+        ("setHook", 2, crate::view::n_set_hook),
+    ];
     for (name, len, f) in list {
         let func = vm.new_native(PropertyKey::from_static(name), len, f, false);
         vm.define_value(

@@ -1857,6 +1857,9 @@ impl<S: TreeSink> TreeBuilder<S> {
                     .map_or(Namespace::Html, |(ns, _, _)| ns);
                 self.insert_foreign_element(&tag, ns);
                 if tag.self_closing {
+                    if tag.name == "script" && ns == Namespace::Svg {
+                        self.pending_script = self.current().map(|c| self.handle(c));
+                    }
                     self.pop();
                 }
                 Done
@@ -1867,6 +1870,7 @@ impl<S: TreeSink> TreeBuilder<S> {
                     && self.rec(current).ns == Namespace::Svg
                     && self.atoms.name(self.rec(current).name) == "script"
                 {
+                    self.pending_script = Some(self.handle(current));
                     self.pop();
                     return Done;
                 }

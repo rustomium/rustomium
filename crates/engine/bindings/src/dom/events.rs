@@ -180,7 +180,11 @@ pub fn now(vm: &Vm) -> f64 {
 /// The shared high-resolution clock of the event loop (ms, monotonic): its
 /// clock plus the real time elapsed since it was last set.
 pub fn clock(vm: &Vm) -> f64 {
-    let env = env(vm);
+    env_clock(&env(vm))
+}
+
+/// [`clock`] of an environment.
+pub fn env_clock(env: &crate::state::Env) -> f64 {
     let mut st = env.state.borrow_mut();
     // Without a host clock, real time counts from the first reading.
     let set_at = *st.now_set_at.get_or_insert_with(std::time::Instant::now);
@@ -678,12 +682,13 @@ fn compile_handler(
     let wrapper = format!(
         "(function(__d, __f) {{ with (__d) with (__f) with (this) return function on{event}({params}) {{\n{source}\n}}; }})"
     );
-    let realm = vm.realm;
     // The handler is a script of the element's document, not of whatever
     // script ran last (handlers compile lazily, e.g. when an iframe's
     // `load` fires right after the frame's own scripts ran). The path
     // tells `postMessage` its incumbent window.
     let doc = crate::dom::node::with_dom(vm, |d| d.node_document(el));
+    let realm =
+        crate::frames::window_realm_for_document(&crate::state::env(vm), doc).unwrap_or(vm.realm);
     let saved_path = vm.script_path.clone();
     if let Some(path) = crate::frames::script_path_for_document(vm, doc) {
         vm.script_path = path;
@@ -736,6 +741,7 @@ pub fn content_handler_changed(vm: &mut Vm, el: NodeId, event: &str) {
     let window_error =
         event == "error" && crate::frames::window_for_global(&env(vm), target).is_some();
     let handler = match source {
+        Some(_) if crate::csp::handler_refused(vm, el, event) => Value::Null,
         Some(s) => compile_handler(vm, el, event, &s, window_error),
         None => Value::Null,
     };

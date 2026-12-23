@@ -487,6 +487,14 @@ pub enum NavigationRequest {
         /// The body's `Content-Type`.
         content_type: String,
     },
+    /// What the redirects of the `Navigate` or `Post` that comes next, to
+    /// `url`, are checked against (Content Security Policy).
+    Guard {
+        /// Its URL.
+        url: String,
+        /// The checks.
+        csp: Box<crate::csp::Guard>,
+    },
     /// `history.pushState` / `replaceState` changed the document URL.
     UrlChanged {
         /// The new URL.
@@ -523,6 +531,14 @@ pub struct NetRequest {
     /// embedder is given: a worker started from a `data:` URL has its
     /// creator's or an opaque origin. Empty: the client URL's origin.
     pub origin: String,
+    /// The integrity metadata (empty: none). The network checks the
+    /// signatures it asks for; the digests are checked by the caller.
+    pub integrity: String,
+    /// No service worker sees the request (a report on its way to an
+    /// endpoint).
+    pub skip_service_worker: bool,
+    /// What its redirects are checked against (Content Security Policy).
+    pub csp: Option<Box<crate::csp::Guard>>,
 }
 
 /// A response to a [`NetRequest`].
@@ -542,6 +558,9 @@ pub struct NetResponse {
     pub headers: Vec<(String, String)>,
     /// Body bytes.
     pub body: Vec<u8>,
+    /// The URL an opaque response was requested from, for the embedder: a
+    /// service worker may answer a page with it. Scripts never see it.
+    pub source: String,
 }
 
 /// Services of the embedder (see the module docs). Every method has a
@@ -1942,7 +1961,7 @@ fn is_base(dom: &rustomium_dom::Dom, n: NodeId) -> bool {
 /// `base` element and no `base` element changed; a removed `base` element
 /// is noticed when the cached answer is checked.
 fn base_element(
-    cache: &mut Option<BaseCache>,
+    cache: &mut Vec<BaseCache>,
     dom: &rustomium_dom::Dom,
     doc: NodeId,
 ) -> Option<NodeId> {
@@ -1951,10 +1970,9 @@ fn base_element(
             .find(|&n| dom.is_html_element(n, "base") && dom.has_attribute(n, "href"))
     };
     let version = dom.version();
-    let reuse = cache.as_ref().is_some_and(|c| {
-        if c.document != doc {
-            return false;
-        }
+    let known = cache.iter().position(|c| c.document == doc);
+    let reuse = known.is_some_and(|i| {
+        let c = &cache[i];
         if c.version != version {
             let Some(changes) = dom.changes_since(c.version) else {
                 return false;
@@ -1976,16 +1994,24 @@ fn base_element(
         c.base.is_none_or(|b| is_base(dom, b) && dom.root(b) == doc)
     });
     if reuse {
-        let c = cache.as_mut()?;
+        let c = &mut cache[known?];
         c.version = version;
         return c.base;
     }
     let base = find();
-    *cache = Some(BaseCache {
+    let found = BaseCache {
         document: doc,
         version,
         base,
-    });
+    };
+    match known {
+        Some(i) => cache[i] = found,
+        None => {
+            // (A page and its frames.)
+            cache.truncate(15);
+            cache.insert(0, found);
+        }
+    }
     base
 }
 
@@ -2004,19 +2030,26 @@ pub(crate) fn document_base(vm: &Vm) -> String {
     let Some(doc) = env.document() else {
         return url;
     };
-    let dom = env.dom.borrow();
-    if !dom.contains(doc) {
+    if !env.dom.borrow().contains(doc) {
         return url;
     }
-    let base = base_element(&mut env.lookups.base.borrow_mut(), &dom, doc)
-        .and_then(|n| dom.get_attribute(n, "href").map(str::to_owned));
-    match base {
-        Some(b) => rustomium_url::Url::parse(&url)
-            .ok()
-            .and_then(|u| u.join(b.trim()).ok())
-            .map_or(url, |u| u.href()),
-        None => url,
-    }
+    base_element_url(vm, doc, &url).unwrap_or(url)
+}
+
+/// The base URL the `base` element of `doc` sets, parsed against
+/// `fallback`: `None` without one, and if it is refused.
+pub(crate) fn base_element_url(vm: &Vm, doc: NodeId, fallback: &str) -> Option<String> {
+    let env = env(vm);
+    let (element, href) = {
+        let dom = env.dom.borrow();
+        let element = base_element(&mut env.lookups.base.borrow_mut(), &dom, doc)?;
+        (element, dom.get_attribute(element, "href")?.to_owned())
+    };
+    let url = rustomium_url::Url::parse(fallback).ok()?;
+    let url = url.join(href.trim()).ok()?;
+    let refused = matches!(url.scheme(), "data" | "javascript")
+        || crate::csp::from_script(vm, |env| crate::csp::base_refused(env, element, &url));
+    (!refused).then(|| url.href())
 }
 
 pub(crate) fn bytes_of(vm: &mut Vm, v: &Value) -> JsResult<Option<Vec<u8>>> {
@@ -2097,7 +2130,7 @@ pub(crate) fn net_request_from_args(
         credentials,
         cache,
         client,
-        origin: String::new(),
+        ..NetRequest::default()
     })
 }
 
@@ -2105,7 +2138,8 @@ pub(crate) fn net_request_from_args(
 /// cache)`: starts a request; returns its id. `callback(error, response)`
 /// is called from a task later (`deliver_net_response`).
 fn n_net(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
-    let request = net_request_from_args(vm, c, 7)?;
+    let mut request = net_request_from_args(vm, c, 7)?;
+    let refused = crate::csp::connect(vm, &mut request.url, &mut request.csp);
     let callback = c.arg(6);
     let env = env(vm);
     let id = {
@@ -2115,6 +2149,13 @@ fn n_net(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
         st.net_callbacks.push((id, callback));
         id
     };
+    if refused {
+        env.state
+            .borrow_mut()
+            .net_failures
+            .push((id, crate::csp::CONNECTION_REFUSED.into()));
+        return Ok(Value::Number(id as f64));
+    }
     let started = host(vm).is_some_and(|h| h.net_request(id, request));
     if !started {
         // Fail asynchronously, like a network error.
@@ -2129,7 +2170,10 @@ fn n_net(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
 /// `N.netSync(method, url, headers, body, mode, credentials, cache)`: a
 /// blocking request; returns a response object or throws a string.
 fn n_net_sync(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
-    let request = net_request_from_args(vm, c, 6)?;
+    let mut request = net_request_from_args(vm, c, 6)?;
+    if crate::csp::connect(vm, &mut request.url, &mut request.csp) {
+        return Ok(Value::str(crate::csp::CONNECTION_REFUSED));
+    }
     let result = match host(vm) {
         Some(h) => h.net_request_sync(request),
         None => Err("network requests are not available".into()),
@@ -2274,10 +2318,11 @@ pub fn navigate_with(vm: &mut Vm, url: &str, params: &crate::navigation::NavPara
         crate::dom::window::console_message(vm, "error", &format!("Invalid URL: {url}"));
         return;
     };
-    if target.scheme().eq_ignore_ascii_case("javascript") {
+    let href = target.href();
+    if crate::javascript_url::is_one(&href) {
+        crate::javascript_url::navigate(vm, None, &href, params, false);
         return;
     }
-    let href = target.href();
     if params.hook {
         let realm = env(vm).windows.borrow().first().map(|w| w.realm);
         if let Some(realm) = realm
@@ -2303,6 +2348,10 @@ pub fn navigate_with(vm: &mut Vm, url: &str, params: &crate::navigation::NavPara
         return;
     }
     if let Some(h) = host(vm) {
+        if let Some(csp) = params.csp.clone() {
+            let url = href.clone();
+            h.navigate(NavigationRequest::Guard { url, csp });
+        }
         h.navigate(NavigationRequest::Navigate { url: href, replace });
     }
 }
@@ -2675,6 +2724,8 @@ pub(crate) fn install_prelude(vm: &mut Vm) {
     crate::workers::lazy::install(vm, crate::workers::lazy::Lazy::Canvas);
     crate::workers::lazy::install(vm, crate::workers::lazy::Lazy::WebSocket);
     crate::workers::lazy::install(vm, crate::workers::lazy::Lazy::EventSource);
+    crate::workers::lazy::install(vm, crate::workers::lazy::Lazy::Reporting);
+    crate::workers::lazy::install(vm, crate::workers::lazy::Lazy::TrustedTypes);
     crate::workers::lazy::install(vm, crate::workers::lazy::Lazy::WebAudio);
     crate::workers::lazy::install(vm, crate::workers::lazy::Lazy::WebRtc);
     crate::workers::lazy::install(vm, crate::workers::lazy::Lazy::Capture);

@@ -125,6 +125,9 @@ pub struct WebView {
     replies_tx: mpsc::Sender<Reply>,
     replies_rx: mpsc::Receiver<Reply>,
     post: Option<(Vec<u8>, String)>,
+    /// What the redirects of the next navigation are checked against, if
+    /// it is to this URL (a page's policy on its form submissions).
+    navigation_guard: Option<(String, Box<rustomium_csp::Guard>)>,
     redirect_swaps: u8,
     cpu: Option<CpuRenderer>,
     #[cfg(feature = "gpu")]
@@ -247,6 +250,7 @@ impl WebView {
             replies_tx,
             replies_rx,
             post: None,
+            navigation_guard: None,
             redirect_swaps: 0,
             cpu: None,
             #[cfg(feature = "gpu")]
@@ -415,7 +419,11 @@ impl WebView {
                 url: url.clone(),
             },
         };
+        let guard = self.navigation_guard.take().filter(|(u, _)| *u == url);
         if let Some(r) = self.renderer_for(&url) {
+            if let Some((url, csp)) = guard {
+                r.send(ToRenderer::NavigationGuard { url, csp });
+            }
             r.send(msg);
         }
     }
@@ -668,6 +676,9 @@ impl WebView {
                     }
                 }
             },
+            FromRenderer::NavigationGuard { url, csp } => {
+                self.navigation_guard = Some((url, csp));
+            }
             FromRenderer::Navigate { url, replace } => {
                 if self.page_navigation(&url, NavigationKind::Script) {
                     let action = if replace {

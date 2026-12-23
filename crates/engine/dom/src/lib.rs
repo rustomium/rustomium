@@ -30,6 +30,7 @@ mod html_elements;
 mod ids;
 mod mutation;
 mod node;
+mod policy;
 pub mod range;
 mod serialize;
 pub mod shadow;

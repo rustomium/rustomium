@@ -598,7 +598,7 @@ impl g::HTMLBaseElementMethods for Imp {
     fn href(vm: &mut Vm, this: NodeId) -> JsResult<String> {
         let url = rt::reflect::get_attr(vm, this, "href").unwrap_or_default();
         let doc = with_dom(vm, |d| d.node_document(this));
-        let base = crate::dom::document::document_base_url(vm, doc);
+        let base = crate::dom::document::fallback_base_url(vm, doc);
         Ok(
             match rustomium_url::Url::parse(&base).and_then(|b| b.join(url.trim())) {
                 Ok(u) => u.href(),
@@ -734,13 +734,18 @@ impl HTMLScriptElementMethods for Imp {
         Ok(with_dom(vm, |d| d.text_content(this)))
     }
     fn set_text_content(vm: &mut Vm, this: NodeId, value: Option<String>) -> JsResult<()> {
-        crate::dom::node::string_replace_all(vm, this, &value.unwrap_or_default());
+        let value = value.unwrap_or_default();
+        crate::trusted_types::note_script(vm, this, &value);
+        crate::dom::node::string_replace_all(vm, this, &value);
         Ok(())
     }
     fn inner_text(vm: &mut Vm, this: NodeId) -> JsResult<String> {
         Ok(crate::view::inner_text(vm, this))
     }
     fn set_inner_text(vm: &mut Vm, this: NodeId, value: String) -> JsResult<()> {
+        // (Line breaks become elements: they are not in the script's text.)
+        let text: String = value.split(['\r', '\n']).collect();
+        crate::trusted_types::note_script(vm, this, &text);
         set_inner_text(vm, this, &value);
         Ok(())
     }
@@ -748,6 +753,7 @@ impl HTMLScriptElementMethods for Imp {
         Ok(child_text(vm, this))
     }
     fn set_text(vm: &mut Vm, this: NodeId, value: String) -> JsResult<()> {
+        crate::trusted_types::note_script(vm, this, &value);
         crate::dom::node::string_replace_all(vm, this, &value);
         Ok(())
     }

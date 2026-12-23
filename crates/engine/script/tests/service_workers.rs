@@ -149,13 +149,9 @@ fn fetch_via(
         NetRequest {
             method: "GET".into(),
             url: url.into(),
-            headers: Vec::new(),
-            body: None,
             mode: "navigate".into(),
             credentials: "include".into(),
-            cache: String::new(),
-            client: String::new(),
-            origin: String::new(),
+            ..NetRequest::default()
         },
         String::new(),
         true,

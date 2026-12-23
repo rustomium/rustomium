@@ -13,6 +13,7 @@ workspace = true
 
 [dependencies]
 rustomium-base.workspace = true
+rustomium-csp.workspace = true
 rustomium-ipc.workspace = true
 rustomium-net.workspace = true
 rustomium-url.workspace = true

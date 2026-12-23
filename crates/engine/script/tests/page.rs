@@ -803,3 +803,332 @@ fn scripts_run_only_if_they_match_their_integrity() {
         ]
     );
 }
+
+/// An SVG script of an HTML page runs, as an HTML one; an inline script
+/// with a `signature` only if a key of its `integrity` made it (what is no
+/// signature is ignored).
+#[test]
+fn inline_scripts_with_a_signature_need_its_key() {
+    let mut p = page_with(&[("a.js", "console.log('a');")]);
+    // (A well-formed signature, of nothing here.)
+    let signature = format!("ed25519-{}==", "A".repeat(86));
+    let html = r#"
+        <svg><script>console.log('svg');</script><script href=a.js /><script xlink:href=a.js></script></svg>
+        <script signature="nonsense">console.log('no signature');</script>
+        <script signature="SIGNATURE">console.log('no key');</script>
+        <script signature="SIGNATURE" integrity="ed25519-JrQLj5P/89iXES9+vFgrIy29clF9CC/oPPsw3c5D0bs=">
+          console.log('another signature');</script>
+        <svg><script signature="SIGNATURE">console.log('svg no key');</script></svg>
+        <iframe srcdoc="<script>parent.console.log('frame')</script>
+          <script signature=SIGNATURE>parent.console.log('frame no key')</script>"></iframe>"#;
+    p.load(&html.replace("SIGNATURE", &signature), 1000.0);
+    assert_eq!(log(&mut p), ["svg", "a", "a", "no signature", "frame"]);
+}
+
+/// `Integrity-Policy`: scripts without integrity metadata (or requested
+/// without CORS) are blocked and reported, in the document of the policy
+/// and those that inherit it.
+#[test]
+fn integrity_policies_block_and_report_scripts() {
+    use rustomium_bindings::integrity::{Policies, set_policies};
+    let mut p = page_with(&[
+        ("a.js", "console.log('a');"),
+        ("a.js?2", "console.log('a');"),
+        ("lazy.js", "console.log('lazy');"),
+    ]);
+    let document = p.with_dom(|_, d| d);
+    let policies = Policies::from_headers("http://test/dir/page.html", &|name| match name {
+        "integrity-policy" => Some("blocked-destinations=(script)".into()),
+        "integrity-policy-report-only" => Some("blocked-destinations=(script style)".into()),
+        _ => None,
+    });
+    assert!(!policies.is_empty());
+    set_policies(p.env(), Some(document), policies);
+    let digest = "sha256-QJJcQK34rjFk0UdgeQE9PuJZrZ6J/G1S25Vzk9HRKdU=";
+    let html = r#"
+        <script>
+          const show = (name) => (reports) => {
+            for (const r of reports) {
+              console.log([name, r.type, r.url, r.body.documentURL === r.url, r.body.blockedURL,
+                r.body.destination, r.body.reportOnly].join(' '));
+            }
+          };
+          new ReportingObserver(show('now')).observe();
+          new ReportingObserver(show('other type'), { types: ['deprecation'] }).observe();
+        </script>
+        <script src=a.js?1#x onload="console.log('bare load')" onerror="console.log('bare error')"></script>
+        <script src=a.js?2 crossorigin integrity="DIGEST" onload="console.log('good load')"></script>
+        <script src=a.js?3 integrity="DIGEST" onerror="console.log('no cors error')"></script>
+        <script type=module>import('./lazy.js').catch(() => console.log('lazy refused'));</script>
+        <iframe srcdoc="<script src=a.js?4 onerror=&quot;parent.console.log('frame error')&quot;></script>"></iframe>
+        <script>
+          setTimeout(() => new ReportingObserver(show('buffered'), { buffered: true }).observe(), 100);
+        </script>"#;
+    p.load(&html.replace("DIGEST", digest), 1000.0);
+    let out = log(&mut p);
+    let (mut reports, mut rest): (Vec<_>, Vec<_>) = out
+        .into_iter()
+        .partition(|l| l.contains("integrity-violation"));
+    rest.sort();
+    assert_eq!(
+        rest,
+        [
+            "a",
+            "bare error",
+            "frame error",
+            "good load",
+            "lazy refused",
+            "no cors error"
+        ]
+    );
+    reports.sort();
+    let mut expected = Vec::new();
+    for name in ["buffered", "now"] {
+        for blocked in ["a.js?1", "a.js?3", "lazy.js"] {
+            for report_only in [false, true] {
+                expected.push(format!(
+                    "{name} integrity-violation http://test/dir/page.html true \
+                     http://test/dir/{blocked} script {report_only}"
+                ));
+            }
+        }
+    }
+    assert_eq!(reports, expected);
+}
+
+/// The scripts of a frame document are requested from its origin, not from
+/// the page's.
+#[test]
+fn scripts_are_requested_from_the_origin_of_their_document() {
+    use rustomium_script::{FrameDocument, ScriptOptions};
+    type Seen = std::rc::Rc<std::cell::RefCell<Vec<String>>>;
+    #[derive(Debug)]
+    struct OriginHost(Seen);
+    impl OriginHost {
+        fn see(&self, url: &str, options: ScriptOptions<'_>) -> String {
+            let name = url.rsplit('/').next().unwrap_or(url);
+            self.0
+                .borrow_mut()
+                .push(format!("{name} {} {:?}", options.origin, options.cors));
+            match name {
+                "m.js" => "import './dep.js';".to_owned(),
+                "dep.js" => "import './deeper.js';".to_owned(),
+                _ => String::new(),
+            }
+        }
+    }
+    impl Host for OriginHost {
+        fn fetch(&mut self, _url: &str, _id: FetchId) -> FetchResponse {
+            FetchResponse::Failed
+        }
+        fn fetch_script(
+            &mut self,
+            url: &str,
+            _id: FetchId,
+            options: ScriptOptions<'_>,
+        ) -> FetchResponse {
+            FetchResponse::Ready(self.see(url, options))
+        }
+        fn fetch_script_sync(&mut self, url: &str, options: ScriptOptions<'_>) -> Option<String> {
+            Some(self.see(url, options))
+        }
+        fn fetch_frame(&mut self, url: &str, _id: FetchId) -> FetchResponse {
+            let html = "<script src=c.js></script><script type=module src=m.js></script>";
+            FetchResponse::Document(Box::new(FrameDocument::new(url, html)))
+        }
+    }
+    let seen = Seen::default();
+    let mut p = Page::new(PageOptions {
+        url: "https://a.test/page.html".into(),
+        host: Box::new(OriginHost(seen.clone())),
+        ..PageOptions::default()
+    });
+    p.load(
+        "<script src=page.js></script><iframe src=https://b.test/frame.html></iframe>\
+         <iframe srcdoc='<script src=srcdoc.js></script>'></iframe>",
+        1000.0,
+    );
+    let mut seen = seen.borrow().clone();
+    seen.sort();
+    assert_eq!(
+        seen,
+        [
+            "c.js https://b.test NoCors",
+            "deeper.js https://b.test Anonymous",
+            "dep.js https://b.test Anonymous",
+            "m.js https://b.test Anonymous",
+            "page.js https://a.test NoCors",
+            "srcdoc.js https://a.test NoCors",
+        ]
+    );
+}
+
+/// A module another document loaded already is still checked against the
+/// policy of the one that imports it.
+#[test]
+fn integrity_policies_apply_to_modules_loaded_before() {
+    use rustomium_bindings::integrity::{Policies, set_policies};
+    let mut p = page_with(&[
+        ("static.js", "import './dep.js';"),
+        ("dep.js", "console.log('dep');"),
+    ]);
+    let document = p.with_dom(|_, d| d);
+    let policies = Policies::from_headers("http://test/dir/page.html", &|name| {
+        (name == "integrity-policy-report-only").then(|| "blocked-destinations=(script)".into())
+    });
+    set_policies(p.env(), Some(document), policies);
+    p.load(
+        "<script>
+          new ReportingObserver((reports) => {
+            for (const r of reports) console.log(r.body.blockedURL);
+          }).observe();
+        </script>
+        <script type=module src=static.js></script>
+        <script type=module>import './dep.js';</script>",
+        1000.0,
+    );
+    let mut out = log(&mut p);
+    out.sort();
+    assert_eq!(
+        out,
+        ["dep", "http://test/dir/dep.js", "http://test/dir/static.js"]
+    );
+}
+
+/// JSON modules are requested as such, apart from the script at the same
+/// URL.
+#[test]
+fn json_modules_are_requested_as_json() {
+    use rustomium_script::ScriptOptions;
+    type Seen = std::rc::Rc<std::cell::RefCell<Vec<String>>>;
+    #[derive(Debug)]
+    struct JsonHost(Seen);
+    impl JsonHost {
+        fn see(&self, url: &str, json: bool) -> String {
+            let name = url.rsplit('/').next().unwrap_or(url);
+            self.0.borrow_mut().push(format!("{name} {json}"));
+            if json {
+                "{\"a\": 1}".to_owned()
+            } else {
+                "export default 'script';".to_owned()
+            }
+        }
+    }
+    impl Host for JsonHost {
+        fn fetch(&mut self, _url: &str, _id: FetchId) -> FetchResponse {
+            FetchResponse::Failed
+        }
+        fn fetch_script(
+            &mut self,
+            url: &str,
+            _id: FetchId,
+            options: ScriptOptions<'_>,
+        ) -> FetchResponse {
+            FetchResponse::Ready(self.see(url, options.kind == rustomium_script::ModuleType::Json))
+        }
+        fn fetch_script_sync(&mut self, url: &str, options: ScriptOptions<'_>) -> Option<String> {
+            Some(self.see(url, options.kind == rustomium_script::ModuleType::Json))
+        }
+    }
+    let seen = Seen::default();
+    let mut p = Page::new(PageOptions {
+        url: "https://a.test/page.html".into(),
+        host: Box::new(JsonHost(seen.clone())),
+        ..PageOptions::default()
+    });
+    p.load(
+        "<script type=module>
+          import data from './x' with { type: 'json' };
+          import code from './x';
+          const late = await import('./y', { with: { type: \"json\" } });
+          console.log(data.a, code, late.default.a);
+        </script>",
+        1000.0,
+    );
+    assert_eq!(log(&mut p), ["1 script 1"]);
+    let mut seen = seen.borrow().clone();
+    seen.sort();
+    assert_eq!(seen, ["x false", "x true", "y true"]);
+}
+
+/// `about:blank` gets the origin of the script that navigates to it;
+/// `about:srcdoc` shows the frame's `srcdoc` again.
+#[test]
+fn about_blank_gets_the_origin_of_its_initiator() {
+    let mut p = Page::new(PageOptions {
+        url: "https://a.test/page.html".into(),
+        host: Box::new(FramesOfOthers),
+        ..PageOptions::default()
+    });
+    p.load(
+        "<iframe id=f src=https://b.test/outer.html></iframe><script>
+          const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+          const reach = (w) => { try { return w.document.body.textContent || 'empty'; } catch (e) { return e.name; } };
+          (async () => {
+            await wait(50);
+            const inner = f.contentWindow[0];
+            console.log(reach(inner));
+            inner.location = 'about:blank';
+            await wait(50);
+            console.log(reach(inner));
+            inner.location = 'about:srcdoc';
+            await wait(50);
+            console.log(reach(inner));
+          })();
+        </script>",
+        1000.0,
+    );
+    let out = log(&mut p);
+    assert_eq!(
+        out,
+        [
+            "inner loaded",
+            "SecurityError",
+            "inner loaded",
+            "empty",
+            "inner loaded",
+            "SecurityError"
+        ]
+    );
+}
+
+#[derive(Debug)]
+struct FramesOfOthers;
+
+impl Host for FramesOfOthers {
+    fn fetch(&mut self, _url: &str, _id: FetchId) -> FetchResponse {
+        FetchResponse::Failed
+    }
+    fn fetch_frame(&mut self, url: &str, _id: FetchId) -> FetchResponse {
+        let html = "<iframe srcdoc='text' onload=\"console.log('inner loaded')\"></iframe>";
+        FetchResponse::Document(Box::new(rustomium_script::FrameDocument::new(url, html)))
+    }
+}
+
+/// A script inserted empty runs when it gets its text or its source, but
+/// not because `moveBefore()` brings the text.
+#[test]
+fn scripts_run_when_they_get_their_source() {
+    let mut page = Page::new(PageOptions {
+        url: "https://a.test/".into(),
+        ..PageOptions::default()
+    });
+    page.load(
+        r#"<p id=p>console.log('moved')</p><script>
+          const add = () => document.body.appendChild(document.createElement('script'));
+          add().append("console.log('text')");
+          add().moveBefore(p.firstChild, null);
+          const s = add();
+          s.src = 'data:text/javascript,1';
+          s.onerror = s.onload = () => console.log('source');
+        </script>"#,
+        5000.0,
+    );
+    let log: Vec<String> = page
+        .take_console()
+        .into_iter()
+        .filter(|m| m.level == "log")
+        .map(|m| m.text)
+        .collect();
+    assert_eq!(log, ["text", "source"]);
+}

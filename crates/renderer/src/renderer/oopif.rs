@@ -50,6 +50,7 @@ fn bind_context(c: &FrameContext) -> bind::FrameContext {
         sandbox: c.sandbox.clone(),
         allow: c.allow.clone(),
         top_origin: c.top_origin.clone(),
+        ancestors: c.ancestors.clone(),
     }
 }
 
@@ -78,7 +79,12 @@ pub(crate) fn setup_page(page: &mut rustomium_script::Page, o: &PageOopif) {
 
 /// Whether a frame's `sandbox` attribute keeps its scripts from running.
 pub(crate) fn sandbox_blocks_scripts(c: &FrameContext) -> bool {
-    let s = rustomium_bindings::state::Sandbox::parse(c.sandbox.as_deref());
+    sandbox_stops_scripts(c.sandbox.as_deref())
+}
+
+/// The same for a sandbox with these flags (`None`: no sandbox).
+pub(crate) fn sandbox_stops_scripts(flags: Option<&str>) -> bool {
+    let s = rustomium_bindings::state::Sandbox::parse(flags);
     s.active && !s.allows_scripts()
 }
 
@@ -206,6 +212,8 @@ impl Renderer {
                     name,
                     sandbox,
                     allow,
+                    ancestors,
+                    csp,
                 } => FromRenderer::CreateRemoteFrame {
                     frame,
                     parent,
@@ -213,6 +221,8 @@ impl Renderer {
                     name,
                     sandbox,
                     allow,
+                    ancestors,
+                    csp,
                 },
                 OopifOut::Navigate {
                     target,

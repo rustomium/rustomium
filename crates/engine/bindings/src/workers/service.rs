@@ -413,6 +413,10 @@ impl Registry {
                 .collect(),
             navigation_preload: reg.preload,
             preload_header: reg.preload_header.clone(),
+            policies: (!s.policies.csp.is_empty())
+                .then(|| serde_json::to_string(&s.policies.csp).ok())
+                .flatten()
+                .unwrap_or_default(),
         })
     }
 }
@@ -582,7 +586,11 @@ impl ServiceWorkers {
                         url: r.script.0,
                         content_type: r.script.1,
                         body: r.script.2,
-                        service_worker_allowed: None,
+                        policies: crate::policies::Policies {
+                            csp: serde_json::from_str(&r.policies).unwrap_or_default(),
+                            ..Default::default()
+                        },
+                        ..ScriptResponse::default()
                     }),
                     imported: r
                         .imported
@@ -591,7 +599,7 @@ impl ServiceWorkers {
                             url,
                             content_type,
                             body,
-                            service_worker_allowed: None,
+                            ..ScriptResponse::default()
                         })
                         .collect(),
                     running: None,
@@ -649,6 +657,9 @@ impl ServiceWorkers {
             origin: reg.origin.clone(),
             secure_context: crate::crypto::url_is_secure(&v.script_url).unwrap_or(false),
             client_url: reg.scope.clone(),
+            creator_origin: reg.origin.clone(),
+            policies: Default::default(),
+            guard: None,
             parent: None,
             inbox: inbox.clone(),
             control: control.clone(),
@@ -1663,6 +1674,12 @@ pub(crate) fn n_register(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
             "Failed to register a ServiceWorker: The origin of the script or scope does not match the current origin.",
         ));
     }
+    if crate::csp::worker(vm, &mut script_url.href(), &mut None) {
+        return Err(security_error(
+            vm,
+            "Failed to register a ServiceWorker: The Content Security Policy of the document does not allow the script.",
+        ));
+    }
     // The maximum scope (the script's directory, or its
     // Service-Worker-Allowed header) is checked when the script arrives.
     let script_href = without_fragment(&script_url.href());
@@ -2050,6 +2067,13 @@ pub(crate) fn n_respond(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
             let kind = get(vm, 5)?;
             let kind = string(vm, &kind)?;
             let redirected = get(vm, 6)?.to_boolean();
+            let source = if kind == "opaque" {
+                let response = get(vm, 7)?;
+                let source = crate::view::call_hook(vm, "opaqueSource", &[response])?;
+                string(vm, &source.unwrap_or(Value::Undefined))?
+            } else {
+                String::new()
+            };
             Some(Ok(NetResponse {
                 status,
                 status_text,
@@ -2058,6 +2082,7 @@ pub(crate) fn n_respond(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
                 url,
                 kind,
                 redirected,
+                source,
             }))
         }
         _ => None,

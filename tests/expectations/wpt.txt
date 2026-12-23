@@ -9840,7 +9840,6 @@ css/css-cascade/scope-declarations.html#Scoped declarations apply with zero spec
 css/css-cascade/scope-implicit-constructed-document.html#Implicit @scope in a constructed stylesheet adopted by both a document and a shadow root
 css/css-cascade/scope-implicit-external.html
 css/css-cascade/scope-implicit-external.html#@scope with external stylesheet through @import
-css/css-cascade/scope-implicit-external.html#@scope with external stylesheet through link element
 css/css-cascade/scope-implicit-sibling-mutations.html#Sibling implicit scopes update independently when sheets move or disappear
 css/css-cascade/scope-import-implicit.html#Scope-imported rule applies within implicit scope
 css/css-cascade/scope-import-inner-scope.html#@scope within scope-imported stylesheet matches
@@ -63423,7 +63422,6 @@ css/cssom/CSSStyleSheet-constructable-baseURL.html#Constructing sheet with custo
 css/cssom/CSSStyleSheet-constructable-baseURL.html#Constructing sheet with invalid base URL throws a NotAllowedError
 css/cssom/CSSStyleSheet-constructable-baseURL.html#Constructing sheet with relative URL adds to the constructor document's base URL
 css/cssom/CSSStyleSheet-constructable-disallow-import.tentative.html
-css/cssom/CSSStyleSheet-constructable-disallow-import.tentative.html#@import rules are not parsed in CSSStyleSheet.replace
 css/cssom/CSSStyleSheet-constructable-disallow-import.tentative.html#@import rules should not trigger any loads.
 css/cssom/CSSStyleSheet-constructable-replace-on-regular-sheet.html#CSSStyleSheet.replace returns a rejected promise for non-constructed sheets
 css/cssom/CSSStyleSheet-constructable-replace-on-regular-sheet.html#CSSStyleSheet.replace returns a rejected promise for non-constructed sheets that have no associated document
@@ -63433,33 +63431,23 @@ css/cssom/CSSStyleSheet-constructable.html#Adding non-constructed stylesheet to 
 css/cssom/CSSStyleSheet-constructable.html#Adding non-constructed stylesheet to AdoptedStyleSheets is not allowed when the owner document of the stylesheet is in the same document tree as the AdoptedStyleSheets
 css/cssom/CSSStyleSheet-constructable.html#Adopting a shadow host will empty adoptedStyleSheets if adopting to a different document
 css/cssom/CSSStyleSheet-constructable.html#Adopting a shadow host's ancestor will empty adoptedStyleSheets if adopting to a different document
-css/cssom/CSSStyleSheet-constructable.html#CSSStyleSheet.replace allows, but ignores, import rule inside
-css/cssom/CSSStyleSheet-constructable.html#CSSStyleSheet.replace does not reject on failed imports
-css/cssom/CSSStyleSheet-constructable.html#CSSStyleSheet.replace ignores @import rule but still loads other rules
 css/cssom/CSSStyleSheet-constructable.html#CSSStyleSheet.replaceSync should not trigger any loads from @import rules
 css/cssom/CSSStyleSheet-constructable.html#Constructing a sheet with the default base URL uses the constructor document's base URL for CSS rules
 css/cssom/CSSStyleSheet-constructable.html#Stylesheet constructed on iframe cannot be used in the main Document
 css/cssom/CSSStyleSheet-constructable.html#Stylesheets constructed on the main Document cannot be used in iframes
 css/cssom/CSSStyleSheet-template-adoption.html#adoptedStyleSheets won't be cleared when adopting into/from <template>s
 css/cssom/HTMLLinkElement-disabled-001.html
-css/cssom/HTMLLinkElement-disabled-001.html#<link disabled> prevents the stylesheet from being in document.styleSheets (from parser)
 css/cssom/HTMLLinkElement-disabled-001.html#HTMLLinkElement.disabled reflects the <link disabled> attribute, and behaves consistently
 css/cssom/HTMLLinkElement-disabled-002.html
 css/cssom/HTMLLinkElement-disabled-002.html#HTMLLinkElement.disabled reflects the <link disabled> attribute, and behaves consistently, when the sheet is an alternate
 css/cssom/HTMLLinkElement-disabled-003.html
-css/cssom/HTMLLinkElement-disabled-003.html#HTMLLinkElement.disabled's explicitly enabled state persists when disconnected and connected again
 css/cssom/HTMLLinkElement-disabled-004.html
 css/cssom/HTMLLinkElement-disabled-004.html#HTMLLinkElement.disabled's explicitly enabled state doesn't persist on clones
 css/cssom/HTMLLinkElement-disabled-005.html
-css/cssom/HTMLLinkElement-disabled-005.html#HTMLLinkElement.disabled's explicitly enabled state persists regardless of rel
 css/cssom/HTMLLinkElement-disabled-006.html
 css/cssom/HTMLLinkElement-disabled-006.html#HTMLLinkElement.disabled setter does nothing if the attribute isn't present already.
 css/cssom/HTMLLinkElement-disabled-007.html
-css/cssom/HTMLLinkElement-disabled-007.html#HTMLLinkElement.disabled setter sets the explicitly enabled state if toggled back and forth.
 css/cssom/HTMLLinkElement-load-event-002.html
-css/cssom/HTMLLinkElement-load-event-002.html#Load event doesn't fire for removed sheet
-css/cssom/HTMLLinkElement-load-event-002.html#Load event doesn't fire on removed link
-css/cssom/HTMLLinkElement-load-event.html#Link element load event doesn't block the parser.
 css/cssom/HTMLStyleElement-load-event.html#style elements fire load events properly
 css/cssom/StyleSheet-properties.html#<link>: cssRules is a CSSRuleList with rules
 css/cssom/StyleSheet-properties.html#@import: imported sheet cssRules is a CSSRuleList with rules
@@ -64029,7 +64017,6 @@ css/cssom/stylesheet-title.html#Preferred style sheet name
 css/cssom/stylesheet-title.html#StyleSheet.title
 css/cssom/system-color-lowercase.html#Color with inherit keyword, with system color applied to parent
 css/cssom/ttwf-cssom-doc-ext-load-count.html
-css/cssom/ttwf-cssom-doc-ext-load-count.html#stylesheet-1.css should be loaded and styleSheets.length === 1
 css/cssom/ttwf-cssom-doc-ext-load-count.html#stylesheet.css should be unloaded and styleSheets.length === 0
 css/cssom/variable-names.html#custom property '---'
 css/cssom/variable-names.html#custom property '--0'
@@ -72090,7 +72077,6 @@ dom/nodes/moveBefore/selection-preserve.html#moveBefore should not reset selecti
 dom/nodes/moveBefore/slotchange-events.html#Moving default content into a slot fires 'slotchange' event
 dom/nodes/moveBefore/slotchange-events.html#Moving default content out of a slot fires 'slotchange' event
 dom/nodes/moveBefore/stylesheet-cascade-order.html
-dom/nodes/moveBefore/stylesheet-cascade-order.html#Moving loaded link stylesheets updates their cascade order
 dom/nodes/moveBefore/stylesheet-no-refetch.html
 dom/nodes/moveBefore/stylesheet-no-refetch.html#Moving a loaded link stylesheet preserves its resource
 dom/nodes/namespaced-attribute-mutations.html#A namespaced open attribute does not fire a toggle event
@@ -86057,26 +86043,6 @@ fetch/api/basic/accept-header.any.worker.html#Request through fetch should have 
 fetch/api/basic/accept-header.any.worker.html#Request through fetch should have 'accept-language' header with value 'bzh'
 fetch/api/basic/accept-header.any.worker.html#Request through fetch should have a 'accept-language' header
 fetch/api/basic/block-mime-as-script.html
-fetch/api/basic/block-mime-as-script.html#Should fail loading empty script with audio/aiff MIME type
-fetch/api/basic/block-mime-as-script.html#Should fail loading empty script with audio/midi MIME type
-fetch/api/basic/block-mime-as-script.html#Should fail loading empty script with audio/whatever MIME type
-fetch/api/basic/block-mime-as-script.html#Should fail loading empty script with image/gif MIME type
-fetch/api/basic/block-mime-as-script.html#Should fail loading empty script with image/jpeg MIME type
-fetch/api/basic/block-mime-as-script.html#Should fail loading empty script with image/whatever MIME type
-fetch/api/basic/block-mime-as-script.html#Should fail loading empty script with text/csv MIME type
-fetch/api/basic/block-mime-as-script.html#Should fail loading empty script with video/avi MIME type
-fetch/api/basic/block-mime-as-script.html#Should fail loading empty script with video/fli MIME type
-fetch/api/basic/block-mime-as-script.html#Should fail loading empty script with video/whatever MIME type
-fetch/api/basic/block-mime-as-script.html#Should fail loading non-empty script with audio/aiff MIME type
-fetch/api/basic/block-mime-as-script.html#Should fail loading non-empty script with audio/midi MIME type
-fetch/api/basic/block-mime-as-script.html#Should fail loading non-empty script with audio/whatever MIME type
-fetch/api/basic/block-mime-as-script.html#Should fail loading non-empty script with image/gif MIME type
-fetch/api/basic/block-mime-as-script.html#Should fail loading non-empty script with image/jpeg MIME type
-fetch/api/basic/block-mime-as-script.html#Should fail loading non-empty script with image/whatever MIME type
-fetch/api/basic/block-mime-as-script.html#Should fail loading non-empty script with text/csv MIME type
-fetch/api/basic/block-mime-as-script.html#Should fail loading non-empty script with video/avi MIME type
-fetch/api/basic/block-mime-as-script.html#Should fail loading non-empty script with video/fli MIME type
-fetch/api/basic/block-mime-as-script.html#Should fail loading non-empty script with video/whatever MIME type
 fetch/api/basic/conditional-get.any.html#Testing conditional GET with ETags
 fetch/api/basic/conditional-get.any.serviceworker.html#Testing conditional GET with ETags
 fetch/api/basic/conditional-get.any.sharedworker.html#Testing conditional GET with ETags
@@ -88019,29 +87985,17 @@ html/browsers/origin/cross-origin-objects/cross-origin-objects.html#{}.toString.
 html/browsers/origin/cross-origin-objects/cross-origin-objects.html#{}.toString.call() does the right thing on cross-origin objects (cross-site)
 html/browsers/origin/cross-origin-objects/cross-origin-objects.html#{}.toString.call() does the right thing on cross-origin objects (same-origin + document.domain)
 html/browsers/origin/cross-origin-objects/location-properties-smoke-test.window.html?assign
-html/browsers/origin/cross-origin-objects/location-properties-smoke-test.window.html?assign#Verifying that cross-origin access of 'assign' is restricted
 html/browsers/origin/cross-origin-objects/location-properties-smoke-test.window.html?customproperty
-html/browsers/origin/cross-origin-objects/location-properties-smoke-test.window.html?customproperty#Verifying that cross-origin access of 'customproperty' is restricted
 html/browsers/origin/cross-origin-objects/location-properties-smoke-test.window.html?hash
-html/browsers/origin/cross-origin-objects/location-properties-smoke-test.window.html?hash#Verifying that cross-origin access of 'hash' is restricted
 html/browsers/origin/cross-origin-objects/location-properties-smoke-test.window.html?host
-html/browsers/origin/cross-origin-objects/location-properties-smoke-test.window.html?host#Verifying that cross-origin access of 'host' is restricted
 html/browsers/origin/cross-origin-objects/location-properties-smoke-test.window.html?hostname
-html/browsers/origin/cross-origin-objects/location-properties-smoke-test.window.html?hostname#Verifying that cross-origin access of 'hostname' is restricted
 html/browsers/origin/cross-origin-objects/location-properties-smoke-test.window.html?pathname
-html/browsers/origin/cross-origin-objects/location-properties-smoke-test.window.html?pathname#Verifying that cross-origin access of 'pathname' is restricted
 html/browsers/origin/cross-origin-objects/location-properties-smoke-test.window.html?port
-html/browsers/origin/cross-origin-objects/location-properties-smoke-test.window.html?port#Verifying that cross-origin access of 'port' is restricted
 html/browsers/origin/cross-origin-objects/location-properties-smoke-test.window.html?protocol
-html/browsers/origin/cross-origin-objects/location-properties-smoke-test.window.html?protocol#Verifying that cross-origin access of 'protocol' is restricted
 html/browsers/origin/cross-origin-objects/location-properties-smoke-test.window.html?reload
-html/browsers/origin/cross-origin-objects/location-properties-smoke-test.window.html?reload#Verifying that cross-origin access of 'reload' is restricted
 html/browsers/origin/cross-origin-objects/location-properties-smoke-test.window.html?search
-html/browsers/origin/cross-origin-objects/location-properties-smoke-test.window.html?search#Verifying that cross-origin access of 'search' is restricted
 html/browsers/origin/cross-origin-objects/location-properties-smoke-test.window.html?toString
-html/browsers/origin/cross-origin-objects/location-properties-smoke-test.window.html?toString#Verifying that cross-origin access of 'toString' is restricted
 html/browsers/origin/cross-origin-objects/location-properties-smoke-test.window.html?valueOf
-html/browsers/origin/cross-origin-objects/location-properties-smoke-test.window.html?valueOf#Verifying that cross-origin access of 'valueOf' is restricted
 html/browsers/origin/cross-origin-objects/window-location-and-location-href-cross-realm-set.html#Cross-origin location.href getter throws SecurityError in lexical realm
 html/browsers/origin/cross-origin-objects/window-location-and-location-href-cross-realm-set.html#Cross-origin location.href setter throws TypeError in lexical realm on invalid |this| value
 html/browsers/origin/cross-origin-objects/window-location-and-location-href-cross-realm-set.html#Cross-origin location.href setter throws TypeError in lexical realm on non-coercible URL argument
@@ -88462,10 +88416,6 @@ html/browsers/origin/origin-keyed-agent-clusters/popups/opener-yes-openee-yes-su
 html/browsers/origin/origin-keyed-agent-clusters/popups/opener-yes-openee-yes-subdomain.sub.https.html#openee: originAgentCluster must equal true
 html/browsers/origin/origin-keyed-agent-clusters/popups/opener-yes-openee-yes-subdomain.sub.https.html#opener: originAgentCluster must equal true
 html/browsers/origin/origin-keyed-agent-clusters/popups/opener-yes-openee-yes-subdomain.sub.https.html#setting document.domain must not give sync access
-html/browsers/origin/origin-keyed-agent-clusters/regression-1399759.https.sub.html?pipe=header(Origin-Agent-Cluster,%3F0)#Check that about:srcdoc navigation does not follow about:blank rules.
-html/browsers/origin/origin-keyed-agent-clusters/regression-1399759.https.sub.html?pipe=header(Origin-Agent-Cluster,%3F0)#Check the baseURL of an about:blank document cross-origin with its parent
-html/browsers/origin/origin-keyed-agent-clusters/regression-1399759.https.sub.html?pipe=header(Origin-Agent-Cluster,%3F1)#Check that about:srcdoc navigation does not follow about:blank rules.
-html/browsers/origin/origin-keyed-agent-clusters/regression-1399759.https.sub.html?pipe=header(Origin-Agent-Cluster,%3F1)#Check the baseURL of an about:blank document cross-origin with its parent
 html/browsers/origin/origin-keyed-agent-clusters/removing-iframes.sub.https.html#Before: messageerror event must occur
 html/browsers/origin/origin-keyed-agent-clusters/removing-iframes.sub.https.html#Before: setting document.domain must not give sync access
 html/browsers/origin/origin-keyed-agent-clusters/removing-iframes.sub.https.html#Parent to child2: messageerror event must occur
@@ -90926,13 +90876,7 @@ html/dom/aria-element-reflection.html#aria-labelledby.
 html/dom/aria-element-reflection.html#aria-owns.
 html/dom/aria-element-reflection.html#shadow DOM behaviour for FrozenArray element reflection.
 html/dom/documents/dom-tree-accessors/Document.currentScript.html
-html/dom/documents/dom-tree-accessors/Document.currentScript.html#Script dom-ext
 html/dom/documents/dom-tree-accessors/Document.currentScript.html#Script iframe-src
-html/dom/documents/dom-tree-accessors/Document.currentScript.html#Script parse-ext
-html/dom/documents/dom-tree-accessors/Document.currentScript.html#Script script-async
-html/dom/documents/dom-tree-accessors/Document.currentScript.html#Script script-async-false
-html/dom/documents/dom-tree-accessors/Document.currentScript.html#Script script-defer
-html/dom/documents/dom-tree-accessors/Document.currentScript.html#Script script-svg
 html/dom/documents/dom-tree-accessors/Document.currentScript.html#Script xhr-test
 html/dom/documents/dom-tree-accessors/document.getElementsByName/document.getElementsByName-newelements.html
 html/dom/documents/dom-tree-accessors/document.getElementsByName/document.getElementsByName-newelements.html#getElementsByName("")
@@ -92639,9 +92583,6 @@ html/dom/render-blocking/remove-attr-stylesheet-link-keeps-blocking.html#Render-
 html/dom/render-blocking/remove-attr-stylesheet-link-keeps-blocking.html#Rendering is blocked before render-blocking resources are loaded
 html/dom/render-blocking/remove-attr-unblocks-rendering.optional.html
 html/dom/render-blocking/remove-attr-unblocks-rendering.optional.html#Loading of script-inserted inline style should eventually succeed
-html/dom/render-blocking/remove-attr-unblocks-rendering.optional.html#Loading of script-inserted module script should eventually succeed
-html/dom/render-blocking/remove-attr-unblocks-rendering.optional.html#Loading of script-inserted script should eventually succeed
-html/dom/render-blocking/remove-attr-unblocks-rendering.optional.html#Loading of script-inserted stylesheet link should eventually succeed
 html/dom/render-blocking/remove-attr-unblocks-rendering.optional.html#Render-blocking on parser-inserted async module script is cancellable
 html/dom/render-blocking/remove-attr-unblocks-rendering.optional.html#Render-blocking on parser-inserted async script is cancellable
 html/dom/render-blocking/remove-attr-unblocks-rendering.optional.html#Render-blocking on parser-inserted defer script is cancellable
@@ -92662,8 +92603,6 @@ html/dom/render-blocking/script-inserted-style-element.html
 html/dom/render-blocking/script-inserted-style-element.html#Render-blocking stylesheet is applied
 html/dom/render-blocking/script-inserted-style-element.html#Rendering is blocked before render-blocking resources are loaded
 html/dom/render-blocking/script-inserted-stylesheet-link.html
-html/dom/render-blocking/script-inserted-stylesheet-link.html#Render-blocking stylesheet is applied
-html/dom/render-blocking/script-inserted-stylesheet-link.html#Rendering is blocked before render-blocking resources are loaded
 html/dom/self-origin.sub.html
 html/dom/self-origin.sub.html#about:blank subframe origins
 html/dom/self-origin.sub.html#srcdoc subframe origins
@@ -95117,8 +95056,6 @@ html/semantics/scripting-1/the-script-element/css-module/repeated-import.html#CS
 html/semantics/scripting-1/the-script-element/css-module/script-element-css-src.html
 html/semantics/scripting-1/the-script-element/css-module/script-element-css-src.html#Test that <script> doesn't load when the src is CSS.
 html/semantics/scripting-1/the-script-element/json-module/charset-2.html
-html/semantics/scripting-1/the-script-element/json-module/charset-bom.any.html#UTF-16BE BOM should result in parse error in JSON module script
-html/semantics/scripting-1/the-script-element/json-module/charset-bom.any.html#UTF-16LE BOM should result in parse error in JSON module script
 html/semantics/scripting-1/the-script-element/json-module/charset-bom.any.html#UTF-8 BOM should be stripped when decoding JSON module script
 html/semantics/scripting-1/the-script-element/json-module/charset.html
 html/semantics/scripting-1/the-script-element/json-module/cors-crossorigin-requests.html#Imported JSON module with parse error, cross-origin, with CORS
@@ -95126,12 +95063,6 @@ html/semantics/scripting-1/the-script-element/json-module/cors-crossorigin-reque
 html/semantics/scripting-1/the-script-element/json-module/cors-crossorigin-requests.html#Imported JSON module, cross-origin, missing CORS ACAO header
 html/semantics/scripting-1/the-script-element/json-module/credentials.sub.html#JSON Modules should be loaded with or without the credentials based on the same-origin-ness and the crossOrigin attribute
 html/semantics/scripting-1/the-script-element/json-module/http-accept-header.sub.html
-html/semantics/scripting-1/the-script-element/json-module/invalid-content-type.any.html#Try importing JSON module as JavaScript with MIME type application/ecmascript
-html/semantics/scripting-1/the-script-element/json-module/invalid-content-type.any.html#Try importing JSON module as JavaScript with MIME type application/javascript
-html/semantics/scripting-1/the-script-element/json-module/invalid-content-type.any.html#Try importing JSON module as JavaScript with MIME type application/x-ecmascript
-html/semantics/scripting-1/the-script-element/json-module/invalid-content-type.any.html#Try importing JSON module as JavaScript with MIME type application/x-javascript
-html/semantics/scripting-1/the-script-element/json-module/invalid-content-type.any.html#Try importing JSON module as JavaScript with MIME type text/ecmascript
-html/semantics/scripting-1/the-script-element/json-module/invalid-content-type.any.html#Try importing JSON module as JavaScript with MIME type text/javascript
 html/semantics/scripting-1/the-script-element/json-module/invalid-content-type.any.html#Try importing JSON module with MIME type \x01application/vnd.api+json
 html/semantics/scripting-1/the-script-element/json-module/invalid-content-type.any.html#Try importing JSON module with MIME type "application"/"vnd.api"+json
 html/semantics/scripting-1/the-script-element/json-module/invalid-content-type.any.html#Try importing JSON module with MIME type "application/vnd.api+json
@@ -95152,11 +95083,7 @@ html/semantics/scripting-1/the-script-element/json-module/invalid-content-type.a
 html/semantics/scripting-1/the-script-element/json-module/invalid-content-type.any.html#Try importing JSON module with MIME type applic(ation/vnd.api+json
 html/semantics/scripting-1/the-script-element/json-module/invalid-content-type.any.html#Try importing JSON module with MIME type applic)ation/vnd)api+json
 html/semantics/scripting-1/the-script-element/json-module/invalid-content-type.any.html#Try importing JSON module with MIME type applic)ation/vnd.api+json
-html/semantics/scripting-1/the-script-element/json-module/invalid-content-type.any.html#Try importing JSON module with MIME type applic,ation/vnd,api+json
-html/semantics/scripting-1/the-script-element/json-module/invalid-content-type.any.html#Try importing JSON module with MIME type applic,ation/vnd.api+json
 html/semantics/scripting-1/the-script-element/json-module/invalid-content-type.any.html#Try importing JSON module with MIME type applic:ation/vnd.api+json
-html/semantics/scripting-1/the-script-element/json-module/invalid-content-type.any.html#Try importing JSON module with MIME type applic;ation/vnd.api+json
-html/semantics/scripting-1/the-script-element/json-module/invalid-content-type.any.html#Try importing JSON module with MIME type applic;ation/vnd;api+json
 html/semantics/scripting-1/the-script-element/json-module/invalid-content-type.any.html#Try importing JSON module with MIME type applic<ation/vnd.api+json
 html/semantics/scripting-1/the-script-element/json-module/invalid-content-type.any.html#Try importing JSON module with MIME type applic<ation/vnd<api+json
 html/semantics/scripting-1/the-script-element/json-module/invalid-content-type.any.html#Try importing JSON module with MIME type applic=ation/vnd.api+json
@@ -95176,10 +95103,7 @@ html/semantics/scripting-1/the-script-element/json-module/invalid-content-type.a
 html/semantics/scripting-1/the-script-element/json-module/invalid-content-type.any.html#Try importing JSON module with MIME type application/\x01vnd.api+json
 html/semantics/scripting-1/the-script-element/json-module/invalid-content-type.any.html#Try importing JSON module with MIME type application/ vnd.api+json
 html/semantics/scripting-1/the-script-element/json-module/invalid-content-type.any.html#Try importing JSON module with MIME type application/"vnd.api+json
-html/semantics/scripting-1/the-script-element/json-module/invalid-content-type.any.html#Try importing JSON module with MIME type application/blahjson
 html/semantics/scripting-1/the-script-element/json-module/invalid-content-type.any.html#Try importing JSON module with MIME type application/café.api+json
-html/semantics/scripting-1/the-script-element/json-module/invalid-content-type.any.html#Try importing JSON module with MIME type application/json+blah
-html/semantics/scripting-1/the-script-element/json-module/invalid-content-type.any.html#Try importing JSON module with MIME type application/json+protobuf
 html/semantics/scripting-1/the-script-element/json-module/invalid-content-type.any.html#Try importing JSON module with MIME type application/vnd\x0d.api+json
 html/semantics/scripting-1/the-script-element/json-module/invalid-content-type.any.html#Try importing JSON module with MIME type application/vnd\x00.api+json
 html/semantics/scripting-1/the-script-element/json-module/invalid-content-type.any.html#Try importing JSON module with MIME type application/vnd	.api+json
@@ -95188,18 +95112,15 @@ html/semantics/scripting-1/the-script-element/json-module/invalid-content-type.a
 html/semantics/scripting-1/the-script-element/json-module/invalid-content-type.any.html#Try importing JSON module with MIME type application/vnd"api"+json
 html/semantics/scripting-1/the-script-element/json-module/invalid-content-type.any.html#Try importing JSON module with MIME type application/vnd(api+json
 html/semantics/scripting-1/the-script-element/json-module/invalid-content-type.any.html#Try importing JSON module with MIME type application/vnd)api+json
-html/semantics/scripting-1/the-script-element/json-module/invalid-content-type.any.html#Try importing JSON module with MIME type application/vnd,api+json
 html/semantics/scripting-1/the-script-element/json-module/invalid-content-type.any.html#Try importing JSON module with MIME type application/vnd.api\x1f+json
 html/semantics/scripting-1/the-script-element/json-module/invalid-content-type.any.html#Try importing JSON module with MIME type application/vnd.api +json
 html/semantics/scripting-1/the-script-element/json-module/invalid-content-type.any.html#Try importing JSON module with MIME type application/vnd.api"+json
-html/semantics/scripting-1/the-script-element/json-module/invalid-content-type.any.html#Try importing JSON module with MIME type application/vnd.api+json"
 html/semantics/scripting-1/the-script-element/json-module/invalid-content-type.any.html#Try importing JSON module with MIME type application/vnd.api€+json
 html/semantics/scripting-1/the-script-element/json-module/invalid-content-type.any.html#Try importing JSON module with MIME type application/vnd.api™+json
 html/semantics/scripting-1/the-script-element/json-module/invalid-content-type.any.html#Try importing JSON module with MIME type application/vnd.api🚀+json
 html/semantics/scripting-1/the-script-element/json-module/invalid-content-type.any.html#Try importing JSON module with MIME type application/vnd.apí+json
 html/semantics/scripting-1/the-script-element/json-module/invalid-content-type.any.html#Try importing JSON module with MIME type application/vnd.中文+json
 html/semantics/scripting-1/the-script-element/json-module/invalid-content-type.any.html#Try importing JSON module with MIME type application/vnd:api+json
-html/semantics/scripting-1/the-script-element/json-module/invalid-content-type.any.html#Try importing JSON module with MIME type application/vnd;api+json
 html/semantics/scripting-1/the-script-element/json-module/invalid-content-type.any.html#Try importing JSON module with MIME type application/vnd<api+json
 html/semantics/scripting-1/the-script-element/json-module/invalid-content-type.any.html#Try importing JSON module with MIME type application/vnd=api+json
 html/semantics/scripting-1/the-script-element/json-module/invalid-content-type.any.html#Try importing JSON module with MIME type application/vnd>api+json
@@ -95220,15 +95141,7 @@ html/semantics/scripting-1/the-script-element/json-module/invalid-content-type.a
 html/semantics/scripting-1/the-script-element/json-module/invalid-content-type.any.html#Try importing JSON module with MIME type appli€cation/vnd.api+json
 html/semantics/scripting-1/the-script-element/json-module/invalid-content-type.any.html#Try importing JSON module with MIME type app™/vnd€.api+json
 html/semantics/scripting-1/the-script-element/json-module/invalid-content-type.any.html#Try importing JSON module with MIME type app™lication/vnd.api+json
-html/semantics/scripting-1/the-script-element/json-module/invalid-content-type.any.html#Try importing JSON module with MIME type image/json
-html/semantics/scripting-1/the-script-element/json-module/invalid-content-type.any.html#Try importing JSON module with MIME type json+json
-html/semantics/scripting-1/the-script-element/json-module/invalid-content-type.any.html#Try importing JSON module with MIME type text+json
-html/semantics/scripting-1/the-script-element/json-module/invalid-content-type.any.html#Try importing JSON module with MIME type text/html+json+xml
-html/semantics/scripting-1/the-script-element/json-module/invalid-content-type.any.html#Try importing JSON module with MIME type text/html;+json
-html/semantics/scripting-1/the-script-element/json-module/invalid-content-type.any.html#Try importing JSON module with MIME type text/json+blah
-html/semantics/scripting-1/the-script-element/json-module/invalid-content-type.any.html#Try importing JSON module with MIME type text/json/json
 html/semantics/scripting-1/the-script-element/json-module/invalid-content-type.any.html#Try importing JSON module with MIME type text/json/json+json
-html/semantics/scripting-1/the-script-element/json-module/invalid-content-type.any.html#Try importing JSON module with MIME type text/x-json
 html/semantics/scripting-1/the-script-element/json-module/invalid-content-type.any.html#Try importing JSON module with MIME type 申请/vnd.api+json
 html/semantics/scripting-1/the-script-element/json-module/invalid-content-type.any.html#Try importing JSON module with MIME type 申请/中文.api+json
 html/semantics/scripting-1/the-script-element/json-module/invalid-content-type.any.html#Try importing JSON module with MIME type 🚀application/vnd.api+json
@@ -97757,9 +97670,7 @@ resource-timing/content-type.html#This test validates the content-type of resour
 resource-timing/content-type.html#This test validates the content-type of resources. 20
 resource-timing/content-type.html#This test validates the content-type of resources. 3
 resource-timing/content-type.html#This test validates the content-type of resources. 4
-resource-timing/content-type.html#This test validates the content-type of resources. 5
 resource-timing/content-type.html#This test validates the content-type of resources. 6
-resource-timing/content-type.html#This test validates the content-type of resources. 7
 resource-timing/content-type.html#This test validates the content-type of resources. 8
 resource-timing/content-type.html#This test validates the content-type of resources. 9
 resource-timing/cors-preflight.any.html#PerformanceResourceTiming sizes fetch with preflight test
@@ -97882,12 +97793,9 @@ resource-timing/initiator-type/audio.html#The initiator type for <source src> wi
 resource-timing/initiator-type/audio.html#The initiator type for <source src> with type 'audio/ogg' must be 'audio'
 resource-timing/initiator-type/audio.html#The initiator type for <source src> with type 'audio/wav' must be 'audio'
 resource-timing/initiator-type/dynamic-insertion.html
-resource-timing/initiator-type/dynamic-insertion.html#A XMLHttpRequest should have the 'xmlhttprequest' initiator type.
 resource-timing/initiator-type/dynamic-insertion.html#A font should have the 'css' initiator type.
 resource-timing/initiator-type/dynamic-insertion.html#A iframe should have the 'iframe' initiator type.
 resource-timing/initiator-type/dynamic-insertion.html#A image should have the 'img' initiator type.
-resource-timing/initiator-type/dynamic-insertion.html#A script should have the 'script' initiator type.
-resource-timing/initiator-type/dynamic-insertion.html#A stylesheet should have the 'link' initiator type.
 resource-timing/initiator-type/embed.html#The initiator type for <embed> must be 'embed'
 resource-timing/initiator-type/frameset.html#The initiator type for <frame> in a <frameset> must be 'frame'
 resource-timing/initiator-type/iframe.html#The initiator type for <iframe> must be 'iframe'
@@ -98008,7 +97916,6 @@ resource-timing/no-entries-for-cached-import-of-cross-origin-css.html#Cached @im
 resource-timing/no-entries-for-cached-import-of-cross-origin-css.html#Cached cross-origin @import children of same-origin stylesheets are in the timeline
 resource-timing/no-entries-for-cached-import-of-cross-origin-css.html#Cached same-origin @import children of same-origin stylesheets are in the timeline
 resource-timing/no-entries-for-cross-origin-css-fetched-memory-cache.sub.html
-resource-timing/no-entries-for-cross-origin-css-fetched-memory-cache.sub.html#Make sure that resources fetched by cross origin CSS are not in the timeline.
 resource-timing/object-not-found-after-TAO-cross-origin-redirect.html
 resource-timing/object-not-found-after-cross-origin-redirect.html#Verify that cross-origin object resources don't implicitly expose their redirect timings
 resource-timing/opaque-origin.html
@@ -98330,27 +98237,7 @@ resource-timing/response-status-code.same-origin.html#This test validates the re
 resource-timing/response-status-code.same-origin.html#This test validates the response status of resources for Same-Origin Requests. 38
 resource-timing/response-status-code.same-origin.html#This test validates the response status of resources for Same-Origin Requests. 39
 resource-timing/response-status-code.same-origin.html#This test validates the response status of resources for Same-Origin Requests. 4
-resource-timing/response-status-code.same-origin.html#This test validates the response status of resources for Same-Origin Requests. 40
-resource-timing/response-status-code.same-origin.html#This test validates the response status of resources for Same-Origin Requests. 41
-resource-timing/response-status-code.same-origin.html#This test validates the response status of resources for Same-Origin Requests. 42
-resource-timing/response-status-code.same-origin.html#This test validates the response status of resources for Same-Origin Requests. 43
-resource-timing/response-status-code.same-origin.html#This test validates the response status of resources for Same-Origin Requests. 44
-resource-timing/response-status-code.same-origin.html#This test validates the response status of resources for Same-Origin Requests. 45
-resource-timing/response-status-code.same-origin.html#This test validates the response status of resources for Same-Origin Requests. 46
-resource-timing/response-status-code.same-origin.html#This test validates the response status of resources for Same-Origin Requests. 47
-resource-timing/response-status-code.same-origin.html#This test validates the response status of resources for Same-Origin Requests. 48
-resource-timing/response-status-code.same-origin.html#This test validates the response status of resources for Same-Origin Requests. 49
 resource-timing/response-status-code.same-origin.html#This test validates the response status of resources for Same-Origin Requests. 5
-resource-timing/response-status-code.same-origin.html#This test validates the response status of resources for Same-Origin Requests. 50
-resource-timing/response-status-code.same-origin.html#This test validates the response status of resources for Same-Origin Requests. 51
-resource-timing/response-status-code.same-origin.html#This test validates the response status of resources for Same-Origin Requests. 52
-resource-timing/response-status-code.same-origin.html#This test validates the response status of resources for Same-Origin Requests. 53
-resource-timing/response-status-code.same-origin.html#This test validates the response status of resources for Same-Origin Requests. 54
-resource-timing/response-status-code.same-origin.html#This test validates the response status of resources for Same-Origin Requests. 55
-resource-timing/response-status-code.same-origin.html#This test validates the response status of resources for Same-Origin Requests. 56
-resource-timing/response-status-code.same-origin.html#This test validates the response status of resources for Same-Origin Requests. 57
-resource-timing/response-status-code.same-origin.html#This test validates the response status of resources for Same-Origin Requests. 58
-resource-timing/response-status-code.same-origin.html#This test validates the response status of resources for Same-Origin Requests. 59
 resource-timing/response-status-code.same-origin.html#This test validates the response status of resources for Same-Origin Requests. 6
 resource-timing/response-status-code.same-origin.html#This test validates the response status of resources for Same-Origin Requests. 60
 resource-timing/response-status-code.same-origin.html#This test validates the response status of resources for Same-Origin Requests. 61
@@ -103017,7 +102904,6 @@ service-workers/service-worker/nested-blob-url-workers.https.html#Nested blob UR
 service-workers/service-worker/nested-blob-url-workers.https.html#Nested worker created from a blob URL worker should be intercepted by a service worker.
 service-workers/service-worker/next-hop-protocol.https.html#nextHopProtocol reports H1 correctly when routed via a service worker.
 service-workers/service-worker/next-hop-protocol.https.html#nextHopProtocol reports H2 correctly when routed via a service worker.
-service-workers/service-worker/no-dynamic-import.any.serviceworker.html#Module data: URL
 service-workers/service-worker/opaque-response-preloaded.https.html
 service-workers/service-worker/opaque-response-preloaded.https.html#Opaque responses should not be reused for XHRs, done case
 service-workers/service-worker/opaque-response-preloaded.https.html#Opaque responses should not be reused for XHRs, loading case
@@ -103192,22 +103078,7 @@ service-workers/service-worker/resource-timing-cross-origin.https.html#Test that
 service-workers/service-worker/resource-timing-fetch-variants.https.html
 service-workers/service-worker/resource-timing.sub.https.html#Controlled resource loads
 service-workers/service-worker/resource-timing.sub.https.html#Non-controlled resource loads
-service-workers/service-worker/respond-with-body-accessed-response.https.html#test: type=basic
-service-workers/service-worker/respond-with-body-accessed-response.https.html#test: type=basic&clone=1
-service-workers/service-worker/respond-with-body-accessed-response.https.html#test: type=basic&clone=1&passThroughCache=true
-service-workers/service-worker/respond-with-body-accessed-response.https.html#test: type=basic&clone=2
-service-workers/service-worker/respond-with-body-accessed-response.https.html#test: type=basic&clone=2&passThroughCache=true
-service-workers/service-worker/respond-with-body-accessed-response.https.html#test: type=basic&passThroughCache=true
-service-workers/service-worker/respond-with-body-accessed-response.https.html#test: type=default
-service-workers/service-worker/respond-with-body-accessed-response.https.html#test: type=default&clone=1
-service-workers/service-worker/respond-with-body-accessed-response.https.html#test: type=default&clone=1&passThroughCache=true
-service-workers/service-worker/respond-with-body-accessed-response.https.html#test: type=default&clone=2
-service-workers/service-worker/respond-with-body-accessed-response.https.html#test: type=default&clone=2&passThroughCache=true
-service-workers/service-worker/respond-with-body-accessed-response.https.html#test: type=default&passThroughCache=true
-service-workers/service-worker/respond-with-body-accessed-response.https.html#test: type=opaque
-service-workers/service-worker/respond-with-body-accessed-response.https.html#test: type=opaque&clone=1
 service-workers/service-worker/respond-with-body-accessed-response.https.html#test: type=opaque&clone=1&passThroughCache=true
-service-workers/service-worker/respond-with-body-accessed-response.https.html#test: type=opaque&clone=2
 service-workers/service-worker/respond-with-body-accessed-response.https.html#test: type=opaque&clone=2&passThroughCache=true
 service-workers/service-worker/respond-with-body-accessed-response.https.html#test: type=opaque&passThroughCache=true
 service-workers/service-worker/same-site-cookies.https.html#Cleanup service workers
@@ -105078,7 +104949,6 @@ svg/interact/parsing/pointer-events-computed.svg#Property pointer-events value '
 svg/interact/parsing/pointer-events-valid.svg#e.style['pointer-events'] = "visibleFill" should set the property value
 svg/interact/parsing/pointer-events-valid.svg#e.style['pointer-events'] = "visiblePainted" should set the property value
 svg/interact/parsing/pointer-events-valid.svg#e.style['pointer-events'] = "visibleStroke" should set the property value
-svg/interact/script-common.html#The same scripts work on both HTML and SVG elements
 svg/interact/script-load-error-events.html
 svg/interact/script-load-error-events.html#'load' and 'error' events for SVG <script>, external data: URL reference, existing
 svg/interact/script-load-error-events.html#'load' and 'error' events for SVG <script>, external reference, existing
@@ -110623,7 +110493,6 @@ svg/pservers/scripted/stop-color-inheritance-currentcolor.svg#"currentcolor" is 
 svg/pservers/scripted/svg-fill-currentcolor-visited-getcomputedstyle.html#Property fill value 'currentColor' should not leak :visited for SVG fill with currentColor
 svg/scripted/attr-script-fetchpriority.optional.html#default fetchpriority attribute on SVG <script> elements should be 'auto'
 svg/scripted/attr-script-fetchpriority.optional.html#fetchpriority attribute on SVG <script> elements should reflect valid IDL values
-svg/scripted/script-ancestor-disconnected-before-end-tag.html#Document parsing does not execute an SVG <script> whose ancestor was disconnected before its end tag
 svg/scripted/script-invalid-script-type.html#svg:script runs after valid script type is set
 svg/scripted/script-moved-to-another-document-before-end-tag.html#Document parsing does not execute an SVG <script> moved to another document before its end tag
 svg/scripted/script-runs-in-shadow-tree.html#svg:script runs correctly in a shadow tree

@@ -263,6 +263,15 @@ pub fn display_origin(origin: &str) -> &str {
     }
 }
 
+/// The origin requests of `document` are made from, serialized (`null` for
+/// an opaque one, or without a window).
+pub fn document_origin(env: &Env, document: NodeId) -> String {
+    window_for_document(env, document)
+        .map(|w| w.origin.borrow().clone())
+        .filter(|o| o.contains("://"))
+        .unwrap_or_else(|| "null".to_owned())
+}
+
 /// The origin of the window whose global is `global`.
 pub fn window_origin(env: &Env, global: ObjRef) -> String {
     window_for_global(env, global)
@@ -489,11 +498,14 @@ pub fn connect_frame(vm: &mut Vm, frame: NodeId) {
         provisional: std::cell::Cell::new(false),
         id: std::cell::Cell::new(0),
         remote: std::cell::Cell::new(0),
+        remote_url: std::cell::RefCell::default(),
+        refused: std::cell::Cell::new(false),
         fallback: std::cell::Cell::new(false),
         domain: std::cell::RefCell::new(None),
     });
     define_frame_index(vm, parent.global, index);
     frames_changed(vm);
+    crate::csp::inherit(&env, Some(parent_doc), Some(doc));
     process_frame_attributes(vm, frame, true);
 }
 
@@ -565,6 +577,14 @@ pub fn process_frame_attributes(vm: &mut Vm, frame: NodeId, initial: bool) {
         // `srcdoc` documents are in-process (a remote frame comes back).
         crate::oopif::navigate_frame(vm, &w, frame, "about:srcdoc");
         let doc = srcdoc_document(vm, &text, sandbox.allows_scripts());
+        let parent = env.dom.borrow().node_document(frame);
+        crate::csp::inherit(&env, Some(parent), Some(doc));
+        let sandbox = crate::csp::sandboxed(&env, doc, sandbox);
+        let creator = if sandbox.active && !sandbox.same_origin {
+            opaque_origin()
+        } else {
+            creator
+        };
         set_frame_document(vm, frame, doc, &creator, sandbox);
         if let Some(h) = env.hooks() {
             h.frame_document_ready(vm, frame, sandbox.allows_scripts());
@@ -583,7 +603,33 @@ pub fn process_frame_attributes(vm: &mut Vm, frame: NodeId, initial: bool) {
         return;
     }
     match url {
-        Some(u) if u != "about:blank" => {
+        // (The document that is there, at first about:blank, runs it.)
+        Some(u) if crate::javascript_url::is_one(&u) => {
+            let p = crate::navigation::NavParams {
+                source_element: Some(frame),
+                ..Default::default()
+            };
+            crate::javascript_url::navigate(vm, Some(frame), &u, &p, initial);
+            if initial {
+                update_window(&env, w.global, |w| {
+                    w.sandbox.set(sandbox);
+                    *w.origin.borrow_mut() = creator.clone();
+                });
+                crate::crypto::apply_secure_context(vm, w.realm);
+            }
+        }
+        Some(mut u) if u != "about:blank" => {
+            let same_document = !initial && goes_to_fragment(&env, &w, &u);
+            if same_document && w.remote.get() == 0 {
+                let current = document_url(&env, &w).unwrap_or_default();
+                navigate_frame_fragment(vm, &w, &current, &u);
+                return;
+            }
+            if !same_document && crate::csp::frame(&env, frame, &mut u) {
+                crate::oopif::navigate_frame(vm, &w, frame, "about:blank");
+                refuse_frame(vm, frame, &u);
+                return;
+            }
             // A cross-site document loads in its own process.
             if crate::oopif::navigate_frame(vm, &w, frame, &u) {
                 update_window(&env, w.global, |w| w.sandbox.set(sandbox));
@@ -606,6 +652,7 @@ pub fn process_frame_attributes(vm: &mut Vm, frame: NodeId, initial: bool) {
                     navigate_frame(vm, frame, doc, &u);
                 }
                 crate::state::FrameLoad::Pending => {}
+                crate::state::FrameLoad::Refused => refuse_frame(vm, frame, &u),
                 crate::state::FrameLoad::Failed => {
                     // A failed load still fires `load` (with an error page in
                     // browsers; `about:blank` here); an `<object>` shows its
@@ -622,6 +669,8 @@ pub fn process_frame_attributes(vm: &mut Vm, frame: NodeId, initial: bool) {
             crate::oopif::navigate_frame(vm, &w, frame, "about:blank");
             if !initial {
                 let doc = about_blank(vm);
+                let parent = env.dom.borrow().node_document(frame);
+                crate::csp::inherit(&env, Some(parent), Some(doc));
                 set_frame_document(vm, frame, doc, &creator, sandbox);
             } else {
                 update_window(&env, w.global, |w| {
@@ -657,6 +706,7 @@ fn set_frame_document(
     };
     update_window(&env, w.global, |w| {
         w.document.set(Some(doc));
+        w.refused.set(false);
         *w.origin.borrow_mut() = origin.to_owned();
         w.sandbox.set(sandbox);
     });
@@ -673,6 +723,35 @@ fn set_frame_document(
 /// synchronous one): installs it (its origin from `url`, or opaque when
 /// sandboxed), then runs its scripts and load events through the hooks.
 pub fn navigate_frame(vm: &mut Vm, frame: NodeId, doc: NodeId, url: &str) {
+    navigate_frame_as(vm, frame, doc, url, None);
+}
+
+/// A policy forbids showing `url` in the frame: it shows an error page (an
+/// empty document of an opaque origin), and an `<object>` its fallback
+/// content.
+pub fn refuse_frame(vm: &mut Vm, frame: NodeId, url: &str) {
+    if object_load_failed(vm, frame) {
+        return;
+    }
+    show_error_document(vm, frame, url);
+    if let Some(w) = window_for_frame(&env(vm), frame) {
+        update_window(&env(vm), w.global, |w| {
+            *w.origin.borrow_mut() = opaque_origin();
+            w.refused.set(true);
+        });
+    }
+}
+
+/// [`navigate_frame`]; an `about:blank` document gets the origin and the
+/// policies of `initiator`, who navigated the frame, or without one its
+/// parent's.
+fn navigate_frame_as(
+    vm: &mut Vm,
+    frame: NodeId,
+    doc: NodeId,
+    url: &str,
+    initiator: Option<WindowInfo>,
+) {
     let env = env(vm);
     let Some(mut w) = window_for_frame(&env, frame) else {
         return;
@@ -685,12 +764,33 @@ pub fn navigate_frame(vm: &mut Vm, frame: NodeId, doc: NodeId, url: &str) {
     if !initial {
         w = new_window_for(vm, &w);
     }
-    let sandbox = w.sandbox.get();
+    if ["about:", "blob:", "data:"]
+        .iter()
+        .any(|s| url.starts_with(s))
+    {
+        let from = initiator
+            .as_ref()
+            .and_then(|w| w.document.get())
+            .unwrap_or_else(|| env.dom.borrow().node_document(frame));
+        crate::csp::inherit(&env, Some(from), Some(doc));
+    }
+    // (Not the window's: those may be of the policies of the last document.)
+    let sandbox = {
+        let dom = env.dom.borrow();
+        crate::state::Sandbox::parse(dom.get_attribute(frame, "sandbox"))
+    };
+    let sandbox = crate::csp::sandboxed(&env, doc, sandbox);
     let origin = if sandbox.active && !sandbox.same_origin {
         opaque_origin()
     } else {
-        let parent = w.parent.map(|p| window_origin(&env, p));
-        origin_of_url(url, parent.as_deref())
+        let creator = initiator
+            .map(|w| w.origin.borrow().clone())
+            .or_else(|| w.parent.map(|p| window_origin(&env, p)));
+        match creator {
+            // (Object URLs are `data:` URLs here; it may be revoked by now.)
+            Some(creator) if crate::workers::was_object_url(url) => creator,
+            creator => origin_of_url(url, creator.as_deref()),
+        }
     };
     crate::dom::node::with_dom_mut(vm, |d| {
         if let Some(data) = d.document_data_mut(doc) {
@@ -865,6 +965,7 @@ fn discard_window(vm: &mut Vm, w: &WindowInfo, detached: bool) {
             .retain(|(r, g)| *r != realm && *g != w.global);
         st.layout_observers.retain(|o| o.realm != realm);
         st.script_realms.retain(|(_, r)| *r != realm);
+        st.reporting.discard_realm(realm);
         crate::websocket::discard_realm(&env, realm);
         crate::netstream::discard_realm(&env, realm);
         crate::webrtc::discard_realm(&env, realm);
@@ -1184,33 +1285,41 @@ pub fn navigate_frame_with(
     else {
         return;
     };
-    let href = abs.href();
-    if matches!(abs.scheme(), "javascript") {
+    let mut href = abs.href();
+    if crate::javascript_url::is_one(&href) {
+        crate::javascript_url::navigate(vm, Some(frame), &href, params, false);
         return;
     }
     if params.hook && !crate::navigation::nav_hook(vm, w.realm, &href, params) {
         return;
     }
     // A fragment navigation stays in the document (and its Window).
-    let current = w.document.get().and_then(|d| {
-        env.dom
-            .borrow()
-            .document_data(d)
-            .and_then(|d| d.url.as_deref().map(str::to_owned))
-    });
-    if let Some(current) = current
-        && !params.cross_document
-        && href.contains('#')
-        && strip_fragment(&current) == strip_fragment(&href)
-    {
+    let same_document = !params.cross_document && goes_to_fragment(&env, &w, &href);
+    if same_document && w.remote.get() == 0 {
+        let current = document_url(&env, &w).unwrap_or_default();
         navigate_frame_fragment(vm, &w, &current, &href);
+        return;
+    }
+    if !same_document && crate::csp::frame(&env, frame, &mut href) {
+        crate::oopif::navigate_frame(vm, &w, frame, "about:blank");
+        refuse_frame(vm, frame, &href);
         return;
     }
     if crate::oopif::navigate_frame(vm, &w, frame, &href) {
         return;
     }
     if href == "about:blank" {
-        show_error_document(vm, frame, "about:blank");
+        let initiator = params.initiator.and_then(|r| window_for_realm(&env, r));
+        let doc = about_blank(vm);
+        navigate_frame_as(vm, frame, doc, &href, initiator);
+        return;
+    }
+    // The document of the frame's `srcdoc`, again.
+    if href == "about:srcdoc"
+        && env.dom.borrow().is_html_element(frame, "iframe")
+        && env.dom.borrow().get_attribute(frame, "srcdoc").is_some()
+    {
+        process_frame_attributes(vm, frame, false);
         return;
     }
     let result = match env.hooks() {
@@ -1220,10 +1329,30 @@ pub fn navigate_frame_with(
     match result {
         crate::state::FrameLoad::Document(doc) => navigate_frame(vm, frame, doc, &href),
         crate::state::FrameLoad::Pending => {}
+        crate::state::FrameLoad::Refused => refuse_frame(vm, frame, &href),
         // An error page (an empty document at the URL) as in browsers;
         // the frame still fires `load`.
         crate::state::FrameLoad::Failed => show_error_document(vm, frame, &href),
     }
+}
+
+/// The URL of the document of the window `w`.
+fn document_url(env: &Env, w: &WindowInfo) -> Option<String> {
+    let dom = env.dom.borrow();
+    let url = dom.document_data(w.document.get()?)?.url.as_deref()?;
+    Some(url.to_owned())
+}
+
+/// Whether `url` is a place in the document the frame window `w` shows: such
+/// a navigation loads nothing, and no policy has a say in it.
+fn goes_to_fragment(env: &Env, w: &WindowInfo, url: &str) -> bool {
+    if !url.contains('#') || w.refused.get() {
+        return false;
+    }
+    if w.remote.get() != 0 {
+        return strip_fragment(&w.remote_url.borrow()) == strip_fragment(url);
+    }
+    document_url(env, w).is_some_and(|u| strip_fragment(&u) == strip_fragment(url))
 }
 
 fn strip_fragment(url: &str) -> &str {
@@ -1472,6 +1601,25 @@ fn child_window(env: &Env, global: ObjRef, i: usize) -> Option<ObjRef> {
         .map(|w| w.global)
 }
 
+/// `N.frameOf(win)`: the frame element of a window, as an opaque
+/// string (`undefined`: a top-level window).
+fn n_frame_of(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let window = global_arg(vm, &c.arg(0)).and_then(|g| window_for_global(&env(vm), g));
+    Ok(match window.and_then(|w| w.frame) {
+        Some(frame) => Value::str(&frame.to_bits().to_string()),
+        None => Value::Undefined,
+    })
+}
+
+/// `N.windowOf(frame, win)`: the window the frame element shows now, or
+/// `win` when it shows none.
+fn n_window_of(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let bits = vm.to_string(&c.arg(0))?.to_rust_string();
+    let frame = bits.parse().map(NodeId::from_bits);
+    let window = frame.ok().and_then(|f| window_for_frame(&env(vm), f));
+    Ok(window.map_or_else(|| c.arg(1), |w| Value::Object(w.global)))
+}
+
 /// `N.registerRealmHook(name, fn)`.
 pub(crate) fn n_register_realm_hook(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     let name = vm.to_string(&c.arg(0))?.to_rust_string();
@@ -1681,6 +1829,7 @@ fn n_origin(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
 fn n_navigate(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     if let Some(id) = crate::oopif::remote_id(vm, &c.arg(0)) {
         let url = vm.to_string(&c.arg(1))?.to_rust_string();
+        let url = resolved_by_script(vm, &url);
         let replace = c.arg(2).to_boolean();
         // An embedder's own remote frame navigates like an in-process one
         // (the embedder decides where its document goes).
@@ -1694,12 +1843,31 @@ fn n_navigate(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
         return Ok(Value::Undefined);
     };
     let url = vm.to_string(&c.arg(1))?.to_rust_string();
+    let url = resolved_by_script(vm, &url);
     let w = window_for_global(&env(vm), g);
     match w.and_then(|w| w.frame) {
-        Some(frame) => navigate_frame_to(vm, frame, &url),
+        Some(frame) => {
+            let params = crate::navigation::NavParams {
+                initiator: incumbent_window(vm).map(|w| w.realm),
+                ..Default::default()
+            };
+            navigate_frame_with(vm, frame, &url, &params);
+        }
         None => crate::view::navigate_top(vm, &url),
     }
     Ok(Value::Undefined)
+}
+
+/// `url` relative to the document of the script that navigates another
+/// window, not of the one that is navigated.
+/// <https://html.spec.whatwg.org/#dom-location-href>
+fn resolved_by_script(vm: &Vm, url: &str) -> String {
+    let base = incumbent_window(vm)
+        .and_then(|w| w.document.get())
+        .map(|d| crate::dom::document::document_base_url(vm, d))
+        .and_then(|b| rustomium_url::Url::parse(&b).ok());
+    base.and_then(|b| b.join(url.trim()).ok())
+        .map_or_else(|| url.to_owned(), |u| u.href())
 }
 
 /// `N.post(target, payload, targetOrigin)`: queues a `message` event at the
@@ -1774,6 +1942,17 @@ pub fn register_script_realm(env: &Env, path: &str, realm: RealmId) {
     st.script_realms.push((path.to_owned(), realm));
 }
 
+/// The realm recorded for the script (or inline module) at `path`; none for
+/// those of the top-level window.
+pub fn script_realm(env: &Env, path: &str) -> Option<RealmId> {
+    let path = path
+        .split_once("#inline-module-")
+        .map_or(path, |(url, _)| url);
+    let st = env.state.borrow();
+    let mut realms = st.script_realms.iter().rev();
+    realms.find(|(p, _)| p == path).map(|(_, r)| *r)
+}
+
 /// The script path that makes code compiled for `doc` (event handler
 /// content attributes) count as that document's window in
 /// `incumbent_window`, if one does: the document's URL when scripts at that
@@ -1806,42 +1985,25 @@ pub(crate) fn script_path_for_document(vm: &Vm, doc: NodeId) -> Option<String> {
 }
 
 /// The window of the script that called into the current native function
-/// (the "incumbent"): found from the innermost non-prelude stack frame's
-/// script URL; the top-level window's scripts are not registered, so
-/// unknown URLs mean the top-level window. Functions run in their own
-/// realm, so the current realm cannot tell (a same-origin
-/// `parent.postMessage` runs the parent's function).
+/// (the "incumbent"): that of the innermost stack frame outside the
+/// preludes. The current realm cannot tell, as functions run in their own (a
+/// same-origin `parent.postMessage` runs the parent's function).
 pub(crate) fn incumbent(vm: &Vm) -> Option<WindowInfo> {
     incumbent_window(vm)
 }
 
 fn incumbent_window(vm: &Vm) -> Option<WindowInfo> {
     let env = env(vm);
-    let path = vm.capture_stack(None).and_then(|st| {
-        st.frames
-            .iter()
-            .filter_map(|f| f.path.as_deref().map(str::to_owned))
-            .find(|p| !p.starts_with("rustomium:"))
-    });
-    if let Some(path) = path {
-        let realm = env
-            .state
-            .borrow()
-            .script_realms
-            .iter()
-            .rev()
-            .find(|(p, _)| *p == path)
-            .map(|(_, r)| *r);
-        return match realm {
-            Some(r) => window_for_realm(&env, r),
-            None => env.windows.borrow().first().cloned(),
-        };
+    if let Some(realm) = vm.script_realm() {
+        return window_for_realm(&env, realm).or_else(|| env.windows.borrow().first().cloned());
     }
     current_window(vm)
 }
 
 const NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
     ("registerRealmHook", 2, n_register_realm_hook),
+    ("frameOf", 1, n_frame_of),
+    ("windowOf", 2, n_window_of),
     ("child", 2, n_child),
     ("childNamed", 2, n_child_named),
     ("count", 1, n_count),

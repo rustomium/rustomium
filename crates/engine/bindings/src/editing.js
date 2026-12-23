@@ -150,7 +150,6 @@
   // (it is large, and most pages never edit). The rest (undo / redo,
   // clipboard, word deletion, plain-text-only hosts, pasted markup) stays
   // native (editing.rs).
-  const indirectEval = G.eval;
   let engine = null;
   let engineDocument = null;
   // One engine per document (its state, such as styleWithCSS, is the
@@ -159,7 +158,7 @@
   function spec() {
     if (!engine || engineDocument !== G.document) {
       engineDocument = G.document;
-      engine = indirectEval(N.editingSpec())(G, N);
+      engine = N.editingSpec()(G, N);
     }
     return engine;
   }
@@ -244,7 +243,8 @@
     if (other) return other.apply(this, arguments);
     const l = String(commandId).toLowerCase();
     if (execDepth > 4) return false;
-    const v = value === undefined ? '' : String(value);
+    const v = value === undefined ? '' : l === 'inserthtml'
+      ? N.trustedString(value, 'TrustedHTML', 'Document execCommand') : String(value);
     if (l === 'copy' || l === 'cut') {
       if (!N.userActivation()) return false;
       const r = clipboardAction(l);

@@ -81,6 +81,7 @@ const NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
     ("register", 6, n_register),
     ("registerLocal", 2, n_register_local),
     ("setHook", 2, crate::view::n_set_hook),
+    ("allowed", 2, crate::csp::n_allowed),
 ];
 
 /// Runs [`FONTS_PRELUDE`] in the current realm.

@@ -840,7 +840,20 @@ impl RangeMethods for Imp {
                 _ => d.create_html_element(doc, "body"),
             }
         });
-        Ok(crate::dom::element::parse_fragment(vm, ctx, &string))
+        let fragment = crate::dom::element::parse_fragment(vm, ctx, &string);
+        // Unlike those of `innerHTML`, its scripts run when they are inserted.
+        crate::trusted_types::note_parsed_scripts(vm, fragment);
+        let scripts: Vec<NodeId> = with_dom(vm, |d| {
+            d.descendants(fragment)
+                .filter(|&n| crate::dom::mutation::is_script(d, n))
+                .collect()
+        });
+        let env = crate::state::env(vm);
+        let started = &mut env.state.borrow_mut().started_scripts;
+        for n in scripts {
+            started.remove(&n);
+        }
+        Ok(fragment)
     }
     fn stringifier(vm: &mut Vm, this: ObjRef) -> JsResult<String> {
         let b = live(vm, this)?.get();

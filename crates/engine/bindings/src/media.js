@@ -676,7 +676,7 @@
       fire(el, 'error');
     };
     const url = el.getAttribute('src') === null ? '' : el.src;
-    if (!url) { later(fail, 0); return; }
+    if (!url || !N.allowed(url, 'media-src')) { later(fail, 0); return; }
     const co = media.getAttribute('crossorigin');
     const init = co === null
       ? { mode: 'same-origin', credentials: 'include' }

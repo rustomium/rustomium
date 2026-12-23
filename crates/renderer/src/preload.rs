@@ -20,6 +20,9 @@ pub(crate) enum PreloadKind {
     Script,
     /// A stylesheet (`<link rel=stylesheet>`).
     Style,
+    /// No URL, but a Content Security Policy (`<meta>`): it applies to
+    /// what follows.
+    Policy,
 }
 
 /// A URL found by the scanner (unresolved, as written in the markup).
@@ -29,6 +32,10 @@ pub(crate) struct Found {
     pub(crate) kind: PreloadKind,
     /// The `crossorigin` attribute, if present.
     pub(crate) crossorigin: Option<String>,
+    /// The `integrity` attribute (empty: none).
+    pub(crate) integrity: String,
+    /// The `nonce` attribute (empty: none).
+    pub(crate) nonce: String,
 }
 
 /// Most bytes of an unfinished tag kept between chunks.
@@ -305,6 +312,20 @@ impl PreloadScanner {
                         self.base = Some(h);
                     }
                 }
+                "meta" => {
+                    let a = attrs();
+                    let policy = get(&a, "http-equiv")
+                        .is_some_and(|h| h.trim().eq_ignore_ascii_case("content-security-policy"));
+                    if policy && let Some(content) = get(&a, "content") {
+                        out.push(Found {
+                            url: content,
+                            kind: PreloadKind::Policy,
+                            crossorigin: None,
+                            integrity: String::new(),
+                            nonce: String::new(),
+                        });
+                    }
+                }
                 "script" => {
                     let a = attrs();
                     if let Some(src) = get(&a, "src").filter(|s| !s.trim().is_empty())
@@ -320,6 +341,8 @@ impl PreloadScanner {
                             url: src.trim().to_owned(),
                             kind: PreloadKind::Script,
                             crossorigin: get(&a, "crossorigin"),
+                            integrity: get(&a, "integrity").unwrap_or_default(),
+                            nonce: get(&a, "nonce").unwrap_or_default(),
                         });
                     }
                 }
@@ -341,6 +364,8 @@ impl PreloadScanner {
                             url: href.trim().to_owned(),
                             kind: PreloadKind::Style,
                             crossorigin: get(&a, "crossorigin"),
+                            integrity: get(&a, "integrity").unwrap_or_default(),
+                            nonce: get(&a, "nonce").unwrap_or_default(),
                         });
                     }
                 }

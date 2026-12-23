@@ -314,7 +314,7 @@
         case 'x': out = new DOMException(rec[2], rec[3]); N.setErrorStack(out, rec[4]); break;
         case 'wasm':
           if (typeof G.WebAssembly !== 'object') throw fail('WebAssembly.Module could not be cloned.', 'DataCloneError');
-          out = new G.WebAssembly.Module(rec[2]);
+          out = N.wasmModule(rec[2]);
           break;
         case 'cryptokey': out = cryptoUnseal(rec[2]); break;
         case 'fsh':
@@ -530,7 +530,7 @@
   };
   function scriptURL(url, what) {
     // Conversion errors propagate as they are (not as a SyntaxError).
-    const text = String(url);
+    const text = N.trustedString(url, 'TrustedScriptURL', `${what} constructor`);
     let u;
     try {
       u = new URL(text, baseURL());
@@ -592,6 +592,7 @@
   }
 
   const SHARED = new WeakMap();
+  const sharedByPort = new Map();
   class SharedWorker extends EventTarget {
     constructor(url, options) {
       if (!new.target) throw new TypeError("Failed to construct 'SharedWorker': Please use the 'new' operator.");
@@ -607,8 +608,14 @@
         credentials = enumArg(options.credentials, ['omit', 'same-origin', 'include'], 'same-origin', 'SharedWorker');
       } else if (options !== undefined) name = String(options);
       super();
+      if (!N.workerAllowed(href)) {
+        SHARED.set(this, { port: new G.MessageChannel().port1 });
+        queueMicrotask(() => fire(this, new Event('error')));
+        return;
+      }
       const id = N.shared(href, name, type, credentials);
       SHARED.set(this, { port: new MessagePort(KEY, id) });
+      sharedByPort.set(id, this);
     }
     get port() { return brand(SHARED, this, 'SharedWorker').port; }
   }
@@ -666,6 +673,12 @@
       }
       case 'worker-loadfailed': {
         const w = workersById.get(id);
+        if (w) N.dispatch(w, trustedEvent(new Event('error', { cancelable: false })));
+        return;
+      }
+      case 'shared-loadfailed': {
+        const w = sharedByPort.get(id);
+        sharedByPort.delete(id);
         if (w) N.dispatch(w, trustedEvent(new Event('error', { cancelable: false })));
         return;
       }
@@ -764,7 +777,7 @@
     'TextEncoder', 'TextDecoder', 'TextEncoderStream', 'TextDecoderStream', 'Blob', 'File', 'FileReader',
     'FileReaderSync', 'FileList', 'FormData', 'Headers', 'Request', 'Response', 'XMLHttpRequest',
     'XMLHttpRequestEventTarget', 'XMLHttpRequestUpload', 'MessageChannel', 'MessagePort', 'BroadcastChannel',
-    'Worker', 'EventSource', 'WebSocket', 'ImageData', 'ImageBitmap', 'createImageBitmap', 'OffscreenCanvas',
+    'Worker', 'EventSource', 'ReportingObserver', 'WebSocket', 'ImageData', 'ImageBitmap', 'createImageBitmap', 'OffscreenCanvas',
     'OffscreenCanvasRenderingContext2D', 'Path2D', 'CanvasGradient', 'CanvasPattern', 'TextMetrics',
     'DOMMatrix', 'DOMMatrixReadOnly', 'DOMPoint', 'DOMPointReadOnly', 'DOMRect', 'DOMRectReadOnly', 'DOMQuad',
     'DOMStringList', 'Crypto', 'CryptoKey', 'SubtleCrypto', 'Performance', 'PerformanceEntry', 'PerformanceMark',
@@ -847,24 +860,35 @@
 
     // WorkerLocation (https://html.spec.whatwg.org/multipage/workers.html#worker-locations)
     const LOC = new WeakMap();
+    // (A redirect of the script moves the worker after this ran.)
+    const locationOf = (o) => {
+      brand(LOC, o);
+      const href = N.workerUrl();
+      let parsed = LOC.get(o);
+      if (parsed.href !== href) {
+        parsed = { href, url: new URL(href) };
+        LOC.set(o, parsed);
+      }
+      return parsed.url;
+    };
     class WorkerLocation {
-      constructor(token, href) { if (token !== KEY) illegal(); LOC.set(this, new URL(href)); }
-      get href() { return brand(LOC, this).href; }
-      get origin() { return brand(LOC, this).origin; }
-      get protocol() { return brand(LOC, this).protocol; }
-      get host() { return brand(LOC, this).host; }
-      get hostname() { return brand(LOC, this).hostname; }
-      get port() { return brand(LOC, this).port; }
-      get pathname() { return brand(LOC, this).pathname; }
-      get search() { return brand(LOC, this).search; }
-      get hash() { return brand(LOC, this).hash; }
-      toString() { return brand(LOC, this).href; }
+      constructor(token) { if (token !== KEY) illegal(); LOC.set(this, {}); }
+      get href() { return locationOf(this).href; }
+      get origin() { return locationOf(this).origin; }
+      get protocol() { return locationOf(this).protocol; }
+      get host() { return locationOf(this).host; }
+      get hostname() { return locationOf(this).hostname; }
+      get port() { return locationOf(this).port; }
+      get pathname() { return locationOf(this).pathname; }
+      get search() { return locationOf(this).search; }
+      get hash() { return locationOf(this).hash; }
+      toString() { return locationOf(this).href; }
     }
     tag(WorkerLocation, 'WorkerLocation');
     for (const k of ['href', 'origin', 'protocol', 'host', 'hostname', 'port', 'pathname', 'search', 'hash', 'toString']) {
       Object.defineProperty(WorkerLocation.prototype, k, Object.assign(Object.getOwnPropertyDescriptor(WorkerLocation.prototype, k), { enumerable: true }));
     }
-    const location = new WorkerLocation(KEY, workerUrl);
+    const location = new WorkerLocation(KEY);
 
     // WorkerNavigator (https://html.spec.whatwg.org/multipage/workers.html#workernavigator)
     class WorkerNavigator { constructor(token) { if (token !== KEY) illegal(); } }
@@ -892,7 +916,7 @@
     method(P, 'importScripts', function importScripts(...urls) {
       if (isModule) throw new TypeError("Failed to execute 'importScripts' on 'WorkerGlobalScope': Module scripts don't support importScripts().");
       const resolved = urls.map((u) => {
-        const text = String(u);
+        const text = N.trustedString(u, 'TrustedScriptURL', 'WorkerGlobalScope importScripts');
         try { return new URL(text, workerUrl).href; } catch (e) {
           throw fail(`Failed to execute 'importScripts' on 'WorkerGlobalScope': The URL '${text}' is invalid.`, 'SyntaxError');
         }
@@ -1080,7 +1104,13 @@
     if (name !== undefined) {
       job.reject(name === 'TypeError' ? new TypeError(message) : fail(message, name));
     } else {
-      job.resolve(snap ? regFor(snap) : undefined);
+      const known = snap && regById.has(snap[0]);
+      const reg = snap ? regFor(snap) : undefined;
+      job.resolve(reg);
+      // The page learns of the new worker once it has the registration.
+      if (reg && !known && REGS.get(reg).installing) {
+        N.queueTask(() => N.dispatch(reg, trustedEvent(new Event('updatefound'))));
+      }
     }
   };
 
@@ -1123,7 +1153,7 @@
         if (arguments.length < 1) throw new TypeError("Failed to execute 'register' on 'ServiceWorkerContainer': 1 argument required, but only 0 present.");
         options = options === undefined || options === null ? {} : options;
         let script;
-        const text = String(scriptURL);
+        const text = N.trustedString(scriptURL, 'TrustedScriptURL', 'ServiceWorkerContainer register');
         try { script = new URL(text, baseURL2()).href; } catch (e) {
           throw new TypeError(`Failed to register a ServiceWorker: The URL '${text}' is invalid.`);
         }
@@ -1440,7 +1470,7 @@
             if (r.bodyUsed) throw new TypeError('The response body is already used.');
             return r.arrayBuffer().then((body) => {
               N.swRespond(id, [r.status, r.statusText, flatHeaders(r.headers), body, r.url || request.url,
-                r.type === 'default' ? 'basic' : r.type, r.redirected]);
+                r.type === 'default' ? 'basic' : r.type, r.redirected, r]);
               s.handledResolve();
             });
           }).catch((e) => {

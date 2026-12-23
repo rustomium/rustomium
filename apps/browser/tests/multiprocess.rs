@@ -489,6 +489,7 @@ fn sandboxed_media_process_serves_its_renderer() {
     };
     assert!(host.media_pid().is_some(), "a separate OS process");
     assert!(client.send(RendererToMedia::Load {
+        csp: None,
         key,
         load: 1,
         url: "data:text/plain,not%20audio".into(),
@@ -621,6 +622,7 @@ fn sandboxed_media_process_decodes_h264_and_aac() {
     };
     assert!(host.media_pid().is_some(), "a separate OS process");
     assert!(client.send(RendererToMedia::Load {
+        csp: None,
         key,
         load: 1,
         url,

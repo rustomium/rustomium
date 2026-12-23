@@ -67,10 +67,20 @@ pub fn node_value(dom: &Dom, id: NodeId) -> Option<String> {
 }
 
 /// Sets an Attr node's value (through its owner element if any).
-pub fn set_attr_value(vm: &mut Vm, attr: NodeId, value: &str) {
+pub fn set_attr_value(vm: &mut Vm, attr: NodeId, value: &str) -> JsResult<()> {
     let (owner, ns, local) = with_dom(vm, |dom| match dom.data(attr) {
         NodeData::Attr(a) => (a.owner, a.namespace.clone(), a.local_name.to_string()),
         _ => (None, None, String::new()),
+    });
+    let trusted = match owner {
+        Some(el) => crate::trusted_types::attribute_text(vm, el, &ns, &local, value)?,
+        None => None,
+    };
+    let value = trusted.as_deref().unwrap_or(value);
+    // (The default policy may have moved it.)
+    let owner = with_dom(vm, |dom| match dom.data(attr) {
+        NodeData::Attr(a) => a.owner,
+        _ => None,
     });
     match owner {
         Some(el) => crate::dom::attrs::set_value_ns(vm, el, ns, None, &local, value),
@@ -80,6 +90,7 @@ pub fn set_attr_value(vm: &mut Vm, attr: NodeId, value: &str) {
             }
         }),
     }
+    Ok(())
 }
 
 /// "String replace all" with `text` within `parent`.
@@ -585,7 +596,7 @@ impl NodeMethods for Imp {
     fn set_node_value(vm: &mut Vm, this: NodeId, value: Option<String>) -> JsResult<()> {
         let value = value.unwrap_or_default();
         match with_dom(vm, |d| d.node_type(this)) {
-            NodeType::Attribute => set_attr_value(vm, this, &value),
+            NodeType::Attribute => set_attr_value(vm, this, &value)?,
             NodeType::Text | NodeType::Comment | NodeType::ProcessingInstruction => {
                 crate::dom::chardata::replace_data(vm, this, 0, u32::MAX, &value)?;
             }
@@ -600,7 +611,7 @@ impl NodeMethods for Imp {
         let value = value.unwrap_or_default();
         match with_dom(vm, |d| d.node_type(this)) {
             NodeType::DocumentFragment | NodeType::Element => string_replace_all(vm, this, &value),
-            NodeType::Attribute => set_attr_value(vm, this, &value),
+            NodeType::Attribute => set_attr_value(vm, this, &value)?,
             NodeType::Text | NodeType::Comment | NodeType::ProcessingInstruction => {
                 crate::dom::chardata::replace_data(vm, this, 0, u32::MAX, &value)?;
             }
@@ -698,6 +709,8 @@ impl NodeMethods for Imp {
                 }
             });
         }
+        crate::csp::cloned(vm, this, copy);
+        crate::trusted_types::scripts_cloned(vm, this, copy);
         crate::dom::custom_elements::after_clone(vm, copy);
         Ok(copy)
     }

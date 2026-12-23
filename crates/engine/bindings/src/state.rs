@@ -71,6 +71,8 @@ pub enum FrameLoad {
     Pending,
     /// The load failed.
     Failed,
+    /// The document may not be shown there (`frame-ancestors`).
+    Refused,
 }
 
 /// `sandbox` attribute flags of a nested browsing context.
@@ -136,6 +138,12 @@ pub struct WindowInfo {
     /// The window id of an out-of-process frame (0: the frame's document
     /// is in this renderer): its document runs in another process.
     pub remote: Cell<u64>,
+    /// The URL an out-of-process frame was last sent to from here (its own
+    /// navigations are not known).
+    pub remote_url: RefCell<String>,
+    /// It shows the error document of a refused navigation: any other
+    /// navigation loads something, also to another place of the same URL.
+    pub refused: Cell<bool>,
     /// An `<object>` whose data could not be shown as a document: it shows
     /// its fallback content, and its document is neither exposed nor
     /// rendered.
@@ -218,6 +226,9 @@ pub struct LoopState {
     /// by container element: the container's `name` attribute when it was
     /// set, and the name. A later change of the attribute takes over.
     pub frame_names: std::collections::HashMap<NodeId, (Option<String>, String)>,
+    /// When the resource each element is loading was requested, on the
+    /// high-resolution clock (resource timing).
+    pub load_starts: std::collections::HashMap<NodeId, f64>,
     /// Current host time in ms (set by the event loop).
     pub now: f64,
     /// The last value of the high-resolution clock (`performance.now()`,
@@ -320,6 +331,16 @@ pub struct LoopState {
     pub reported_errors: Vec<String>,
     /// Script elements whose "already started" flag is set.
     pub started_scripts: HashSet<NodeId>,
+    /// `moveBefore()` is moving a node (its insertion runs no scripts).
+    pub moving_nodes: bool,
+    /// The "script text" of script elements that got one from a trusted
+    /// source, where a policy asks (see [`crate::trusted_types`]).
+    pub(crate) trusted_scripts: std::collections::HashMap<NodeId, String>,
+    /// Script elements whose content a script changed, where a policy asks.
+    pub(crate) changed_scripts: HashSet<NodeId>,
+    /// An argument that came as a trusted value (its type and text), for
+    /// the sink it goes to.
+    pub(crate) trusted_argument: Option<(&'static str, String)>,
     /// Forms whose "firing submission events" flag is set (the `invalid`
     /// and `submit` events of a submission are being fired; a re-entrant
     /// submission of the same form does nothing).
@@ -331,6 +352,13 @@ pub struct LoopState {
     /// Requests that failed before reaching the embedder (delivered as a
     /// task).
     pub net_failures: Vec<(u64, String)>,
+    /// Integrity policies (see `integrity.rs`).
+    pub integrity: crate::integrity::PolicyState,
+    /// Content Security Policies (see `csp.rs`).
+    pub(crate) csp: crate::csp::CspState,
+    /// Reports on their way to observers and endpoints (see
+    /// `reporting.rs`).
+    pub(crate) reporting: crate::reporting::ReportingState,
     /// The focused element (`document.activeElement`).
     pub focused: Option<NodeId>,
     /// Bumped by the embedder when layout inputs other than the DOM change
@@ -388,7 +416,7 @@ pub(crate) struct LookupCaches {
     /// tests).
     pub(crate) document_names: RefCell<Option<crate::dom::idmap::IdMap>>,
     /// The `base` element that sets the document's base URL.
-    pub(crate) base: RefCell<Option<crate::view::BaseCache>>,
+    pub(crate) base: RefCell<Vec<crate::view::BaseCache>>,
 }
 
 /// The binding state of one JS runtime: the DOM arena, the windows and

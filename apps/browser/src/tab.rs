@@ -243,6 +243,9 @@ pub(crate) struct Tab {
     /// The body of a form submission for the next navigation (POST).
     /// Reloading or going back to the result re-requests it with GET.
     post: Option<(Vec<u8>, String)>,
+    /// What the redirects of the next navigation are checked against, if
+    /// it is to this URL (a page's policy on its form submissions).
+    navigation_guard: Option<(String, Box<rustomium_csp::Guard>)>,
     /// Renderer swaps after cross-site redirects in the current navigation
     /// (bounded, so sites redirecting to each other cannot loop forever).
     redirect_swaps: u8,
@@ -380,6 +383,7 @@ impl Tab {
             reset_scroll_for: None,
             last_scroll: (0.0, 0.0),
             post: None,
+            navigation_guard: None,
             redirect_swaps: 0,
             renderer_starts: 0,
             bypass_reload: false,
@@ -634,7 +638,11 @@ impl Tab {
                 url: url.to_owned(),
             },
         };
+        let guard = self.navigation_guard.take().filter(|(u, _)| *u == url);
         if let Some(r) = self.renderer_for(url) {
+            if let Some((url, csp)) = guard {
+                r.send(ToRenderer::NavigationGuard { url, csp });
+            }
             r.send(msg);
         }
     }
@@ -1274,6 +1282,9 @@ impl Tab {
                 if !self.frontend && allowed_page_navigation(&self.url, &url) {
                     out.push(TabUpdate::Open(url, disposition));
                 }
+            }
+            FromRenderer::NavigationGuard { url, csp } => {
+                self.navigation_guard = Some((url, csp));
             }
             FromRenderer::Navigate { url, replace } => {
                 if !self.frontend && allowed_page_navigation(&self.url, &url) {

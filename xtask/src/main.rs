@@ -27,7 +27,10 @@ mod wpt;
 mod wpt_input;
 mod wpt_media;
 mod wpt_py;
+mod wpt_security;
 mod wpt_serve;
+mod wpt_socket;
+mod wpt_sub;
 
 use std::process::{Command, ExitCode};
 

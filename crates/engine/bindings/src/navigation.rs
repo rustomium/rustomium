@@ -22,7 +22,7 @@ use crate::state::env;
 
 /// How a navigation reaches [`crate::view::navigate_with`] /
 /// [`crate::frames::navigate_frame_with`].
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct NavParams {
     /// `"auto"`, `"push"`, `"replace"` or `"reload"`.
     pub handling: &'static str,
@@ -39,6 +39,12 @@ pub struct NavParams {
     pub cross_document: bool,
     /// Started by the user (a trusted click on a link).
     pub user_initiated: bool,
+    /// The realm of the script that navigates a frame: `about:blank` gets
+    /// its origin (without one, the frame's parent's).
+    pub initiator: Option<oxide_js::vm::RealmId>,
+    /// What the redirects of a form submission are checked against
+    /// (`form-action`).
+    pub csp: Option<Box<crate::csp::Guard>>,
 }
 
 impl Default for NavParams {
@@ -49,6 +55,8 @@ impl Default for NavParams {
             source_element: None,
             post: false,
             hook: true,
+            initiator: None,
+            csp: None,
             cross_document: false,
             user_initiated: false,
         }
@@ -112,9 +120,6 @@ pub fn follow_link(vm: &mut Vm, node: NodeId, frame: Option<NodeId>) -> Option<S
     };
     let href = crate::rt::reflect::get_attr(vm, link, "href")?;
     let url = crate::dom::html::resolve_url(vm, link, &href);
-    if url.to_ascii_lowercase().starts_with("javascript:") {
-        return None;
-    }
     let target = crate::rt::reflect::get_attr(vm, link, "target").unwrap_or_default();
     let p = NavParams {
         source: "link",
@@ -123,6 +128,12 @@ pub fn follow_link(vm: &mut Vm, node: NodeId, frame: Option<NodeId>) -> Option<S
         ..NavParams::default()
     };
     let frame = frame.or_else(|| crate::dom::forms::target_frame(vm, link, &target));
+    if crate::javascript_url::is_one(&url) {
+        if !target.trim().eq_ignore_ascii_case("_blank") {
+            crate::javascript_url::navigate(vm, frame, &url, &p, false);
+        }
+        return None;
+    }
     if let Some(frame) = frame {
         crate::frames::navigate_frame_with(vm, frame, &url, &p);
         return None;

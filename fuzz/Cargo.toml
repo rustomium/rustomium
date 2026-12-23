@@ -19,6 +19,8 @@ libfuzzer-sys = "0.4.13"
 serde = { version = "1.0.229", features = ["derive"] }
 oxide-js = { path = "../crates/js/oxide-js" }
 oxide-js-wasm = { path = "../crates/js/js-wasm" }
+rustomium-csp = { path = "../crates/csp" }
+rustomium-url = { path = "../crates/url" }
 rustomium-dom = { path = "../crates/engine/dom" }
 rustomium-html-parser = { path = "../crates/engine/html-parser" }
 rustomium-ipc = { path = "../crates/ipc" }
@@ -141,6 +143,13 @@ path = "../crates/engine/media-native"
 [[bin]]
 name = "glsl_translate"
 path = "fuzz_targets/glsl_translate.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "csp_parse"
+path = "fuzz_targets/csp_parse.rs"
 test = false
 doc = false
 bench = false

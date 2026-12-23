@@ -13,7 +13,6 @@
   const then = P.prototype.then;
   const resolved = (v) => P.resolve(v);
   const apply = Reflect.apply;
-  const geval = G.eval;
   const Target = G.EventTarget;
   const MsgEvent = G.MessageEvent;
   const pending = new Map();
@@ -104,7 +103,7 @@
   N.setHook('hostEval', (id, source) => {
     let value;
     try {
-      value = geval(String(source));
+      value = N.eval(String(source));
     } catch (e) {
       N.call('eval', id, false, errorText(e));
       return true;

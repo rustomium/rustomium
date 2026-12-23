@@ -127,6 +127,10 @@ pub trait TreeSink {
     /// <https://html.spec.whatwg.org/multipage/parsing.html#create-an-element-for-the-token>
     fn create_element(&mut self, name: ElementName, attributes: Vec<NsAttribute>) -> Self::Handle;
 
+    /// The tag of `element`, which was just created, had an attribute twice
+    /// (a Content Security Policy does not trust its nonce).
+    fn had_duplicate_attributes(&mut self, _element: &Self::Handle) {}
+
     /// Creates a comment node.
     fn create_comment(&mut self, data: String) -> Self::Handle;
 

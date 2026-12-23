@@ -34,11 +34,14 @@ use std::process::ExitCode;
 use std::sync::Mutex;
 
 use rustomium_bindings::workers::storage_router::StorageRouter;
-use rustomium_script::{FetchId, FetchResponse, Host, Page, PageOptions};
+use rustomium_script::{
+    CorsSetting, FetchId, FetchResponse, Host, Page, PageOptions, ScriptOptions,
+};
 use serde_json::Value;
 
 use crate::report::{self, Options, Outcome};
 use crate::suites::{self, WPT};
+use crate::wpt_sub::{Escape, substitute};
 
 /// Directories run by default.
 const DIRS: &[&str] = &[
@@ -219,6 +222,11 @@ const DIRS: &[&str] = &[
 /// Interop focus areas outside them (see [`report::INTEROP_AREAS`]).
 /// Subdirectories named as in [`SKIP_DIRS`] hold helpers, not tests.
 const TREES: &[&str] = &[
+    // Subresource Integrity, `Integrity-Policy`, response signatures and
+    // `Unencoded-Digest`.
+    "subresource-integrity",
+    // Content Security Policy.
+    "content-security-policy",
     "css",
     "svg",
     "dom",
@@ -383,6 +391,8 @@ const WORKER_VARIANT_DIRS: &[&str] = &[
     "html/canvas/offscreen",
     "eventsource",
     "fetch/api",
+    "subresource-integrity",
+    "content-security-policy",
     "scheduler",
     "web-locks",
     "webcodecs",
@@ -448,9 +458,90 @@ const REPORTER: &str = r#"
 #[derive(Debug)]
 pub(crate) struct WptHost {
     pub(crate) root: PathBuf,
+    /// The page's URL.
+    pub(crate) url: String,
+    /// The page's agent, once it is there (its service workers).
+    pub(crate) agent: AgentSlot,
+}
+
+/// The agent of a page that is made after its host.
+pub(crate) type AgentSlot =
+    std::rc::Rc<std::cell::OnceCell<std::rc::Rc<rustomium_bindings::workers::AgentContext>>>;
+
+/// The policies of a response.
+fn policies_of(served: &crate::wpt_serve::Served) -> rustomium_bindings::policies::Policies {
+    rustomium_bindings::policies::Policies::from_headers(&served.url, &|name| served.combined(name))
+}
+
+/// What a service worker answered to the request of a script.
+enum FromWorker {
+    /// Nothing the page may run.
+    Failed,
+    /// The script.
+    Text(String),
+    /// The opaque response to a request of this URL.
+    Opaque(String),
 }
 
 impl WptHost {
+    /// Asks the service worker that controls the document at
+    /// `options.client`, if any, for a script (as the renderer does):
+    /// `None` when the network is to be asked.
+    fn ask_worker(&self, url: &str, options: ScriptOptions<'_>) -> Option<FromWorker> {
+        use rustomium_bindings::workers::service::ServiceWorkers;
+        let agent = self.agent.get().filter(|_| url.starts_with("http"))?;
+        let registry = ServiceWorkers::of(&agent.cluster());
+        let inbox = agent.inbox.id();
+        let (version, client) = if options.client == self.url {
+            let client = registry.client_id_of_agent(inbox).unwrap_or_default();
+            (registry.controller_of_agent(inbox)?, client)
+        } else {
+            let (client, version) = registry.client_of_agent_url(inbox, options.client)?;
+            (version?, client)
+        };
+        let request = rustomium_script::NetRequest {
+            method: "GET".into(),
+            url: url.to_owned(),
+            mode: match options.cors {
+                CorsSetting::NoCors => "no-cors",
+                _ => "cors",
+            }
+            .into(),
+            credentials: match options.cors {
+                CorsSetting::Anonymous => "same-origin",
+                _ => "include",
+            }
+            .into(),
+            integrity: options.integrity.to_owned(),
+            ..Default::default()
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        let requested = request.url.clone();
+        let answer = Box::new(move |r| {
+            let _ = tx.send(r);
+        });
+        registry.dispatch_fetch(version, request, client, false, answer);
+        let answer = rx.recv_timeout(std::time::Duration::from_secs(5)).ok()??;
+        let Ok(r) = answer else {
+            return Some(FromWorker::Failed);
+        };
+        if rustomium_bindings::csp::answer_refused(options.csp, &requested, &r) {
+            return Some(FromWorker::Failed);
+        }
+        if r.kind == "opaque" {
+            return Some(match options.cors {
+                CorsSetting::NoCors => FromWorker::Opaque(r.source),
+                _ => FromWorker::Failed,
+            });
+        }
+        let intact = rustomium_bindings::integrity::matches(options.integrity, &r.body);
+        Some(if (200..300).contains(&r.status) && intact {
+            FromWorker::Text(String::from_utf8_lossy(&r.body).into_owned())
+        } else {
+            FromWorker::Failed
+        })
+    }
+
     pub(crate) fn path_for(&self, url: &str) -> Option<PathBuf> {
         // Every `*.web-platform.test` origin (other subdomains and ports
         // stand in for cross-origin servers) serves the checkout.
@@ -483,6 +574,16 @@ impl WptHost {
     }
 }
 
+/// <https://fetch.spec.whatwg.org/#should-response-to-request-be-blocked-due-to-mime-type?>
+fn blocked_script_type(content_type: &str) -> bool {
+    let essence = content_type.split(';').next().unwrap_or("").trim();
+    let essence = essence.to_ascii_lowercase();
+    ["audio/", "image/", "video/"]
+        .iter()
+        .any(|t| essence.starts_with(t))
+        || essence == "text/csv"
+}
+
 impl Host for WptHost {
     fn fetch(&mut self, url: &str, _id: FetchId) -> FetchResponse {
         let path = url.split(['?', '#']).next().unwrap_or(url);
@@ -501,63 +602,178 @@ impl Host for WptHost {
             .path_for(url)
             .and_then(|p| std::fs::read_to_string(p).ok())
         {
-            Some(s) if path.contains(".sub.") => FetchResponse::Ready(substitute(&s, path)),
+            Some(s) if path.contains(".sub.") => {
+                FetchResponse::Ready(substitute(&s, url, Escape::for_path(path)))
+            }
             Some(s) => FetchResponse::Ready(s),
             None => FetchResponse::Failed,
         }
     }
 
+    fn fetch_script(
+        &mut self,
+        url: &str,
+        id: FetchId,
+        options: ScriptOptions<'_>,
+    ) -> FetchResponse {
+        let path = url.split(['?', '#']).next().unwrap_or(url);
+        // (What the runner replaces is no resource of the server.)
+        if path.ends_with("/resources/testharnessreport.js") {
+            return self.fetch(url, id);
+        }
+        let worker = self.ask_worker(url, options);
+        let url = match &worker {
+            None => url,
+            Some(FromWorker::Failed) => return FetchResponse::Failed,
+            Some(FromWorker::Text(text)) => return FetchResponse::Ready(text.clone()),
+            Some(FromWorker::Opaque(url)) => url,
+        };
+        match crate::wpt_serve::subresource(
+            &self.root,
+            options.origin,
+            url,
+            options.cors,
+            options.integrity,
+            options.csp,
+            if options.kind == rustomium_script::ModuleType::Json {
+                "application/json,*/*;q=0.5"
+            } else {
+                "*/*"
+            },
+        ) {
+            // "Should response to request be blocked due to its MIME type?"
+            Some(s)
+                if match options.kind {
+                    rustomium_script::ModuleType::Json => {
+                        rustomium_script::workers::is_json_mime(&s.content_type())
+                    }
+                    rustomium_script::ModuleType::Text => true,
+                    rustomium_script::ModuleType::Script => !blocked_script_type(&s.content_type()),
+                } =>
+            {
+                FetchResponse::Ready(String::from_utf8_lossy(&s.body).into_owned())
+            }
+            _ => FetchResponse::Failed,
+        }
+    }
+
     fn fetch_frame(&mut self, url: &str, id: FetchId) -> FetchResponse {
-        // `dom/nodes/encoding.py?label=…` (Python, emulated): a document
-        // declaring the label in `<meta charset>`, decoded as a renderer
-        // would (the encoding becomes `document.characterSet`).
-        let (path, query) = url
-            .split('#')
-            .next()
-            .unwrap_or(url)
-            .split_once('?')
-            .unwrap_or((url, ""));
+        self.fetch_frame_with(url, id, rustomium_script::FrameOptions::default())
+    }
+
+    fn fetch_frame_with(
+        &mut self,
+        url: &str,
+        id: FetchId,
+        options: rustomium_script::FrameOptions,
+    ) -> FetchResponse {
+        let path = url.split(['?', '#']).next().unwrap_or(url);
         if path.ends_with("/dom/nodes/encoding.py") {
-            let label = query
-                .split('&')
-                .find_map(|p| p.strip_prefix("label="))
-                .map(crate::wpt_serve::percent_decode)
-                .unwrap_or_default();
-            let escaped = label
-                .replace('&', "&amp;")
-                .replace('<', "&lt;")
-                .replace('>', "&gt;")
-                .replace('"', "&quot;")
-                .replace('\'', "&#x27;");
-            let bytes = format!("<!doctype html><meta charset=\"{escaped}\">").into_bytes();
-            let sniffed = rustomium_renderer::encoding::sniff_html(&bytes, None);
-            let (text, _, _) = sniffed.encoding.decode(&bytes);
-            return FetchResponse::Document(Box::new(rustomium_script::FrameDocument {
-                encoding: (sniffed.encoding != encoding_rs::UTF_8).then(|| sniffed.encoding.name()),
-                ..rustomium_script::FrameDocument::new(url, text.into_owned())
-            }));
+            return encoding_document(url);
+        }
+        let guard = options.csp.as_deref();
+        let Some(served) = crate::wpt_serve::serve_page(&self.root, &self.url, url, guard) else {
+            return self.fetch(url, id);
+        };
+        if served.refused {
+            return FetchResponse::Failed;
+        }
+        let policies = policies_of(&served);
+        // (`frame-ancestors` replaces it: the page checks that.)
+        if !policies.csp.overrides_frame_options()
+            && let Some(value) = served.header("x-frame-options")
+        {
+            let value = value.trim().to_ascii_lowercase();
+            let top = crate::wpt_serve::origin_of(&self.url);
+            let same = crate::wpt_serve::origin_of(&served.url) == top;
+            if value == "deny" || (value == "sameorigin" && !same) {
+                return FetchResponse::Failed;
+            }
+        }
+        let html = served.content_type().starts_with("text/html");
+        if policies.is_empty() && !html {
+            return self.fetch(url, id);
         }
         // HTML documents in a legacy encoding (`<meta charset>`) are decoded
         // with it, which becomes the frame document's encoding.
-        if (path.ends_with(".html") || path.ends_with(".htm"))
-            && !path.contains(".sub.")
-            && let Some(bytes) = self.path_for(url).and_then(|p| std::fs::read(p).ok())
-            && let (text, Some(encoding)) = decode_html(&bytes)
-        {
-            return FetchResponse::Document(Box::new(rustomium_script::FrameDocument {
-                encoding: Some(encoding),
-                ..rustomium_script::FrameDocument::new(url, text)
-            }));
-        }
-        self.fetch(url, id)
+        let (text, encoding) = match charset_of(&served) {
+            Some(charset) => {
+                let (text, _, _) = charset.decode(&served.body);
+                let other = charset != encoding_rs::UTF_8;
+                (text.into_owned(), other.then(|| charset.name()))
+            }
+            None if html => decode_html(&served.body),
+            None => (String::from_utf8_lossy(&served.body).into_owned(), None),
+        };
+        let fragment = url.split_once('#').map(|(_, f)| f);
+        let url = match fragment {
+            Some(f) if !served.url.contains('#') => format!("{}#{f}", served.url),
+            _ => served.url,
+        };
+        FetchResponse::Document(Box::new(rustomium_script::FrameDocument {
+            policies,
+            encoding,
+            content_type: html.then(|| "text/html".to_owned()),
+            ..rustomium_script::FrameDocument::new(url, text)
+        }))
     }
 
     fn fetch_sync(&mut self, url: &str) -> Option<String> {
-        match self.fetch(url, FetchId(0)) {
+        let origin = crate::wpt_serve::origin_of(&self.url).unwrap_or_default();
+        let client = self.url.clone();
+        self.fetch_script_sync(
+            url,
+            ScriptOptions {
+                origin: &origin,
+                client: &client,
+                kind: rustomium_script::ModuleType::Script,
+                cors: CorsSetting::Anonymous,
+                integrity: "",
+                csp: None,
+            },
+        )
+    }
+
+    fn fetch_script_sync(&mut self, url: &str, options: ScriptOptions<'_>) -> Option<String> {
+        match self.fetch_script(url, FetchId(0), options) {
             FetchResponse::Ready(s) => Some(s),
             _ => None,
         }
     }
+}
+
+/// `dom/nodes/encoding.py?label=…` (Python, emulated): a document declaring
+/// the label in `<meta charset>`, decoded as a renderer would (the encoding
+/// becomes `document.characterSet`).
+fn encoding_document(url: &str) -> FetchResponse {
+    let query = url.split('#').next().unwrap_or(url);
+    let query = query.split_once('?').map_or("", |(_, q)| q);
+    let label = query
+        .split('&')
+        .find_map(|p| p.strip_prefix("label="))
+        .map(crate::wpt_serve::percent_decode)
+        .unwrap_or_default();
+    let escaped = label
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#x27;");
+    let bytes = format!("<!doctype html><meta charset=\"{escaped}\">").into_bytes();
+    let sniffed = rustomium_renderer::encoding::sniff_html(&bytes, None);
+    let (text, _, _) = sniffed.encoding.decode(&bytes);
+    FetchResponse::Document(Box::new(rustomium_script::FrameDocument {
+        encoding: (sniffed.encoding != encoding_rs::UTF_8).then(|| sniffed.encoding.name()),
+        ..rustomium_script::FrameDocument::new(url, text.into_owned())
+    }))
+}
+
+/// The encoding the `Content-Type` of a response names.
+fn charset_of(served: &crate::wpt_serve::Served) -> Option<&'static encoding_rs::Encoding> {
+    let content_type = served.header("content-type")?.to_ascii_lowercase();
+    let (_, charset) = content_type.split_once("charset=")?;
+    let charset = charset.split(';').next()?.trim().trim_matches(['"', '\'']);
+    encoding_rs::Encoding::for_label(charset.as_bytes())
 }
 
 /// The text of an HTML file and, when it declares a legacy encoding (a BOM
@@ -579,53 +795,6 @@ fn decode_html(bytes: &[u8]) -> (String, Option<&'static str>) {
         );
     }
     (String::from_utf8_lossy(bytes).into_owned(), None)
-}
-
-/// wptserve's `.sub.` template substitution (the subset tests here use).
-pub(crate) fn substitute(source: &str, url: &str) -> String {
-    let https = url.starts_with("https:");
-    let (scheme, port) = if https {
-        ("https", "8443")
-    } else {
-        ("http", "8000")
-    };
-    let path = url
-        .split_once("://")
-        .and_then(|(_, r)| r.find('/').map(|i| &r[i..]))
-        .unwrap_or("/");
-    let path = path.split(['?', '#']).next().unwrap_or(path);
-    let pairs = [
-        ("{{location[scheme]}}", scheme.to_owned()),
-        ("{{location[host]}}", format!("web-platform.test:{port}")),
-        ("{{location[port]}}", port.to_owned()),
-        ("{{location[path]}}", path.to_owned()),
-        ("{{host}}", "web-platform.test".to_owned()),
-        ("{{domains[www]}}", "www.web-platform.test".to_owned()),
-        ("{{domains[www1]}}", "www1.web-platform.test".to_owned()),
-        ("{{domains[www2]}}", "www2.web-platform.test".to_owned()),
-        (
-            "{{hosts[alt][www]}}",
-            "www.not-web-platform.test".to_owned(),
-        ),
-        ("{{hosts[alt][]}}", "not-web-platform.test".to_owned()),
-        (
-            "{{hosts[alt][www1]}}",
-            "www1.not-web-platform.test".to_owned(),
-        ),
-        ("{{hosts[][www]}}", "www.web-platform.test".to_owned()),
-        ("{{hosts[][www1]}}", "www1.web-platform.test".to_owned()),
-        ("{{hosts[][www2]}}", "www2.web-platform.test".to_owned()),
-        ("{{hosts[][]}}", "web-platform.test".to_owned()),
-        ("{{domains[]}}", "web-platform.test".to_owned()),
-        ("{{ports[http][0]}}", "8000".to_owned()),
-        ("{{ports[http][1]}}", "8001".to_owned()),
-        ("{{ports[https][0]}}", "8443".to_owned()),
-    ];
-    let mut out = source.to_owned();
-    for (k, v) in pairs {
-        out = out.replace(k, &v);
-    }
-    out
 }
 
 #[derive(Debug)]
@@ -816,7 +985,9 @@ fn wrapper_for_js(rel: &str, source: &str) -> Option<String> {
         html.push_str("<meta name=timeout content=long>\n");
     }
     // As wptserve generates it.
-    html.push_str("<script>\nself.GLOBAL = { isWindow: function() { return true; }, isWorker: function() { return false; }, isShadowRealm: function() { return false; } };\n</script>\n");
+    if rel.ends_with(".any.js") {
+        html.push_str("<script>\nself.GLOBAL = { isWindow: function() { return true; }, isWorker: function() { return false; }, isShadowRealm: function() { return false; } };\n</script>\n");
+    }
     html.push_str("<script src=\"/resources/testharness.js\"></script>\n");
     html.push_str("<script src=\"/resources/testharnessreport.js\"></script>\n");
     for s in scripts {
@@ -970,30 +1141,6 @@ pub(crate) fn any_worker_script(root: &Path, url_path: &str) -> Option<String> {
     Some(out)
 }
 
-/// The value of a `?pipe=header(name,value)` wptserve pipe in `url`.
-fn pipe_header(url: &str, name: &str) -> Option<String> {
-    let q = url.split_once('?')?.1.split('#').next()?;
-    q.split('&')
-        .filter_map(|part| part.strip_prefix("pipe="))
-        .flat_map(|p| {
-            p.replace("%20", " ")
-                .replace("%2C", ",")
-                .replace("%2F", "/")
-                .replace("%3A", ":")
-                .replace("%7C", "|")
-                .split('|')
-                .map(str::to_owned)
-                .collect::<Vec<_>>()
-        })
-        .find_map(|pipe| {
-            let args = pipe.strip_prefix("header(")?.strip_suffix(')')?.to_owned();
-            let (k, v) = args.split_once(',')?;
-            k.trim()
-                .eq_ignore_ascii_case(name)
-                .then(|| v.trim().to_owned())
-        })
-}
-
 /// Serves the checkout to worker threads (scripts, `importScripts()`,
 /// module imports, `fetch()`/XHR), like `WptHost` does for the page.
 #[derive(Debug)]
@@ -1006,15 +1153,6 @@ struct WptWorkerEnv {
     jobs: std::sync::Arc<crate::wpt_serve::WptJobs>,
 }
 
-impl WptWorkerEnv {
-    /// (final URL, content type, body) of a URL, or `None` (404).
-    fn load(&self, url: &str) -> Option<(String, String, Vec<u8>)> {
-        let served = crate::wpt_serve::serve(&self.root, url)?;
-        let ct = served.content_type();
-        Some((served.url, ct, served.body))
-    }
-}
-
 impl rustomium_bindings::workers::WorkerEnvironment for WptWorkerEnv {
     fn media_jobs(&self) -> Option<std::sync::Arc<dyn rustomium_bindings::mediajobs::MediaJobs>> {
         let jobs: std::sync::Arc<dyn rustomium_bindings::mediajobs::MediaJobs> = self.jobs.clone();
@@ -1025,20 +1163,47 @@ impl rustomium_bindings::workers::WorkerEnvironment for WptWorkerEnv {
         &self,
         request: &rustomium_bindings::workers::ScriptRequest,
     ) -> Result<rustomium_bindings::workers::ScriptResponse, String> {
-        let (url, content_type, body) = self
-            .load(&request.url)
-            .ok_or_else(|| format!("404 {}", request.url))?;
-        let content_type = content_type
+        use rustomium_bindings::workers::ScriptDestination;
+        // As the renderer: main scripts are same-origin requests, module
+        // imports use CORS and `importScripts()` is no-cors.
+        let mode = match request.destination {
+            ScriptDestination::Script if !request.module => "no-cors",
+            ScriptDestination::Script
+            | ScriptDestination::Json
+            | ScriptDestination::Text
+            | ScriptDestination::AudioWorklet => "cors",
+            _ => "same-origin",
+        };
+        let mut headers = Vec::new();
+        if request.destination == ScriptDestination::ServiceWorker {
+            headers.push(("service-worker".to_owned(), "script".to_owned()));
+        }
+        let served = crate::wpt_serve::worker_script(
+            &self.root,
+            &request.origin,
+            &rustomium_script::NetRequest {
+                method: "GET".into(),
+                url: request.url.clone(),
+                mode: mode.into(),
+                credentials: request.credentials.clone(),
+                headers,
+                csp: request.csp.clone(),
+                ..Default::default()
+            },
+        )?;
+        let content_type = served
+            .content_type()
             .split(';')
             .next()
             .unwrap_or("")
             .trim()
             .to_ascii_lowercase();
         Ok(rustomium_bindings::workers::ScriptResponse {
-            url,
+            service_worker_allowed: served.header("service-worker-allowed").map(str::to_owned),
+            policies: policies_of(&served),
+            body: String::from_utf8_lossy(&served.body).into_owned(),
+            url: served.url,
             content_type,
-            body: String::from_utf8_lossy(&body).into_owned(),
-            service_worker_allowed: pipe_header(&request.url, "service-worker-allowed"),
         })
     }
 
@@ -1048,6 +1213,14 @@ impl rustomium_bindings::workers::WorkerEnvironment for WptWorkerEnv {
         request: rustomium_script::NetRequest,
     ) -> Result<rustomium_script::NetResponse, String> {
         crate::wpt_serve::as_result(crate::wpt_serve::respond(&self.root, client_url, &request))
+    }
+
+    fn websocket_connect(
+        &self,
+        request: rustomium_bindings::websocket::SocketRequest,
+        sink: rustomium_bindings::websocket::SocketSink,
+    ) -> Result<Box<dyn rustomium_bindings::websocket::SocketHandle>, String> {
+        crate::wpt_socket::connect(&request, sink)
     }
 
     fn storage(&self) -> Option<std::rc::Rc<dyn rustomium_storage::StorageBackend>> {
@@ -1147,7 +1320,7 @@ fn collect_dir(root: &Path, dir: &str, opts: &Options) -> Result<(Vec<Job>, usiz
                     continue;
                 }
                 let (html, _) = decode_html(&std::fs::read(&path).map_err(|e| e.to_string())?);
-                if !html.contains("testharness.js") {
+                if !has_testharness(&html) {
                     continue;
                 }
                 let variants = html_variants(&html);
@@ -1186,6 +1359,15 @@ fn collect_dir(root: &Path, dir: &str, opts: &Options) -> Result<(Vec<Job>, usiz
     Ok((jobs, skipped))
 }
 
+/// Whether a page loads the harness (its text may just tell of it).
+fn has_testharness(html: &str) -> bool {
+    html.match_indices("testharness.js").any(|(at, _)| {
+        let before = &html[..at];
+        let tag = before.rfind('<').map(|i| &before[i + 1..]);
+        tag.is_some_and(|t| t.get(..6).is_some_and(|n| n.eq_ignore_ascii_case("script")))
+    })
+}
+
 /// The subtest results of one test file (by job index).
 type FileResults = (usize, Vec<(String, Outcome)>);
 
@@ -1214,17 +1396,32 @@ fn run_test(root: &Path, job: &Job) -> Vec<(String, Outcome)> {
     let view = std::rc::Rc::new(crate::wpt_serve::WptView::new(root, &page_url));
     view.preload_font_faces(&job.html);
     let view_host: std::rc::Rc<dyn rustomium_script::ViewHost> = view.clone();
+    let agent = AgentSlot::default();
     let mut page = Page::new(PageOptions {
         url: format!("{origin}/{}", job.id),
         scripting: true,
         host: Box::new(WptHost {
             root: root.to_path_buf(),
+            url: page_url.clone(),
+            agent: agent.clone(),
         }),
         console_to_stderr: std::env::var_os("WPT_LOG").is_some(),
         view: Some(view_host),
     });
+    let _ = agent.set(page.agent().clone());
     page.use_real_time_timers();
     view.set_env(page.env());
+    crate::wpt_serve::reset_cookies();
+    let served = crate::wpt_serve::page_headers(root, &page_url);
+    if !served.headers.is_empty() {
+        let document = page.with_dom(|_, d| d);
+        rustomium_bindings::policies::set_policies(
+            page.env(),
+            Some(document),
+            policies_of(&served),
+        );
+        page.with_vm(rustomium_bindings::csp::sandbox_page);
+    }
     // `test_driver.get_computed_role/label` (see `wpt_serve::serve`).
     if std::env::var_os("WPT_NO_AX").is_none() {
         page.with_vm(rustomium_bindings::accessibility::install_test_hooks);
@@ -1270,10 +1467,15 @@ fn run_test(root: &Path, job: &Job) -> Vec<(String, Outcome)> {
     } else {
         None
     };
+    // (A `charset` of the headers goes before the page's own.)
+    let named = charset_of(&served);
+    let reread = named.and_then(|e| Some((e, std::fs::read(root.join(path)).ok()?)));
+    let decoded = reread.map(|(e, bytes)| e.decode(&bytes).0.into_owned());
+    let source = decoded.as_ref().unwrap_or(&job.html);
     let html = if path.contains(".sub.") {
-        substitute(&job.html, &format!("{origin}/{}", job.id))
+        substitute(source, &page_url, Escape::for_path(path))
     } else {
-        job.html.clone()
+        source.clone()
     };
     // The screen (`device-*` media features) is the same for the page and
     // its frames: the top-level viewport, which is also what `screen`
@@ -1282,7 +1484,9 @@ fn run_test(root: &Path, job: &Job) -> Vec<(String, Outcome)> {
     // `load` waits for the images found once parsing is done.
     page.set_load_delayed(true);
     // A test in a legacy encoding (decoded with it when collected).
-    if ct.is_none()
+    if let Some(encoding) = named {
+        page.set_encoding(encoding.name());
+    } else if ct.is_none()
         && let (_, Some(encoding)) = decode_html(html.as_bytes())
     {
         page.set_encoding(encoding);
@@ -1711,6 +1915,7 @@ pub(crate) fn drive(
         }
         let busy = delivered || view.waiting();
         if busy
+            && !(last_frame.is_none() && view.render_blocked())
             && page.has_animation_frame_callbacks()
             && last_frame_real.elapsed() >= std::time::Duration::from_secs_f64(FRAME_MS / 1000.0)
             && {
@@ -1744,6 +1949,9 @@ pub(crate) fn drive(
             let caught_up = (from + since.elapsed().as_secs_f64() * 1000.0).min(max_ms);
             if let Some(t) = page
                 .next_timer_due()
+                .into_iter()
+                .chain(view.next_held())
+                .reduce(f64::min)
                 .filter(|t| *t <= caught_up && !view.waiting_for_worker())
             {
                 page.set_time(t.max(now));
@@ -1768,7 +1976,10 @@ pub(crate) fn drive(
                 .filter(|t| t.is_finite())
                 .map(|t| t.max(next_frame(last_frame, now)))
         };
-        let timer = page.next_timer_due();
+        let timer = match (page.next_timer_due(), view.next_held()) {
+            (Some(t), Some(h)) => Some(t.min(h)),
+            (t, h) => t.or(h),
+        };
         // Animation frames are only run until the harness reported (pages
         // that animate forever would otherwise run to `max_ms`).
         console.extend(page.take_console());

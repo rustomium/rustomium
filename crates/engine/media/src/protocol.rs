@@ -463,6 +463,10 @@ pub enum RendererToMedia {
         /// `url` is a `MediaSource` object URL: nothing is fetched, the
         /// page appends the media ([`RendererToMedia::Mse`]).
         mse: bool,
+        /// What redirects are checked against (the document's Content
+        /// Security Policy).
+        #[serde(default)]
+        csp: Option<Box<rustomium_csp::Guard>>,
     },
     /// Play a `MediaStream` (`srcObject`) as load `load`: live media, no
     /// duration, not seekable (replaces whatever the player had).
@@ -1362,6 +1366,7 @@ mod tests {
             video: false,
             play: false,
             mse: false,
+            csp: None,
         };
         assert!(load("https://example.com/a.mp3").validate().is_ok());
         assert!(load("data:audio/wav;base64,AAAA").validate().is_ok());

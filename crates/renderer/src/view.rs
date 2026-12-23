@@ -16,7 +16,7 @@ use rustomium_dom::{Dom, NodeId};
 use rustomium_net::NetClient;
 use rustomium_script::{
     ElementMetrics, FetchId, FetchResponse, Host, NavigationRequest, NetRequest, NetResponse,
-    ScrollSnap, ScrollStyle, ViewHost, ViewportInfo,
+    ScriptOptions, ScrollSnap, ScrollStyle, ViewHost, ViewportInfo,
 };
 use rustomium_url::Url;
 
@@ -48,7 +48,7 @@ pub(crate) struct Outbox {
     /// A script registered a font (`FontFace`): restyle and relayout.
     pub(crate) fonts_changed: bool,
     /// Frame documents to load (`<iframe src>`).
-    pub(crate) frames: Vec<(FetchId, String)>,
+    pub(crate) frames: Vec<(FetchId, String, rustomium_script::FrameOptions)>,
     /// Text (and HTML) to put on the system clipboard.
     pub(crate) clipboard_write: Option<(String, Option<String>)>,
     /// `navigator.clipboard.write()` data for the browser.
@@ -86,9 +86,15 @@ impl Outbox {
 pub(crate) struct ScriptFetch {
     pub(crate) id: FetchId,
     pub(crate) url: String,
+    /// The origin of the document that asks for it.
+    pub(crate) origin: String,
+    /// What it is.
+    pub(crate) kind: rustomium_script::ModuleType,
     pub(crate) cors: rustomium_script::CorsSetting,
     /// Its integrity metadata (empty: none).
     pub(crate) integrity: String,
+    /// What its redirects are checked against.
+    pub(crate) csp: Option<Box<rustomium_bindings::csp::Guard>>,
 }
 
 /// A media element's request for its player.
@@ -218,8 +224,17 @@ fn script_allowed(document: &Url, url: &Url) -> bool {
 /// `None` also if it does not match its integrity metadata (if not empty).
 fn data_script(url: &Url, integrity: &str) -> Option<String> {
     let d = rustomium_net::data_url::process(url)?;
-    rustomium_bindings::integrity::check(integrity, "data:", false, &d.body).ok()?;
-    Some(String::from_utf8_lossy(&d.body).into_owned())
+    rustomium_bindings::integrity::matches(integrity, &d.body)
+        .then(|| String::from_utf8_lossy(&d.body).into_owned())
+}
+
+/// The destination of a script, or of a JSON module.
+pub(crate) fn script_destination(kind: rustomium_script::ModuleType) -> rustomium_net::Destination {
+    match kind {
+        rustomium_script::ModuleType::Json => rustomium_net::Destination::Json,
+        rustomium_script::ModuleType::Text => rustomium_net::Destination::Text,
+        rustomium_script::ModuleType::Script => rustomium_net::Destination::Script,
+    }
 }
 
 /// Marks a step of a script fetch in the performance trace (requested by
@@ -245,16 +260,28 @@ pub(crate) struct ScriptHost {
 
 impl Host for ScriptHost {
     fn fetch(&mut self, url: &str, id: FetchId) -> FetchResponse {
-        self.fetch_script(url, id, rustomium_script::CorsSetting::NoCors, "")
+        let origin = self.document.origin().ascii_serialization();
+        self.fetch_script(
+            url,
+            id,
+            ScriptOptions {
+                origin: &origin,
+                client: &self.document.href(),
+                kind: rustomium_script::ModuleType::Script,
+                cors: rustomium_script::CorsSetting::NoCors,
+                integrity: "",
+                csp: None,
+            },
+        )
     }
 
     fn fetch_script(
         &mut self,
         url: &str,
         id: FetchId,
-        cors: rustomium_script::CorsSetting,
-        integrity: &str,
+        options: ScriptOptions<'_>,
     ) -> FetchResponse {
+        let integrity = options.integrity;
         match Url::parse(url) {
             Ok(u) if u.scheme() == "data" => match data_script(&u, integrity) {
                 Some(src) => FetchResponse::Ready(src),
@@ -265,8 +292,11 @@ impl Host for ScriptHost {
                 self.outbox.borrow_mut().scripts.push(ScriptFetch {
                     id,
                     url: u.href(),
-                    cors,
+                    origin: options.origin.to_owned(),
+                    kind: options.kind,
+                    cors: options.cors,
                     integrity: integrity.to_owned(),
+                    csp: options.csp.map(|g| Box::new(g.clone())),
                 });
                 FetchResponse::Pending(id)
             }
@@ -275,10 +305,22 @@ impl Host for ScriptHost {
     }
 
     fn fetch_sync(&mut self, url: &str) -> Option<String> {
-        self.fetch_sync_with_integrity(url, "")
+        let origin = self.document.origin().ascii_serialization();
+        self.fetch_script_sync(
+            url,
+            ScriptOptions {
+                origin: &origin,
+                client: &self.document.href(),
+                kind: rustomium_script::ModuleType::Script,
+                cors: rustomium_script::CorsSetting::Anonymous,
+                integrity: "",
+                csp: None,
+            },
+        )
     }
 
-    fn fetch_sync_with_integrity(&mut self, url: &str, integrity: &str) -> Option<String> {
+    fn fetch_script_sync(&mut self, url: &str, options: ScriptOptions<'_>) -> Option<String> {
+        let integrity = options.integrity;
         let u = Url::parse(url).ok()?;
         if u.scheme() == "data" {
             return data_script(&u, integrity);
@@ -290,28 +332,43 @@ impl Host for ScriptHost {
             "file" => crate::renderer::local_subresource_request(&self.document, &u)?,
             _ => {
                 let mut r = rustomium_net::FetchRequest::get(u.href())
-                    .with_destination(rustomium_net::Destination::Script);
+                    .with_destination(script_destination(options.kind));
                 if matches!(self.document.scheme(), "http" | "https") {
-                    // Module scripts (the synchronous path) use CORS.
-                    r.origin = Some(self.document.origin().ascii_serialization());
-                    r.mode = rustomium_net::RequestMode::Cors;
-                    r.credentials = rustomium_net::CredentialsMode::SameOrigin;
+                    r.origin = Some(options.origin.to_owned());
                 }
-                r
+                crate::document::with_cors(r, options.cors)
+                    .with_integrity(integrity)
+                    .with_csp(options.csp.map(|g| Box::new(g.clone())))
             }
         };
-        let response = self.net.fetch(request).ok()?;
+        let response = crate::workers::fetch_sync(&self.net, options.client, request).ok()?;
         crate::loader::check_integrity(&response, integrity).ok()?;
+        if options.kind == rustomium_script::ModuleType::Json && !crate::loader::is_json(&response)
+        {
+            return None;
+        }
         // Module scripts are always UTF-8.
         response.ok().then(|| response.text())
     }
 
     fn fetch_frame(&mut self, url: &str, id: FetchId) -> FetchResponse {
+        self.fetch_frame_with(url, id, rustomium_script::FrameOptions::default())
+    }
+
+    fn fetch_frame_with(
+        &mut self,
+        url: &str,
+        id: FetchId,
+        options: rustomium_script::FrameOptions,
+    ) -> FetchResponse {
         // Loaded asynchronously by the renderer's loader (see
         // `Loader::fetch_frame`); frames share this renderer for now.
         match Url::parse(url) {
             Ok(u) if script_allowed(&self.document, &u) => {
-                self.outbox.borrow_mut().frames.push((id, u.href()));
+                self.outbox
+                    .borrow_mut()
+                    .frames
+                    .push((id, u.href(), options));
                 FetchResponse::Pending(id)
             }
             _ => FetchResponse::Failed,

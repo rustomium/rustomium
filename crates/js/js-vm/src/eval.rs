@@ -12,7 +12,7 @@ use oxide_js_parser::{EvalContext, Goal, ParseOptions};
 use crate::interp::{Frame, Outcome};
 use crate::object::{ObjectKind, RealmId};
 use crate::value::{JsStr, ObjRef, Value};
-use crate::vm::{ErrorType, JsResult, Throw, Vm};
+use crate::vm::{CodeGeneration, ErrorType, JsResult, Throw, Vm};
 
 /// Error from evaluating a script.
 #[derive(Debug, Clone)]
@@ -126,8 +126,9 @@ impl Vm {
             Some(last) if *last.path == *self.script_path => last.path.clone(),
             _ => Rc::from(self.script_path.as_str()),
         };
+        let start = self.script_start.take().unwrap_or((1, 1));
         self.scripts
-            .push(crate::module::ScriptRecord { realm, path });
+            .push(crate::module::ScriptRecord { realm, path, start });
         let r = &self.realms[realm as usize];
         let n = code.num_regs as usize;
         let frame = Frame {
@@ -164,10 +165,18 @@ impl Vm {
         src: Value,
         info: &Rc<EvalInfo>,
     ) -> JsResult<Value> {
-        let Value::String(s) = src else {
-            return Ok(src);
+        let (s, trusted) = match src {
+            Value::String(s) => (s, false),
+            _ => match self.code_like(&src) {
+                Some(s) => (s, true),
+                None => return Ok(src),
+            },
         };
         self.check_stack()?;
+        if let Some(allow) = self.code_generation_hook {
+            let realm = self.frames[fi].realm;
+            allow(self, realm, CodeGeneration::Eval(&s, trusted))?;
+        }
         let site = crate::codecache::eval_site(Some(info));
         let code = match self.code_cache.eval(&s, site) {
             Some(c) => c,
@@ -245,11 +254,30 @@ impl Vm {
 
     /// PerformEval for an indirect eval (`%eval%` called normally).
     pub fn indirect_eval(&mut self, src: &Value) -> JsResult<Value> {
-        let Value::String(s) = src else {
-            return Ok(src.clone());
+        let (s, trusted) = match src {
+            Value::String(s) => (s.clone(), false),
+            _ => match self.code_like(src) {
+                Some(s) => (s, true),
+                None => return Ok(src.clone()),
+            },
         };
+        if let Some(allow) = self.code_generation_hook {
+            allow(self, self.realm, CodeGeneration::Eval(&s, trusted))?;
+        }
+        self.indirect_eval_unchecked(&s)
+    }
+
+    /// HostGetCodeForEval, of an object.
+    fn code_like(&mut self, v: &Value) -> Option<JsStr> {
+        let hook = self.code_like_hook?;
+        matches!(v, Value::Object(_)).then(|| hook(self, v))?
+    }
+
+    /// [`Vm::indirect_eval`] of source the embedder vouches for:
+    /// [`Vm::code_generation_hook`] is not asked.
+    pub fn indirect_eval_unchecked(&mut self, src: &JsStr) -> JsResult<Value> {
         self.check_stack()?;
-        let code = self.compile_indirect_eval(s)?;
+        let code = self.compile_indirect_eval(src)?;
         self.run_indirect_eval(code, self.realm)
     }
 
@@ -259,6 +287,9 @@ impl Vm {
     /// holds the completion of running the code.
     pub fn shadow_realm_eval(&mut self, src: &JsStr, realm: RealmId) -> JsResult<JsResult<Value>> {
         self.check_stack()?;
+        if let Some(allow) = self.code_generation_hook {
+            allow(self, self.realm, CodeGeneration::Eval(src, false))?;
+        }
         let code = self.compile_indirect_eval(src)?;
         Ok(self.run_indirect_eval(code, realm))
     }
@@ -328,12 +359,21 @@ impl Vm {
         new_target: Option<ObjRef>,
     ) -> JsResult<Value> {
         let mut params = Vec::new();
-        let (param_args, body) = match args.split_last() {
-            Some((b, ps)) => (ps, self.to_string(b)?),
-            None => (&[][..], JsStr::empty()),
-        };
-        for p in param_args {
-            params.push(self.to_string(p)?.to_rust_string());
+        // (Code-like arguments are taken for what they stand for.)
+        let mut trusted = !args.is_empty();
+        let mut texts = Vec::with_capacity(args.len());
+        for a in args {
+            texts.push(match self.code_like(a) {
+                Some(s) => s,
+                None => {
+                    trusted = false;
+                    self.to_string(a)?
+                }
+            });
+        }
+        let body = texts.pop().unwrap_or_else(JsStr::empty);
+        for p in texts {
+            params.push(p.to_rust_string());
         }
         let p = params.join(",");
         let body = body.to_rust_string();
@@ -343,6 +383,10 @@ impl Vm {
             DynamicFunctionKind::Async => "async function",
             DynamicFunctionKind::AsyncGenerator => "async function*",
         };
+        if let Some(allow) = self.code_generation_hook {
+            let source = format!("({prefix} anonymous({p}\n) {{\n{body}\n}})");
+            allow(self, self.realm, CodeGeneration::Function(&source, trusted))?;
+        }
         // The parameters and body (not just the joined source: the checks
         // below depend on how it splits) identify the code.
         let key = format!("{prefix}:{}:{p}{body}", p.len());

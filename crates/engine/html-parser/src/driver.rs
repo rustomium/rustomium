@@ -2,7 +2,7 @@
 //!
 //! <https://html.spec.whatwg.org/multipage/parsing.html#overview-of-the-parsing-model>
 
-use crate::tokenizer::{HeldInput, RunOutcome, Tokenizer};
+use crate::tokenizer::{HeldInput, Position, RunOutcome, Tokenizer};
 use crate::tree_builder::{FragmentContext, TreeBuilder, TreeBuilderOptions, TreeSink};
 
 /// An HTML parser: a [`Tokenizer`] feeding a [`TreeBuilder`].
@@ -83,6 +83,11 @@ impl<S: TreeSink> HtmlParser<S> {
     pub fn write(&mut self, text: &str) -> RunOutcome {
         self.tokenizer.feed(text);
         self.resume()
+    }
+
+    /// The position of the text of the last `<script>`.
+    pub fn script_start(&self) -> Position {
+        self.tokenizer.script_start()
     }
 
     /// Whether the end-of-file token was processed.

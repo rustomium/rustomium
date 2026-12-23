@@ -288,7 +288,8 @@
   def(G, 'postMessage', {
     value: function postMessage(message, options, transfer) {
       if (arguments.length < 1) throw new TypeError("Failed to execute 'postMessage' on 'Window': 1 argument required");
-      postMessageTo(this, message, options, transfer);
+      // (A bare `postMessage(…)` has no `this`.)
+      postMessageTo(this ?? G, message, options, transfer);
     },
     writable: true,
   });
@@ -341,24 +342,34 @@
     return b;
   }
 
-  function locationWrapper(win) {
+  // The window of the browsing context of `win`, also once the context has
+  // navigated to a document with another one (a WindowProxy).
+  function follow(win) {
+    const frame = N.frameOf(win);
+    return () => {
+      if (frame !== undefined) win = N.windowOf(frame, win);
+      return win;
+    };
+  }
+
+  function locationWrapper(at) {
     const target = Object.create(null);
     const methods = {
-      replace: (url) => N.navigate(win, String(url), true),
+      replace: (url) => N.navigate(at(), String(url), true),
     };
     return new Proxy(target, {
       get(t, k) {
-        const w = accessible(win);
+        const w = accessible(at());
         if (w) return forward(w.location, k);
         if (k === 'replace') return methods.replace;
         if (SAFE_SYMBOLS.includes(k)) return undefined;
         throw blocked(k);
       },
       set(t, k, v) {
-        const w = accessible(win);
+        const w = accessible(at());
         if (w) return Reflect.set(w.location, k, v);
         if (k === 'href') {
-          N.navigate(win, String(v));
+          N.navigate(at(), String(v));
           return true;
         }
         throw blocked(k);
@@ -378,11 +389,12 @@
   function crossOriginWindow(win) {
     let p = wrappers.get(win);
     if (p) return p;
-    const loc = locationWrapper(win);
+    const at = follow(win);
+    const loc = locationWrapper(at);
     const fns = {
       postMessage: function postMessage(message, options, transfer) {
         if (arguments.length < 1) throw new TypeError("Failed to execute 'postMessage' on 'Window': 1 argument required");
-        postMessageTo(win, message, options, transfer);
+        postMessageTo(at(), message, options, transfer);
       },
       close() {},
       focus() {},
@@ -392,9 +404,9 @@
       window: () => p,
       self: () => p,
       frames: () => p,
-      length: () => N.count(win),
-      top: () => N.top(win),
-      parent: () => N.parent(win),
+      length: () => N.count(at()),
+      top: () => N.top(at()),
+      parent: () => N.parent(at()),
       opener: () => null,
       closed: () => false,
       location: () => loc,
@@ -402,34 +414,34 @@
     const target = Object.create(null);
     p = new Proxy(target, {
       get(t, k) {
-        const w = accessible(win);
+        const w = accessible(at());
         if (w) return forward(w, k);
         if (typeof k === 'string') {
           if (Object.prototype.hasOwnProperty.call(getters, k)) return getters[k]();
           if (Object.prototype.hasOwnProperty.call(fns, k)) return fns[k];
           if (/^(0|[1-9][0-9]*)$/.test(k)) {
-            const c = N.child(win, Number(k));
+            const c = N.child(at(), Number(k));
             if (c !== undefined) return c;
           }
           // Child frames by name are visible across origins.
-          const named = N.childNamed(win, k);
+          const named = N.childNamed(at(), k);
           if (named !== undefined) return named;
         }
         if (SAFE_SYMBOLS.includes(k)) return undefined;
         throw blocked(k);
       },
       set(t, k, v) {
-        const w = accessible(win);
+        const w = accessible(at());
         if (w) return Reflect.set(w, k, v);
         if (k === 'location') {
-          N.navigate(win, String(v));
+          N.navigate(at(), String(v));
           return true;
         }
         throw blocked(k);
       },
       has(t, k) {
         if (typeof k === 'string' && (k in getters || k in fns)) return true;
-        if (typeof k === 'string' && N.childNamed(win, k) !== undefined) return true;
+        if (typeof k === 'string' && N.childNamed(at(), k) !== undefined) return true;
         throw blocked(k);
       },
       ownKeys() { return Object.keys(getters).concat(Object.keys(fns)); },
@@ -437,7 +449,7 @@
         if (typeof k === 'string' && k in getters) return { get: getters[k], set: undefined, enumerable: false, configurable: true };
         if (typeof k === 'string' && k in fns) return { value: fns[k], writable: false, enumerable: false, configurable: true };
         if (typeof k === 'string') {
-          const named = N.childNamed(win, k);
+          const named = N.childNamed(at(), k);
           if (named !== undefined) return { value: named, writable: false, enumerable: false, configurable: true };
         }
         throw blocked(k);

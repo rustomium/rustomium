@@ -64,7 +64,9 @@ pub use object::{
 pub use oxide_js_gc::{CHUNK_SHIFT, CHUNK_WORDS, COMPACT_BIT, header as compact_header};
 pub use props::PropertyDescriptor;
 pub use value::{JsStr, ObjRef, PropertyKey, RawValue, Symbol, Value};
-pub use vm::{ArrayPart, DenseElems, ErrorType, GcHooks, GcMarker, Halt, JsResult, Throw, Vm};
+pub use vm::{
+    ArrayPart, CodeGeneration, DenseElems, ErrorType, GcHooks, GcMarker, Halt, JsResult, Throw, Vm,
+};
 
 /// Maximum string length in code units.
 pub const MAX_STRING_LEN: usize = (1 << 30) - 25;

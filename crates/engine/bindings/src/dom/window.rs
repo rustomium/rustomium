@@ -80,6 +80,51 @@ pub fn add_timer(
     push_timer(vm, callback, args, timeout, repeat, false)
 }
 
+/// "Timer initialization steps" on the global `this`: a string runs in its
+/// realm, if its policy allows it (0 if not).
+fn add_handler(
+    vm: &mut Vm,
+    this: ObjRef,
+    handler: unions::DomStringOrFunction,
+    arguments: Vec<Value>,
+    timeout: f64,
+    repeat: bool,
+) -> JsResult<u32> {
+    let mut text = match handler {
+        unions::DomStringOrFunction::Function(f) => {
+            return Ok(add_page_timer(vm, f, arguments, timeout, repeat));
+        }
+        unions::DomStringOrFunction::DomString(s) => s,
+    };
+    let env = env(vm);
+    let realm = crate::frames::window_for_global(&env, this).map_or(vm.realm, |w| w.realm);
+    let noted = env.state.borrow_mut().trusted_argument.take();
+    let trusted = noted.is_some_and(|(k, t)| k == crate::trusted_types::SCRIPT && t == text);
+    if !trusted && crate::trusted_types::required(vm, realm) {
+        let global = if crate::integrity::is_worker(&env) {
+            "WorkerGlobalScope"
+        } else {
+            "Window"
+        };
+        let what = if repeat { "setInterval" } else { "setTimeout" };
+        text = crate::trusted_types::compliant(
+            vm,
+            realm,
+            &Value::str(&text),
+            crate::trusted_types::SCRIPT,
+            &format!("{global} {what}"),
+        )?;
+    }
+    let saved = std::mem::replace(&mut vm.realm, realm);
+    let id = if crate::csp::timer_refused(vm, &text) {
+        0
+    } else {
+        add_page_timer(vm, Value::str(&text), arguments, timeout, repeat)
+    };
+    vm.realm = saved;
+    Ok(id)
+}
+
 /// Adds a page timer (`setTimeout`, `setInterval`, `AbortSignal.timeout`),
 /// aligned while the page is hidden; returns its id.
 pub fn add_page_timer(
@@ -673,16 +718,12 @@ impl WindowMethods for Imp {
     }
     fn set_timeout(
         vm: &mut Vm,
-        _this: ObjRef,
+        this: ObjRef,
         handler: unions::DomStringOrFunction,
         timeout: i32,
         arguments: Vec<Value>,
     ) -> JsResult<i32> {
-        let cb = match handler {
-            unions::DomStringOrFunction::Function(f) => f,
-            unions::DomStringOrFunction::DomString(s) => Value::str(&s),
-        };
-        Ok(add_page_timer(vm, cb, arguments, f64::from(timeout), false) as i32)
+        Ok(add_handler(vm, this, handler, arguments, f64::from(timeout), false)? as i32)
     }
     fn clear_timeout(vm: &mut Vm, _this: ObjRef, id: i32) -> JsResult<()> {
         clear_timer(vm, id);
@@ -690,16 +731,12 @@ impl WindowMethods for Imp {
     }
     fn set_interval(
         vm: &mut Vm,
-        _this: ObjRef,
+        this: ObjRef,
         handler: unions::DomStringOrFunction,
         timeout: i32,
         arguments: Vec<Value>,
     ) -> JsResult<i32> {
-        let cb = match handler {
-            unions::DomStringOrFunction::Function(f) => f,
-            unions::DomStringOrFunction::DomString(s) => Value::str(&s),
-        };
-        Ok(add_page_timer(vm, cb, arguments, f64::from(timeout), true) as i32)
+        Ok(add_handler(vm, this, handler, arguments, f64::from(timeout), true)? as i32)
     }
     fn clear_interval(vm: &mut Vm, _this: ObjRef, id: i32) -> JsResult<()> {
         clear_timer(vm, id);
@@ -865,6 +902,7 @@ fn location_navigate(vm: &mut Vm, loc: ObjRef, url: &str, handling: &'static str
         handling,
         source: "location",
         cross_document: handling == "reload",
+        initiator: crate::frames::incumbent(vm).map(|w| w.realm),
         ..Default::default()
     };
     match frame_of_location(vm, loc) {

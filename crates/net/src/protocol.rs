@@ -13,6 +13,7 @@
 //!
 //! [`ProcessKind::Network`]: rustomium_ipc::ProcessKind::Network
 
+use rustomium_integrity::{Metadata, PublicKey};
 use rustomium_ipc::{Validate, ValidationError};
 use serde::{Deserialize, Serialize};
 
@@ -28,6 +29,8 @@ pub const MAX_URL_LENGTH: usize = 2 * 1024 * 1024;
 pub const MAX_REQUEST_BODY: usize = 32 * 1024 * 1024;
 /// Largest response body chunk sent in one [`FromNetwork::Body`].
 pub const MAX_CHUNK: usize = 256 * 1024;
+/// Most keys in [`FetchRequest::signed_by`].
+const MAX_KEYS: usize = 64;
 const MAX_HEADERS: usize = 256;
 const MAX_HEADER_BYTES: usize = 256 * 1024;
 const MAX_TIMEOUT_MS: u64 = 10 * 60 * 1000;
@@ -130,6 +133,10 @@ pub enum Destination {
     /// `fetch()`/XHR and anything else (the empty destination).
     #[default]
     Other,
+    /// A JSON module.
+    Json,
+    /// A text module.
+    Text,
 }
 
 /// A request. <https://fetch.spec.whatwg.org/#concept-request>
@@ -179,6 +186,15 @@ pub struct FetchRequest {
     /// what is buffered by granting credit as it reads).
     #[serde(default)]
     pub long_lived: bool,
+    /// The Ed25519 public keys of the request's integrity metadata: the
+    /// response must be signed with one of them (none: with any or not at
+    /// all), and the request asks for such a signature.
+    #[serde(default)]
+    pub signed_by: Vec<PublicKey>,
+    /// What the URLs of its redirects are checked against (the requester's
+    /// Content Security Policy).
+    #[serde(default)]
+    pub csp: Option<Box<rustomium_csp::Guard>>,
 }
 
 impl FetchRequest {
@@ -200,6 +216,8 @@ impl FetchRequest {
             download: false,
             credit: None,
             long_lived: false,
+            signed_by: Vec::new(),
+            csp: None,
         }
     }
 
@@ -215,6 +233,12 @@ impl FetchRequest {
     /// Sets the method.
     pub fn with_method(mut self, method: impl Into<String>) -> FetchRequest {
         self.method = method.into();
+        self
+    }
+
+    /// Sets what its redirects are checked against.
+    pub fn with_csp(mut self, guard: Option<Box<rustomium_csp::Guard>>) -> FetchRequest {
+        self.csp = guard;
         self
     }
 
@@ -283,6 +307,17 @@ impl FetchRequest {
     /// [`FetchRequest::long_lived`]).
     pub fn with_long_lived(mut self) -> FetchRequest {
         self.long_lived = true;
+        self
+    }
+
+    /// Takes the public keys (`ed25519-…`) from the request's integrity
+    /// metadata ([`FetchRequest::signed_by`]). Its digests are not checked
+    /// here but by whoever uses the response.
+    pub fn with_integrity(mut self, metadata: &str) -> FetchRequest {
+        if metadata.contains('-') {
+            self.signed_by = Metadata::parse(metadata).keys().to_vec();
+            self.signed_by.truncate(MAX_KEYS);
+        }
         self
     }
 }
@@ -726,6 +761,14 @@ pub enum FromNetwork {
         /// Body bytes.
         chunk: Vec<u8>,
     },
+    /// A redirect violates the policies ([`FetchRequest::csp`]) with these
+    /// indices. The request goes on or fails, as they say.
+    CspViolation {
+        /// Request id.
+        id: RequestId,
+        /// The policies.
+        policies: Vec<u32>,
+    },
     /// The body is complete.
     Done {
         /// Request id.
@@ -859,6 +902,7 @@ impl FromNetwork {
             | FromNetwork::Done { id }
             | FromNetwork::Failed { id, .. } => Some(*id),
             FromNetwork::ConnectionClosed { .. }
+            | FromNetwork::CspViolation { .. }
             | FromNetwork::SchemeRequest { .. }
             | FromNetwork::Cookies(_)
             | FromNetwork::ScriptCookies { .. }
@@ -1016,6 +1060,7 @@ impl Validate for FetchRequest {
         if let Some(c) = self.credit {
             check(c <= MAX_CREDIT, "credit too large")?;
         }
+        check(self.signed_by.len() <= MAX_KEYS, "too many public keys")?;
         // https://fetch.spec.whatwg.org/#dom-request (step 30).
         check(
             self.cache != CacheMode::OnlyIfCached || self.mode == RequestMode::SameOrigin,
@@ -1178,6 +1223,9 @@ impl Validate for FromNetwork {
                 "violation report too long",
             ),
             FromNetwork::Done { .. } | FromNetwork::Failed { .. } => Ok(()),
+            FromNetwork::CspViolation { policies, .. } => {
+                check(policies.len() <= 4096, "too many violations")
+            }
             // Decoded and checked by the client (`ProcessTrace::check`).
             FromNetwork::Trace(_) => Ok(()),
             FromNetwork::SchemeRequest { request, .. } => {

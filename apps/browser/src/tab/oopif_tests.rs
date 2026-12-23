@@ -317,6 +317,8 @@ fn crashed_and_lying_frames_end_alone() {
         name: String::new(),
         sandbox: None,
         allow: None,
+        ancestors: Vec::new(),
+        csp: None,
     };
     assert!(tab.frame_request(child, forged, &mut out).is_err());
     let foreign_parent = FromRenderer::CreateRemoteFrame {
@@ -326,6 +328,8 @@ fn crashed_and_lying_frames_end_alone() {
         name: String::new(),
         sandbox: None,
         allow: None,
+        ancestors: Vec::new(),
+        csp: None,
     };
     assert!(tab.frame_request(child, foreign_parent, &mut out).is_err());
     // Messages it may send pass.
@@ -791,5 +795,119 @@ fn frames_see_the_tabs_screen_and_window() {
         "top 1920,1040,1024,768,100,50,400,default frame 1920,1040,1024,768,100,50,200,denied"
     );
     assert_eq!(tab.frame_count(), 1, "the frame ran in its own process");
+    tab.close();
+}
+
+/// Content Security Policy across processes: the page's `frame-src` holds
+/// for a frame's redirects and its own later navigations; the frame's
+/// `frame-ancestors` sees the page; `form-action` holds for the redirects
+/// of a submission that may end in another process.
+#[test]
+fn policies_reach_the_frames_process() {
+    const TOP: &str = r#"<!doctype html><title>top</title>
+<iframe src="http://localhost:PORT/ok/says.html"></iframe>
+<iframe src="http://localhost:PORT/ok/leaves.html"></iframe>
+<iframe src="http://localhost:PORT/ok/redirects"></iframe>
+<iframe src="http://localhost:PORT/ok/nobody.html"></iframe>
+<iframe src="http://localhost:PORT/ok/page-only.html"></iframe>
+<form id=f action="/submit" method=post><input name=a value=b></form>
+<script>
+  const notes = [];
+  onmessage = (e) => { notes.push(e.data); document.title = notes.sort().join(' '); };
+  setTimeout(() => { document.title = 'end ' + document.title; f.submit(); }, 4000);
+</script>"#;
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = listener.local_addr().unwrap().port();
+    let log: Log = Arc::default();
+    let seen = log.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+            let mut line = String::new();
+            let _ = reader.read_line(&mut line);
+            loop {
+                let mut h = String::new();
+                if reader.read_line(&mut h).is_err() || h.trim().is_empty() {
+                    break;
+                }
+            }
+            let path = line.split_whitespace().nth(1).unwrap_or("").to_owned();
+            seen.lock()
+                .unwrap()
+                .push((String::new(), path.clone(), String::new()));
+            let says = "<script>parent.postMessage(location.pathname, '*')</script>";
+            let cdn = format!("http://localhost:{port}");
+            let (head, body) = match path.as_str() {
+                "/top.html" => (
+                    format!("Content-Security-Policy: frame-src {cdn}/ok/; form-action 'self'\r\n"),
+                    TOP.replace("PORT", &port.to_string()),
+                ),
+                "/ok/leaves.html" => (
+                    String::new(),
+                    format!("{says}<script>location = '/elsewhere.html'</script>"),
+                ),
+                // (A redirect is matched without its path: another host.)
+                "/ok/redirects" => (
+                    format!("Location: http://127.0.0.2:{port}/redirected.html\r\n"),
+                    String::new(),
+                ),
+                "/submit" => (format!("Location: {cdn}/stolen\r\n"), String::new()),
+                "/ok/nobody.html" => (
+                    "Content-Security-Policy: frame-ancestors 'self'\r\n".into(),
+                    says.into(),
+                ),
+                "/ok/page-only.html" => (
+                    format!(
+                        "X-Frame-Options: DENY\r\nContent-Security-Policy: frame-ancestors http://127.0.0.1:{port}\r\n"
+                    ),
+                    says.into(),
+                ),
+                _ => (String::new(), says.into()),
+            };
+            let status = if head.starts_with("Location") {
+                "302 Found"
+            } else {
+                "200 OK"
+            };
+            let _ = write!(
+                stream,
+                "HTTP/1.1 {status}\r\nContent-Type: text/html\r\nContent-Length: {}\r\n{head}Connection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    let mut tab = tab();
+    tab.navigate(
+        &format!("http://127.0.0.1:{port}/top.html"),
+        NavAction::Push,
+        0.0,
+    );
+    // (The window carries out the navigations a tab asks for.)
+    let deadline = Instant::now() + Duration::from_secs(12);
+    let mut title = String::new();
+    while Instant::now() < deadline {
+        for u in tab.poll() {
+            match u {
+                TabUpdate::Title(t) if t.starts_with("end") => title = t,
+                TabUpdate::Navigate(url, _) => tab.navigate(&url, NavAction::Push, 0.0),
+                _ => {}
+            }
+        }
+        let submitted = log.lock().unwrap().iter().any(|l| l.1 == "/submit");
+        if submitted && !tab.loading {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(
+        title,
+        "end /ok/leaves.html /ok/page-only.html /ok/says.html"
+    );
+    let paths: Vec<String> = log.lock().unwrap().iter().map(|l| l.1.clone()).collect();
+    assert!(paths.iter().any(|p| p == "/submit"), "{paths:?}");
+    for never in ["/elsewhere.html", "/redirected.html", "/stolen"] {
+        assert!(!paths.iter().any(|p| p == never), "{never} in {paths:?}");
+    }
     tab.close();
 }

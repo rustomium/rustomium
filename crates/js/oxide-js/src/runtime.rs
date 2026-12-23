@@ -430,7 +430,7 @@ impl Runtime {
             let Some(loader) = vm.module_loader.as_mut() else {
                 return Err(Fail::Throw(vm.type_error("no module loader")));
             };
-            let (name, source) = match loader("", specifier) {
+            let (name, source) = match loader("", specifier, oxide_js_vm::module::MODULE_JS) {
                 Ok(r) => r,
                 Err(e) => {
                     let msg = format!("Cannot load module '{specifier}': {e}");

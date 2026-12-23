@@ -729,6 +729,7 @@ impl GcHooks for DomGc {
             });
         } else if quiescent {
             dom.sweep(|n| marks.contains(&n));
+            crate::csp::sweep(&env.state, &dom);
         }
         // Checked if a verification pass follows (see `roots`).
         self.lost = match minor && verify && !quiescent {

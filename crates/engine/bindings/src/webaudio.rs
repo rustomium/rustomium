@@ -1667,15 +1667,24 @@ fn n_worklet(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
 /// it (the result arrives as a `module` event).
 fn n_add_module(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     let ctx = id_of(vm, &c.arg(0))?;
-    let url = text(vm, &c.arg(1))?;
+    let mut url = text(vm, &c.arg(1))?;
     let credentials = text(vm, &c.arg(2))?;
     let request = id_of(vm, &c.arg(3))?;
+    let mut csp = None;
+    let blocked = crate::csp::imported_script(vm, &mut url, &mut csp);
     let ok = with_ctx(vm, ctx, |e| {
         e.worklet.as_ref().is_some_and(|w| {
+            if blocked {
+                let why = format!("{url} was blocked by the Content Security Policy");
+                let error = Some(("AbortError".to_owned(), why));
+                crate::audioworklet::module_loaded(&w.bridge, request, error);
+                return true;
+            }
             w.bridge.push(crate::audioworklet::Control::AddModule {
                 request,
                 url,
                 credentials,
+                csp,
             })
         })
     });

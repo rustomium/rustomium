@@ -39,10 +39,11 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use oxide_js::vm::{Throw, Value, Vm};
+use rustomium_bindings::csp;
 use rustomium_bindings::dom::events;
 use rustomium_bindings::workers::{
     self as w, AgentKind, Cluster, ScriptDestination, ScriptRequest, ScriptResponse, Spawner,
-    WorkerEnvironment, WorkerEvent, WorkerInfo, WorkerStart,
+    WorkerEnvironment, WorkerInfo, WorkerStart,
 };
 use rustomium_bindings::{NetRequest, NetResponse, ViewHost};
 
@@ -220,19 +221,36 @@ struct WorkerScripts {
 }
 
 impl WorkerScripts {
-    fn get(&self, url: &str, module: bool) -> Option<String> {
+    fn get(
+        &self,
+        url: &str,
+        destination: ScriptDestination,
+        module: bool,
+        guard: Option<&rustomium_bindings::csp::Guard>,
+        origin: &str,
+    ) -> Option<String> {
         let r = self
             .environment
             .fetch_script(&ScriptRequest {
                 url: url.to_owned(),
                 client_url: self.client_url.clone(),
-                origin: self.origin.clone(),
+                origin: if origin.is_empty() {
+                    self.origin.clone()
+                } else {
+                    origin.to_owned()
+                },
                 module,
                 credentials: self.credentials.clone(),
-                destination: ScriptDestination::Script,
+                destination,
+                csp: guard.map(|g| Box::new(g.clone())),
             })
             .ok()?;
-        if module && !r.content_type.is_empty() && !w::is_javascript_mime(&r.content_type) {
+        let expected = match destination {
+            ScriptDestination::Json => is_json_mime(&r.content_type),
+            ScriptDestination::Text => true,
+            _ => r.content_type.is_empty() || w::is_javascript_mime(&r.content_type),
+        };
+        if module && !expected {
             return None;
         }
         Some(r.body)
@@ -241,15 +259,44 @@ impl WorkerScripts {
 
 impl Host for WorkerScripts {
     fn fetch(&mut self, url: &str, _id: FetchId) -> FetchResponse {
-        match self.get(url, false) {
+        match self.get(url, ScriptDestination::Script, false, None, "") {
             Some(s) => FetchResponse::Ready(s),
             None => FetchResponse::Failed,
         }
     }
 
     fn fetch_sync(&mut self, url: &str) -> Option<String> {
-        self.get(url, true)
+        self.get(url, ScriptDestination::Script, true, None, "")
     }
+
+    fn fetch_script_sync(
+        &mut self,
+        url: &str,
+        options: crate::ScriptOptions<'_>,
+    ) -> Option<String> {
+        let destination = match options.kind {
+            crate::ModuleType::Json => ScriptDestination::Json,
+            crate::ModuleType::Text => ScriptDestination::Text,
+            crate::ModuleType::Script => ScriptDestination::Script,
+        };
+        self.get(url, destination, true, options.csp, options.origin)
+            .filter(|s| rustomium_bindings::integrity::matches(options.integrity, s.as_bytes()))
+    }
+}
+
+/// Whether `mime` (without parameters) is a JSON MIME type.
+/// <https://mimesniff.spec.whatwg.org/#json-mime-type>
+pub fn is_json_mime(mime: &str) -> bool {
+    let mime = mime.split(';').next().unwrap_or("").trim();
+    let mime = mime.to_ascii_lowercase();
+    matches!(mime.as_str(), "application/json" | "text/json")
+        || (mime.contains('/') && mime.ends_with("+json"))
+}
+
+/// Whether `import()` is refused in agents of this kind (service workers
+/// and worklets).
+fn forbids_import(kind: AgentKind) -> bool {
+    matches!(kind, AgentKind::Service | AgentKind::AudioWorklet)
 }
 
 /// The label of a worker's console messages.
@@ -314,6 +361,7 @@ fn fetch_main_script(start: &WorkerStart) -> Result<ScriptResponse, String> {
         module: start.module,
         credentials: start.credentials.clone(),
         destination,
+        csp: start.guard.clone(),
     })?;
     // Module and service worker scripts need a JavaScript MIME type.
     let strict = start.module || start.kind == AgentKind::Service;
@@ -334,17 +382,43 @@ fn run_classic(vm: &mut Vm, source: &str, url: &str) -> Result<Option<String>, T
     let realm = vm.realm;
     match vm.eval_script_in(source, realm) {
         Ok(_) => Ok(None),
-        Err(oxide_js::vm::eval::ScriptError::Syntax(msg)) => Ok(Some(msg)),
+        Err(oxide_js::vm::eval::ScriptError::Syntax(msg)) => {
+            Ok(Some(format!("SyntaxError: {msg}")))
+        }
         Err(oxide_js::vm::eval::ScriptError::Throw(t)) => {
             events::report_exception(vm, t).map(|()| None)
         }
     }
 }
 
-/// Runs a module script as the worker's main script.
-fn run_module(vm: &mut Vm, source: &str, url: &str) -> Result<(), Throw> {
+/// Runs a module script as the worker's main script, or in a worklet.
+///
+/// Its static imports are requests of its creator, whose policies `creator`
+/// stands for. The result is why it, or what it imports, could not be
+/// loaded or parsed, if so (name and message).
+fn run_module(
+    vm: &mut Vm,
+    s: &crate::loader::Shared,
+    creator: Option<Box<rustomium_bindings::csp::Guard>>,
+    creator_origin: &str,
+    source: &str,
+    url: &str,
+) -> Result<Option<(String, String)>, Throw> {
     vm.script_path = url.to_owned();
-    match vm.run_module(url.to_owned(), source) {
+    // (Adding a module loads what it imports.)
+    *s.creator_guard.borrow_mut() = Some(creator);
+    creator_origin.clone_into(&mut s.creator_origin.borrow_mut());
+    let added = vm.add_module(url.to_owned(), source);
+    *s.creator_guard.borrow_mut() = None;
+    s.creator_origin.borrow_mut().clear();
+    let linked = match added {
+        Ok(m) => vm.link_module(m).map(|()| m),
+        Err(Throw::Value(e)) => {
+            return Ok(Some(describe_error(vm, &e)));
+        }
+        Err(t) => return Err(t),
+    };
+    match linked.and_then(|m| vm.evaluate_module(m)) {
         Ok(promise) => {
             vm.root(&promise);
             if let Err(t) = vm.run_jobs() {
@@ -356,11 +430,11 @@ fn run_module(vm: &mut Vm, source: &str, url: &str) -> Result<(), Throw> {
             {
                 events::report_exception(vm, Throw::Value(e))?;
             }
-            Ok(())
         }
-        Err(Throw::Halt(h)) => Err(Throw::Halt(h)),
-        Err(t) => events::report_exception(vm, t),
+        Err(Throw::Halt(h)) => return Err(Throw::Halt(h)),
+        Err(t) => events::report_exception(vm, t)?,
     }
+    Ok(None)
 }
 
 /// The body of a worker thread.
@@ -417,6 +491,8 @@ fn run_worker_inner(start: &WorkerStart, busy: &mut Busy<'_>) {
         console_to_stderr: false,
         view: Some(Rc::new(view)),
     });
+    // https://html.spec.whatwg.org/#hostloadimportedmodule
+    page.rt.vm_mut().no_dynamic_import = forbids_import(start.kind);
     page.use_real_time_timers();
     if start.control.attach(page.rt.interrupt_handle()) {
         return;
@@ -463,7 +539,7 @@ fn run_worker_inner(start: &WorkerStart, busy: &mut Busy<'_>) {
             if !agent.console_to_parent("error", text.clone()) && start.console_to_stderr {
                 eprintln!("[console.error] {text}");
             }
-            agent.report_to_parent(WorkerEvent::LoadFailed);
+            agent.report_load_failed();
             if kind == AgentKind::Service {
                 w::service::script_failed(&agent, &e);
             }
@@ -473,12 +549,37 @@ fn run_worker_inner(start: &WorkerStart, busy: &mut Busy<'_>) {
     if kind == AgentKind::Service {
         w::service::script_loaded(&agent, &script);
     }
+    // (A `sandbox` directive has no effect on a worker, as in other browsers:
+    // https://github.com/w3c/webappsec-csp/issues/279.)
+    let policies = if script.url.starts_with("data:") || script.url.starts_with("blob:") {
+        start.policies.clone()
+    } else {
+        script.policies.clone()
+    };
+    rustomium_bindings::policies::set_policies(&page.env, None, policies);
     let url = script.url.clone();
+    // A redirect moved it (`self.location`).
+    if kind != AgentKind::Service && url.starts_with("http") {
+        let mut location = url.clone();
+        if !location.contains('#')
+            && let Some((_, fragment)) = start.url.split_once('#')
+        {
+            location = format!("{location}#{fragment}");
+        }
+        *page.env.url.borrow_mut() = location;
+    }
     let module = start.module;
     let mut parse_error = None;
     page.guard(|vm, s| {
         if module {
-            run_module(vm, &script.body, &url)?;
+            // (A worker of another process has nobody to tell.)
+            let creator = start.guard.clone().or_else(|| {
+                let request = csp::Request::plain(csp::Effective::WorkerSrc);
+                let guard = start.policies.csp.guard(&request, Default::default());
+                guard.map(Box::new)
+            });
+            parse_error = run_module(vm, s, creator, &start.creator_origin, &script.body, &url)?
+                .map(|(name, message)| format!("{name}: {message}"));
         } else {
             parse_error = run_classic(vm, &script.body, &url)?;
         }
@@ -487,11 +588,11 @@ fn run_worker_inner(start: &WorkerStart, busy: &mut Busy<'_>) {
     // A main script that does not parse fires a simple `error` event at
     // the `Worker` (HTML "run a worker", step "parse error").
     if let Some(msg) = parse_error {
-        let text = format!("{label} {url}: Uncaught SyntaxError: {msg}");
+        let text = format!("{label} {url}: Uncaught {msg}");
         if !agent.console_to_parent("error", text.clone()) && start.console_to_stderr {
             eprintln!("[console.error] {text}");
         }
-        agent.report_to_parent(WorkerEvent::LoadFailed);
+        agent.report_load_failed();
         if kind == AgentKind::Service {
             w::service::script_failed(&agent, &msg);
         }
@@ -602,6 +703,8 @@ fn run_audio_worklet(
         console_to_stderr: false,
         view: None,
     });
+    // https://html.spec.whatwg.org/#hostloadimportedmodule
+    page.rt.vm_mut().no_dynamic_import = forbids_import(start.kind);
     page.use_real_time_timers();
     if start.control.attach(page.rt.interrupt_handle()) {
         bridge.scope_ended("The AudioWorklet was stopped.");
@@ -627,6 +730,8 @@ fn run_audio_worklet(
         aw::setup(vm, bridge);
         Ok(())
     });
+    // (What its modules may do is up to the policies of the page.)
+    rustomium_bindings::policies::set_policies(&page.env, None, start.policies.clone());
     page.collect_garbage();
     let notify = start.inbox.clone();
     w::set_current_thread_waker(Some(Arc::new(move || notify.notify())));
@@ -710,11 +815,12 @@ fn worklet_controls(
                 request,
                 url,
                 credentials,
+                csp,
             } => {
                 let error = match modules.get(&url) {
                     Some(e) => e.clone(),
                     None => {
-                        let e = add_module(page, start, &url, &credentials);
+                        let e = add_module(page, start, &url, &credentials, csp);
                         modules.insert(url, e.clone());
                         e
                     }
@@ -743,6 +849,7 @@ fn add_module(
     start: &WorkerStart,
     url: &str,
     credentials: &str,
+    csp: Option<Box<csp::Guard>>,
 ) -> Option<(String, String)> {
     let fetched = start
         .environment
@@ -753,6 +860,7 @@ fn add_module(
             module: true,
             credentials: credentials.to_owned(),
             destination: ScriptDestination::AudioWorklet,
+            csp: csp.clone(),
         })
         .and_then(|r| {
             if r.content_type.is_empty() || w::is_javascript_mime(&r.content_type) {
@@ -773,20 +881,7 @@ fn add_module(
     let mut error = None;
     page.guard(|vm, s| {
         vm.script_path = script.url.clone();
-        match vm.run_module(script.url.clone(), &script.body) {
-            Ok(promise) => {
-                vm.root(&promise);
-                crate::loader::microtask_checkpoint(vm, s)?;
-                if let Value::Object(p) = promise
-                    && let oxide_js::vm::object::ObjectKind::Promise(d) = &vm.obj_for_kind(p).kind
-                    && let oxide_js::vm::object::PromiseState::Rejected(e) = d.state.clone()
-                {
-                    error = Some(describe_error(vm, &e));
-                }
-            }
-            Err(Throw::Halt(h)) => return Err(Throw::Halt(h)),
-            Err(Throw::Value(e)) => error = Some(describe_error(vm, &e)),
-        }
+        error = run_module(vm, s, csp, &start.creator_origin, &script.body, &script.url)?;
         Ok(())
     });
     error
@@ -967,6 +1062,7 @@ impl WorkerEnvironment for MemoryEnvironment {
                 .unwrap_or_else(PoisonError::into_inner)
                 .get(&request.url)
                 .cloned(),
+            ..ScriptResponse::default()
         })
     }
 

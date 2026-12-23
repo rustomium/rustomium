@@ -230,6 +230,7 @@ impl Page {
             video: false,
             play,
             mse: false,
+            csp: None,
         }));
     }
 

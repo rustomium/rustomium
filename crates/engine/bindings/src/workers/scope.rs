@@ -175,6 +175,8 @@ pub(crate) fn setup_worker_realm(vm: &mut Vm, realm: RealmId) -> ObjRef {
     super::lazy::install(vm, super::lazy::Lazy::Canvas);
     super::lazy::install(vm, super::lazy::Lazy::WebSocket);
     super::lazy::install(vm, super::lazy::Lazy::EventSource);
+    super::lazy::install(vm, super::lazy::Lazy::Reporting);
+    super::lazy::install(vm, super::lazy::Lazy::TrustedTypes);
     super::lazy::install(vm, super::lazy::Lazy::WebCodecs);
     super::install_full_prelude(vm);
     vm.end_building();

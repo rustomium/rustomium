@@ -1041,7 +1041,18 @@ impl Renderer {
             self.forms_dom(|d, _| submit::plan(d, form, submitter, &base, &url))
                 .flatten()
         };
-        if let Some(plan) = plan {
+        if let Some(mut plan) = plan {
+            let Some(doc) = self.doc.as_mut() else { return };
+            match doc.static_submission(&plan.url) {
+                Some((url, csp)) => {
+                    plan.url = url;
+                    if let Some(csp) = csp {
+                        let url = plan.url.clone();
+                        self.send(FromRenderer::NavigationGuard { url, csp });
+                    }
+                }
+                None => return,
+            }
             self.forms_navigate(plan);
         }
     }

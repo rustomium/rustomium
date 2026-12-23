@@ -118,6 +118,8 @@ pub enum Control {
         url: String,
         /// `credentials` (`omit`, `same-origin`, `include`).
         credentials: String,
+        /// What its redirects and imports are checked against.
+        csp: Option<Box<crate::csp::Guard>>,
     },
     /// Construct the processor of a new `AudioWorkletNode`.
     Create {

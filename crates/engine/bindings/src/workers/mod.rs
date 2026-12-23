@@ -93,6 +93,10 @@ impl AgentKind {
 /// What a worker script is fetched for (the request destination).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScriptDestination {
+    /// A JSON module.
+    Json,
+    /// A text module.
+    Text,
     /// A dedicated worker's main script.
     Worker,
     /// A shared worker's main script.
@@ -109,6 +113,8 @@ pub enum ScriptDestination {
 /// A request for a worker script.
 #[derive(Debug, Clone)]
 pub struct ScriptRequest {
+    /// What its redirects are checked against (Content Security Policy).
+    pub csp: Option<Box<crate::csp::Guard>>,
     /// The absolute URL.
     pub url: String,
     /// The URL of the requesting client (document or worker): its origin
@@ -136,6 +142,8 @@ pub struct ScriptResponse {
     /// The `Service-Worker-Allowed` response header (service worker
     /// scripts: widens the maximum scope).
     pub service_worker_allowed: Option<String>,
+    /// The policies of the response (a main script's are the worker's).
+    pub policies: crate::policies::Policies,
 }
 
 /// Embedder services for workers. Called on worker threads.
@@ -200,7 +208,7 @@ impl WorkerEnvironment for DataUrlEnvironment {
                 url: request.url.clone(),
                 content_type,
                 body: String::from_utf8_lossy(&body).into_owned(),
-                service_worker_allowed: None,
+                ..ScriptResponse::default()
             }),
             None => Err(format!("cannot load {}", request.url)),
         }
@@ -236,6 +244,11 @@ impl WorkerEnvironment for DataUrlEnvironment {
 static OBJECT_URLS: std::sync::LazyLock<std::sync::Mutex<HashMap<u64, usize>>> =
     std::sync::LazyLock::new(Default::default);
 
+/// The hashes of all object URLs there ever were (a script may revoke one
+/// before the request it started is made).
+static EVER_MINTED: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<u64>>> =
+    std::sync::LazyLock::new(Default::default);
+
 fn object_url_key(url: &str) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -254,6 +267,10 @@ pub fn note_object_url(url: &str, minted: bool) {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     if minted {
+        EVER_MINTED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(key);
         *urls.entry(key).or_default() += 1;
     } else if let Some(n) = urls.get_mut(&key) {
         *n -= 1;
@@ -261,6 +278,16 @@ pub fn note_object_url(url: &str, minted: bool) {
             urls.remove(&key);
         }
     }
+}
+
+/// Whether `url` is or was an object URL (see [`note_object_url`]): what
+/// `blob:` means to a Content Security Policy.
+pub(crate) fn was_object_url(url: &str) -> bool {
+    url.starts_with("data:")
+        && EVER_MINTED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains(&object_url_key(url))
 }
 
 /// Whether `url` is a live object URL (see [`note_object_url`]).
@@ -408,6 +435,9 @@ pub struct WorkerStart {
     pub secure_context: bool,
     /// The creator's URL (the client of the script fetch).
     pub client_url: String,
+    /// The creator's origin: what the main module imports is requested by
+    /// the creator, also if the worker has an origin of its own.
+    pub creator_origin: String,
     /// Where events for the `Worker` object go (dedicated workers).
     pub parent: Option<Arc<Inbox>>,
     /// The worker's own inbox.
@@ -427,6 +457,12 @@ pub struct WorkerStart {
     /// A script body to use instead of fetching (service worker updates
     /// already fetched it).
     pub script: Option<ScriptResponse>,
+    /// The policies of the creator, which a worker whose script comes with
+    /// no response (`data:`, `blob:`) has too.
+    pub policies: crate::policies::Policies,
+    /// What the redirects of the script are checked against (the creator's
+    /// `worker-src`).
+    pub guard: Option<Box<crate::csp::Guard>>,
     /// Audio worklets: the link to the audio context.
     pub worklet: Option<Arc<crate::audioworklet::WorkletBridge>>,
 }
@@ -618,6 +654,24 @@ impl AgentContext {
         match &*self.parent.borrow() {
             Some((inbox, id)) => inbox.push(AgentMessage::Worker { worker: *id, event }),
             None => false,
+        }
+    }
+
+    /// Says that this worker's script could not be loaded: to its parent, or
+    /// to the clients of a shared worker.
+    pub fn report_load_failed(&self) {
+        if self.report_to_parent(WorkerEvent::LoadFailed) || self.kind() != AgentKind::Shared {
+            return;
+        }
+        let cluster = self.cluster();
+        for m in self.inbox.drain() {
+            if let AgentMessage::Connect { port } = m {
+                let message = SerializedMessage {
+                    value: SerializedValue::WorkerFailed,
+                    ports: Vec::new(),
+                };
+                cluster.port_post(port, message);
+            }
         }
     }
 
@@ -938,6 +992,11 @@ fn n_info(vm: &mut Vm, _c: &CallCtx<'_>) -> JsResult<Value> {
     Ok(Value::Object(a))
 }
 
+/// `N.workerUrl()`: the URL of this worker (after redirects).
+fn n_worker_url(vm: &mut Vm, _c: &CallCtx<'_>) -> JsResult<Value> {
+    Ok(Value::str(&env(vm).url.borrow()))
+}
+
 /// `N.setDeliver(fn)`: the current realm's delivery hook.
 fn n_set_deliver(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     let realm = vm.realm;
@@ -977,6 +1036,14 @@ fn n_spawn(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     Ok(Value::Number(id as f64))
 }
 
+/// The policies a worker the current realm starts gets if its script comes
+/// without a response.
+fn inherited_policies(vm: &Vm) -> crate::policies::Policies {
+    let env = env(vm);
+    let owner = crate::integrity::owner_of_realm(&env, vm.realm);
+    crate::policies::inherited(&env, owner)
+}
+
 fn spawn_worker(
     vm: &mut Vm,
     agent: &Rc<AgentContext>,
@@ -993,6 +1060,26 @@ fn spawn_worker(
     let realm = vm.realm;
     let origin = new_worker_origin(vm, &url);
     let secure_context = crate::crypto::is_secure_context(vm, realm);
+    let mut url = url;
+    let mut guard = None;
+    if crate::csp::worker(vm, &mut url, &mut guard) {
+        if kind == AgentKind::Dedicated {
+            agent.workers.borrow_mut().insert(
+                id,
+                WorkerRecord {
+                    realm,
+                    inbox,
+                    control,
+                },
+            );
+            agent.inbox.push(AgentMessage::Worker {
+                worker: id,
+                event: WorkerEvent::LoadFailed,
+            });
+        }
+        return Ok(id);
+    }
+    let inherited = inherited_policies(vm);
     let start = WorkerStart {
         id,
         url,
@@ -1003,6 +1090,9 @@ fn spawn_worker(
         origin,
         secure_context,
         client_url: env(vm).url.borrow().clone(),
+        creator_origin: realm_origin(vm),
+        policies: inherited,
+        guard,
         parent: (kind == AgentKind::Dedicated).then(|| agent.inbox.clone()),
         inbox: inbox.clone(),
         control: control.clone(),
@@ -1097,6 +1187,9 @@ pub(crate) fn spawn_audio_worklet(
         origin: realm_origin(vm),
         secure_context: crate::crypto::is_secure_context(vm, vm.realm),
         client_url: url,
+        creator_origin: realm_origin(vm),
+        policies: inherited_policies(vm),
+        guard: None,
         parent: Some(agent.inbox.clone()),
         inbox,
         control,
@@ -1163,7 +1256,11 @@ fn n_shared(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     let (mine, theirs) = cluster.new_channel(&agent.inbox);
     agent.ports.borrow_mut().insert(mine, vm.realm);
     cluster.port_ship(theirs);
+    // (Its constructor asked `N.workerAllowed` first.)
+    let guard = crate::csp::worker_guard(vm);
     let pending = remote::PendingShared {
+        policies: inherited_policies(vm),
+        guard,
         origin: origin.clone(),
         url: url.clone(),
         name: name.clone(),
@@ -1224,6 +1321,9 @@ fn start_and_connect(
                     .or_else(|| crate::crypto::url_is_secure(&p.client_url))
                     .unwrap_or(true),
                 client_url: p.client_url.clone(),
+                creator_origin: p.origin.clone(),
+                policies: p.policies.clone(),
+                guard: p.guard.clone(),
                 parent: None,
                 inbox: inbox.clone(),
                 control: control.clone(),
@@ -1268,7 +1368,11 @@ fn start_and_connect(
         }
     };
     cluster.add_shared_owner(entry.inbox.id(), p.owner);
-    entry.inbox.push(AgentMessage::Connect { port: p.port });
+    if !entry.inbox.push(AgentMessage::Connect { port: p.port }) {
+        // It stopped meanwhile: another one takes its place.
+        cluster.worker_exited(&entry.inbox);
+        return start_and_connect(cluster, p);
+    }
     Ok(entry.inbox.id())
 }
 
@@ -1471,8 +1575,38 @@ fn n_bc_close(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
 fn n_import_script(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     let agent = need_agent(vm)?;
     let url = string(vm, &c.arg(0))?;
+    if crate::integrity::blocks(
+        &env(vm),
+        None,
+        crate::integrity::Destination::Script,
+        &url,
+        false,
+        "",
+    ) {
+        return Err(crate::rt::dom_exception(
+            vm,
+            "NetworkError",
+            &format!(
+                "Failed to execute 'importScripts': The script at '{url}' was blocked by the \
+                 Integrity-Policy of the worker."
+            ),
+        ));
+    }
+    let mut url = url;
+    let mut guard = None;
+    if crate::csp::imported_script(vm, &mut url, &mut guard) {
+        return Err(crate::rt::dom_exception(
+            vm,
+            "NetworkError",
+            &format!(
+                "Failed to execute 'importScripts': The script at '{url}' was blocked by the \
+                 Content Security Policy of the worker."
+            ),
+        ));
+    }
     let client_url = env(vm).url.borrow().clone();
     let request = ScriptRequest {
+        csp: guard,
         url: url.clone(),
         client_url,
         origin: realm_origin(vm),
@@ -1507,12 +1641,25 @@ fn n_import_script(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
         }
     };
     service::record_imported_script(&agent, &response);
+    // https://html.spec.whatwg.org/#muted-errors
+    let origin = realm_origin(vm);
+    let muted = response.url.starts_with("http")
+        && crate::frames::origin_of_url(&response.url, None) != origin;
     let saved = std::mem::replace(&mut vm.script_path, response.url.clone());
     let realm = vm.realm;
     let r = vm.eval_script_in(&response.body, realm);
     vm.script_path = saved;
     match r {
         Ok(_) => Ok(Value::Undefined),
+        // (The worker may not learn what is in a script of another origin.)
+        Err(
+            oxide_js::vm::eval::ScriptError::Syntax(_)
+            | oxide_js::vm::eval::ScriptError::Throw(oxide_js::vm::Throw::Value(_)),
+        ) if muted => Err(crate::rt::dom_exception(
+            vm,
+            "NetworkError",
+            &format!("Failed to execute 'importScripts': The script at '{url}' threw an error."),
+        )),
         Err(oxide_js::vm::eval::ScriptError::Syntax(m)) => {
             Err(vm.throw_error(oxide_js::vm::ErrorType::Syntax, &m))
         }
@@ -1547,6 +1694,16 @@ pub fn is_javascript_mime(mime: &str) -> bool {
             | "text/x-ecmascript"
             | "text/x-javascript"
     )
+}
+
+/// `N.wasmModule(bytes)`: the `WebAssembly.Module` of an `ArrayBuffer` a
+/// module was serialized to (structured cloning compiles nothing new, so
+/// the Content Security Policy is not asked).
+fn n_wasm_module(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let bytes = crate::view::bytes_of(vm, &c.arg(0))?.unwrap_or_default();
+    Ok(Value::Object(
+        oxide_js::raw::wasm::jsapi::new_module_object(vm, &bytes)?,
+    ))
 }
 
 /// `N.wasmModuleBytes(value)`: the bytes of a `WebAssembly.Module` (an
@@ -1613,6 +1770,7 @@ const NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
     ("kind", 0, n_kind),
     ("loadedGlobal", 1, n_loaded_global),
     ("info", 0, n_info),
+    ("workerUrl", 0, n_worker_url),
     ("setDeliver", 1, n_set_deliver),
     ("origin", 0, n_origin),
     ("spawn", 4, n_spawn),
@@ -1638,6 +1796,10 @@ const NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
     ("errorStack", 1, clone::n_error_stack),
     ("setErrorStack", 2, clone::n_set_error_stack),
     ("isDOMException", 1, clone::n_is_dom_exception),
+    ("trustedString", 3, crate::trusted_types::n_trusted_string),
+    ("queueTask", 1, crate::storage::n_queue_task),
+    ("workerAllowed", 1, crate::csp::n_worker_allowed),
+    ("wasmModule", 1, n_wasm_module),
     ("wasmModuleBytes", 1, n_wasm_module_bytes),
     ("trusted", 1, crate::view::n_trusted),
     ("dispatch", 2, crate::view::n_dispatch),
@@ -1778,6 +1940,11 @@ fn handle_message(vm: &mut Vm, agent: &Rc<AgentContext>, m: AgentMessage) {
             let Some(hook) = deliver_hook(vm, realm) else {
                 return;
             };
+            if message.value == SerializedValue::WorkerFailed {
+                let id = Value::Number(port.0 as f64);
+                queue_task(vm, hook, vec![Value::str("shared-loadfailed"), id]);
+                return;
+            }
             let (record, ports) = message_args(vm, agent, realm, &message);
             queue_task(
                 vm,

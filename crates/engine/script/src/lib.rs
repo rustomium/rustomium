@@ -98,6 +98,8 @@ pub struct FrameDocument {
     /// The canonical name of the encoding `source` was decoded from
     /// (`document.characterSet`); `None` = UTF-8.
     pub encoding: Option<&'static str>,
+    /// The policies of the response.
+    pub policies: rustomium_bindings::policies::Policies,
 }
 
 impl FrameDocument {
@@ -179,26 +181,72 @@ impl CorsSetting {
             Some(_) => CorsSetting::Anonymous,
         }
     }
+
+    /// The setting of a module script with this attribute value.
+    pub fn for_module(self) -> CorsSetting {
+        match self {
+            CorsSetting::NoCors => CorsSetting::Anonymous,
+            other => other,
+        }
+    }
+}
+
+/// The type of a script or module (the `type` import attribute).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModuleType {
+    /// JavaScript.
+    Script,
+    /// `with { type: "json" }`.
+    Json,
+    /// `with { type: "text" }`: any text.
+    Text,
+}
+
+/// How a script is requested.
+#[derive(Debug, Clone, Copy)]
+pub struct ScriptOptions<'a> {
+    /// The origin of the document that asks for it (`null`: an opaque one;
+    /// empty: a worker, whose embedder knows it).
+    pub origin: &'a str,
+    /// The URL of that document (empty: a worker).
+    pub client: &'a str,
+    /// What it is.
+    pub kind: ModuleType,
+    /// The CORS setting.
+    pub cors: CorsSetting,
+    /// The integrity metadata (empty: none).
+    pub integrity: &'a str,
+    /// What its redirects are checked against (Content Security Policy).
+    pub csp: Option<&'a rustomium_bindings::csp::Guard>,
+}
+
+/// Who a frame's document is requested for.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FrameOptions {
+    /// What its redirects are checked against (Content Security Policy).
+    pub csp: Option<Box<rustomium_bindings::csp::Guard>>,
+    /// The origins of the documents the frame is in, its own first. The
+    /// page checks `frame-ancestors` of a [`FrameDocument`] itself.
+    pub ancestors: Vec<String>,
 }
 
 /// Services provided by the embedder.
 pub trait Host: std::fmt::Debug {
     /// Fetches `url` (an absolute URL) for a script element.
     fn fetch(&mut self, url: &str, id: FetchId) -> FetchResponse;
-    /// Fetches a script with its CORS setting and its integrity metadata
-    /// (empty: none). A response that does not match the metadata is
-    /// [`FetchResponse::Failed`], or completes with no body later.
+    /// Fetches a script. A response that does not match the integrity
+    /// metadata is [`FetchResponse::Failed`], or completes with no body
+    /// later.
     ///
-    /// The default ignores the CORS setting and checks the text it gets; it
-    /// fails a script it would have to check later.
+    /// The default ignores the origin and the CORS setting and checks the
+    /// text it gets; it fails a script it would have to check later.
     fn fetch_script(
         &mut self,
         url: &str,
         id: FetchId,
-        cors: CorsSetting,
-        integrity: &str,
+        options: ScriptOptions<'_>,
     ) -> FetchResponse {
-        let _ = cors;
+        let integrity = options.integrity;
         match self.fetch(url, id) {
             r if integrity.is_empty() => r,
             FetchResponse::Ready(s)
@@ -216,17 +264,26 @@ pub trait Host: std::fmt::Debug {
     fn fetch_frame(&mut self, url: &str, id: FetchId) -> FetchResponse {
         self.fetch(url, id)
     }
-    /// Fetches a module script synchronously (imports that were not
-    /// prefetched, dynamic `import()`); `None` if it failed.
+    /// [`Host::fetch_frame`] with what the embedding documents have to say
+    /// about it; the default leaves that to the page.
+    fn fetch_frame_with(
+        &mut self,
+        url: &str,
+        id: FetchId,
+        _options: FrameOptions,
+    ) -> FetchResponse {
+        self.fetch_frame(url, id)
+    }
+    /// Fetches a script synchronously (a frame document's, imports that
+    /// were not prefetched, dynamic `import()`); `None` if it failed.
     fn fetch_sync(&mut self, _url: &str) -> Option<String> {
         None
     }
-    /// [`Host::fetch_sync`] of a script with integrity metadata (not
-    /// empty): `None` also if the response does not match it. The default
-    /// checks the text.
-    fn fetch_sync_with_integrity(&mut self, url: &str, integrity: &str) -> Option<String> {
+    /// [`Host::fetch_script`], synchronously: `None` also if the response
+    /// does not match its integrity metadata.
+    fn fetch_script_sync(&mut self, url: &str, options: ScriptOptions<'_>) -> Option<String> {
         self.fetch_sync(url)
-            .filter(|s| rustomium_bindings::integrity::matches(integrity, s.as_bytes()))
+            .filter(|s| rustomium_bindings::integrity::matches(options.integrity, s.as_bytes()))
     }
 }
 
@@ -636,8 +693,16 @@ impl Page {
         let shared = Shared::new(env.clone(), document, options);
         let weak = Rc::downgrade(&shared);
         rt.vm_mut().module_loader = Some(Box::new(
-            move |referrer: &str, specifier: &str| match weak.upgrade() {
-                Some(s) => s.load_module(referrer, specifier),
+            move |referrer: &str, specifier: &str, kind: u8| match weak.upgrade() {
+                Some(s) => s.load_module(
+                    referrer,
+                    specifier,
+                    match kind {
+                        oxide_js::vm::module::MODULE_JSON => ModuleType::Json,
+                        oxide_js::vm::module::MODULE_TEXT => ModuleType::Text,
+                        _ => ModuleType::Script,
+                    },
+                ),
                 None => Err("the page is gone".into()),
             },
         ));

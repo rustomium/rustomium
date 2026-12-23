@@ -32,6 +32,7 @@ pub mod compression;
 pub mod cookies;
 pub mod credentials;
 pub mod crypto;
+pub mod csp;
 pub mod cssom_style;
 mod cssom_text;
 pub mod dom;
@@ -45,6 +46,7 @@ pub mod host_bridge;
 mod images;
 pub mod inspector;
 pub mod integrity;
+mod javascript_url;
 pub mod locks;
 pub mod media;
 pub mod mediajobs;
@@ -53,6 +55,8 @@ pub mod navigation;
 pub mod netstream;
 pub mod observers;
 pub mod oopif;
+pub mod policies;
+pub mod reporting;
 pub mod rt;
 pub mod scheduler;
 pub mod share;
@@ -61,6 +65,7 @@ pub mod storage;
 pub mod streams;
 pub mod text_tracks;
 pub mod timeline;
+pub mod trusted_types;
 mod urlpattern;
 pub mod view;
 pub mod wakelock;
@@ -170,6 +175,8 @@ fn install_with(
         webaudio: std::cell::RefCell::new(Default::default()),
     });
     vm.embedder = Some(env.clone());
+    vm.code_generation_hook = Some(csp::code_generation);
+    vm.code_like_hook = Some(trusted_types::code_like);
     vm.gc_hooks = Some(Box::new(rt::gc::DomGc::new(&env)));
     // Unhandled rejections are reported after microtask checkpoints
     // (`dom::events::report_unhandled_rejections`).
@@ -188,6 +195,8 @@ fn install_with(
         provisional: std::cell::Cell::new(false),
         id: std::cell::Cell::new(0),
         remote: std::cell::Cell::new(0),
+        remote_url: std::cell::RefCell::default(),
+        refused: std::cell::Cell::new(false),
         fallback: std::cell::Cell::new(false),
         domain: std::cell::RefCell::new(None),
     });

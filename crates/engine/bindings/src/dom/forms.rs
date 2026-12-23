@@ -595,7 +595,10 @@ pub(crate) fn target_frame(vm: &Vm, form: NodeId, target: &str) -> Option<NodeId
 
 /// `source`: the submitter, or the form (the `navigate` event's
 /// `sourceElement`).
-fn navigate_to(vm: &mut Vm, form: NodeId, source: NodeId, plan: submit::Submission) {
+fn navigate_to(vm: &mut Vm, form: NodeId, source: NodeId, mut plan: submit::Submission) {
+    if plan.method != submit::Method::Dialog && crate::csp::form(vm, form, &mut plan.url) {
+        return;
+    }
     if plan.method != submit::Method::Dialog
         && let Some(frame) = target_frame(vm, form, &plan.target)
     {
@@ -638,6 +641,10 @@ fn navigate_to(vm: &mut Vm, form: NodeId, source: NodeId, plan: submit::Submissi
                 return;
             }
             if let Some(h) = crate::view::host_of(vm) {
+                if let Some(csp) = crate::csp::form_guard(vm, form) {
+                    let url = plan.url.clone();
+                    h.navigate(crate::view::NavigationRequest::Guard { url, csp });
+                }
                 h.navigate(crate::view::NavigationRequest::Post {
                     url: plan.url,
                     body,
@@ -652,6 +659,7 @@ fn navigate_to(vm: &mut Vm, form: NodeId, source: NodeId, plan: submit::Submissi
             let p = crate::navigation::NavParams {
                 source: "form",
                 source_element: Some(source),
+                csp: crate::csp::form_guard(vm, form),
                 ..Default::default()
             };
             crate::view::navigate_with(vm, &plan.url, &p);

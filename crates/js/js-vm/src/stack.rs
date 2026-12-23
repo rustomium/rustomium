@@ -24,7 +24,7 @@ use oxide_js_bytecode::code::{CodeBlock, CodeKind};
 use crate::object::ObjectKind;
 use crate::value::{JsStr, ObjRef, PropertyKey, Value};
 use crate::vm::Vm;
-use crate::{Halt, Throw};
+use crate::{Halt, RealmId, Throw};
 
 /// Default `Error.stackTraceLimit`.
 pub const DEFAULT_STACK_TRACE_LIMIT: usize = 10;
@@ -224,6 +224,33 @@ impl Vm {
         }))
     }
 
+    /// The realm of the innermost frame of script code that is not a built-in
+    /// script (see [`Vm::script_location`]), if any.
+    pub fn script_realm(&self) -> Option<RealmId> {
+        let frame = self.frames_top_down().find(|fr| {
+            !fr.script_or_module
+                .is_some_and(|sm| self.is_builtin_script(sm))
+        })?;
+        match (frame.at, frame.func) {
+            (crate::jit::WalkAt::Frame(i), _) => Some(self.frames[i].realm),
+            // (Inlined code is of functions of script.)
+            (_, Some(f)) => match &self.obj_for_kind(f).kind {
+                ObjectKind::Function(fd) => Some(fd.realm),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// Whether a built-in script (see [`Vm::script_location`]) called the
+    /// native function that is running, or no script at all did.
+    pub fn called_by_builtin(&self) -> bool {
+        self.frames_top_down().next().is_none_or(|fr| {
+            fr.script_or_module
+                .is_some_and(|sm| self.is_builtin_script(sm))
+        })
+    }
+
     /// `path:line:col` of the innermost frame of script code that is not a
     /// built-in script (see [`Vm::builtin_script_prefix`]), if any.
     pub fn script_location(&self) -> Option<String> {
@@ -235,10 +262,20 @@ impl Vm {
                 continue;
             }
             let pc = fr.pc.saturating_sub(1);
-            let (line, col) = fr.code.line_col(fr.code.position_at(pc));
+            let (mut line, mut col) = fr.code.line_col(fr.code.position_at(pc));
             let path = match (fr.script_or_module, fr.code.kind) {
                 (_, CodeKind::Eval) | (None, _) => Rc::from("<anonymous>"),
-                (Some(sm), _) => self.script_or_module_path(sm),
+                (Some(sm), _) => {
+                    let start = (sm & 0x8000_0000 != 0)
+                        .then(|| self.scripts.get((sm & 0x7fff_ffff) as usize))
+                        .flatten()
+                        .map_or((1, 1), |s| s.start);
+                    if line == 1 {
+                        col += start.1 - 1;
+                    }
+                    line += start.0 - 1;
+                    self.script_or_module_path(sm)
+                }
             };
             let path = if path.is_empty() {
                 "<anonymous>"

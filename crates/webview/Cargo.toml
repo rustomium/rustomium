@@ -35,6 +35,7 @@ temporal = ["oxide-js/temporal"]
 oxide-js.workspace = true
 rustomium-gfx.workspace = true
 rustomium-ipc.workspace = true
+rustomium-csp.workspace = true
 rustomium-net.workspace = true
 rustomium-renderer.workspace = true
 # Media protocol types (a web view refuses players: no media broker).

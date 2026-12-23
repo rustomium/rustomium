@@ -197,12 +197,10 @@
     getter(HP, 'accessKeyLabel', function () { return ''; });
   }
   // https://html.spec.whatwg.org/multipage/urls-and-fetching.html#dom-noncedelement-nonce
-  const nonces = new WeakMap();
-  for (const C of [G.HTMLElement, G.SVGElement]) {
+  // (The slot is kept with the Content Security Policies: csp.rs.)
+  for (const C of [G.HTMLElement, G.SVGElement, G.MathMLElement]) {
     if (!C) continue;
-    getter(C.prototype, 'nonce', function () {
-      return nonces.has(this) ? nonces.get(this) : (this.getAttribute('nonce') || '');
-    }, function (v) { nonces.set(this, String(v)); });
+    getter(C.prototype, 'nonce', function () { return N.nonce(this); }, function (v) { N.setNonce(this, String(v)); });
   }
   if (G.HTMLScriptElement) reflectBool(HTMLScriptElement.prototype, 'async', 'async');
   if (G.HTMLLinkElement) reflectString(HTMLLinkElement.prototype, 'as', 'as');
@@ -967,7 +965,63 @@
   eventClass('DragEvent', G.MouseEvent, [['dataTransfer', null]]);
   eventClass('StorageEvent', G.Event, [['key', null], ['oldValue', null], ['newValue', null], ['url', ''], ['storageArea', null]]);
   eventClass('MediaQueryListEvent', G.Event, [['media', ''], ['matches', false]]);
-  eventClass('SecurityPolicyViolationEvent', G.Event, [['documentURI', ''], ['blockedURI', ''], ['violatedDirective', ''], ['effectiveDirective', ''], ['originalPolicy', ''], ['disposition', 'enforce']]);
+  // https://w3c.github.io/webappsec-csp/#violation-events
+  if (G.Event && !G.SecurityPolicyViolationEvent) {
+    const VIOLATIONS = new WeakMap();
+    const usv = (v) => String(v).toWellFormed();
+    const MEMBERS = [['documentURI', usv, ''], ['referrer', usv, ''], ['blockedURI', usv, ''],
+      ['violatedDirective', String, ''], ['effectiveDirective', String, ''], ['originalPolicy', String, ''],
+      ['sourceFile', usv, ''], ['sample', String, ''],
+      ['disposition', (v) => enumOf(v, ['enforce', 'report']), 'enforce'],
+      ['statusCode', (v) => new Uint16Array([v])[0], 0], ['lineNumber', (v) => v >>> 0, 0], ['columnNumber', (v) => v >>> 0, 0]];
+    const enumOf = (v, values) => {
+      const s = String(v);
+      if (!values.includes(s)) {
+        throw new TypeError(`Failed to construct 'SecurityPolicyViolationEvent': The provided value '${s}' is not a valid enum value of type SecurityPolicyViolationEventDisposition.`);
+      }
+      return s;
+    };
+    class SecurityPolicyViolationEvent extends G.Event {
+      constructor(type, eventInitDict = undefined) {
+        if (arguments.length < 1) throw new TypeError("Failed to construct 'SecurityPolicyViolationEvent': 1 argument required, but only 0 present.");
+        super(type, eventInitDict);
+        const o = eventInitDict === undefined || eventInitDict === null ? {} : eventInitDict;
+        const state = {};
+        // (The members of a dictionary are read in this order.)
+        for (const [name, convert, initial] of MEMBERS.toSorted((a, b) => (a[0] < b[0] ? -1 : 1))) {
+          const v = o[name];
+          state[name] = v === undefined ? initial : convert(v);
+        }
+        VIOLATIONS.set(this, state);
+      }
+    }
+    for (const [name] of MEMBERS) {
+      const { get } = Object.getOwnPropertyDescriptor({
+        get [name]() {
+          const state = VIOLATIONS.get(this);
+          if (!state) throw new TypeError('Illegal invocation');
+          return state[name];
+        },
+      }, name);
+      getter(SecurityPolicyViolationEvent.prototype, name, get);
+    }
+    Object.defineProperty(SecurityPolicyViolationEvent.prototype, Symbol.toStringTag, { value: 'SecurityPolicyViolationEvent', configurable: true });
+    Object.defineProperty(G, 'SecurityPolicyViolationEvent', { value: SecurityPolicyViolationEvent, writable: true, configurable: true, enumerable: false });
+  }
+  if (G.SecurityPolicyViolationEvent) {
+    const Violation = G.SecurityPolicyViolationEvent;
+    // The event of a violation whose report has this body.
+    N.registerRealmHook('violation', (b) => {
+      const e = new Violation('securitypolicyviolation', {
+        bubbles: true, composed: true, documentURI: b.documentURL, referrer: b.referrer, blockedURI: b.blockedURL,
+        violatedDirective: b.effectiveDirective, effectiveDirective: b.effectiveDirective, originalPolicy: b.originalPolicy,
+        sourceFile: b.sourceFile || '', sample: b.sample, disposition: b.disposition, statusCode: b.statusCode,
+        lineNumber: b.lineNumber || 0, columnNumber: b.columnNumber || 0,
+      });
+      N.trusted(e);
+      return e;
+    });
+  }
   eventClass('ClipboardEvent', G.Event, [['clipboardData', null]]);
 
   // ------------------------------------------------------------ Blob, File, FileReader
@@ -2318,7 +2372,8 @@
     // block is parsed: invalid declarations (an unknown property, a value
     // the property does not take) are dropped, as setProperty() does.
     const fillDecls = (d, list) => {
-      d.setAttribute('style', '');
+      // (Not the attribute: a policy may forbid that.)
+      d.style.cssText = '';
       const s = d.style;
       for (const t of list) {
         const c = t.indexOf(':');
@@ -2894,10 +2949,12 @@
     const sheetOf = new WeakMap();
     const sheetFor = (el) => {
       if (!el.isConnected) return null;
-      if (el.localName === 'link' && !/(^|\s)stylesheet(\s|$)/i.test(el.getAttribute('rel') || '')) return null;
+      if (el.localName === 'link' && (el.hasAttribute('disabled')
+        || !/(^|\s)stylesheet(\s|$)/i.test(el.getAttribute('rel') || ''))) return null;
       if (el.localName === 'style') {
         const t = el.getAttribute('type');
         if (t && t.toLowerCase() !== 'text/css') return null;
+        if (N.styleRefused(el)) return null;
       }
       let sheet = sheetOf.get(el);
       if (!sheet) {

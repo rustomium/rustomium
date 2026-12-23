@@ -135,7 +135,7 @@ pub(crate) enum Event {
 
 /// What a frame's response becomes.
 enum FrameResult {
-    Document(rustomium_script::FrameDocument),
+    Document(Box<rustomium_script::FrameDocument>),
     /// A PDF: final URL and body.
     Pdf(String, Vec<u8>),
 }
@@ -167,6 +167,12 @@ pub(crate) fn check_integrity(
         ResponseType::Opaque | ResponseType::OpaqueRedirect
     );
     rustomium_bindings::integrity::check(integrity, &response.url, opaque, &response.body)
+}
+
+/// Whether a response has a JSON MIME type (JSON modules need one).
+pub(crate) fn is_json(response: &rustomium_net::Response) -> bool {
+    let mime = response.headers.get_combined("content-type");
+    mime.is_some_and(|m| rustomium_script::workers::is_json_mime(&m))
 }
 
 type Fetched = Result<rustomium_net::Response, NetError>;
@@ -350,6 +356,7 @@ impl Loader {
         // A controlled page's requests go through its service worker.
         let sw = crate::workers::interception();
         let pre = self.take_preload(&request);
+        let json = request.destination == rustomium_net::Destination::Json;
         self.runtime.spawn(async move {
             // The script, or why it was refused (`None`: another failure).
             let work = async {
@@ -362,6 +369,9 @@ impl Loader {
                     return Err(None);
                 }
                 check_integrity(&response, &integrity).map_err(Some)?;
+                if json && !is_json(&response) {
+                    return Err(Some(format!("{}: not a JSON MIME type", response.url)));
+                }
                 let charset = response
                     .mime_type()
                     .and_then(|m| m.parameter("charset").map(str::to_owned));
@@ -398,6 +408,7 @@ impl Loader {
         id: rustomium_script::FetchId,
         request: FetchRequest,
         top_origin: String,
+        ancestors: Vec<String>,
     ) {
         let net = self.net.clone();
         let events = self.events.clone();
@@ -414,7 +425,11 @@ impl Loader {
                 if !response.ok() {
                     return None;
                 }
-                if let Some(xfo) = response.headers.get("x-frame-options") {
+                let policies = crate::workers::policies_of(&response);
+                // (`frame-ancestors` replaces it: the page checks that.)
+                if !policies.csp.overrides_frame_options()
+                    && let Some(xfo) = response.headers.get("x-frame-options")
+                {
                     let v = xfo.trim().to_ascii_lowercase();
                     let same = rustomium_url::Url::parse(&response.url)
                         .is_ok_and(|u| u.origin().ascii_serialization() == top_origin);
@@ -435,6 +450,11 @@ impl Loader {
                                 .is_some_and(|t| t.trim().eq_ignore_ascii_case("attachment"))
                         })
                 {
+                    // (The viewer is not the response's document: checked
+                    // here.)
+                    if policies.csp.frame_ancestors(&ancestors).blocked {
+                        return None;
+                    }
                     return Some(FrameResult::Pdf(response.url, response.body));
                 }
                 let displayable = essence.is_empty()
@@ -465,13 +485,16 @@ impl Loader {
                     let (text, _, _) = sniffed.encoding.decode(&response.body);
                     (text.into_owned(), None, sniffed.encoding)
                 };
-                Some(FrameResult::Document(rustomium_script::FrameDocument {
-                    url: response.url,
-                    source,
-                    content_type: (!essence.is_empty()).then_some(essence),
-                    decode_error,
-                    encoding: (used != encoding_rs::UTF_8).then(|| used.name()),
-                }))
+                Some(FrameResult::Document(Box::new(
+                    rustomium_script::FrameDocument {
+                        policies,
+                        url: response.url,
+                        source,
+                        content_type: (!essence.is_empty()).then_some(essence),
+                        decode_error,
+                        encoding: (used != encoding_rs::UTF_8).then(|| used.name()),
+                    },
+                )))
             };
             let result = tokio::select! {
                 r = work => r,
@@ -487,7 +510,7 @@ impl Loader {
                 Some(FrameResult::Document(d)) => Event::Frame {
                     generation,
                     id,
-                    result: Some(d),
+                    result: Some(*d),
                 },
                 None => Event::Frame {
                     generation,
@@ -505,7 +528,7 @@ impl Loader {
         let events = self.events.clone();
         let results = self.task_results.clone();
         let cancel = self.generation.subscribe();
-        let sw = crate::workers::interception();
+        let sw = crate::workers::interception().filter(|_| !prepared.skip_service_worker);
         self.runtime.spawn(async move {
             let trace = std::env::var_os("RUSTOMIUM_TRACE_RENDERER").is_some();
             let work = async {

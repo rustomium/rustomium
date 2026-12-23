@@ -775,183 +775,6 @@
     });
   }
 
-  // ------------------------------------------------------------ Trusted Types
-  // https://w3c.github.io/trusted-types/dist/spec/ — the policy factory and
-  // the trusted value types. Sinks take them as strings; there is no
-  // `require-trusted-types-for` enforcement yet.
-  if (G.Document && G.Window && !Object.prototype.hasOwnProperty.call(G, "trustedTypes")) {
-    const TOKEN = {};
-    const values = new WeakMap();
-    const valueOf = (o, type) => {
-      const v = values.get(o);
-      if (!v || v[0] !== type) throw new TypeError('Illegal invocation');
-      return v[1];
-    };
-    const makeType = (type) => {
-      const C = class {
-        constructor(token, value) {
-          if (token !== TOKEN) throw new TypeError('Illegal constructor');
-          values.set(this, [type, value]);
-        }
-        toString() { return valueOf(this, type); }
-        toJSON() { return valueOf(this, type); }
-      };
-      Object.defineProperty(C, 'name', { value: type });
-      Object.defineProperty(C.prototype, Symbol.toStringTag, { value: type, configurable: true });
-      Object.defineProperty(G, type, { value: C, writable: true, configurable: true, enumerable: false });
-      return C;
-    };
-    const TrustedHTML = makeType('TrustedHTML');
-    const TrustedScript = makeType('TrustedScript');
-    const TrustedScriptURL = makeType('TrustedScriptURL');
-    if (typeof TrustedHTML.fromLiteral !== 'function') {
-      for (const [C] of [[TrustedHTML], [TrustedScript], [TrustedScriptURL]]) {
-        Object.defineProperty(C, 'fromLiteral', {
-          value: function fromLiteral(templateStringsArray) {
-            if (!Array.isArray(templateStringsArray) || !Array.isArray(templateStringsArray.raw) ||
-                templateStringsArray.length !== 1 || !Object.isFrozen(templateStringsArray)) {
-              throw new TypeError(`Failed to execute 'fromLiteral' on '${C.name}': Invalid template literal.`);
-            }
-            return new C(TOKEN, templateStringsArray[0]);
-          },
-          writable: true, configurable: true,
-        });
-      }
-    }
-    const policies = new WeakMap();
-    class TrustedTypePolicy {
-      constructor(token, name, options) {
-        if (token !== TOKEN) throw new TypeError('Illegal constructor');
-        policies.set(this, { name, options });
-      }
-      get name() {
-        const p = policies.get(this);
-        if (!p) throw new TypeError('Illegal invocation');
-        return p.name;
-      }
-    }
-    const create = (kind, C) => function (input, ...args) {
-      const p = policies.get(this);
-      if (!p) throw new TypeError('Illegal invocation');
-      const f = p.options[kind];
-      if (typeof f !== 'function') {
-        throw new TypeError(`Failed to execute '${kind}' on 'TrustedTypePolicy': Policy ${p.name}'s TrustedTypePolicyOptions did not specify a '${kind}' member.`);
-      }
-      const r = f.call(undefined, String(input), ...args);
-      return new C(TOKEN, r === undefined || r === null ? '' : String(r));
-    };
-    for (const [k, C] of [['createHTML', TrustedHTML], ['createScript', TrustedScript], ['createScriptURL', TrustedScriptURL]]) {
-      Object.defineProperty(TrustedTypePolicy.prototype, k, { value: create(k, C), writable: true, configurable: true, enumerable: true });
-    }
-    Object.defineProperty(TrustedTypePolicy.prototype, Symbol.toStringTag, { value: 'TrustedTypePolicy', configurable: true });
-    const HTML_NS = 'http://www.w3.org/1999/xhtml';
-    const SVG_NS = 'http://www.w3.org/2000/svg';
-    const XLINK_NS = 'http://www.w3.org/1999/xlink';
-    let handlerNames = null;
-    const isHandler = (name) => {
-      if (!handlerNames) {
-        handlerNames = new Set();
-        for (const p of [G, G.Window && Window.prototype, Document.prototype, Element.prototype, G.HTMLElement && HTMLElement.prototype,
-          G.SVGElement && SVGElement.prototype, G.HTMLBodyElement && HTMLBodyElement.prototype, G.HTMLMediaElement && HTMLMediaElement.prototype]) {
-          if (!p) continue;
-          for (const k of Object.getOwnPropertyNames(p)) if (/^on[a-z]+$/.test(k)) handlerNames.add(k);
-        }
-      }
-      return handlerNames.has(name);
-    };
-    // "Should Trusted Type policy creation be blocked by Content Security
-    // Policy?", for the `trusted-types` directives of `<meta>` policies
-    // (response headers are not applied yet).
-    const blockedByCsp = (name) => {
-      const d = G.document;
-      if (!d || typeof d.querySelectorAll !== 'function') return false;
-      for (const m of d.querySelectorAll('meta[http-equiv]')) {
-        if (m.getAttribute('http-equiv').trim().toLowerCase() !== 'content-security-policy') continue;
-        for (const directive of (m.getAttribute('content') || '').split(';')) {
-          const tokens = directive.trim().split(/[\t\n\f\r ]+/).filter((t) => t);
-          if (!tokens.length || tokens[0].toLowerCase() !== 'trusted-types') continue;
-          const values = tokens.slice(1);
-          const lower = values.map((v) => v.toLowerCase());
-          if (created.has(name) && !lower.includes("'allow-duplicates'")) return true;
-          if (!values.includes(name) && !values.includes('*')) return true;
-        }
-      }
-      return false;
-    };
-    let factory = null;
-    let defaultPolicy = null;
-    const created = new Set();
-    class TrustedTypePolicyFactory {
-      constructor(token) {
-        if (token !== TOKEN) throw new TypeError('Illegal constructor');
-      }
-      createPolicy(policyName, policyOptions) {
-        if (arguments.length < 1) throw new TypeError("Failed to execute 'createPolicy' on 'TrustedTypePolicyFactory': 1 argument required, but only 0 present.");
-        const name = String(policyName);
-        if (name === 'default' && defaultPolicy) {
-          throw new TypeError("Failed to execute 'createPolicy' on 'TrustedTypePolicyFactory': Policy with name \"default\" already exists.");
-        }
-        const o = policyOptions === undefined || policyOptions === null ? {} : policyOptions;
-        if (typeof o !== 'object' && typeof o !== 'function') throw new TypeError("Failed to execute 'createPolicy' on 'TrustedTypePolicyFactory': The provided value is not of type 'TrustedTypePolicyOptions'.");
-        const options = {};
-        for (const k of ['createHTML', 'createScript', 'createScriptURL']) {
-          const v = o[k];
-          if (v !== undefined && v !== null && typeof v !== 'function') {
-            throw new TypeError(`Failed to execute 'createPolicy' on 'TrustedTypePolicyFactory': The '${k}' property is not a function.`);
-          }
-          if (v !== undefined && v !== null) options[k] = v;
-        }
-        if (blockedByCsp(name)) {
-          throw new TypeError(`Failed to execute 'createPolicy' on 'TrustedTypePolicyFactory': Policy "${name}" disallowed.`);
-        }
-        const policy = new TrustedTypePolicy(TOKEN, name, options);
-        created.add(name);
-        if (name === 'default') defaultPolicy = policy;
-        return policy;
-      }
-      isHTML(value) { return values.has(Object(value)) && values.get(value)[0] === 'TrustedHTML'; }
-      isScript(value) { return values.has(Object(value)) && values.get(value)[0] === 'TrustedScript'; }
-      isScriptURL(value) { return values.has(Object(value)) && values.get(value)[0] === 'TrustedScriptURL'; }
-      get emptyHTML() { return new TrustedHTML(TOKEN, ''); }
-      get emptyScript() { return new TrustedScript(TOKEN, ''); }
-      getAttributeType(tagName, attribute, elementNs = '', attrNs = '') {
-        const tag = String(tagName).toLowerCase();
-        const attr = String(attribute).toLowerCase();
-        const ens = elementNs === null || elementNs === undefined || elementNs === '' ? HTML_NS : String(elementNs);
-        const ans = attrNs === null || attrNs === undefined || attrNs === '' ? null : String(attrNs);
-        if (ans === null && isHandler(attr)) return 'TrustedScript';
-        if (ens === HTML_NS && ans === null) {
-          if (tag === 'iframe' && attr === 'srcdoc') return 'TrustedHTML';
-          if (tag === 'script' && attr === 'src') return 'TrustedScriptURL';
-        }
-        if (ens === SVG_NS && tag === 'script' && attr === 'href' && (ans === null || ans === XLINK_NS)) return 'TrustedScriptURL';
-        return null;
-      }
-      getPropertyType(tagName, property, elementNs = '') {
-        const tag = String(tagName).toLowerCase();
-        const prop = String(property);
-        const ens = elementNs === null || elementNs === undefined || elementNs === '' ? HTML_NS : String(elementNs);
-        if (ens === HTML_NS) {
-          if (tag === 'iframe' && prop === 'srcdoc') return 'TrustedHTML';
-          if (tag === 'script') {
-            if (prop === 'innerText' || prop === 'textContent' || prop === 'text') return 'TrustedScript';
-            if (prop === 'src') return 'TrustedScriptURL';
-          }
-        }
-        if (prop === 'innerHTML' || prop === 'outerHTML') return 'TrustedHTML';
-        return null;
-      }
-      get defaultPolicy() { return defaultPolicy; }
-    }
-    Object.defineProperty(TrustedTypePolicyFactory.prototype, Symbol.toStringTag, { value: 'TrustedTypePolicyFactory', configurable: true });
-    for (const [n, C] of [['TrustedTypePolicy', TrustedTypePolicy], ['TrustedTypePolicyFactory', TrustedTypePolicyFactory]]) {
-      Object.defineProperty(G, n, { value: C, writable: true, configurable: true, enumerable: false });
-    }
-    factory = new TrustedTypePolicyFactory(TOKEN);
-    const owner = G.Window && Object.prototype.hasOwnProperty.call(Window.prototype, 'document') ? Window.prototype : G;
-    Object.defineProperty(owner, 'trustedTypes', { get() { return factory; }, configurable: true, enumerable: true });
-  }
-
   // ------------------------------------------------------------ HTML Sanitizer
   // https://html.spec.whatwg.org/multipage/dynamic-markup-insertion.html#html-sanitization
   // `Sanitizer`, `setHTML()`, `Document.parseHTML()` and the `sanitizer`
@@ -1483,8 +1306,9 @@
       def(EP, 'setHTMLUnsafe', { setHTMLUnsafe(html, options = {}) {
         if (arguments.length < 1) throw new TypeError(`Failed to execute 'setHTMLUnsafe': 1 argument required, but only 0 present.`);
         const c = configFromOptions(options, false);
-        if (!c) return unsafeSet.call(this, html);
-        filterAndSet(this, this, String(html), c);
+        const text = N.trustedString(html, 'TrustedHTML', 'Element setHTMLUnsafe');
+        if (!c) return unsafeSet.call(this, text);
+        filterAndSet(this, this, text, c);
       } }.setHTMLUnsafe);
       if (SRP && typeof unsafeSetShadow === 'function') {
         def(SRP, 'setHTML', { setHTML(html, options = {}) {
@@ -1495,8 +1319,9 @@
         def(SRP, 'setHTMLUnsafe', { setHTMLUnsafe(html, options = {}) {
         if (arguments.length < 1) throw new TypeError(`Failed to execute 'setHTMLUnsafe': 1 argument required, but only 0 present.`);
           const c = configFromOptions(options, false);
-          if (!c) return unsafeSetShadow.call(this, html);
-          filterAndSet(this, this.host, String(html), c);
+          const text = N.trustedString(html, 'TrustedHTML', 'ShadowRoot setHTMLUnsafe');
+          if (!c) return unsafeSetShadow.call(this, text);
+          filterAndSet(this, this.host, text, c);
         } }.setHTMLUnsafe);
       }
     }
@@ -1512,7 +1337,7 @@
       def(Document, 'parseHTMLUnsafe', { parseHTMLUnsafe(html, options = {}) {
         if (arguments.length < 1) throw new TypeError(`Failed to execute 'parseHTMLUnsafe': 1 argument required, but only 0 present.`);
         const c = configFromOptions(options, false);
-        const d = parseUnsafe.call(Document, html);
+        const d = parseUnsafe.call(Document, N.trustedString(html, 'TrustedHTML', 'Document parseHTMLUnsafe'));
         if (c) sanitizeNode(d, c);
         return d;
       } }.parseHTMLUnsafe);

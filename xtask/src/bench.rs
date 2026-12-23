@@ -19,7 +19,7 @@
 //! A missing Chrome, failed recordings, timeouts and suites that do not
 //! complete are recorded as such; they never abort the run.
 
-mod cdp;
+pub(crate) mod cdp;
 pub(crate) mod chrome;
 mod corpus;
 pub(crate) mod imgdiff;
