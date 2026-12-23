@@ -24,7 +24,7 @@ use rustls::pki_types::CertificateDer;
 use crate::config::NetConfig;
 use crate::error::NetError;
 
-type Inner = Client<UseCounting<HttpsConnector<HttpConnector>>, Full<Bytes>>;
+type Inner = Client<UseCounting<HttpsConnector<crate::loopback::Connector>>, Full<Bytes>>;
 
 /// The HTTP(S) client: a connection pool, and a pool-less client for the
 /// one retry of a request that a stale pooled connection lost (see
@@ -327,7 +327,7 @@ pub(crate) fn build_client(config: &NetConfig) -> Result<HttpClient, NetError> {
         .https_or_http()
         .enable_http1()
         .enable_http2()
-        .wrap_connector(http);
+        .wrap_connector(crate::loopback::Connector(http));
     let connector = UseCounting(https);
     Ok(HttpClient {
         pooled: Client::builder(TokioExecutor::new())
@@ -354,7 +354,7 @@ pub(crate) fn build_ws_client(config: &NetConfig) -> Result<HttpClient, NetError
         .with_tls_config(tls)
         .https_or_http()
         .enable_http1()
-        .wrap_connector(http);
+        .wrap_connector(crate::loopback::Connector(http));
     // Without pooling no connection is reused, so nothing is resent.
     let client = Client::builder(TokioExecutor::new())
         .pool_max_idle_per_host(0)

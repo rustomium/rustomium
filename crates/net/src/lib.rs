@@ -53,6 +53,8 @@ mod http;
 #[path = "http_stub.rs"]
 mod http;
 pub mod http_cache;
+#[cfg(feature = "http")]
+mod loopback;
 pub mod mime;
 #[cfg(feature = "http")]
 mod orb;
