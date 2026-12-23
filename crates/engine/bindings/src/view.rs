@@ -2724,6 +2724,7 @@ pub(crate) fn install_prelude(vm: &mut Vm) {
     crate::workers::lazy::install(vm, crate::workers::lazy::Lazy::WebSocket);
     crate::workers::lazy::install(vm, crate::workers::lazy::Lazy::EventSource);
     crate::workers::lazy::install(vm, crate::workers::lazy::Lazy::Reporting);
+    crate::workers::lazy::install(vm, crate::workers::lazy::Lazy::TrustedTypes);
     crate::workers::lazy::install(vm, crate::workers::lazy::Lazy::WebAudio);
     crate::workers::lazy::install(vm, crate::workers::lazy::Lazy::WebRtc);
     crate::workers::lazy::install(vm, crate::workers::lazy::Lazy::Capture);

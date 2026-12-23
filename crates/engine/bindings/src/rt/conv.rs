@@ -130,6 +130,80 @@ pub fn dom_string(vm: &mut Vm, v: &Value, legacy_null_to_empty: bool) -> JsResul
     }
 }
 
+/// A string of the sink `sink` (`Element innerHTML`), which a policy may ask
+/// to come as a trusted value of type `kind`.
+pub fn trusted_string(
+    vm: &mut Vm,
+    v: &Value,
+    kind: &str,
+    sink: &str,
+    legacy_null_to_empty: bool,
+    usv: bool,
+) -> JsResult<String> {
+    use crate::trusted_types as tt;
+    if legacy_null_to_empty && matches!(v, Value::Null) {
+        return trusted_string(vm, &Value::str(""), kind, sink, false, usv);
+    }
+    match tt::sink_text(vm, v, tt::kind_of(kind), sink)? {
+        Some(text) => Ok(text),
+        None if usv => usv_string(vm, v),
+        None => dom_string(vm, v, false),
+    }
+}
+
+/// The strings `document.write()` puts together, checked together.
+pub fn trusted_strings(
+    vm: &mut Vm,
+    values: &[Value],
+    kind: &str,
+    sink: &str,
+) -> JsResult<Vec<String>> {
+    use crate::trusted_types as tt;
+    if !tt::required(vm, vm.realm) {
+        return values.iter().map(|v| dom_string(vm, v, false)).collect();
+    }
+    let kind = tt::kind_of(kind);
+    let mut text = String::new();
+    let mut all_trusted = true;
+    for v in values {
+        match tt::trusted_value(vm, v) {
+            Some((k, t)) if k == kind => text.push_str(&t),
+            _ => {
+                all_trusted = false;
+                text.push_str(&dom_string(vm, v, false)?);
+            }
+        }
+    }
+    if !all_trusted && let Some(t) = tt::sink_text(vm, &Value::str(&text), kind, sink)? {
+        text = t;
+    }
+    Ok(vec![text])
+}
+
+/// A string whose sink depends on more than the member it is given to: that
+/// it came as a trusted value is noted for it.
+pub fn maybe_trusted_string(
+    vm: &mut Vm,
+    v: &Value,
+    legacy_null_to_empty: bool,
+    usv: bool,
+) -> JsResult<String> {
+    if matches!(v, Value::Object(_)) {
+        let env = crate::state::env(vm);
+        if crate::csp::settle(&env)
+            && let Some((kind, text)) = crate::trusted_types::trusted_value(vm, v)
+        {
+            crate::trusted_types::note_trusted(&env, kind, &text);
+            return Ok(text);
+        }
+    }
+    if usv {
+        usv_string(vm, v)
+    } else {
+        dom_string(vm, v, legacy_null_to_empty)
+    }
+}
+
 /// `USVString` (lone surrogates become U+FFFD).
 pub fn usv_string(vm: &mut Vm, v: &Value) -> JsResult<String> {
     let s = vm.to_string(v)?;

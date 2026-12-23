@@ -134,15 +134,17 @@
         if (seen.has(p)) throw fail(`Failed to construct 'WebSocket': The subprotocol '${p}' is duplicated.`, 'SyntaxError');
         seen.add(p);
       }
-      if (u.protocol === 'ws:' && secureDocument()) {
-        throw fail(`Failed to construct 'WebSocket': An insecure WebSocket connection may not be initiated from a page loaded over HTTPS.`, 'SecurityError');
-      }
       const st = {
         url: u.href, origin: u.origin, readyState: CONNECTING, buffered: 0, protocol: '', extensions: '',
         binaryType: 'blob', queue: [], reading: false, id: 0,
       };
       STATE.set(this, st);
-      st.id = N.open(u.href, list);
+      // (A policy may refuse the URL, or make it a secure one.)
+      const id = N.open(u.href, list, secureDocument());
+      if (id === null) {
+        throw fail(`Failed to construct 'WebSocket': An insecure WebSocket connection may not be initiated from a page loaded over HTTPS.`, 'SecurityError');
+      }
+      st.id = id;
       SOCKETS.set(st.id, this);
     }
     get url() { return brand(this).url; }

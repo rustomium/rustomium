@@ -3,7 +3,7 @@
 //!
 //! <https://dom.spec.whatwg.org/#mutation-algorithms>
 
-use rustomium_dom::{NodeData, NodeId, NodeType};
+use rustomium_dom::{Dom, Namespace, NodeData, NodeId, NodeType};
 
 use crate::dom::mutation_observer as mo;
 use crate::dom::node::{with_dom, with_dom_mut};
@@ -42,6 +42,14 @@ fn documents_of(vm: &Vm, nodes: &[NodeId]) -> Vec<(NodeId, NodeId)> {
     })
 }
 
+/// Whether `n` is an HTML or SVG `script` element.
+pub(crate) fn is_script(d: &Dom, n: NodeId) -> bool {
+    d.element(n).is_some_and(|e| {
+        &*e.local_name == "script"
+            && matches!(e.namespace, Some(Namespace::Html | Namespace::Svg))
+    })
+}
+
 /// Runs insertion steps for connected `script` elements among `nodes`
 /// (and media elements' `<source>` insertion steps).
 fn after_insert(vm: &mut Vm, nodes: &[NodeId]) -> JsResult<()> {
@@ -60,13 +68,13 @@ fn after_insert(vm: &mut Vm, nodes: &[NodeId]) -> JsResult<()> {
             }
             // A script that was inserted empty runs once it has some text.
             if let Some(p) = d.parent(n)
-                && d.is_html_element(p, "script")
+                && is_script(d, p)
                 && !out.contains(&p)
             {
                 out.push(p);
             }
             for x in d.descendants(n) {
-                if d.is_html_element(x, "script") {
+                if is_script(d, x) {
                     out.push(x);
                 }
             }

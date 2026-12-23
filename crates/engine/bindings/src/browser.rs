@@ -1142,7 +1142,7 @@ pub(crate) fn document_domain_allowed(env: &crate::Env, doc: NodeId) -> bool {
 }
 
 const NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
-    ("trustedTypeRefused", 2, crate::csp::n_trusted_type_refused),
+    ("trustedString", 3, crate::trusted_types::n_trusted_string),
     ("fullscreenAllowed", 1, n_fullscreen_allowed),
     ("policyAllowed", 2, n_policy_allowed),
     ("isTopLevel", 0, n_is_top_level),

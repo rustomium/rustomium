@@ -1596,33 +1596,12 @@ fn prepare_script(vm: &mut Vm, s: &Rc<Shared>, el: NodeId, parser_inserted: bool
     if !s.scripting {
         return Ok(());
     }
-    let import_map = {
+    {
         let dom = s.env.dom.borrow();
-        dom.contains(el)
-            && dom.is_connected(el)
-            && dom.node_document(el) == s.document
-            && dom
-                .get_attribute(el, "type")
-                .is_some_and(|t| t.trim().eq_ignore_ascii_case("importmap"))
-    };
-    if import_map {
-        let text = {
-            let mut st = s.env.state.borrow_mut();
-            if !st.started_scripts.insert(el) {
-                return Ok(());
-            }
-            drop(st);
-            script_text(&s.env.dom.borrow(), el)
-        };
-        // (An import map is inline code to the policy.)
-        if csp::inline_script(&s.env, el, parser_inserted, &text) {
-            return Ok(());
-        }
-        return register_import_map(vm, s, &text);
-    }
-    let (eligible, src, text, is_async, is_defer, module, cors, integrity) = {
-        let dom = s.env.dom.borrow();
-        if !dom.contains(el) || !dom.is_connected(el) {
+        if !dom.contains(el)
+            || !dom.is_connected(el)
+            || s.env.state.borrow().started_scripts.contains(&el)
+        {
             return Ok(());
         }
         // Scripting is disabled in documents without a browsing context
@@ -1633,31 +1612,50 @@ fn prepare_script(vm: &mut Vm, s: &Rc<Shared>, el: NodeId, parser_inserted: bool
         {
             return Ok(());
         }
-        let src = script_src(&dom, el);
-        let text = script_text(&dom, el);
-        let has_content = src.is_some() || !text.is_empty();
-        let kind = script_kind(&dom, el);
+    }
+    let text = script_text(&s.env.dom.borrow(), el);
+    let text = rustomium_bindings::trusted_types::script_text(vm, el, text, parser_inserted)?;
+    let Some(text) = text else {
+        return Ok(());
+    };
+    // (A default policy that was asked may have changed the element.)
+    let (kind, src, is_async, is_defer, cors, integrity) = {
+        let dom = s.env.dom.borrow();
+        if !dom.contains(el) || !dom.is_connected(el) {
+            return Ok(());
+        }
+        let import_map = dom.node_document(el) == s.document
+            && dom
+                .get_attribute(el, "type")
+                .is_some_and(|t| t.trim().eq_ignore_ascii_case("importmap"));
+        let kind = if import_map {
+            Some(None)
+        } else {
+            script_kind(&dom, el).map(Some)
+        };
         (
-            kind.is_some() && has_content,
-            src,
-            text,
+            kind,
+            script_src(&dom, el),
             dom.get_attribute(el, "async").is_some(),
             dom.get_attribute(el, "defer").is_some(),
-            kind == Some(true),
             crate::CorsSetting::from_attribute(dom.get_attribute(el, "crossorigin")),
             integrity_attribute(&dom, el),
         )
     };
-    {
-        let mut st = s.env.state.borrow_mut();
-        if st.started_scripts.contains(&el) {
-            return Ok(());
-        }
-        if !eligible {
-            return Ok(());
-        }
-        st.started_scripts.insert(el);
+    // (An import map is one even without text.)
+    let Some(kind) = kind.filter(|k| k.is_none() || src.is_some() || !text.is_empty()) else {
+        return Ok(());
+    };
+    if !s.env.state.borrow_mut().started_scripts.insert(el) {
+        return Ok(());
     }
+    let Some(module) = kind else {
+        // (An import map is inline code to the policy.)
+        if csp::inline_script(&s.env, el, parser_inserted, &text) {
+            return Ok(());
+        }
+        return register_import_map(vm, s, &text);
+    };
     if src.is_none() && s.inline_blocked(el, &text, parser_inserted) {
         return Ok(());
     }

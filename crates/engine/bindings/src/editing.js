@@ -243,7 +243,8 @@
     if (other) return other.apply(this, arguments);
     const l = String(commandId).toLowerCase();
     if (execDepth > 4) return false;
-    const v = value === undefined ? '' : String(value);
+    const v = value === undefined ? '' : l === 'inserthtml'
+      ? N.trustedString(value, 'TrustedHTML', 'Document execCommand') : String(value);
     if (l === 'copy' || l === 'cut') {
       if (!N.userActivation()) return false;
       const r = clipboardAction(l);

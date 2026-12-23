@@ -156,7 +156,8 @@ fn sink_for(vm: &Vm, id: u64) -> Option<SocketSink> {
     }))
 }
 
-/// `N.open(url, protocols)`: starts a connection; returns its id. Failures
+/// `N.open(url, protocols, secure)`: starts a connection; returns its id, or
+/// null if the URL is insecure and the page is not. Failures
 /// are reported as a close event later (the constructor already checked
 /// the URL and protocols).
 fn n_open(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
@@ -178,6 +179,9 @@ fn n_open(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     }
     // (WebSocket handshakes follow no redirects: no guard.)
     let refused = crate::csp::connect(vm, &mut url, &mut None);
+    if !refused && url.starts_with("ws:") && matches!(c.arg(2), Value::Bool(true)) {
+        return Ok(Value::Null); // mixed content
+    }
     let id = NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let client = env(vm).url.borrow().clone();
     let request = SocketRequest {
@@ -309,7 +313,7 @@ fn n_hook(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
 }
 
 const NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
-    ("open", 2, n_open),
+    ("open", 3, n_open),
     ("send", 2, n_send),
     ("close", 3, n_close),
     ("fail", 2, n_fail),

@@ -870,10 +870,12 @@ fn report(
         };
         let (reporting_api, urls) = list.report_urls(policy, &url);
         let always = effective == Effective::TrustedTypes;
-        let sample = sample
-            .filter(|_| hit.sample || always)
-            .map(rustomium_csp::sample)
-            .unwrap_or_default();
+        let sample = match sample {
+            // (That of a sink is made of two parts.)
+            Some(s) if effective == Effective::RequireTrustedTypesFor => s.to_owned(),
+            Some(s) if hit.sample || always => rustomium_csp::sample(s),
+            _ => String::new(),
+        };
         let body = serde_json::json!({
             "documentURL": document_url,
             "referrer": "",
@@ -995,7 +997,9 @@ fn noun(effective: Effective) -> &'static str {
         Effective::BaseUri => "Setting the document's base URI to",
         Effective::FormAction => "Sending form data to",
         Effective::FrameAncestors => "Framing",
-        Effective::DefaultSrc | Effective::TrustedTypes => "Loading",
+        Effective::DefaultSrc | Effective::TrustedTypes | Effective::RequireTrustedTypesFor => {
+            "Loading"
+        }
     }
 }
 
@@ -1409,6 +1413,31 @@ pub(crate) fn code_generation(
     realm: RealmId,
     code: CodeGeneration<'_>,
 ) -> JsResult<()> {
+    let untrusted = match code {
+        CodeGeneration::Eval(s, false) => crate::trusted_types::compilation_refused(
+            vm,
+            realm,
+            &s.to_rust_string(),
+            "eval",
+        )?,
+        // (Without the parentheses.)
+        CodeGeneration::Function(s, false) => crate::trusted_types::compilation_refused(
+            vm,
+            realm,
+            s.strip_prefix('(')
+                .and_then(|s| s.strip_suffix(')'))
+                .unwrap_or(s),
+            "Function",
+        )?,
+        _ => false,
+    };
+    if untrusted {
+        return Err(vm.throw_error(
+            ErrorType::Eval,
+            "Evaluating a string as JavaScript violates the following Content Security Policy \
+             directive because this document requires 'Trusted Type' assignment.",
+        ));
+    }
     let Some(source) = refused_code(vm, realm, code) else {
         return Ok(());
     };
@@ -1441,8 +1470,8 @@ fn refused_code(vm: &Vm, realm: RealmId, code: CodeGeneration<'_>) -> Option<Str
     let owner = owner_of_realm(&env, realm);
     let list = policies_of(&env, owner)?;
     let (verdict, keyword, sample) = match code {
-        CodeGeneration::Eval(s) => (list.eval(), "eval", s.to_rust_string()),
-        CodeGeneration::Function(s) => (list.eval(), "eval", s.to_owned()),
+        CodeGeneration::Eval(s, _) => (list.eval(), "eval", s.to_rust_string()),
+        CodeGeneration::Function(s, _) => (list.eval(), "eval", s.to_owned()),
         CodeGeneration::Wasm => (list.wasm(), "wasm-eval", String::new()),
     };
     let before = queued(&env);
@@ -1476,7 +1505,7 @@ fn refused_code(vm: &Vm, realm: RealmId, code: CodeGeneration<'_>) -> Option<Str
 
 /// Whether the string `source` must not become the code of a timer.
 pub(crate) fn timer_refused(vm: &Vm, source: &str) -> bool {
-    refused_code(vm, vm.realm, CodeGeneration::Eval(&source.into())).is_some()
+    refused_code(vm, vm.realm, CodeGeneration::Eval(&source.into(), true)).is_some()
 }
 
 /// `base-uri`: whether the `href` of the `base` element `element` must not
@@ -1769,7 +1798,36 @@ pub(crate) fn n_style_refused(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     ))
 }
 
-/// `N.trustedTypeRefused(name, exists)`: "should Trusted Type policy
+/// Whether the sink `sink` of `realm` must not get `source`, which is not a
+/// trusted value; violations are reported.
+pub(crate) fn sink_refused(vm: &Vm, realm: RealmId, sink: &str, source: &str) -> bool {
+    let env = env(vm);
+    let owner = owner_of_realm(&env, realm);
+    let Some(list) = policies_of(&env, owner) else {
+        return false;
+    };
+    let before = queued(&env);
+    // What all functions start with says nothing.
+    let source = match source.find(" anonymous(") {
+        Some(i) if sink == "Function" => &source[i + " anonymous".len()..],
+        _ => source,
+    };
+    let blocked = report(
+        &env,
+        owner,
+        None,
+        &list,
+        &list.sink_mismatch(),
+        Effective::RequireTrustedTypesFor,
+        "trusted-types-sink",
+        Some(&format!("{sink}|{}", rustomium_csp::sample(source))),
+        &format!("The assignment of a string to '{sink}'"),
+    );
+    locate(vm, &env, before);
+    blocked
+}
+
+/// `N.refused(name, exists)`: "should Trusted Type policy
 /// creation be blocked".
 pub(crate) fn n_trusted_type_refused(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     let name = vm.to_string(&c.arg(0))?.to_rust_string();

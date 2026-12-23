@@ -530,7 +530,7 @@
   };
   function scriptURL(url, what) {
     // Conversion errors propagate as they are (not as a SyntaxError).
-    const text = String(url);
+    const text = N.trustedString(url, 'TrustedScriptURL', `${what} constructor`);
     let u;
     try {
       u = new URL(text, baseURL());
@@ -905,7 +905,7 @@
     method(P, 'importScripts', function importScripts(...urls) {
       if (isModule) throw new TypeError("Failed to execute 'importScripts' on 'WorkerGlobalScope': Module scripts don't support importScripts().");
       const resolved = urls.map((u) => {
-        const text = String(u);
+        const text = N.trustedString(u, 'TrustedScriptURL', 'WorkerGlobalScope importScripts');
         try { return new URL(text, workerUrl).href; } catch (e) {
           throw fail(`Failed to execute 'importScripts' on 'WorkerGlobalScope': The URL '${text}' is invalid.`, 'SyntaxError');
         }
@@ -1093,7 +1093,13 @@
     if (name !== undefined) {
       job.reject(name === 'TypeError' ? new TypeError(message) : fail(message, name));
     } else {
-      job.resolve(snap ? regFor(snap) : undefined);
+      const known = snap && regById.has(snap[0]);
+      const reg = snap ? regFor(snap) : undefined;
+      job.resolve(reg);
+      // The page learns of the new worker once it has the registration.
+      if (reg && !known && REGS.get(reg).installing) {
+        N.queueTask(() => N.dispatch(reg, trustedEvent(new Event('updatefound'))));
+      }
     }
   };
 
@@ -1136,7 +1142,7 @@
         if (arguments.length < 1) throw new TypeError("Failed to execute 'register' on 'ServiceWorkerContainer': 1 argument required, but only 0 present.");
         options = options === undefined || options === null ? {} : options;
         let script;
-        const text = String(scriptURL);
+        const text = N.trustedString(scriptURL, 'TrustedScriptURL', 'ServiceWorkerContainer register');
         try { script = new URL(text, baseURL2()).href; } catch (e) {
           throw new TypeError(`Failed to register a ServiceWorker: The URL '${text}' is invalid.`);
         }

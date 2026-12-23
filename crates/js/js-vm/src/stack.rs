@@ -242,6 +242,15 @@ impl Vm {
         }
     }
 
+    /// Whether a built-in script (see [`Vm::script_location`]) called the
+    /// native function that is running, or no script at all did.
+    pub fn called_by_builtin(&self) -> bool {
+        self.frames_top_down().next().is_none_or(|fr| {
+            fr.script_or_module
+                .is_some_and(|sm| self.is_builtin_script(sm))
+        })
+    }
+
     /// `path:line:col` of the innermost frame of script code that is not a
     /// built-in script (see [`Vm::builtin_script_prefix`]), if any.
     pub fn script_location(&self) -> Option<String> {

@@ -104,10 +104,12 @@ pub type JsResult<T> = Result<T, Throw>;
 /// [`Vm::code_generation_hook`]).
 #[derive(Debug, Clone, Copy)]
 pub enum CodeGeneration<'a> {
-    /// The source given to `eval()`.
-    Eval(&'a JsStr),
-    /// The source `Function()` and the like put together.
-    Function(&'a str),
+    /// The source given to `eval()`; whether as a value of
+    /// [`Vm::code_like_hook`].
+    Eval(&'a JsStr, bool),
+    /// The source `Function()` and the like put together; whether all of it
+    /// was given as such values.
+    Function(&'a str, bool),
     /// The bytes of a WebAssembly module.
     Wasm,
 }
@@ -600,6 +602,9 @@ pub struct Vm {
     /// Scripts the embedder runs itself are not asked about. `None`
     /// (default): everything may be compiled.
     pub code_generation_hook: Option<CodeGenerationHook>,
+    /// The code an object given to `eval` or `Function` stands for
+    /// (HostGetCodeForEval), if it does. `None` (default): none does.
+    pub code_like_hook: Option<fn(&mut Vm, &Value) -> Option<JsStr>>,
     /// Allocates the zeroed memory of a fixed-length `SharedArrayBuffer`
     /// of the given length so that other agents can map it (see
     /// [`ExternalBytes::share`](crate::object::ExternalBytes::share)).
@@ -804,6 +809,7 @@ impl Vm {
             host_data: HashMap::new(),
             idle_hook: None,
             code_generation_hook: None,
+            code_like_hook: None,
             shared_memory: None,
             script_path: String::new(),
             builtin_script_prefix: None,

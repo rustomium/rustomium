@@ -1769,6 +1769,8 @@ const NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
     ("errorStack", 1, clone::n_error_stack),
     ("setErrorStack", 2, clone::n_set_error_stack),
     ("isDOMException", 1, clone::n_is_dom_exception),
+    ("trustedString", 3, crate::trusted_types::n_trusted_string),
+    ("queueTask", 1, crate::storage::n_queue_task),
     ("workerAllowed", 1, crate::csp::n_worker_allowed),
     ("wasmModule", 1, n_wasm_module),
     ("wasmModuleBytes", 1, n_wasm_module_bytes),

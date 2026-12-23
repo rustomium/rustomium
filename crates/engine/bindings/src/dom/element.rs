@@ -63,7 +63,7 @@ pub fn parse_fragment_with(vm: &mut Vm, context: NodeId, markup: &str, dsd: bool
     // Scripts created by the fragment parser never run.
     let scripts: Vec<NodeId> = with_dom(vm, |d| {
         d.descendants(f)
-            .filter(|&n| d.is_html_element(n, "script"))
+            .filter(|&n| crate::dom::mutation::is_script(d, n))
             .collect()
     });
     let mut st = env.state.borrow_mut();

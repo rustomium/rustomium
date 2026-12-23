@@ -46,6 +46,8 @@ pub enum Lazy {
     EventSource,
     /// `reporting.js` (window and worker realms).
     Reporting,
+    /// `trusted_types.js` (window and worker realms).
+    TrustedTypes,
     /// `capture.js` (window realms; loads the WebRTC and canvas preludes
     /// first).
     Capture,
@@ -77,6 +79,7 @@ impl Lazy {
             Lazy::WebRtc => "webrtc",
             Lazy::EventSource => "eventsource",
             Lazy::Reporting => "reporting",
+            Lazy::TrustedTypes => "trustedtypes",
             Lazy::Capture => "capture",
             Lazy::WebCodecs => "webcodecs",
             Lazy::SvgAnimated => "svganimated",
@@ -109,6 +112,7 @@ impl Lazy {
             "webrtc" => Lazy::WebRtc,
             "eventsource" => Lazy::EventSource,
             "reporting" => Lazy::Reporting,
+            "trustedtypes" => Lazy::TrustedTypes,
             "capture" => Lazy::Capture,
             "webcodecs" => Lazy::WebCodecs,
             "svganimated" => Lazy::SvgAnimated,
@@ -142,6 +146,7 @@ impl Lazy {
             Lazy::WebRtc => crate::webrtc::GLOBALS,
             Lazy::EventSource => &["EventSource"],
             Lazy::Reporting => &["ReportingObserver"],
+            Lazy::TrustedTypes => crate::trusted_types::GLOBALS,
             Lazy::Capture => crate::capture::GLOBALS,
             Lazy::WebCodecs => crate::webcodecs::GLOBALS,
             Lazy::SvgAnimated => SVG_ANIMATED_GLOBALS,
@@ -164,7 +169,7 @@ impl Lazy {
             Lazy::WebAudio => &[],
             Lazy::WebRtc => &[],
             Lazy::EventSource => &[],
-            Lazy::Reporting => &[],
+            Lazy::Reporting | Lazy::TrustedTypes => &[],
             Lazy::Capture => CAPTURE_MEMBERS,
             Lazy::WebCodecs => &[],
             Lazy::SvgAnimated => SVG_ANIMATED_MEMBERS,
@@ -201,6 +206,7 @@ impl Lazy {
             Lazy::WebRtc => crate::webrtc::install_webrtc_prelude(vm),
             Lazy::EventSource => crate::eventsource::install_eventsource_prelude(vm),
             Lazy::Reporting => crate::reporting::install_reporting_prelude(vm),
+            Lazy::TrustedTypes => crate::trusted_types::install_trusted_types_prelude(vm),
             Lazy::Capture => {
                 // Its tracks are WebRTC's; canvas capture reads 2D contexts.
                 load(vm, Lazy::WebRtc);

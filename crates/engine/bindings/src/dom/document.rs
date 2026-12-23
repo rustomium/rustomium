@@ -406,7 +406,7 @@ impl DocumentMethods for Imp {
         html: String,
         _options: crate::generated::dicts::ParseHTMLUnsafeOptions,
     ) -> JsResult<NodeId> {
-        Ok(with_dom_mut(vm, |d| {
+        let doc = with_dom_mut(vm, |d| {
             let doc = rustomium_dom::parse_document(
                 d,
                 &html,
@@ -419,7 +419,9 @@ impl DocumentMethods for Imp {
                 x.content_type = Some("text/html".into());
             }
             doc
-        }))
+        });
+        crate::trusted_types::note_parsed_scripts(vm, doc);
+        Ok(doc)
     }
     fn move_before(vm: &mut Vm, this: NodeId, node: NodeId, child: Option<NodeId>) -> JsResult<()> {
         crate::dom::mutation::move_before(vm, node, this, child)
@@ -891,6 +893,7 @@ impl DocumentMethods for Imp {
             copy
         });
         crate::csp::cloned(vm, node, copy);
+        crate::trusted_types::scripts_cloned(vm, node, copy);
         crate::dom::custom_elements::after_clone(vm, copy);
         Ok(copy)
     }

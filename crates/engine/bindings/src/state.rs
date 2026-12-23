@@ -331,6 +331,12 @@ pub struct LoopState {
     pub reported_errors: Vec<String>,
     /// Script elements whose "already started" flag is set.
     pub started_scripts: HashSet<NodeId>,
+    /// The "script text" of script elements that got one from a trusted
+    /// source, where a policy asks (see [`crate::trusted_types`]).
+    pub(crate) trusted_scripts: std::collections::HashMap<NodeId, String>,
+    /// An argument that came as a trusted value (its type and text), for
+    /// the sink it goes to.
+    pub(crate) trusted_argument: Option<(&'static str, String)>,
     /// Forms whose "firing submission events" flag is set (the `invalid`
     /// and `submit` events of a submission are being fired; a re-entrant
     /// submission of the same form does nothing).

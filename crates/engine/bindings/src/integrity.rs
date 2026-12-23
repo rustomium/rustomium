@@ -172,7 +172,7 @@ pub fn policies_of(env: &Env, owner: Owner) -> Option<Rc<Policies>> {
     }
 }
 
-fn is_worker(env: &Env) -> bool {
+pub(crate) fn is_worker(env: &Env) -> bool {
     crate::workers::agent_of_env(env).is_some_and(|a| a.kind() != crate::workers::AgentKind::Window)
 }
 

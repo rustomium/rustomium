@@ -288,6 +288,13 @@ pub fn set_attribute(vm: &mut Vm, el: NodeId, name: &str, value: &str) -> JsResu
             &format!("'{name}' is not a valid attribute name."),
         ));
     }
+    if crate::trusted_types::may_be_sink(name) {
+        let lower = with_dom(vm, |dom| lower_if_html(dom, el, name));
+        if let Some(text) = crate::trusted_types::attribute_text(vm, el, &None, &lower, value)? {
+            set_attribute_value(vm, el, name, &text);
+            return Ok(());
+        }
+    }
     set_attribute_value(vm, el, name, value);
     Ok(())
 }
@@ -306,6 +313,8 @@ pub fn set_attribute_ns(
         qname,
         crate::dom::names::NameContext::Attribute,
     )?;
+    let trusted = crate::trusted_types::attribute_text(vm, el, &ns, &local, value)?;
+    let value = trusted.as_deref().unwrap_or(value);
     set_value_ns(vm, el, ns, prefix.as_deref(), &local, value);
     Ok(())
 }
@@ -393,9 +402,19 @@ pub fn set_attribute_node(vm: &mut Vm, el: NodeId, attr: NodeId) -> JsResult<Opt
         )),
         _ => None,
     });
-    let Some((owner, ns, prefix, local)) = info else {
+    let Some((mut owner, ns, prefix, local)) = info else {
         return Err(vm.type_error("parameter is not of type 'Attr'."));
     };
+    let mut value = with_dom(vm, |dom| dom.attr_value(attr).unwrap_or_default());
+    let trusted = crate::trusted_types::attribute_text(vm, el, &ns, &local, &value)?;
+    if let Some(text) = &trusted {
+        // (The default policy may have put it elsewhere.)
+        owner = with_dom(vm, |dom| match dom.data(attr) {
+            NodeData::Attr(a) => a.owner,
+            _ => None,
+        });
+        value.clone_from(text);
+    }
     if let Some(o) = owner
         && o != el
     {
@@ -408,7 +427,6 @@ pub fn set_attribute_node(vm: &mut Vm, el: NodeId, attr: NodeId) -> JsResult<Opt
     if owner == Some(el) {
         return Ok(Some(attr));
     }
-    let value = with_dom(vm, |dom| dom.attr_value(attr).unwrap_or_default());
     let old_index = with_dom(vm, |dom| find_by_ns(dom, el, &ns, &local));
     let old_attr = match old_index {
         Some(i) => with_dom_mut(vm, |dom| attr_node_at(dom, el, i)),
@@ -505,8 +523,7 @@ impl AttrMethods for Imp {
         Ok(with_dom(vm, |d| d.attr_value(this).unwrap_or_default()))
     }
     fn set_value(vm: &mut Vm, this: NodeId, value: String) -> JsResult<()> {
-        crate::dom::node::set_attr_value(vm, this, &value);
-        Ok(())
+        crate::dom::node::set_attr_value(vm, this, &value)
     }
     fn owner_element(vm: &mut Vm, this: NodeId) -> JsResult<Option<NodeId>> {
         Ok(with_dom(vm, |d| match d.data(this) {

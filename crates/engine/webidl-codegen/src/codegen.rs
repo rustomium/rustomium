@@ -185,6 +185,20 @@ const EVENT_HANDLER_TYPES: &[&str] = &[
     "OnBeforeUnloadEventHandler",
 ];
 
+/// The internal extended attribute of a string that a trusted type may come
+/// as: a union's member before the types nobody implements are dropped.
+const TRUSTED: &str = "Trusted";
+
+/// The trusted type a union member is, if it is one.
+fn trusted_type(t: &Type) -> Option<&str> {
+    match &t.kind {
+        TypeKind::Named(n) => ["TrustedHTML", "TrustedScript", "TrustedScriptURL", "TrustedType"]
+            .contains(&n.as_str())
+            .then_some(n.as_str()),
+        _ => None,
+    }
+}
+
 struct Gen<'m> {
     m: &'m Model,
     cfg: &'m Config,
@@ -196,6 +210,9 @@ struct Gen<'m> {
     out: String,
     warnings: Vec<String>,
     omitted: Vec<String>,
+    /// What the member being generated is called when it takes a trusted
+    /// type (`Element innerHTML`).
+    sink: std::cell::RefCell<Option<String>>,
 }
 
 /// One overload of an operation or constructor.
@@ -263,11 +280,16 @@ impl<'m> Gen<'m> {
     /// Flattens a union: nested unions are expanded; returns members and
     /// whether any was nullable. Unsupported members are dropped.
     fn flatten_union(&self, members: &[Type]) -> (Vec<Type>, bool) {
-        let mut out = Vec::new();
+        let mut out: Vec<Type> = Vec::new();
         let mut nullable = false;
+        let mut trusted = None;
         for m in members {
             let r = self.resolve(m);
             nullable |= r.nullable;
+            if let Some(name) = trusted_type(&r) {
+                trusted = Some(name.to_owned());
+                continue;
+            }
             match &r.kind {
                 TypeKind::Union(inner) => {
                     let (f, n) = self.flatten_union(inner);
@@ -280,6 +302,16 @@ impl<'m> Gen<'m> {
                     if self.supported(&r) {
                         out.push(r);
                     }
+                }
+            }
+        }
+        if let Some(name) = trusted {
+            for t in &mut out {
+                if matches!(t.kind, TypeKind::DomString | TypeKind::UsvString) {
+                    t.ext_attrs.push(ExtAttr {
+                        name: TRUSTED.into(),
+                        value: ExtAttrValue::Ident(name.clone()),
+                    });
                 }
             }
         }
@@ -478,6 +510,19 @@ impl<'m> Gen<'m> {
                 double,
             } => format!("{rt}::conv::float(vm, {v}, {}, {double})?", !unrestricted),
             TypeKind::BigInt | TypeKind::Symbol => format!("({v}).clone()"),
+            TypeKind::DomString | TypeKind::UsvString if t.ext_attrs.has(TRUSTED) => {
+                let usv = t.kind == TypeKind::UsvString;
+                let legacy = t.ext_attrs.has("LegacyNullToEmptyString");
+                let kind = t.ext_attrs.ident(TRUSTED).unwrap_or_default();
+                match &*self.sink.borrow() {
+                    Some(sink) if kind != "TrustedType" => format!(
+                        "{rt}::conv::trusted_string(vm, {v}, {}, {}, {legacy}, {usv})?",
+                        rust_str(kind),
+                        rust_str(sink)
+                    ),
+                    _ => format!("{rt}::conv::maybe_trusted_string(vm, {v}, {legacy}, {usv})?"),
+                }
+            }
             TypeKind::DomString => format!(
                 "{rt}::conv::dom_string(vm, {v}, {})?",
                 t.ext_attrs.has("LegacyNullToEmptyString")
@@ -671,7 +716,20 @@ impl<'m> Gen<'m> {
         for (i, a) in args.iter().enumerate() {
             let name = format!("a{i}");
             let ty = &a.ty;
-            if a.variadic {
+            let trusted = self.norm(ty);
+            let trusted = trusted.ext_attrs.ident(TRUSTED);
+            if a.variadic
+                && let Some(kind) = trusted
+                && let Some(sink) = &*self.sink.borrow()
+            {
+                let _ = writeln!(
+                    body,
+                    "    let {name}: Vec<String> = {}::conv::trusted_strings(vm, c.args.get({i}..).unwrap_or_default(), {}, {})?;",
+                    self.cfg.rt,
+                    rust_str(kind),
+                    rust_str(sink)
+                );
+            } else if a.variadic {
                 let _ = writeln!(
                     body,
                     "    let mut {name}: Vec<{}> = Vec::new(); for __x in c.args.iter().skip({i}) {{ {name}.push({}); }}",
@@ -1102,7 +1160,12 @@ impl<'m> Gen<'m> {
                                 "{{ let __s = {rt}::conv::dom_string(vm, &__v, false)?; match enums::{en}::parse(&__s) {{ Some(e) => e, None => return Ok(Value::Undefined) }} }}"
                             )
                         }
-                        _ => self.conv(&a.ty, "&__v"),
+                        _ => {
+                            *self.sink.borrow_mut() = Some(format!("{} {}", iface.name, a.name));
+                            let conv = self.conv(&a.ty, "&__v");
+                            *self.sink.borrow_mut() = None;
+                            conv
+                        }
                     };
                     let this_set = if a.is_static || is_namespace {
                         String::new()
@@ -1252,7 +1315,9 @@ impl<'m> Gen<'m> {
             };
             self.out.push_str(&natives);
             natives.clear();
+            *self.sink.borrow_mut() = Some(format!("{} {}", iface.name, key.0));
             self.emit_dispatch(&iface, &fname, &trait_name, &overloads, kind);
+            *self.sink.borrow_mut() = None;
             let length = overloads
                 .iter()
                 .map(|o| Self::required_count(o.args))
@@ -2116,6 +2181,7 @@ pub fn generate(model: &Model, cfg: &Config) -> Result<String, String> {
         out: String::new(),
         warnings: Vec::new(),
         omitted: Vec::new(),
+        sink: std::cell::RefCell::new(None),
     };
     g.select()?;
     let rt = cfg.rt.clone();

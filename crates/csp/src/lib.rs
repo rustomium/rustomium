@@ -202,6 +202,7 @@ pub enum Effective {
     FormAction,
     FrameAncestors,
     TrustedTypes,
+    RequireTrustedTypesFor,
 }
 
 impl Effective {
@@ -231,6 +232,7 @@ impl Effective {
             Effective::FormAction => &["form-action"],
             Effective::FrameAncestors => &["frame-ancestors"],
             Effective::TrustedTypes => &["trusted-types"],
+            Effective::RequireTrustedTypesFor => &["require-trusted-types-for"],
         }
     }
 }
@@ -515,10 +517,12 @@ impl PolicyList {
 
     /// "EnsureCSPDoesNotBlockStringCompilation" (its CSP part).
     pub fn eval(&self) -> Verdict {
+        // (Report-only policies ask for nothing.)
+        let trusted = self.requires_trusted_types(false);
         self.check(|p| {
             let d = p.deciding(Effective::ScriptSrc)?;
             let allowed = d.sources.contains(&Source::UnsafeEval)
-                || d.sources.contains(&Source::TrustedTypesEval);
+                || trusted && d.sources.contains(&Source::TrustedTypesEval);
             (!allowed).then_some(d)
         })
     }
@@ -578,6 +582,20 @@ impl PolicyList {
         })
     }
 
+    /// "Does sink type require trusted types", for the sink group `'script'`;
+    /// `reported`: also if only a report says that it does.
+    pub fn requires_trusted_types(&self, reported: bool) -> bool {
+        self.policies
+            .iter()
+            .any(|p| (reported || p.disposition == Disposition::Enforce) && for_script(p).is_some())
+    }
+
+    /// "Should sink type mismatch violation be blocked", for the sink group
+    /// `'script'`.
+    pub fn sink_mismatch(&self) -> Verdict {
+        self.check(for_script)
+    }
+
     /// "Should Trusted Type policy creation be blocked": `exists` if one of
     /// that name was created before.
     pub fn trusted_type_policy(&self, name: &str, exists: bool) -> Verdict {
@@ -586,7 +604,10 @@ impl PolicyList {
             let has = |t: &str| d.tokens.iter().any(|x| x.eq_ignore_ascii_case(t));
             let allowed = !(d.tokens.len() == 1 && has("'none'"))
                 && (!exists || has("'allow-duplicates'"))
-                && (d.tokens.iter().any(|t| t == "*" || t == name));
+                && (d
+                    .tokens
+                    .iter()
+                    .any(|t| t == "*" || t == name && is_policy_name(t)));
             (!allowed).then_some(d)
         })
     }
@@ -699,9 +720,33 @@ pub fn upgrade(url: &mut Url) {
     }
 }
 
-/// `text`'s first characters, for a violation's sample.
+/// `tt-policy-name`: names with other characters cannot be allowed one by
+/// one.
+fn is_policy_name(token: &str) -> bool {
+    token
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b"-#=_/@.%".contains(&b))
+}
+
+/// The `require-trusted-types-for` directive of `policy` if it has
+/// `'script'`.
+fn for_script(policy: &Policy) -> Option<&Directive> {
+    let d = policy.directive("require-trusted-types-for")?;
+    let script = d.tokens.iter().any(|t| t.eq_ignore_ascii_case("'script'"));
+    script.then_some(d)
+}
+
+/// `text`'s first characters, counted as script does, for a violation's
+/// sample; surrogate pairs stay whole.
 pub fn sample(text: &str) -> String {
-    text.chars().take(SAMPLE_LENGTH).collect()
+    let mut length = 0;
+    text.chars()
+        .take_while(|c| {
+            let fits = length < SAMPLE_LENGTH;
+            length += c.len_utf16();
+            fits
+        })
+        .collect()
 }
 
 /// The URL of a violation as events and reports show it; keywords (`inline`,

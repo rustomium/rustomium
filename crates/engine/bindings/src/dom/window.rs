@@ -89,15 +89,36 @@ fn add_handler(
     arguments: Vec<Value>,
     timeout: f64,
     repeat: bool,
-) -> u32 {
-    let text = match handler {
+) -> JsResult<u32> {
+    let mut text = match handler {
         unions::DomStringOrFunction::Function(f) => {
-            return add_page_timer(vm, f, arguments, timeout, repeat);
+            return Ok(add_page_timer(vm, f, arguments, timeout, repeat));
         }
         unions::DomStringOrFunction::DomString(s) => s,
     };
     let env = env(vm);
     let realm = crate::frames::window_for_global(&env, this).map_or(vm.realm, |w| w.realm);
+    let noted = env.state.borrow_mut().trusted_argument.take();
+    let trusted = noted.is_some_and(|(k, t)| k == crate::trusted_types::SCRIPT && t == text);
+    if !trusted && crate::trusted_types::required(vm, realm) {
+        let global = if crate::integrity::is_worker(&env) {
+            "WorkerGlobalScope"
+        } else {
+            "Window"
+        };
+        let what = if repeat {
+            "setInterval"
+        } else {
+            "setTimeout"
+        };
+        text = crate::trusted_types::compliant(
+            vm,
+            realm,
+            &Value::str(&text),
+            crate::trusted_types::SCRIPT,
+            &format!("{global} {what}"),
+        )?;
+    }
     let saved = std::mem::replace(&mut vm.realm, realm);
     let id = if crate::csp::timer_refused(vm, &text) {
         0
@@ -105,7 +126,7 @@ fn add_handler(
         add_page_timer(vm, Value::str(&text), arguments, timeout, repeat)
     };
     vm.realm = saved;
-    id
+    Ok(id)
 }
 
 /// Adds a page timer (`setTimeout`, `setInterval`, `AbortSignal.timeout`),
@@ -706,7 +727,7 @@ impl WindowMethods for Imp {
         timeout: i32,
         arguments: Vec<Value>,
     ) -> JsResult<i32> {
-        Ok(add_handler(vm, this, handler, arguments, f64::from(timeout), false) as i32)
+        Ok(add_handler(vm, this, handler, arguments, f64::from(timeout), false)? as i32)
     }
     fn clear_timeout(vm: &mut Vm, _this: ObjRef, id: i32) -> JsResult<()> {
         clear_timer(vm, id);
@@ -719,7 +740,7 @@ impl WindowMethods for Imp {
         timeout: i32,
         arguments: Vec<Value>,
     ) -> JsResult<i32> {
-        Ok(add_handler(vm, this, handler, arguments, f64::from(timeout), true) as i32)
+        Ok(add_handler(vm, this, handler, arguments, f64::from(timeout), true)? as i32)
     }
     fn clear_interval(vm: &mut Vm, _this: ObjRef, id: i32) -> JsResult<()> {
         clear_timer(vm, id);
