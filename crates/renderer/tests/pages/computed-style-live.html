@@ -1,0 +1,25 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>loading</title>
+<style>body { margin: 0 } #a { width: 30px; height: 7px; color: rgb(1, 2, 3) }</style>
+<div id="a"></div>
+<script>
+  // One declaration, read by property, as a list, after a change, and
+  // written to; rectangles made by the page and by the engine.
+  const a = document.getElementById('a');
+  const cs = getComputedStyle(a);
+  const out = [cs.width, cs.color, cs.getPropertyValue('WIDTH'), cs.nonsense, cs.getPropertyValue('nonsense') === ''];
+  out.push([...cs].includes('width'), cs.length > 100, cs.width, cs.getPropertyPriority('width') === '');
+  a.style.width = '40px';
+  out.push(cs.width, cs.color, cs[0] === undefined || typeof cs[0]);
+  let error;
+  try { cs.setProperty('width', '1px'); } catch (e) { error = e.name; }
+  out.push(error, cs.cssText === '');
+  const r = a.getBoundingClientRect();
+  r.x = 5;
+  out.push(r instanceof DOMRect, r instanceof DOMRectReadOnly, r.right, r.bottom, a.getBoundingClientRect().x);
+  class Sub extends DOMRect {}
+  const s = new Sub(1, '2');
+  out.push(s instanceof Sub, s.x + s.y + s.width, DOMRect.length, DOMRect.fromRect({ x: 3 }) instanceof DOMRect);
+  document.title = out.map(String).join(' ');
+</script>
