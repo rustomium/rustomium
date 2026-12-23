@@ -2902,9 +2902,8 @@ impl Document {
         if self.first_paint_done || self.engine.borrow().last_layout().is_some() {
             return None;
         }
-        let now = Instant::now();
         if self.first_fonts.is_some_and(|(key, _)| key == rules_key) {
-            return self.first_fonts_wait(now).map(|_| Vec::new());
+            return self.first_fonts_wait(Instant::now()).map(|_| Vec::new());
         }
         let _forced = rustomium_base::trace::forced_by(|| "web font discovery".into());
         let rules = {
@@ -2925,6 +2924,8 @@ impl Document {
             let mut fonts = engine.fonts.borrow_mut();
             self.webfonts.wanted(&used, &mut fonts)
         };
+        // (The wait begins with the requests, not before the restyle.)
+        let now = Instant::now();
         let until = self.first_fonts.map_or_else(
             || now + crate::webfonts::FIRST_FONTS_TIMEOUT,
             |(_, until)| until,
