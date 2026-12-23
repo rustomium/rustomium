@@ -666,15 +666,98 @@ fn anonymous_values(
     s
 }
 
+/// `held`, values the box tree or layout derived from an element's values
+/// `old` (a copy with other `overflow` for `<body>`, `position` for a table
+/// inside its wrapper, …), derived from `new` instead: when `new` differs
+/// from `old` only in its text color, the colors that follow it and other
+/// inherited paint-only properties, which every derivation takes over.
+/// `None`: other changes, or not told apart. `own`: a box of the element,
+/// whose values are a copy of the element's with some replaced (else an
+/// anonymous one, with initial values of properties not inherited).
+fn recolored(
+    held: &ComputedValues,
+    old: &ComputedValues,
+    new: &ComputedValues,
+    own: bool,
+) -> Option<ComputedValues> {
+    if held.color != old.color
+        || held.color_exact != old.color_exact
+        || held.text_shadow != old.text_shadow
+        || held.visibility != old.visibility
+        || held.caret_color != old.caret_color
+    {
+        return None;
+    }
+    // (The colors that may follow `color`, of each.)
+    let colors = |s: &ComputedValues| {
+        [
+            s.text_decoration_color,
+            s.border.top.color,
+            s.border.right.color,
+            s.border.bottom.color,
+            s.border.left.color,
+        ]
+    };
+    let mut plain = old.clone();
+    let mut out = held.clone();
+    let targets = |s: &mut ComputedValues, v: [rustomium_style::computed::Rgba; 5]| {
+        s.text_decoration_color = v[0];
+        s.border.top.color = v[1];
+        s.border.right.color = v[2];
+        s.border.bottom.color = v[3];
+        s.border.left.color = v[4];
+    };
+    let mut to = colors(held);
+    for ((to, o), n) in to.iter_mut().zip(colors(old)).zip(colors(new)) {
+        if o != old.color {
+            // Its own color: kept where it was copied.
+            if o != n {
+                return None;
+            }
+            if *to == old.color {
+                *to = new.color;
+            }
+        } else if n != new.color {
+            // Its own color, equal to the old text color by chance: a copy
+            // has it, inheriting boxes follow `color`.
+            return None;
+        } else if *to == old.color {
+            *to = new.color;
+        }
+    }
+    targets(&mut out, to);
+    targets(&mut plain, colors(new));
+    for s in [&mut plain, &mut out] {
+        s.color = new.color;
+        s.color_exact = new.color_exact.clone();
+        s.text_shadow = new.text_shadow.clone();
+        s.visibility = new.visibility;
+        s.caret_color = new.caret_color;
+    }
+    // (Which SVG properties, `color` among them, the element specifies.)
+    if old.svg.specified != new.svg.specified {
+        Arc::make_mut(&mut plain.svg).specified = new.svg.specified;
+        if own {
+            if held.svg != old.svg {
+                return None;
+            }
+            out.svg = new.svg.clone();
+        }
+    }
+    (plain == *new).then_some(out)
+}
+
 /// The values a box holds after its source values changed from `old` to
 /// `new`, when it holds `held` (`Some(None)`: unchanged; `None`: values
-/// derived in a way that cannot be redone here).
+/// derived in a way that cannot be redone here). `own`: a box of the
+/// element whose values these are, not an anonymous one.
 fn rederive(
     held: &Arc<ComputedValues>,
     old: &Arc<ComputedValues>,
     new: &Arc<ComputedValues>,
+    own: bool,
 ) -> Option<Option<Arc<ComputedValues>>> {
-    if Arc::ptr_eq(held, old) {
+    if Arc::ptr_eq(held, old) || own && held == old {
         return Some(Some(new.clone()));
     }
     if Arc::ptr_eq(held, new) {
@@ -682,11 +765,20 @@ fn rederive(
     }
     // An anonymous box (or a pseudo-element without rules) inheriting
     // from the source.
-    let before = anonymous_values(old, held.display);
+    // (The anonymous blocks of a box clipping overflow have its
+    // `text-overflow`, which is not a paint-only property.)
+    let anonymous = |parent: &ComputedValues| {
+        let mut s = anonymous_values(parent, held.display);
+        if held.text_overflow == parent.text_overflow {
+            s.text_overflow = parent.text_overflow.clone();
+        }
+        s
+    };
+    let before = anonymous(old);
     if **held != before {
-        return None;
+        return recolored(held, old, new, own).map(|s| Some(Arc::new(s)));
     }
-    let after = anonymous_values(new, held.display);
+    let after = anonymous(new);
     Some((after != before).then(|| Arc::new(after)))
 }
 
@@ -694,6 +786,38 @@ fn rederive(
 /// an element (or pseudo-element), for its `(node, pseudo)`.
 pub type StyleChange<'a> = dyn Fn(NodeId, Option<PseudoElement>) -> Option<(Arc<ComputedValues>, Arc<ComputedValues>)>
     + 'a;
+
+/// The values of an element (or pseudo-element), for its `(node, pseudo)`.
+pub type CurrentStyle<'a> =
+    dyn Fn(NodeId, Option<PseudoElement>) -> Option<Arc<ComputedValues>> + 'a;
+
+/// The element (or pseudo-element) of the table in the anonymous wrapper
+/// box `b`.
+fn wrapped_table(b: &BoxFragment) -> Option<(NodeId, Option<PseudoElement>)> {
+    use rustomium_style::computed::{Display, DisplayInside};
+    let is_table = |s: &ComputedValues| {
+        matches!(
+            s.display,
+            Display::Normal {
+                inside: DisplayInside::Table,
+                ..
+            }
+        )
+    };
+    if b.node.is_some() || !is_table(&b.style) {
+        return None;
+    }
+    b.children.iter().find_map(|c| match c {
+        Fragment::Box(t) if is_table(&t.style) => Some((t.node?, t.pseudo)),
+        _ => None,
+    })
+}
+
+/// What [`restyle_fragments_inheriting`] gives a fragment.
+struct Restyled {
+    style: Option<Arc<ComputedValues>>,
+    decorations: Option<Arc<[TextDecoration]>>,
+}
 
 /// [`restyle_fragments`] for changes of properties that do not affect
 /// layout, inherited ones included: `changed(node, pseudo)` gives the old
@@ -706,11 +830,16 @@ pub type StyleChange<'a> = dyn Fn(NodeId, Option<PseudoElement>) -> Option<(Arc<
 /// changed element holds values derived otherwise (a table wrapper's,
 /// for instance), or an anonymous box values that do not inherit from its
 /// parent box: the caller lays out again.
+///
+/// With `current` (the elements' new values), the colors of text
+/// decorations change too: `paths` must lead to the elements below a
+/// decorating element then, whose text holds its decoration.
 pub fn restyle_fragments_inheriting(
     tree: &mut FragmentTree,
     dom: &Dom,
     paths: &FragmentPaths,
     changed: &StyleChange<'_>,
+    current: Option<&CurrentStyle<'_>>,
 ) -> bool {
     debug_assert!(paths.complete(tree), "fragments off their paths");
     type Change = Option<(Arc<ComputedValues>, Arc<ComputedValues>)>;
@@ -719,13 +848,30 @@ pub fn restyle_fragments_inheriting(
     // lists copied on the way then keep the kinds they remembered
     // (`FragmentList::kinds`; checked by `stale_fragment_kinds`).
     let same_kinds = std::cell::Cell::new(true);
+    // The decorations of a text of `owner` that has `held`: `Err` when they
+    // are not those of the old values.
+    let decorations = |owner: NodeId,
+                       pseudo: Option<PseudoElement>,
+                       held: &[TextDecoration]|
+     -> Result<Option<Arc<[TextDecoration]>>, ()> {
+        let Some(current) = current.filter(|_| !held.is_empty()) else {
+            return Ok(None);
+        };
+        let old = |n: NodeId, p| changed(n, p).map(|(old, _)| old).or_else(|| current(n, p));
+        let before = box_tree::text_decorations(dom, owner, pseudo, &old).ok_or(())?;
+        if before != held {
+            return Err(());
+        }
+        let after = box_tree::text_decorations(dom, owner, pseudo, current).ok_or(())?;
+        Ok((after != held).then(|| Arc::from(after)))
+    };
     // The context: how the values of the nearest box above changed.
     update_fragments_with(
         &mut tree.root,
         &|f| paths.below(f),
         Some(&same_kinds),
         None,
-        &mut |f: &Fragment, above: &Change| -> (Option<Arc<ComputedValues>>, Change) {
+        &mut |f: &Fragment, above: &Change| -> (Option<Restyled>, Change) {
             if !ok.get() {
                 return (None, None);
             }
@@ -733,12 +879,17 @@ pub fn restyle_fragments_inheriting(
                 Fragment::Box(b) => {
                     let source = match b.node {
                         Some(n) => changed(n, b.pseudo),
-                        None => above.clone(),
+                        // (The wrapper box of a table takes the values of
+                        // the table, not of its parent.)
+                        None => match wrapped_table(b) {
+                            Some(table) => changed(table.0, table.1),
+                            None => above.clone(),
+                        },
                     };
                     let Some((old, new)) = source else {
                         return (None, None);
                     };
-                    match rederive(&b.style, &old, &new) {
+                    match rederive(&b.style, &old, &new, b.node.is_some()) {
                         Some(Some(s)) => {
                             if FragmentList::kinds_of_values(&b.style)
                                 != FragmentList::kinds_of_values(&s)
@@ -747,7 +898,11 @@ pub fn restyle_fragments_inheriting(
                             {
                                 same_kinds.set(false);
                             }
-                            (Some(s.clone()), Some((b.style.clone(), s)))
+                            let restyled = Restyled {
+                                style: Some(s.clone()),
+                                decorations: None,
+                            };
+                            (Some(restyled), Some((b.style.clone(), s)))
                         }
                         Some(None) => (None, None),
                         None => {
@@ -767,21 +922,49 @@ pub fn restyle_fragments_inheriting(
                         (Some(n), None) => dom.flat_tree_parent(n).or_else(|| dom.parent(n)),
                         _ => None,
                     };
-                    let Some((old, new)) = owner.and_then(|o| changed(o, t.pseudo)) else {
+                    let Some(owner) = owner else {
+                        // An ellipsis: with the values and decorations of
+                        // the block container.
+                        let style = match above {
+                            Some((old, new)) => rederive(&t.style, old, new, true),
+                            None => Some(None),
+                        };
+                        let decorated = current.is_some() && !t.decorations.is_empty();
+                        let Some(style) = style.filter(|_| !decorated) else {
+                            ok.set(false);
+                            return (None, None);
+                        };
+                        let decorations = None;
+                        return (
+                            style.map(|s| Restyled {
+                                style: Some(s),
+                                decorations,
+                            }),
+                            None,
+                        );
+                    };
+                    let style = match changed(owner, t.pseudo) {
+                        Some((old, new)) => rederive(&t.style, &old, &new, true),
+                        None => Some(None),
+                    };
+                    let decorations = decorations(owner, t.pseudo, &t.decorations);
+                    let (Some(style), Ok(decorations)) = (style, decorations) else {
+                        ok.set(false);
                         return (None, None);
                     };
-                    match rederive(&t.style, &old, &new) {
-                        Some(s) => (s, None),
-                        None => {
-                            ok.set(false);
-                            (None, None)
-                        }
-                    }
+                    let any = style.is_some() || decorations.is_some();
+                    (any.then_some(Restyled { style, decorations }), None)
                 }
             }
         },
-        &mut |f, s| {
-            if ok.get() {
+        &mut |f, r| {
+            if !ok.get() {
+                return;
+            }
+            if let (Fragment::Text(t), Some(d)) = (&mut *f, r.decorations) {
+                t.decorations = d;
+            }
+            if let Some(s) = r.style {
                 set_fragment_style(f, s);
             }
         },

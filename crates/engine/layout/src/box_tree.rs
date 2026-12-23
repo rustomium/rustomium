@@ -1019,6 +1019,52 @@ fn level_of(style: &ComputedValues) -> Level {
     }
 }
 
+/// The decoration a box with values `style` draws on its text.
+fn own_decoration(style: &ComputedValues) -> Option<TextDecoration> {
+    let line = style.text_decoration_line;
+    (line.underline || line.overline || line.line_through).then_some(TextDecoration {
+        line,
+        style: style.text_decoration_style,
+        color: style.text_decoration_color,
+    })
+}
+
+/// The decorations the box tree gives the text of element `owner` (of its
+/// `pseudo`-element), with the values `style` gives for the elements; or
+/// `None` when an element on the way up has none.
+pub(crate) fn text_decorations(
+    dom: &Dom,
+    owner: NodeId,
+    pseudo: Option<PseudoElement>,
+    style: &dyn Fn(NodeId, Option<PseudoElement>) -> Option<Arc<ComputedValues>>,
+) -> Option<Vec<TextDecoration>> {
+    // Those of its ancestors do not propagate into atomic inlines or
+    // out-of-flow boxes.
+    let ends_at = |s: &ComputedValues| is_out_of_flow(s) || level_of(s) == Level::Atomic;
+    // (Innermost first.)
+    let mut out = Vec::new();
+    if pseudo == Some(PseudoElement::Marker) {
+        return Some(out);
+    }
+    let mut ended = false;
+    if pseudo.is_some() {
+        let s = style(owner, pseudo)?;
+        out.extend(own_decoration(&s));
+        ended = ends_at(&s);
+    }
+    let mut at = Some(owner);
+    while let Some(n) = at.filter(|&n| !ended && dom.element(n).is_some()) {
+        let s = style(n, None)?;
+        if s.display != Display::Contents {
+            out.extend(own_decoration(&s));
+            ended = ends_at(&s);
+        }
+        at = dom.flat_tree_parent(n);
+    }
+    out.reverse();
+    Some(out)
+}
+
 /// `style` with `overflow: visible` (kept out of line: the copy is large and
 /// [`Builder::element_items`] is on the recursion path).
 #[inline(never)]
@@ -1579,16 +1625,11 @@ impl Builder<'_> {
         decor: &Arc<[TextDecoration]>,
         style: &ComputedValues,
     ) -> Arc<[TextDecoration]> {
-        let line = style.text_decoration_line;
-        if !(line.underline || line.overline || line.line_through) {
+        let Some(own) = own_decoration(style) else {
             return decor.clone();
-        }
+        };
         let mut v: Vec<TextDecoration> = decor.iter().copied().collect();
-        v.push(TextDecoration {
-            line,
-            style: style.text_decoration_style,
-            color: style.text_decoration_color,
-        });
+        v.push(own);
         Arc::from(v)
     }
 

@@ -1362,10 +1362,32 @@ impl Engine {
             // Every fragment of a changed element must hold its old value
             // or values inherited from it (anonymous boxes); other derived
             // values, such as table wrappers', relay out.
-            let paths = rustomium_layout::FragmentPaths::to(dom, changed.keys().map(|&(n, _)| n));
-            if !rustomium_layout::restyle_fragments_inheriting(tree, dom, &paths, &|n, pseudo| {
-                changed.get(&key_of(n, pseudo)).cloned()
-            }) {
+            let mut below = diff.decorating.clone();
+            let mut decorated = rustomium_dom::NodeSet::default();
+            while let Some(n) = below.pop() {
+                if decorated.insert(n) {
+                    below.extend(dom.flat_children(n).filter(|&c| dom.element(c).is_some()));
+                }
+            }
+            let nodes = changed.keys().map(|&(n, _)| n).chain(decorated);
+            let paths = rustomium_layout::FragmentPaths::to(dom, nodes);
+            let new = &*styles;
+            let current = |n: NodeId, pseudo: Option<rustomium_layout::PseudoElement>| {
+                let s = new.element_styles(n)?;
+                match pseudo {
+                    None => Some(s.primary.clone()),
+                    Some(rustomium_layout::PseudoElement::Before) => s.before.clone(),
+                    Some(rustomium_layout::PseudoElement::After) => s.after.clone(),
+                    Some(_) => None,
+                }
+            };
+            if !rustomium_layout::restyle_fragments_inheriting(
+                tree,
+                dom,
+                &paths,
+                &|n, pseudo| changed.get(&key_of(n, pseudo)).cloned(),
+                (!diff.decorating.is_empty()).then_some(&current),
+            ) {
                 if trace_enabled() {
                     eprintln!("rustomium-renderer: relayout: derived values of a changed element");
                 }
@@ -4950,7 +4972,11 @@ mod tests {
         assert_equal_to_fresh(&mut engine, &dom, document);
         dom.set_attribute(d, "class", "u c");
         assert_equal_to_fresh(&mut engine, &dom, document);
-        assert_eq!(engine.layout_count, count + 3, "decorations relay out");
+        assert_eq!(
+            engine.layout_count,
+            count + 2,
+            "a new decoration relays out"
+        );
         // Changes that do affect geometry still relay out.
         dom.set_attribute(d, "class", "");
         assert_equal_to_fresh(&mut engine, &dom, document);
@@ -5150,6 +5176,29 @@ mod tests {
             assert_same_as_fresh(&mut engine, &dom, document);
             assert_eq!(engine.layout_count, 2 + i as u64, "laid out");
             dom.set_attribute(n, "style", "background: rgb(9, 9, 9); color: red");
+        }
+    }
+
+    #[test]
+    fn colors_of_decorations_and_derived_boxes_keep_the_layout() {
+        // `<body>`'s box has other `overflow` than its style, the table
+        // is in an anonymous wrapper, the decoration is drawn on the text
+        // of other elements, and the cells' collapsed borders are not
+        // drawn.
+        let (mut engine, mut dom, document) = engine_for(
+            "<style>body { overflow: auto } u { color: red } table { border-collapse: collapse }\
+             </style><body id=body><div id=d style='text-decoration: underline'>a <u>b</u></div>\
+             <table style='position: relative'><tr><td>c</table></body>",
+        );
+        engine.ensure_layout(&dom, document);
+        let body = by_id(&dom, document, "body");
+        for (i, color) in ["blue", "green", "color(display-p3 1 0 0)"]
+            .iter()
+            .enumerate()
+        {
+            dom.set_attribute(body, "style", &format!("color: {color}"));
+            assert_same_as_fresh(&mut engine, &dom, document);
+            assert_eq!(engine.layout_count, 1, "kept {i}");
         }
     }
 
