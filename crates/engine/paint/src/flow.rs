@@ -53,6 +53,9 @@ pub(crate) const RUN_ITEMS: usize = 32;
 pub(crate) const MIN_RUN_ITEMS: usize = 8;
 /// Fragments painted after which a list is remembered even without runs.
 pub(crate) const LIST_WORK: usize = 32;
+/// Entries kept in a paint after which it is decided whether it keeps more
+/// (see [`Flow::keeps`]).
+const SAMPLE: usize = 32;
 /// Paints between two sweeps of what is not used any more.
 const SWEEP_EVERY: u64 = 32;
 
@@ -194,6 +197,8 @@ struct Kept {
     deps: Arc<[Dep]>,
     /// What was kept or used inside.
     inside: Box<[Key]>,
+    /// The entries it stands for: itself and all inside.
+    entries: usize,
 }
 
 /// Items kept for reuse.
@@ -212,6 +217,13 @@ pub(crate) struct Flow {
     kept: HashMap<Key, Kept, BuildHasherDefault<SameHasher>>,
     /// The last paint that swept, and what it left.
     swept: (u64, usize),
+    /// Entries this paint used, and those it kept.
+    used: std::cell::Cell<usize>,
+    made: usize,
+    /// Whether this paint stopped keeping.
+    stopped: bool,
+    /// Whether anything was kept before this paint.
+    warm: bool,
 }
 
 impl Flow {
@@ -223,7 +235,33 @@ impl Flow {
         self.kept.len()
     }
 
-    fn reuse(k: &Kept, key: Key, fragments: usize, rec: &Recorder<'_>) -> Option<Hit> {
+    /// Starts a paint.
+    pub(crate) fn begin(&mut self) {
+        self.used.set(0);
+        self.made = 0;
+        self.stopped = false;
+        self.warm = !self.kept.is_empty();
+    }
+
+    /// Whether this paint keeps what it paints. One that finds next to
+    /// nothing of what was kept (all the page changed: its text color)
+    /// stops after [`SAMPLE`] entries, as the next may well change all
+    /// again. If that one finds those entries, it keeps the rest.
+    pub(crate) fn keeps(&mut self) -> bool {
+        if self.warm && self.made == SAMPLE && self.used.get() < SAMPLE / 2 {
+            self.stopped = true;
+        }
+        !self.stopped
+    }
+
+    fn insert(&mut self, key: Key, mut kept: Kept) {
+        let inside = kept.inside.iter().filter_map(|k| self.kept.get(k));
+        kept.entries = 1 + inside.map(|k| k.entries).sum::<usize>();
+        self.made += 1;
+        self.kept.insert(key, kept);
+    }
+
+    fn reuse(&self, k: &Kept, key: Key, fragments: usize, rec: &Recorder<'_>) -> Option<Hit> {
         if !k.deps.iter().all(|d| rec.holds(d)) {
             return None;
         }
@@ -231,6 +269,7 @@ impl Flow {
             // (They count for what encloses it as well.)
             rec.log.borrow_mut().push(Dep::All(k.deps.clone()));
         }
+        self.used.set(self.used.get() + k.entries);
         Some(Hit {
             items: k.items.clone(),
             runs: k.runs,
@@ -252,7 +291,7 @@ impl Flow {
         let same = k.phase == phase
             && k.origin == origin
             && matches!(&k.of, Of::List(l) if FragmentList::ptr_eq(l, list));
-        same.then(|| Self::reuse(k, key, list.len(), rec))?
+        same.then(|| self.reuse(k, key, list.len(), rec))?
     }
 
     /// The run kept that starts at the first of `rest` (fragments of a
@@ -271,7 +310,7 @@ impl Flow {
             && k.origin == origin
             && of.len() <= rest.len()
             && of.iter().zip(rest).all(|(a, b)| same_fragment(a, b));
-        same.then(|| Self::reuse(k, key, of.len(), rec))?
+        same.then(|| self.reuse(k, key, of.len(), rec))?
     }
 
     /// What is kept of painting the first of `rest`, the next layers of a
@@ -287,7 +326,7 @@ impl Flow {
                     && a.real == b.real
                     && same_placed_box(&a.frag, b.frag)
             });
-        same.then(|| Self::reuse(k, key, of.len(), rec))?
+        same.then(|| self.reuse(k, key, of.len(), rec))?
     }
 
     /// Keeps what `layers` painted; returns the key.
@@ -306,7 +345,7 @@ impl Flow {
             clip: l.clip.clone(),
             real: l.real,
         });
-        self.kept.insert(
+        self.insert(
             key,
             Kept {
                 phase: Phase::Layers,
@@ -316,6 +355,7 @@ impl Flow {
                 runs,
                 deps: deps.into(),
                 inside: inside.into(),
+                entries: 0,
             },
         );
         Some(key)
@@ -333,7 +373,7 @@ impl Flow {
         inside: &[Key],
     ) -> Key {
         let key = list_key(phase, list);
-        self.kept.insert(
+        self.insert(
             key,
             Kept {
                 phase,
@@ -343,6 +383,7 @@ impl Flow {
                 runs,
                 deps: deps.into(),
                 inside: inside.into(),
+                entries: 0,
             },
         );
         key
@@ -358,7 +399,7 @@ impl Flow {
         inside: &[Key],
     ) -> Option<Key> {
         let key = run_key(phase, of.first()?);
-        self.kept.insert(
+        self.insert(
             key,
             Kept {
                 phase,
@@ -368,6 +409,7 @@ impl Flow {
                 runs: true,
                 deps: deps.into(),
                 inside: inside.into(),
+                entries: 0,
             },
         );
         Some(key)

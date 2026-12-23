@@ -461,6 +461,7 @@ impl PaintCache {
             self.mode = mode;
         }
         self.generation += 1;
+        self.flow.begin();
     }
 
     /// Ends a paint: drops the contexts it did not paint.

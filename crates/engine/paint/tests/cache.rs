@@ -179,3 +179,36 @@ fn sticky_boxes_at_their_limit_paint_again_when_scrolled() {
         check(&tree, &images, &mut cache);
     }
 }
+
+/// A paint of a page that changed all over keeps a sample only; the next
+/// one keeps the rest, if the page stays.
+#[test]
+fn a_page_that_changes_all_over_is_not_kept() {
+    let page: String = (0..3500).map(|i| format!("<p>{}", i % 10)).collect();
+    let (mut dom, doc) = Dom::parse_html(&format!("<body>{page}"), Default::default());
+    let images = Images::default();
+    let mut cache = PaintCache::new();
+    let body = dom
+        .descendants(doc)
+        .find(|&n| dom.is_html_element(n, "body"))
+        .expect("body");
+    let tree = tree_of(&dom, doc);
+    check(&tree, &images, &mut cache);
+    let all = cache.kept_flow();
+    assert!(all > 100, "{all}");
+    let mut before = all;
+    // (Longer than the time between two sweeps.)
+    for i in 0..40 {
+        dom.set_attribute(body, "style", &format!("color: rgb(0, 0, {i})"));
+        let tree = tree_of(&dom, doc);
+        check(&tree, &images, &mut cache);
+        let now = cache.kept_flow();
+        assert!(now <= before + 40, "paint {i} kept {}", now - before);
+        before = now;
+    }
+    assert!(before < all, "what is not used goes: {before} of {all}");
+    let tree = tree_of(&dom, doc);
+    check(&tree, &images, &mut cache);
+    check(&tree, &images, &mut cache);
+    assert!(cache.kept_flow() >= all, "{} of {all}", cache.kept_flow());
+}

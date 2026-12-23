@@ -1352,6 +1352,9 @@ impl<'o> Painter<'_, 'o> {
         let Some((cache, _)) = self.cache.as_mut() else {
             return;
         };
+        if !cache.flow.keeps() {
+            return;
+        }
         let items = &self.list.items()[start.items..];
         let used = &self.used[start.used..];
         let key = (cache.flow).keep_list(phase, children, origin, items, runs, deps, used);
@@ -1419,12 +1422,10 @@ impl<'o> Painter<'_, 'o> {
             if alone || self.runs != before.runs {
                 let end = self.mark();
                 let mut from = before;
-                if self.end_layers(&seq[open.1..i - 1], open.0, before) {
-                    // (What follows moved with the run made.)
-                    let made = end.items - self.list.len();
-                    from.items -= made;
-                    from.used = open.0.used + 1;
-                }
+                self.end_layers(&seq[open.1..i - 1], open.0, before);
+                // (What follows moved with the run made.)
+                from.items -= end.items - self.list.len();
+                from.used = self.used.len() - (end.used - before.used);
                 if !alone {
                     self.end_layers(&seq[i - 1..i], from, self.mark());
                 }
@@ -1438,14 +1439,14 @@ impl<'o> Painter<'_, 'o> {
     }
 
     /// Keeps what the layers `seq` painted between two marks, as a run if
-    /// it can be one; returns whether it was kept.
-    fn end_layers(&mut self, seq: &[&Layer<'o>], from: Mark, to: Mark) -> bool {
+    /// it can be one.
+    fn end_layers(&mut self, seq: &[&Layer<'o>], from: Mark, to: Mark) {
         let n = to.items - from.items;
         if n < flow::MIN_RUN_ITEMS && to.work - from.work < flow::LIST_WORK {
-            return false;
+            return;
         }
         let Some((cache, rec)) = self.cache.as_mut() else {
-            return false;
+            return;
         };
         let mut range = from.items..to.items;
         let mut runs = to.runs != from.runs;
@@ -1458,15 +1459,14 @@ impl<'o> Painter<'_, 'o> {
             self.runs += 1;
             runs = true;
         }
+        if !cache.flow.keeps() {
+            return;
+        }
         let items = &self.list.items()[range];
         let deps = &rec.log.borrow()[from.deps..to.deps];
         let used = &self.used[from.used..to.used];
-        match cache.flow.keep_layers(seq, items, runs, deps, used) {
-            Some(key) => {
-                self.used.splice(from.used..to.used, [key]);
-                true
-            }
-            None => false,
+        if let Some(key) = cache.flow.keep_layers(seq, items, runs, deps, used) {
+            self.used.splice(from.used..to.used, [key]);
         }
     }
 
@@ -1481,6 +1481,9 @@ impl<'o> Painter<'_, 'o> {
         };
         let run = self.list.fold_run(from.items..to.items);
         self.runs += 1;
+        if !cache.flow.keeps() {
+            return;
+        }
         let deps = &rec.log.borrow()[from.deps..to.deps];
         let used = &self.used[from.used..to.used];
         if let Some(key) = cache.flow.keep_run(phase, of, origin, run, deps, used) {
