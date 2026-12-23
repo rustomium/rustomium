@@ -1633,13 +1633,25 @@ impl Page {
     }
 
     /// The browser navigated to a fragment of this document: updates
-    /// `location` and queues `hashchange`.
-    pub fn navigate_fragment(&mut self, url: &str) {
-        let url = url.to_owned();
-        self.guard(|vm, _| {
-            rustomium_bindings::dom::window::navigate_fragment(vm, &url);
-            Ok(())
+    /// `location` and queues `hashchange`. `replace`: the current history
+    /// entry goes.
+    pub fn navigate_fragment(&mut self, url: &str, replace: bool) {
+        self.guard(|vm, s| {
+            rustomium_bindings::dom::window::navigate_fragment(vm, url, replace);
+            loader::microtask_checkpoint(vm, s)
         });
+    }
+
+    /// The browser goes back or forward to entry `index` of the tab's
+    /// history, at `url`: returns whether this document has it (it goes
+    /// there in a task).
+    pub fn traverse(&mut self, index: usize, url: &str) -> bool {
+        let mut found = false;
+        self.guard(|vm, s| {
+            found = rustomium_bindings::navigation::traverse(vm, index, url);
+            loader::microtask_checkpoint(vm, s)
+        });
+        found
     }
 
     /// Moves the focus for a click on `target` (its nearest focusable

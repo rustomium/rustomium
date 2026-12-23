@@ -185,15 +185,28 @@ fn clear_timer(vm: &Vm, id: i32) {
 }
 
 /// Navigates to a fragment of the current document: updates the URL and
-/// queues a `hashchange` event. Other navigations are ignored.
-pub fn navigate_fragment(vm: &mut Vm, new_url: &str) {
+/// queues a `hashchange` event. Other navigations are ignored. `replace`:
+/// the current history entry goes.
+pub fn navigate_fragment(vm: &mut Vm, new_url: &str, replace: bool) {
     let env = env(vm);
     let old = env.url.borrow().clone();
     let strip = |u: &str| u.split('#').next().unwrap_or(u).to_owned();
     if strip(&old) != strip(new_url) || old == new_url {
         return;
     }
+    drop(env);
+    crate::navigation::fragment_entry(vm, new_url, replace);
+    let env = crate::state::env(vm);
     *env.url.borrow_mut() = new_url.to_owned();
+    let document = env.windows.borrow().first().and_then(|w| w.document.get());
+    drop(env);
+    if let Some(document) = document {
+        crate::dom::node::with_dom_mut(vm, |dom| {
+            if let Some(d) = dom.document_data_mut(document) {
+                d.url = Some(new_url.into());
+            }
+        });
+    }
     let f = vm.new_native_with_slots(
         "hashchange",
         0,

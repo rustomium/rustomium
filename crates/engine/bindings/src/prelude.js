@@ -2837,8 +2837,18 @@
     she.navState = navState;
     savedEntryJson.delete(she);
   }
+  // The top-level window's current entry, as the user agent last heard of
+  // it: it keeps it for the next document of the tab (N.navSession).
+  let reportedEntry = null;
   function navSave() {
     if (!S) return;
+    if (navIsTop()) {
+      const j = entryJson(S.list[S.active]);
+      if (j !== reportedEntry) {
+        reportedEntry = j;
+        N.navReport(j);
+      }
+    }
     let pending = S.pending || null;
     if (pending) pending = Object.assign({}, pending, { navState: navPlain(pending.navState) });
     try {
@@ -2846,11 +2856,30 @@
       N.navSetSession(`{"list":[${list}],"active":${S.active},"pending":${JSON.stringify(pending)}}`);
     } catch (e) { /* unserializable */ }
   }
+  // The tab's history as the user agent hands it to a new top-level
+  // document: `entries` ({ url (empty: another origin's), doc, data (what
+  // N.navReport got) }), the index of the one that was `active`, and how
+  // this document came (`step`; `index`: the entry traversed to).
+  function sessionFromSeed(seed) {
+    const list = seed.entries.map((e) => {
+      let d = null;
+      try { d = e.data ? JSON.parse(e.data) : null; } catch (err) { d = null; }
+      const extra = { doc: `b${e.doc}` };
+      if (d && typeof d === 'object') {
+        extra.key = `${d.key}`;
+        extra.id = `${d.id}`;
+        extra.state = d.state === undefined ? null : d.state;
+        extra.navState = d.navState;
+      }
+      return newEntry(e.url, extra);
+    });
+    return { list, active: seed.active, pending: { type: seed.step, url: N.navUrl(), index: seed.index } };
+  }
   function ensureNav() {
     if (S) return;
     const url = N.navUrl();
     let stored = null;
-    try { const raw = N.navSession(); stored = raw ? JSON.parse(raw) : null; } catch (e) { stored = null; }
+    try { const raw = N.navSession(); stored = raw ? JSON.parse(raw) : null; if (stored && stored.seed) stored = sessionFromSeed(stored); } catch (e) { stored = null; }
     initialBlank = url === 'about:blank' && !(stored && stored.list && stored.list.length);
     navDisabled = url === 'about:blank' || originOf(url) === 'null';
     let type = 'push';
@@ -2864,8 +2893,8 @@
       if (pending && stripFragment(pending.url) === stripFragment(url)) type = pending.type;
       else if (prev.url === 'about:blank') type = 'replace';
       if (type === 'traverse') {
-        const i = S.list.findIndex((e) => e.key === pending.key);
-        if (i < 0) type = 'push';
+        const i = pending.index === undefined ? S.list.findIndex((e) => e.key === pending.key) : pending.index;
+        if (!(i >= 0 && i < S.list.length)) type = 'push';
         else {
           const old = S.list[i].doc;
           for (const e of S.list) if (e.doc === old) e.doc = DOC_ID;
@@ -3220,7 +3249,8 @@
     const d = hidden.get(dest);
     const docUrl = N.navUrl();
     const canIntercept = canRewriteUrl(docUrl, d.url) && (d.sameDocument || type !== 'traverse');
-    const cancelable = type !== 'traverse' || (d.sameDocument && navIsTop());
+    // (The browser's Back and Forward buttons always work.)
+    const cancelable = type !== 'traverse' || (d.sameDocument && navIsTop() && !o.browserUI);
     const hashChange = type !== 'traverse' && stripFragment(d.url) === stripFragment(docUrl) &&
       fragmentOf(d.url) !== fragmentOf(docUrl);
     const controller = new AbortController();
@@ -3415,14 +3445,16 @@
     if (i < 0) return;
     const oldUrl = N.navUrl();
     const oldCurrent = currentNHE(), oldList = apiEntries();
+    const delta = i - S.active;
     S.active = i;
-    N.navSetUrl(she.url, true);
+    if (navIsTop()) N.navTraversed(she.url, delta, scrollRestoration === 'auto');
+    else N.navSetUrl(she.url, true);
     historyState = navDeserialize(she.state);
     updateNavigationEntries('traverse', oldCurrent, oldList);
     navFire(G, new PopStateEvent('popstate', { state: historyState }));
     if (fragmentOf(oldUrl) !== fragmentOf(she.url)) queueHashChange(oldUrl, she.url);
   }
-  function traverseToEntry(she, tracker) {
+  function traverseToEntry(she, tracker, browserUI) {
     N.queueTask(() => {
       if (!navActive()) return;
       const i = S.list.indexOf(she);
@@ -3435,7 +3467,13 @@
         return;
       }
       const sameDocument = she.doc === DOC_ID;
+      if (!sameDocument && navIsTop() && she.origin !== S.list[S.active].origin) {
+        // Another origin's document: nothing to tell this one about.
+        N.navGo(i - S.active);
+        return;
+      }
       const r = fireNavigate('traverse', destinationForEntry(she), {
+        browserUI, userInitiated: browserUI,
         commitTraverse: () => applyTraversal(she),
       });
       if (r.canceled || sameDocument) return;
@@ -3672,6 +3710,27 @@
     abortOngoingNavigation(err);
     for (const t of Array.from(NAV.upcomingTraverse.values())) rejectTracker(t, err);
     if (NAV.upcomingNonTraverse) rejectTracker(NAV.upcomingNonTraverse, err);
+  });
+  // The browser's Back and Forward: to entry `index`, at `url`. Returns
+  // whether it is one of this document (else the browser loads it).
+  N.navRegisterHook('traverse', (index, url) => {
+    ensureNav();
+    const she = S.list[index];
+    if (!she || she.doc !== DOC_ID || she.url !== url) return false;
+    traverseToEntry(she, null, true);
+    return true;
+  });
+  // The browser goes to a fragment of this document (the address bar): it
+  // has the entry, and sets the URL after this.
+  N.navRegisterHook('fragment', (url, handling) => {
+    ensureNav();
+    const active = S.list[S.active];
+    const oldCurrent = currentNHE(), oldList = apiEntries();
+    commitEntry(newEntry(url, {
+      key: handling === 'push' ? navId() : active.key, origin: active.origin, navState: active.navState,
+    }), handling);
+    historyState = null;
+    updateNavigationEntries(handling, oldCurrent, oldList);
   });
   // Navigations started by the user agent (location, links, forms).
   N.navRegisterHook('navigate', function (url, handling, source, sourceElement, post, userInitiated) {

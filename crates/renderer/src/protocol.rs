@@ -452,6 +452,17 @@ pub enum ToRenderer {
         /// The document's markup.
         html: String,
     },
+    /// The tab's session history before the next navigation.
+    SessionHistory(SessionHistory),
+    /// Go to entry `index` of the session history, which this document made
+    /// (`popstate`, `hashchange`). Answered with
+    /// [`FromRenderer::Traversed`] or [`FromRenderer::TraverseFailed`].
+    Traverse {
+        /// The entry's index.
+        index: u32,
+        /// Its URL.
+        url: String,
+    },
     /// What the redirects of the next navigation, if it is to `url`, are
     /// checked against ([`FromRenderer::NavigationGuard`]).
     NavigationGuard {
@@ -1288,6 +1299,64 @@ pub struct FaviconImage {
 /// Largest side of a [`FromRenderer::Favicon`].
 pub const MAX_FAVICON_SIZE: u32 = 64;
 
+/// Most entries of a tab's session history (`MAX_SESSION_ENTRIES` in the
+/// bindings' `prelude.js` is the same).
+pub const MAX_SESSION_ENTRIES: usize = 50;
+/// The longest [`SessionEntry::data`].
+pub const MAX_SESSION_DATA: usize = 2 * 1024 * 1024;
+
+/// An entry of a tab's session history, for the document loaded next.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionEntry {
+    /// Its URL; empty for an entry of another site.
+    pub url: String,
+    /// Entries with the same number were made by the same document.
+    pub document: u64,
+    /// What that document said of it ([`FromRenderer::HistoryEntry`]).
+    pub data: Option<String>,
+}
+
+/// How a navigation changes the session history.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum HistoryStep {
+    /// A new entry after the current one.
+    Push,
+    /// A new entry in place of the current one.
+    Replace,
+    /// The current entry again.
+    Reload,
+    /// Back or forward to the entry with this index.
+    Traverse(u32),
+}
+
+/// A tab's session history before a navigation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionHistory {
+    /// The entries.
+    pub entries: Vec<SessionEntry>,
+    /// The index of the current one.
+    pub active: u32,
+    /// What the navigation does.
+    pub step: HistoryStep,
+}
+
+impl SessionHistory {
+    fn check(&self) -> Result<(), ValidationError> {
+        if self.entries.len() > MAX_SESSION_ENTRIES
+            || self
+                .entries
+                .iter()
+                .any(|e| e.data.as_ref().is_some_and(|d| d.len() > MAX_SESSION_DATA))
+        {
+            return Err(ValidationError::new("session history too large"));
+        }
+        self.entries
+            .iter()
+            .filter(|e| !e.url.is_empty())
+            .try_for_each(|e| check_url(&e.url))
+    }
+}
+
 /// Messages from a renderer to the browser.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum FromRenderer {
@@ -1300,6 +1369,8 @@ pub enum FromRenderer {
         url: String,
         /// Whether an internal error page is shown.
         error: bool,
+        /// Whether the document stayed (a fragment navigation).
+        same_document: bool,
     },
     /// The document title changed.
     Title(String),
@@ -1393,6 +1464,28 @@ pub enum FromRenderer {
         /// No new history entry (`replaceState`).
         replace: bool,
     },
+    /// The document went to another of its own history entries
+    /// (`history.back()`, or [`ToRenderer::Traverse`]).
+    Traversed {
+        /// The entry's URL.
+        url: String,
+        /// How far from the entry that was current.
+        delta: i32,
+        /// Whether to restore the entry's scroll position.
+        restore_scroll: bool,
+    },
+    /// The document has no entry `index` at `url` to go to
+    /// ([`ToRenderer::Traverse`]): it has to be loaded.
+    TraverseFailed {
+        /// The entry's index.
+        index: u32,
+        /// Its URL.
+        url: String,
+    },
+    /// The current history entry as the document's scripts know it (JSON;
+    /// empty: too large to keep), handed to the tab's next documents of the
+    /// site ([`SessionEntry::data`]).
+    HistoryEntry(String),
     /// A DevTools protocol reply or event (see [`ToRenderer::DevTools`]).
     DevTools(DevToolsOut),
     /// Put text (and HTML) on the system clipboard (a copy / cut, or
@@ -2000,6 +2093,8 @@ impl Validate for FromRenderer {
             FromRenderer::Hover(Some(url)) => check_url(url),
             FromRenderer::OpenUrl { url, .. }
             | FromRenderer::Navigate { url, .. }
+            | FromRenderer::Traversed { url, .. }
+            | FromRenderer::TraverseFailed { url, .. }
             | FromRenderer::UrlChanged { url, .. } => {
                 check_url(url)?;
                 let scheme = url.split(':').next().unwrap_or("");
@@ -2007,6 +2102,9 @@ impl Validate for FromRenderer {
                     return Err(ValidationError::new("javascript: URL"));
                 }
                 Ok(())
+            }
+            FromRenderer::HistoryEntry(data) if data.len() > MAX_SESSION_DATA => {
+                Err(ValidationError::new("history entry too large"))
             }
             FromRenderer::HistoryGo(d) if d.unsigned_abs() > 1000 => {
                 Err(ValidationError::new("history delta out of range"))
@@ -2182,6 +2280,8 @@ impl ToRenderer {
             ToRenderer::FrameAck { .. } => "FrameAck",
             ToRenderer::Navigate { .. } => "Navigate",
             ToRenderer::NavigationGuard { .. } => "NavigationGuard",
+            ToRenderer::SessionHistory(_) => "SessionHistory",
+            ToRenderer::Traverse { .. } => "Traverse",
             ToRenderer::NavigateHtml { .. } => "NavigateHtml",
             ToRenderer::NavigatePost { .. } => "NavigatePost",
             ToRenderer::Stop => "Stop",
@@ -2241,9 +2341,10 @@ impl ToRenderer {
 impl Validate for ToRenderer {
     fn validate(&self) -> Result<(), ValidationError> {
         match self {
-            ToRenderer::Navigate { url, .. } | ToRenderer::NavigationGuard { url, .. } => {
-                check_url(url)
-            }
+            ToRenderer::Navigate { url, .. }
+            | ToRenderer::NavigationGuard { url, .. }
+            | ToRenderer::Traverse { url, .. } => check_url(url),
+            ToRenderer::SessionHistory(h) => h.check(),
             ToRenderer::NavigateHtml { url, html, .. } => {
                 check_url(url)?;
                 if !url.starts_with("rustomium:") || html.len() > 64 * 1024 * 1024 {
@@ -2474,7 +2575,8 @@ b"
             FromRenderer::Committed {
                 id: NavigationId(1),
                 url: "https://example.com/".into(),
-                error: false
+                error: false,
+                same_document: false
             }
             .validate()
             .is_ok()

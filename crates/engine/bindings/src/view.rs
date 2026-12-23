@@ -502,6 +502,19 @@ pub enum NavigationRequest {
         /// `replaceState` (no new entry).
         replace: bool,
     },
+    /// The document went to another of its own history entries.
+    Traversed {
+        /// The entry's URL.
+        url: String,
+        /// How far from the entry that was current.
+        delta: i32,
+        /// Whether to restore the entry's scroll position
+        /// (`history.scrollRestoration`).
+        restore_scroll: bool,
+    },
+    /// The current history entry (its key, state and so on, as JSON), for
+    /// the next document of the tab.
+    HistoryEntry(String),
 }
 
 /// A `fetch()` / `XMLHttpRequest` request.
@@ -2341,7 +2354,7 @@ pub fn navigate_with(vm: &mut Vm, url: &str, params: &crate::navigation::NavPara
     let current = env(vm).url.borrow().clone();
     let strip = |u: &str| u.split('#').next().unwrap_or(u).to_owned();
     if !params.cross_document && href.contains('#') && strip(&href) == strip(&current) {
-        crate::dom::window::navigate_fragment(vm, &href);
+        crate::dom::window::navigate_fragment(vm, &href, replace);
         if let Some(h) = host(vm) {
             h.navigate(NavigationRequest::UrlChanged { url: href, replace });
         }

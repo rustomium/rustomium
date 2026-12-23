@@ -10,7 +10,7 @@ use rustomium_renderer::{
     PageCursor, RendererHandle, RendererOptions, ScreenInfo, ToRenderer, Viewport, Waker,
 };
 
-use rustomium_renderer::protocol::{DevToolsOut, EditCommand, EmbedderSettings};
+use rustomium_renderer::protocol::{DevToolsOut, EditCommand, EmbedderSettings, HistoryStep};
 
 use crate::history::History;
 use crate::partition::Partition;
@@ -19,6 +19,8 @@ mod frames;
 mod printing;
 pub(crate) use frames::tracing as oopif_tracing;
 pub(crate) use printing::{PrintPage, Printed};
+#[cfg(test)]
+mod lifecycle_tests;
 #[cfg(test)]
 mod oopif_tests;
 
@@ -153,6 +155,9 @@ const UNRESPONSIVE_AFTER: Duration = Duration::from_secs(5);
 /// A slow script that Stop did not end within this time leaves its
 /// renderer unresponsive (a stuck native call, a layout loop).
 const STOP_GRACE: Duration = Duration::from_secs(3);
+/// How long Back and Forward count from the entry a document was sent to
+/// but has not reported yet (pressed twice in a row).
+const TRAVERSE_GRACE: Duration = Duration::from_secs(1);
 
 /// Liveness probing of a tab's renderer. The browser never blocks on a
 /// renderer, but a renderer whose event loop is stuck (a script loop the
@@ -236,6 +241,9 @@ pub(crate) struct Tab {
     screen_sent: Option<ScreenInfo>,
     /// Scroll to apply when the current navigation completes.
     restore_scroll: Option<f32>,
+    /// The entry the document was last sent to ([`ToRenderer::Traverse`]),
+    /// until it answers.
+    traversing: Option<(usize, Instant)>,
     /// The next frame of this navigation starts a new document (scroll to top).
     reset_scroll_for: Option<NavigationId>,
     /// The scroll offset last reported to the renderer.
@@ -317,7 +325,7 @@ impl std::fmt::Debug for Tab {
     }
 }
 
-fn same_origin(a: &str, b: &str) -> bool {
+pub(crate) fn same_origin(a: &str, b: &str) -> bool {
     match (rustomium_url::Url::parse(a), rustomium_url::Url::parse(b)) {
         (Ok(a), Ok(b)) => {
             let (oa, ob) = (a.origin(), b.origin());
@@ -380,6 +388,7 @@ impl Tab {
             screen: None,
             screen_sent: None,
             restore_scroll: None,
+            traversing: None,
             reset_scroll_for: None,
             last_scroll: (0.0, 0.0),
             post: None,
@@ -638,8 +647,19 @@ impl Tab {
                 url: url.to_owned(),
             },
         };
+        self.traversing = None;
+        let history = self.history.for_navigation(
+            url,
+            match action {
+                NavAction::Push => HistoryStep::Push,
+                NavAction::Replace => HistoryStep::Replace,
+                NavAction::Reload => HistoryStep::Reload,
+                NavAction::GoTo(i) => HistoryStep::Traverse(i as u32),
+            },
+        );
         let guard = self.navigation_guard.take().filter(|(u, _)| *u == url);
         if let Some(r) = self.renderer_for(url) {
+            r.send(ToRenderer::SessionHistory(history));
             if let Some((url, csp)) = guard {
                 r.send(ToRenderer::NavigationGuard { url, csp });
             }
@@ -649,18 +669,43 @@ impl Tab {
 
     /// Goes back one entry.
     pub(crate) fn back(&mut self, scroll_y: f32) {
-        if let Some(i) = self.history.back_index()
-            && let Some(url) = self.history.get(i).map(|e| e.url.clone())
-        {
-            self.navigate(&url, NavAction::GoTo(i), scroll_y);
-        }
+        self.step(-1, scroll_y);
     }
 
     /// Goes forward one entry.
     pub(crate) fn forward(&mut self, scroll_y: f32) {
-        if let Some(i) = self.history.forward_index()
-            && let Some(url) = self.history.get(i).map(|e| e.url.clone())
+        self.step(1, scroll_y);
+    }
+
+    /// Back or Forward pressed: from the entry the document is on its way
+    /// to, if it is.
+    fn step(&mut self, delta: i32, scroll_y: f32) {
+        let from = self
+            .traversing
+            .filter(|(_, since)| since.elapsed() < TRAVERSE_GRACE)
+            .map(|(i, _)| i)
+            .or(self.history.index());
+        if let Some(i) = from.and_then(|i| i.checked_add_signed(delta as isize)) {
+            self.go_to(i, scroll_y);
+        }
+    }
+
+    /// Goes to entry `i`: within the document if it made the entry, else
+    /// loading it.
+    fn go_to(&mut self, i: usize, scroll_y: f32) {
+        let Some(url) = self.history.get(i).map(|e| e.url.clone()) else {
+            return;
+        };
+        if self.history.same_document(i)
+            && !self.probe.unresponsive(Instant::now())
+            && let Some(r) = self.renderer.as_ref()
         {
+            r.send(ToRenderer::Traverse {
+                index: i as u32,
+                url,
+            });
+            self.traversing = Some((i, Instant::now()));
+        } else {
             self.navigate(&url, NavAction::GoTo(i), scroll_y);
         }
     }
@@ -674,10 +719,7 @@ impl Tab {
         if target < 0 || target as usize >= self.history.len() || delta == 0 {
             return;
         }
-        let i = target as usize;
-        if let Some(url) = self.history.get(i).map(|e| e.url.clone()) {
-            self.navigate(&url, NavAction::GoTo(i), scroll_y);
-        }
+        self.go_to(target as usize, scroll_y);
     }
 
     /// Reloads the current entry.
@@ -1115,7 +1157,12 @@ impl Tab {
                 frame: None,
                 update,
             }),
-            FromRenderer::Committed { id, url, error } => {
+            FromRenderer::Committed {
+                id,
+                url,
+                error,
+                same_document: same_doc,
+            } => {
                 let Some((pid, action, _)) = self.pending.clone() else {
                     return;
                 };
@@ -1140,14 +1187,17 @@ impl Tab {
                     self.redirect_swaps = swaps;
                     return;
                 }
-                let same_doc = same_document(&self.url, &url);
-                match action {
-                    NavAction::Push => self.history.push(&url),
-                    NavAction::GoTo(i) => self.history.go_to(i, &url),
-                    NavAction::Reload | NavAction::Replace => match self.history.current_mut() {
-                        Some(e) => e.url = url.clone(),
-                        None => self.history.push(&url),
-                    },
+                self.traversing = None;
+                match (action, self.history.index()) {
+                    _ if same_doc => {
+                        // (The same URL again adds no entry.)
+                        self.url_changed(&url, action != NavAction::Push || url == self.url);
+                    }
+                    (NavAction::Push, _) => self.history.push(&url),
+                    (NavAction::GoTo(i), _) | (NavAction::Reload, Some(i)) => {
+                        self.history.go_to(i, &url);
+                    }
+                    (NavAction::Reload | NavAction::Replace, _) => self.history.replace(&url),
                 }
                 self.devtools_event(if same_doc {
                     rustomium_devtools::TabEvent::SameDocument { url: url.clone() }
@@ -1471,19 +1521,39 @@ impl Tab {
                 if !same_origin(&self.url, &url) {
                     return;
                 }
-                if replace {
-                    if let Some(e) = self.history.current_mut() {
-                        e.url = url.clone();
-                    }
-                } else {
-                    self.history.push(&url);
-                }
-                self.devtools_event(rustomium_devtools::TabEvent::SameDocument {
-                    url: url.clone(),
-                });
-                self.url = url.clone();
-                out.push(TabUpdate::Url(url));
+                self.traversing = None;
+                self.url_changed(&url, replace);
+                self.same_document(url, out);
             }
+            FromRenderer::Traversed {
+                url,
+                delta,
+                restore_scroll,
+            } => {
+                self.traversing = None;
+                let target = self
+                    .history
+                    .index()
+                    .and_then(|i| i.checked_add_signed(delta as isize))
+                    .filter(|&i| self.history.same_document(i));
+                let Some(i) = target.filter(|_| same_origin(&self.url, &url)) else {
+                    return;
+                };
+                self.history.traversed(i, &url, self.last_scroll.1);
+                self.same_document(url, out);
+                if restore_scroll && let Some(e) = self.history.current() {
+                    out.push(TabUpdate::ScrollTo(0.0, e.scroll_y));
+                }
+            }
+            FromRenderer::TraverseFailed { index, url } => {
+                self.traversing = None;
+                let i = index as usize;
+                if self.history.get(i).is_some_and(|e| e.url == url) {
+                    let scroll = self.last_scroll.1;
+                    self.navigate(&url, NavAction::GoTo(i), scroll);
+                }
+            }
+            FromRenderer::HistoryEntry(entry) => self.history.set_data(entry),
             FromRenderer::DevTools(message) => {
                 self.devtools_event(match message {
                     DevToolsOut::Reply { request, result } => {
@@ -1501,6 +1571,21 @@ impl Tab {
                 });
             }
         }
+    }
+
+    /// The document changed its URL to `url`: a new entry, unless `replace`.
+    fn url_changed(&mut self, url: &str, replace: bool) {
+        match self.history.current_mut().filter(|_| replace) {
+            Some(e) => e.url = url.to_owned(),
+            None => self.history.push_same_document(url, self.last_scroll.1),
+        }
+    }
+
+    /// The document is at `url` now.
+    fn same_document(&mut self, url: String, out: &mut Vec<TabUpdate>) {
+        self.devtools_event(rustomium_devtools::TabEvent::SameDocument { url: url.clone() });
+        self.url.clone_from(&url);
+        out.push(TabUpdate::Url(url));
     }
 
     /// Records an event for DevTools sessions (only while the remote

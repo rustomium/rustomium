@@ -35,7 +35,7 @@ use crate::document::{BodyKind, Document, DocumentContext};
 use crate::loader::{DocEvent, Event, Loader};
 use crate::pages;
 use crate::protocol::{
-    ClickModifiers, Disposition, FromRenderer, LoadState, MouseButton, NavigationId,
+    ClickModifiers, Disposition, FromRenderer, HistoryStep, LoadState, MouseButton, NavigationId,
     RendererOptions, ToRenderer, TouchPhase, Viewport,
 };
 use crate::{Frame, Resources};
@@ -45,6 +45,7 @@ mod devtools;
 mod features;
 mod forms_input;
 mod frame_clock;
+mod history;
 mod media;
 pub(crate) mod oopif;
 mod page_requests;
@@ -476,6 +477,8 @@ struct Renderer {
     /// What the redirects of the next navigation are checked against, if it
     /// is to this URL.
     navigation_guard: Option<(String, Box<rustomium_csp::Guard>)>,
+    /// The tab's history before the navigation under way (`history.rs`).
+    session: Option<crate::protocol::SessionHistory>,
     out: Sender<FromRenderer>,
     resources: Resources,
     loader: Loader,
@@ -605,6 +608,7 @@ impl Renderer {
         Renderer {
             internal_html: None,
             navigation_guard: None,
+            session: None,
             out,
             resources,
             loader,
@@ -997,6 +1001,8 @@ impl Renderer {
             ToRenderer::NavigationGuard { url, csp } => {
                 self.navigation_guard = Some((url, csp));
             }
+            ToRenderer::SessionHistory(h) => self.session = Some(h),
+            ToRenderer::Traverse { index, url } => self.traverse(index, url),
             ToRenderer::NavigatePost {
                 id,
                 url,
@@ -2219,15 +2225,21 @@ impl Renderer {
             && url.fragment().is_some()
             && doc.url.without_fragment() == url.without_fragment()
             && self.pending.is_none()
+            && self.session.as_ref().is_none_or(|h| h.may_stay())
         {
+            let replace = self
+                .session
+                .take()
+                .is_some_and(|h| h.step == HistoryStep::Replace);
             doc.url = url.clone();
             doc.navigation = id;
-            doc.with_page(|p| p.navigate_fragment(&url.href()));
+            doc.with_page(|p| p.navigate_fragment(&url.href(), replace));
             let offset = doc.fragment_offset();
             self.send(FromRenderer::Committed {
                 id,
                 url: url.href(),
                 error: false,
+                same_document: true,
             });
             if let Some(y) = offset {
                 self.send(FromRenderer::ScrollTo { x: 0.0, y });
@@ -2345,10 +2357,15 @@ impl Renderer {
         if name.is_some() {
             doc.with_page(|p| rustomium_bindings::frames::set_top_name(p.env(), name));
         }
+        if let Some(h) = self.session.take() {
+            let seed = h.seed(&doc.url);
+            doc.with_page(|p| rustomium_bindings::navigation::set_top_session(p.env(), seed));
+        }
         self.send(FromRenderer::Committed {
             id: doc.navigation,
             url: doc.url.href(),
             error,
+            same_document: false,
         });
         self.last_title = None;
         self.last_favicon = None;
@@ -2685,6 +2702,12 @@ impl Renderer {
                         }
                         self.send(FromRenderer::UrlChanged { url, replace });
                     }
+                    NavigationRequest::Traversed {
+                        url,
+                        delta,
+                        restore_scroll,
+                    } => self.traversed(url, delta, restore_scroll),
+                    NavigationRequest::HistoryEntry(entry) => self.history_entry(entry),
                 }
             }
         }

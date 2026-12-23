@@ -631,7 +631,7 @@ impl WebView {
 
     fn message(&mut self, msg: FromRenderer) {
         match msg {
-            FromRenderer::Committed { id, url, error } => self.committed(id, url, error),
+            FromRenderer::Committed { id, url, error, .. } => self.committed(id, url, error),
             FromRenderer::Title(title) => {
                 if title != self.title {
                     self.title.clone_from(&title);
@@ -703,6 +703,18 @@ impl WebView {
             }
             FromRenderer::Reload => self.reload(),
             FromRenderer::HistoryGo(delta) => self.go(delta),
+            FromRenderer::Traversed { url, delta, .. } => {
+                if same_origin(&self.url, &url)
+                    && let Some(i) = self.history.offset(delta)
+                {
+                    self.history.go_to(i, &url);
+                    self.url.clone_from(&url);
+                    self.push(WebViewEvent::UrlChanged(url));
+                }
+            }
+            // A view's Back loads the entry; its documents do not get the
+            // history of the previous ones.
+            FromRenderer::TraverseFailed { .. } | FromRenderer::HistoryEntry(_) => {}
             FromRenderer::UrlChanged { url, replace } => {
                 if !same_origin(&self.url, &url) {
                     return;

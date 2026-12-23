@@ -165,9 +165,9 @@ impl App {
                         .entries
                         .iter()
                         .map(|e| Entry {
-                            url: e.url.clone(),
                             title: e.title.clone(),
                             scroll_y: e.scroll_y,
+                            ..Entry::new(&e.url)
                         })
                         .collect();
                     tab.history.restore(entries, saved_tab.current);

@@ -97,6 +97,45 @@ pub fn nav_hook(vm: &mut Vm, realm: oxide_js::vm::RealmId, url: &str, p: &NavPar
     out
 }
 
+/// Calls the hook `name` of the top-level window's script side with
+/// `args`; `None` without one (or if it threw).
+fn top_hook(vm: &mut Vm, name: &str, args: &[Value]) -> Option<Value> {
+    let realm = env(vm).windows.borrow().first().map(|w| w.realm)?;
+    let f = crate::frames::realm_hook(vm, realm, name)?;
+    let saved = std::mem::replace(&mut vm.realm, realm);
+    let r = vm.call(&f, Value::Undefined, args);
+    vm.realm = saved;
+    match r {
+        Ok(v) => Some(v),
+        Err(oxide_js::vm::Throw::Halt(_)) => None,
+        Err(t) => {
+            let _ = crate::dom::events::report_exception(vm, t);
+            None
+        }
+    }
+}
+
+/// The browser goes back or forward to entry `index` of the tab's history,
+/// at `url`: returns whether the document has that entry (it goes there in
+/// a task, and reports [`crate::view::NavigationRequest::Traversed`]).
+pub fn traverse(vm: &mut Vm, index: usize, url: &str) -> bool {
+    let args = [Value::Number(index as f64), Value::str(url)];
+    top_hook(vm, "traverse", &args).is_some_and(|v| v.to_boolean())
+}
+
+/// The browser goes to the fragment `url` of the document: its history gets
+/// the entry (`replace`: in place of the current one).
+pub(crate) fn fragment_entry(vm: &mut Vm, url: &str, replace: bool) {
+    let handling = if replace { "replace" } else { "push" };
+    top_hook(vm, "fragment", &[Value::str(url), Value::str(handling)]);
+}
+
+/// Gives the top-level document of `env` the tab's session history (what
+/// `sessionFromSeed` in `prelude.js` reads), before its scripts run.
+pub fn set_top_session(env: &crate::state::Env, seed: String) {
+    env.state.borrow_mut().nav_sessions.insert(None, seed);
+}
+
 /// The user followed the link (`<a href>`, `<area href>`) at or around
 /// `node` in the current tab or the frame its `target` names (the embedder
 /// already handled new tabs, downloads and `_top`/`_parent` from frames):
@@ -236,22 +275,57 @@ fn n_url(vm: &mut Vm, _c: &CallCtx<'_>) -> JsResult<Value> {
 fn n_set_url(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     let url = string(vm, &c.arg(0))?;
     let replace = c.arg(1).to_boolean();
-    crate::workers::service::client_url_changed(vm, vm.realm, &url);
+    if set_url(vm, &url)
+        && let Some(h) = crate::view::host_of(vm)
+    {
+        h.navigate(crate::view::NavigationRequest::UrlChanged { url, replace });
+    }
+    Ok(Value::Undefined)
+}
+
+/// `N.navTraversed(url, delta, restoreScroll)`: the top-level document went
+/// `delta` entries away in its history, to one of its own at `url`.
+fn n_traversed(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let url = string(vm, &c.arg(0))?;
+    let delta = vm.to_number(&c.arg(1))? as i32;
+    let restore_scroll = c.arg(2).to_boolean();
+    if set_url(vm, &url)
+        && let Some(h) = crate::view::host_of(vm)
+    {
+        h.navigate(crate::view::NavigationRequest::Traversed {
+            url,
+            delta,
+            restore_scroll,
+        });
+    }
+    Ok(Value::Undefined)
+}
+
+/// `N.navReport(json)`: the top-level window's current history entry.
+fn n_report(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let entry = string(vm, &c.arg(0))?;
+    if let Some(h) = crate::view::host_of(vm) {
+        h.navigate(crate::view::NavigationRequest::HistoryEntry(entry));
+    }
+    Ok(Value::Undefined)
+}
+
+/// Sets the URL of the current realm's document; whether it is the
+/// top-level one.
+fn set_url(vm: &mut Vm, url: &str) -> bool {
+    crate::workers::service::client_url_changed(vm, vm.realm, url);
     let (frame, doc) = current(vm).unwrap_or((None, None));
     if let Some(doc) = doc {
         crate::dom::node::with_dom_mut(vm, |dom| {
             if let Some(d) = dom.document_data_mut(doc) {
-                d.url = Some(url.as_str().into());
+                d.url = Some(url.into());
             }
         });
     }
     if frame.is_none() {
-        *env(vm).url.borrow_mut() = url.clone();
-        if let Some(h) = crate::view::host_of(vm) {
-            h.navigate(crate::view::NavigationRequest::UrlChanged { url, replace });
-        }
+        *env(vm).url.borrow_mut() = url.to_owned();
     }
-    Ok(Value::Undefined)
+    frame.is_none()
 }
 
 /// `N.navNavigate(url, handling, crossDocument)`: the cross-document part
@@ -343,6 +417,8 @@ pub(crate) fn n_state(vm: &mut Vm, _c: &CallCtx<'_>) -> JsResult<Value> {
 pub(crate) const NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
     ("navUrl", 0, n_url),
     ("navSetUrl", 2, n_set_url),
+    ("navTraversed", 3, n_traversed),
+    ("navReport", 1, n_report),
     ("navNavigate", 3, n_navigate),
     ("navGo", 1, n_go),
     ("navSession", 0, n_session),

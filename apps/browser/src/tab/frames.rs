@@ -991,7 +991,7 @@ impl Tab {
                     }
                 }
             },
-            FromRenderer::UrlChanged { url, .. } => {
+            FromRenderer::UrlChanged { url, .. } | FromRenderer::Traversed { url, .. } => {
                 if let Some(f) = self.frame_mut(window)
                     && super::same_origin(&f.url, &url)
                 {

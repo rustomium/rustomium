@@ -198,6 +198,7 @@ pub fn load_blocking_with(
                 id: nav,
                 url,
                 error,
+                ..
             } if nav == current(&out) => {
                 out.url = url;
                 out.error = error;
@@ -305,6 +306,7 @@ pub fn settle_after_load_with(
                 id: nav,
                 url,
                 error,
+                ..
             })) if nav == current(outcome) => {
                 outcome.url = url;
                 outcome.error = error;
