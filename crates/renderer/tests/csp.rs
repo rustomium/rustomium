@@ -220,6 +220,19 @@ fn page(policy: &str, html: &str) -> Files {
                 "text/javascript",
                 b"import 'data:text/javascript,1'; postMessage('imported data');".to_vec(),
             ),
+            "js" if path == "/sw.js" => (
+                "text/javascript",
+                b"let evil; try { eval('1'); evil = 'eval ran'; } catch (e) { evil = e.name; }
+                oninstall = () => skipWaiting();
+                onactivate = (e) => e.waitUntil(clients.claim());
+                onmessage = (e) => e.source.postMessage(evil);
+                onfetch = (e) => {
+                  const u = new URL(e.request.url);
+                  if (u.searchParams.has('get')) e.respondWith(fetch(u.searchParams.get('get'), { mode: 'cors' }));
+                  else if (u.searchParams.has('make')) e.respondWith(new Response('made'));
+                };"
+                    .to_vec(),
+            ),
             "js" if path == "/empty.js" => ("text/javascript", Vec::new()),
             "js" => ("text/javascript", b"window.ran = (window.ran || 0) + 1;".to_vec()),
             "vtt" => ("text/vtt", b"WEBVTT\n".to_vec()),
@@ -229,6 +242,7 @@ fn page(policy: &str, html: &str) -> Files {
         };
         let headers = match path {
             "/worker.js" => "Content-Security-Policy: connect-src 'none'\r\n",
+            "/sw.js" => "Content-Security-Policy: script-src 'self'\r\n",
             "/xfo.html" => "X-Frame-Options: DENY\r\n",
             "/both.html" => {
                 "X-Frame-Options: DENY\r\nContent-Security-Policy: frame-ancestors 'self'\r\n"
@@ -491,5 +505,58 @@ fn local_documents_inherit_the_policy() {
         ["blank", "blob", "data", "srcdoc"]
             .map(|n| format!("{n}: {each}"))
             .join("; ")
+    );
+}
+
+/// A service worker has the policy of its script; what it answers a page
+/// with has to be from where the page's policy allows.
+#[test]
+fn service_workers_and_their_answers() {
+    let html = r#"<!doctype html><title>pending</title><script>
+  const got = [];
+  document.addEventListener('securitypolicyviolation', (e) =>
+    got.push(e.effectiveDirective + ' ' + new URL(e.blockedURI).pathname));
+  const get = (name, url) => fetch(url).then((r) => r.text()).then(
+    (t) => got.push(name + ' ' + t), (e) => got.push(name + ' ' + e.name));
+  const image = (name, url) => new Promise((done) => {
+    const i = new Image();
+    i.onload = () => { got.push(name + ' loaded'); done(); };
+    i.onerror = () => { got.push(name + ' refused'); done(); };
+    i.src = url;
+  });
+  (async () => {
+    const claimed = new Promise((r) => { navigator.serviceWorker.oncontrollerchange = r; });
+    await navigator.serviceWorker.register('/sw.js');
+    await claimed;
+    await get('own', '/one.txt?get=/a.txt');
+    await get('cdn', '/two.txt?get=http://localhost:PORT/b.txt');
+    await get('made', '/three.txt?make');
+    await image('own image', '/four.png?get=/x.png');
+    await image('cdn image', '/five.png?get=http://localhost:PORT/y.png');
+    const said = new Promise((r) => { navigator.serviceWorker.onmessage = (e) => r(e.data); });
+    navigator.serviceWorker.controller.postMessage('');
+    got.push('worker ' + await said);
+    setTimeout(() => { document.title = got.sort().join('; '); }, 300);
+  })().catch((e) => { document.title = 'failed ' + e; });
+</script>"#;
+    let out = load(
+        page(
+            "Content-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline'",
+            html,
+        ),
+        Duration::from_millis(200),
+    );
+    assert_eq!(
+        out.title.split("; ").collect::<Vec<_>>(),
+        [
+            "cdn TypeError",
+            "cdn image refused",
+            "connect-src /two.txt",
+            "img-src /five.png",
+            "made made",
+            "own image loaded",
+            "own text",
+            "worker EvalError",
+        ]
     );
 }
