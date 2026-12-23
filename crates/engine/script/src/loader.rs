@@ -1893,26 +1893,26 @@ fn execute_script(
         Err(e) => Err(e),
     };
     vm.realm = saved_realm;
+    // "Clean up after running script" performs the microtask checkpoint
+    // inside "execute the script element", before `currentScript` is
+    // restored: promise jobs queued by the script still see it (bundlers
+    // such as Turbopack read `document.currentScript` from a microtask).
+    // The parser still has its insertion point then: `document.write()` in
+    // a promise job writes there.
+    // https://html.spec.whatwg.org/#execute-the-script-element
+    let nesting = s.state.borrow().script_nesting;
+    let r = match r {
+        Ok(()) if nesting == 1 => microtask_checkpoint(vm, s),
+        other => other,
+    };
     if let Some(h) = held
         && let Some(p) = s.parser.borrow_mut().as_mut()
     {
         p.release(h);
     }
-    let nesting = {
-        let mut st = s.state.borrow_mut();
-        st.script_nesting -= 1;
-        st.script_nesting
-    };
-    // "Clean up after running script" performs the microtask checkpoint
-    // inside "execute the script element", before `currentScript` is
-    // restored: promise jobs queued by the script still see it (bundlers
-    // such as Turbopack read `document.currentScript` from a microtask).
-    // https://html.spec.whatwg.org/#execute-the-script-element
-    let r = match r {
-        Ok(()) if nesting == 0 => microtask_checkpoint(vm, s),
-        other => other,
-    };
-    s.state.borrow_mut().current_script.pop();
+    let mut st = s.state.borrow_mut();
+    st.script_nesting -= 1;
+    st.current_script.pop();
     r
 }
 

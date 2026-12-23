@@ -1741,6 +1741,8 @@ const SVG_ANIMATED_MEMBERS: &[Member] = &[
         false,
     ),
     member("SVGMarkerElement", "orientType", On::Prototype, false),
+    member("SVGScriptElement", "href", On::Prototype, false),
+    member("SVGUseElement", "href", On::Prototype, false),
     member("SVGScriptElement", "async", On::Prototype, false),
     member("SVGGeometryElement", "pathLength", On::Prototype, false),
     member("SVGRectElement", "x", On::Prototype, false),
@@ -1781,7 +1783,10 @@ const SVG_ANIMATED_MEMBERS: &[Member] = &[
 /// The SVG animated-attribute part of the compatibility prelude.
 const SVG_ANIMATED_PRELUDE: &str = include_str!("../svganimated.js");
 
-const SVG_ANIMATED_NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[("isStub", 2, n_is_stub)];
+const SVG_ANIMATED_NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
+    ("isStub", 2, n_is_stub),
+    ("trustedString", 3, crate::trusted_types::n_trusted_string),
+];
 
 /// `N.isStub(o, name)` (svganimated.js): whether `o[name]` is its stub.
 fn n_is_stub(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {

@@ -682,12 +682,13 @@ fn compile_handler(
     let wrapper = format!(
         "(function(__d, __f) {{ with (__d) with (__f) with (this) return function on{event}({params}) {{\n{source}\n}}; }})"
     );
-    let realm = vm.realm;
     // The handler is a script of the element's document, not of whatever
     // script ran last (handlers compile lazily, e.g. when an iframe's
     // `load` fires right after the frame's own scripts ran). The path
     // tells `postMessage` its incumbent window.
     let doc = crate::dom::node::with_dom(vm, |d| d.node_document(el));
+    let realm =
+        crate::frames::window_realm_for_document(&crate::state::env(vm), doc).unwrap_or(vm.realm);
     let saved_path = vm.script_path.clone();
     if let Some(path) = crate::frames::script_path_for_document(vm, doc) {
         vm.script_path = path;

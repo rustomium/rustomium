@@ -603,6 +603,21 @@ pub fn process_frame_attributes(vm: &mut Vm, frame: NodeId, initial: bool) {
         return;
     }
     match url {
+        // (The document that is there, at first about:blank, runs it.)
+        Some(u) if crate::javascript_url::is_one(&u) => {
+            let p = crate::navigation::NavParams {
+                source_element: Some(frame),
+                ..Default::default()
+            };
+            crate::javascript_url::navigate(vm, Some(frame), &u, &p, initial);
+            if initial {
+                update_window(&env, w.global, |w| {
+                    w.sandbox.set(sandbox);
+                    *w.origin.borrow_mut() = creator.clone();
+                });
+                crate::crypto::apply_secure_context(vm, w.realm);
+            }
+        }
         Some(mut u) if u != "about:blank" => {
             let same_document = !initial && goes_to_fragment(&env, &w, &u);
             if same_document && w.remote.get() == 0 {
@@ -1267,7 +1282,8 @@ pub fn navigate_frame_with(
         return;
     };
     let mut href = abs.href();
-    if matches!(abs.scheme(), "javascript") {
+    if crate::javascript_url::is_one(&href) {
+        crate::javascript_url::navigate(vm, Some(frame), &href, params, false);
         return;
     }
     if params.hook && !crate::navigation::nav_hook(vm, w.realm, &href, params) {

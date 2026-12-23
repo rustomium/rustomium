@@ -832,11 +832,6 @@ pub(crate) fn sweep(state: &RefCell<LoopState>, dom: &Dom) {
 /// Queues the violations of `verdict`; returns whether it blocks.
 /// `blocked` is the URL or keyword of the violation, `sample` the code at
 /// fault, `what` what the console says was refused.
-/// The origin of `target` if it is not that of `url`.
-fn other_origin(url: &str, target: &str) -> Option<String> {
-    let target = crate::frames::origin_of_url(target, None);
-    (crate::frames::origin_of_url(url, None) != target).then_some(target)
-}
 
 #[allow(clippy::too_many_arguments)]
 fn report(
@@ -860,9 +855,17 @@ fn report(
     // beyond its origin, as in Chrome.)
     if matches!(effective, Effective::FrameSrc | Effective::ObjectSrc)
         && blocked.starts_with("http")
-        && let Some(origin) = other_origin(&url, &blocked)
     {
-        blocked = origin;
+        let target = crate::frames::origin_of_url(&blocked, None);
+        let own = owner
+            .and_then(|d| crate::frames::window_for_document(env, d))
+            .map_or_else(
+                || crate::frames::origin_of_url(&url, None),
+                |w| w.origin.borrow().clone(),
+            );
+        if own != target {
+            blocked = target;
+        }
     }
     for hit in &verdict.hits {
         let Some(policy) = list.policies.get(hit.policy as usize) else {
@@ -1381,7 +1384,7 @@ fn inline(
     let what = match kind {
         Inline::Script => "Executing an inline script",
         Inline::ScriptAttribute => "Executing an inline event handler",
-        Inline::Navigation => "Running a JavaScript URL",
+        Inline::Navigation => "Running a JavaScript URL", // (not of an element)
         Inline::Style | Inline::StyleAttribute => "Applying an inline style",
     };
     report(
@@ -1394,6 +1397,31 @@ fn inline(
         "inline",
         Some(text),
         what,
+    )
+}
+
+/// Whether the script of the `javascript:` URL `url` must not run, for the
+/// document of `realm`.
+pub(crate) fn javascript_url(vm: &Vm, realm: RealmId, url: &str) -> bool {
+    let env = env(vm);
+    if !settle(&env) {
+        return false;
+    }
+    let owner = owner_of_realm(&env, realm);
+    let Some(list) = policies_of(&env, owner) else {
+        return false;
+    };
+    let verdict = list.inline(Inline::Navigation, None, false, url);
+    report(
+        &env,
+        owner,
+        None,
+        &list,
+        &verdict,
+        Inline::Navigation.effective(),
+        "inline",
+        Some(url),
+        "Running a JavaScript URL",
     )
 }
 

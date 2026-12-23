@@ -151,6 +151,20 @@ pub fn trusted_string(
     }
 }
 
+/// [`trusted_string`] or null.
+pub fn trusted_nullable_string(
+    vm: &mut Vm,
+    v: &Value,
+    kind: &str,
+    sink: &str,
+) -> JsResult<Option<String>> {
+    if v.is_nullish() {
+        use crate::trusted_types as tt;
+        return tt::sink_text(vm, &Value::str(""), tt::kind_of(kind), sink);
+    }
+    trusted_string(vm, v, kind, sink, false, false).map(Some)
+}
+
 /// The strings `document.write()` puts together, checked together.
 pub fn trusted_strings(
     vm: &mut Vm,

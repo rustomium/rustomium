@@ -55,6 +55,7 @@ pub mod netstream;
 pub mod observers;
 pub mod oopif;
 pub mod policies;
+mod javascript_url;
 pub mod reporting;
 pub mod trusted_types;
 pub mod rt;

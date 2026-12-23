@@ -1094,7 +1094,7 @@ impl DocumentMethods for Imp {
     }
 }
 
-fn document_write(vm: &mut Vm, this: NodeId, text: String) -> JsResult<()> {
+pub(crate) fn document_write(vm: &mut Vm, this: NodeId, text: String) -> JsResult<()> {
     if !with_dom(vm, |d| d.is_html_document(this)) {
         return Err(rt::dom_exception(
             vm,

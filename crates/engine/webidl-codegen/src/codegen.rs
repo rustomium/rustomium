@@ -481,8 +481,11 @@ impl<'m> Gen<'m> {
             }
             // A nullable union containing a dictionary converts null to the
             // dictionary, but such unions do not occur in the exposed IDL.
-            let legacy = t.ext_attrs.has("LegacyNullToEmptyString");
-            let _ = legacy;
+            if let (Some(sink), Some(kind)) = (self.sink.borrow().as_deref(), inner.ext_attrs.ident(TRUSTED))
+            {
+                // (Null is an empty string to the sink.)
+                return format!("{rt}::conv::trusted_nullable_string(vm, {v}, {kind:?}, {sink:?})?");
+            }
             return format!(
                 "{{ let __v: &Value = {v}; if __v.is_nullish() {{ None }} else {{ Some({}) }} }}",
                 self.conv(&inner, "__v")

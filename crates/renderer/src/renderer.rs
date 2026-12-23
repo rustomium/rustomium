@@ -1754,6 +1754,17 @@ impl Renderer {
         {
             return;
         }
+        if button == MouseButton::Primary
+            && !modifiers.command
+            && !modifiers.shift
+            && let Some(t) = target
+            && let Some(doc) = self.doc.as_mut()
+            && doc.is_script_link(t)
+        {
+            doc.follow_link(t, None, "");
+            self.process_outbox();
+            return;
+        }
         let Some(doc) = self.doc.as_ref() else { return };
         let link = match target {
             Some(t) => doc.link_for(t),
@@ -1910,6 +1921,15 @@ impl Renderer {
             return;
         }
         if self.selection_key(key, text, modifiers) {
+            self.process_outbox();
+            return;
+        }
+        if key == "Enter"
+            && let Some(f) = focused
+            && let Some(doc) = self.doc.as_mut()
+            && doc.is_script_link(f)
+        {
+            doc.follow_link(f, None, "");
             self.process_outbox();
             return;
         }

@@ -84,6 +84,7 @@ fn after_insert(vm: &mut Vm, nodes: &[NodeId]) -> JsResult<()> {
     if scripts.is_empty() {
         return Ok(());
     }
+    crate::trusted_types::scripts_changed(vm, nodes);
     if let Some(h) = env(vm).hooks() {
         for s in scripts {
             h.script_connected(vm, s)?;

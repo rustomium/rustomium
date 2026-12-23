@@ -112,31 +112,43 @@ pub(crate) fn compliant(
         return Ok(text);
     }
     let text = vm.to_string(v)?;
-    if let Some(hook) = crate::frames::realm_hook(vm, realm, HOOK) {
-        let args = [
-            Value::str("default"),
-            Value::String(text.clone()),
-            Value::str(kind),
-            Value::str(sink),
-        ];
-        if let Value::String(s) = call(vm, realm, &hook, &args)? {
-            return Ok(s.to_rust_string());
-        }
+    if let Some(text) = by_default_policy(vm, realm, &text, kind, sink)? {
+        return Ok(text);
     }
     let text = text.to_rust_string();
     if !crate::csp::sink_refused(vm, realm, sink, &text) {
         return Ok(text);
     }
-    let saved = std::mem::replace(&mut vm.realm, realm);
-    let e = vm.throw_error(
+    Err(vm.throw_error(
         ErrorType::Type,
         &format!(
             "Failed to set or run '{sink}': This document requires '{kind}' assignment. The \
              action has been blocked."
         ),
-    );
-    vm.realm = saved;
-    Err(e)
+    ))
+}
+
+/// "Process value with a default policy", if there is one that has a say.
+fn by_default_policy(
+    vm: &mut Vm,
+    realm: RealmId,
+    text: &oxide_js::vm::JsStr,
+    kind: &str,
+    sink: &str,
+) -> JsResult<Option<String>> {
+    let Some(hook) = crate::frames::realm_hook(vm, realm, HOOK) else {
+        return Ok(None);
+    };
+    let args = [
+        Value::str("default"),
+        Value::String(text.clone()),
+        Value::str(kind),
+        Value::str(sink),
+    ];
+    Ok(match call(vm, realm, &hook, &args)? {
+        Value::String(s) => Some(s.to_rust_string()),
+        _ => None,
+    })
 }
 
 /// The text a sink of the current realm gets for the argument `v`, or `None`
@@ -341,6 +353,30 @@ pub(crate) fn compilation_refused(
     }
 }
 
+/// The pre-navigation check of `require-trusted-types-for` for a
+/// `javascript:` URL that a script or element of `realm` navigates to, which
+/// a default policy may change: whether to go on.
+pub(crate) fn allow_javascript_url(
+    vm: &mut Vm,
+    realm: RealmId,
+    url: &mut String,
+) -> JsResult<bool> {
+    if !required(vm, realm) {
+        return Ok(true);
+    }
+    let source = &url["javascript:".len()..];
+    let changed = match by_default_policy(vm, realm, &source.into(), SCRIPT, "Location href") {
+        Ok(Some(text)) => rustomium_url::Url::parse(&format!("javascript:{text}")).ok(),
+        Err(Throw::Halt(h)) => return Err(Throw::Halt(h)),
+        Ok(None) | Err(_) => None,
+    };
+    match changed {
+        Some(u) => *url = u.href(),
+        None => return Ok(!crate::csp::sink_refused(vm, realm, "Location href", source)),
+    }
+    Ok(true)
+}
+
 /// [`oxide_js::vm::Vm::code_like_hook`]: the text of a `TrustedScript`.
 pub(crate) fn code_like(vm: &mut Vm, v: &Value) -> Option<oxide_js::vm::JsStr> {
     let (kind, text) = trusted_value(vm, v)?;
@@ -387,7 +423,7 @@ pub fn script_text(
     if known || !required(vm, realm) {
         return Ok(Some(text));
     }
-    if parser_inserted {
+    if parser_inserted && !env.state.borrow().changed_scripts.contains(&el) {
         // (It may have a type that does not run yet.)
         let texts = &mut env.state.borrow_mut().trusted_scripts;
         texts.insert(el, text.clone());
@@ -407,6 +443,21 @@ pub fn script_text(
         Err(Throw::Halt(h)) => Err(Throw::Halt(h)),
         Err(_) => Ok(None),
     }
+}
+
+/// After a script inserted `nodes`: the script elements they are in no longer
+/// have the text the parser gave them.
+pub(crate) fn scripts_changed(vm: &Vm, nodes: &[NodeId]) {
+    if !required(vm, vm.realm) {
+        return;
+    }
+    let env = env(vm);
+    let dom = env.dom.borrow();
+    let changed = nodes
+        .iter()
+        .filter_map(|&n| dom.parent(n))
+        .filter(|&p| crate::dom::mutation::is_script(&dom, p));
+    env.state.borrow_mut().changed_scripts.extend(changed);
 }
 
 /// The scripts below `root`, which was parsed from trusted markup, have the

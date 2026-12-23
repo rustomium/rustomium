@@ -2318,10 +2318,11 @@ pub fn navigate_with(vm: &mut Vm, url: &str, params: &crate::navigation::NavPara
         crate::dom::window::console_message(vm, "error", &format!("Invalid URL: {url}"));
         return;
     };
-    if target.scheme().eq_ignore_ascii_case("javascript") {
+    let href = target.href();
+    if crate::javascript_url::is_one(&href) {
+        crate::javascript_url::navigate(vm, None, &href, params, false);
         return;
     }
-    let href = target.href();
     if params.hook {
         let realm = env(vm).windows.borrow().first().map(|w| w.realm);
         if let Some(realm) = realm

@@ -54,7 +54,11 @@
     class SVGAnimatedString {
       constructor(t, el, attr) { if (t !== TA) illegal(); this._el = el; this._a = attr; }
       get baseVal() { return getAttr(this._el, this._a) ?? ''; }
-      set baseVal(v) { this._el.setAttribute(this._a, String(v)); }
+      set baseVal(v) {
+        const script = this._a === 'href' && this._el instanceof SVGScriptElement;
+        const s = script ? N.trustedString(v, 'TrustedScriptURL', 'SVGScriptElement href') : String(v);
+        this._el.setAttribute(this._a, s);
+      }
       get animVal() { return this.baseVal; }
     }
     class SVGAnimatedEnumeration {
@@ -423,6 +427,7 @@
         return per(this, 'p:orientType', () => new OrientEnumeration(TA, this, 'orient', [], 2));
       });
     }
+    for (const i of ['SVGScriptElement', 'SVGUseElement']) reflectAll(i, { href: ['string', 'href'] });
     // `SVGScriptElement.async`: a plain boolean, unlike the others.
     if (G.SVGScriptElement && !hasOwn(SVGScriptElement.prototype, 'async')) {
       getter(SVGScriptElement.prototype, 'async', function () {

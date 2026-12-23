@@ -120,9 +120,6 @@ pub fn follow_link(vm: &mut Vm, node: NodeId, frame: Option<NodeId>) -> Option<S
     };
     let href = crate::rt::reflect::get_attr(vm, link, "href")?;
     let url = crate::dom::html::resolve_url(vm, link, &href);
-    if url.to_ascii_lowercase().starts_with("javascript:") {
-        return None;
-    }
     let target = crate::rt::reflect::get_attr(vm, link, "target").unwrap_or_default();
     let p = NavParams {
         source: "link",
@@ -131,6 +128,12 @@ pub fn follow_link(vm: &mut Vm, node: NodeId, frame: Option<NodeId>) -> Option<S
         ..NavParams::default()
     };
     let frame = frame.or_else(|| crate::dom::forms::target_frame(vm, link, &target));
+    if crate::javascript_url::is_one(&url) {
+        if !target.trim().eq_ignore_ascii_case("_blank") {
+            crate::javascript_url::navigate(vm, frame, &url, &p, false);
+        }
+        return None;
+    }
     if let Some(frame) = frame {
         crate::frames::navigate_frame_with(vm, frame, &url, &p);
         return None;

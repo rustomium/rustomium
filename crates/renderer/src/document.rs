@@ -3448,6 +3448,24 @@ impl Document {
         Some((url.href(), target))
     }
 
+    /// Whether the link containing `node` runs a script (`javascript:`).
+    pub(crate) fn is_script_link(&self, node: NodeId) -> bool {
+        let Some((dom, _)) = self.dom() else {
+            return false;
+        };
+        let dom = &*dom;
+        dom.contains(node)
+            && std::iter::once(node)
+                .chain(dom.ancestors(node))
+                .find(|&n| {
+                    (is_html(dom, n, "a") || is_html(dom, n, "area"))
+                        && dom.has_attribute(n, "href")
+                })
+                .and_then(|n| dom.get_attribute(n, "href"))
+                .and_then(|href| Url::parse(href).ok())
+                .is_some_and(|u| u.scheme() == "javascript")
+    }
+
     /// The link (resolved `<a href>`/`<area href>`) at a document position.
     pub(crate) fn link_at(&self, x: f32, y: f32) -> Option<String> {
         let hit = {

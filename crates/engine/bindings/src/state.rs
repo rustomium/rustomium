@@ -334,6 +334,8 @@ pub struct LoopState {
     /// The "script text" of script elements that got one from a trusted
     /// source, where a policy asks (see [`crate::trusted_types`]).
     pub(crate) trusted_scripts: std::collections::HashMap<NodeId, String>,
+    /// Script elements whose content a script changed, where a policy asks.
+    pub(crate) changed_scripts: HashSet<NodeId>,
     /// An argument that came as a trusted value (its type and text), for
     /// the sink it goes to.
     pub(crate) trusted_argument: Option<(&'static str, String)>,
