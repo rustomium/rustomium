@@ -341,6 +341,10 @@ pub(crate) struct Document {
     /// `<style>` elements, parse state, layout count.
     font_rules_key: Option<(usize, usize, bool)>,
     font_layout_seen: u64,
+    /// Before the first layout: the rules the styled text was looked
+    /// through with (see [`Document::discover_first_fonts`]), and until
+    /// when the fonts it needs hold the first paint.
+    first_fonts: Option<((usize, usize, bool), Instant)>,
     /// Number of `<style>` elements seen by the last discovery.
     style_elements: usize,
     /// The `<link rel=icon>` elements of the document, as of the last
@@ -580,6 +584,7 @@ impl Document {
             webfonts: crate::webfonts::WebFonts::default(),
             font_rules_key: None,
             font_layout_seen: 0,
+            first_fonts: None,
             style_elements: 0,
             icon_links: Vec::new(),
             favicon_memo: RefCell::new(None),
@@ -2887,10 +2892,104 @@ impl Document {
         Some(Arc::new(sheet))
     }
 
+    /// Before the first layout: starts loading the `@font-face` faces the
+    /// styled text needs, without laying it out. `None` when there is none
+    /// to wait for.
+    fn discover_first_fonts(
+        &mut self,
+        rules_key: (usize, usize, bool),
+    ) -> Option<Vec<ResourceRequest>> {
+        if self.first_paint_done || self.engine.borrow().last_layout().is_some() {
+            return None;
+        }
+        let now = Instant::now();
+        if self.first_fonts.is_some_and(|(key, _)| key == rules_key) {
+            return self.first_fonts_wait(now).map(|_| Vec::new());
+        }
+        let _forced = rustomium_base::trace::forced_by(|| "web font discovery".into());
+        let rules = {
+            let (dom, document) = self.dom()?;
+            let mut engine = self.engine.borrow_mut();
+            engine.ensure_styles(&dom, document)?;
+            self.font_rules(&dom, document, &mut engine)
+        };
+        self.webfonts.add_rules(rules);
+        let used = {
+            let (dom, document) = self.dom()?;
+            let mut engine = self.engine.borrow_mut();
+            let styles = engine.ensure_styles(&dom, document)?;
+            self.webfonts.styled_text(&dom, document, styles)
+        };
+        let (wanted, registered) = {
+            let engine = self.engine.borrow();
+            let mut fonts = engine.fonts.borrow_mut();
+            self.webfonts.wanted(&used, &mut fonts)
+        };
+        let until = self.first_fonts.map_or_else(
+            || now + crate::webfonts::FIRST_FONTS_TIMEOUT,
+            |(_, until)| until,
+        );
+        self.first_fonts = Some((rules_key, until));
+        let requests = self.request_fonts(wanted, registered);
+        self.first_fonts_wait(now).map(|_| requests)
+    }
+
+    /// Until when the first paint waits for the fonts found before the
+    /// first layout.
+    fn first_fonts_wait(&self, now: Instant) -> Option<Instant> {
+        let (_, until) = self.first_fonts?;
+        let until = if self.webfonts.blocking() {
+            self.committed_at + crate::webfonts::FONT_BLOCK_TIMEOUT
+        } else {
+            until
+        };
+        (self.webfonts.loading() && now < until).then_some(until)
+    }
+
+    /// The document's `@font-face` rules, with the base URL of each: the
+    /// sheet it came from, else the document (inline `<style>`).
+    fn font_rules(
+        &self,
+        dom: &rustomium_dom::Dom,
+        document: NodeId,
+        engine: &mut Engine,
+    ) -> Vec<(rustomium_style::stylesheet::FontFaceRule, Option<Url>)> {
+        let mut bases: Vec<(&rustomium_style::stylesheet::FontFaceRule, Url)> = Vec::new();
+        for r in self.resources.values() {
+            if let Resource::Sheet(SheetEntry {
+                sheet: Some(sheet), ..
+            }) = r
+            {
+                let base = sheet
+                    .base_url
+                    .as_deref()
+                    .and_then(|b| Url::parse(b).ok())
+                    .unwrap_or_else(|| self.base.clone());
+                bases.extend(sheet.font_faces.iter().map(|f| (f, base.clone())));
+            }
+        }
+        let device = device(engine.viewport);
+        let rules = engine.stylist.font_faces(dom, document, &device);
+        rules
+            .into_iter()
+            .map(|rule| {
+                let base = bases
+                    .iter()
+                    .find(|(f, _)| **f == rule)
+                    .map_or_else(|| self.base.clone(), |(_, b)| b.clone());
+                (rule, Some(base))
+            })
+            .collect()
+    }
+
     /// Starts loading the `@font-face` faces the laid-out text needs
-    /// (see [`crate::webfonts`]); forces a layout.
+    /// (see [`crate::webfonts`]); forces a layout, unless fonts found
+    /// before the first one are on their way.
     pub(crate) fn discover_fonts(&mut self) -> Vec<ResourceRequest> {
         let rules_key = (self.sheets_loaded, self.style_elements, self.parse_done());
+        if let Some(requests) = self.discover_first_fonts(rules_key) {
+            return requests;
+        }
         let layout_count = self.engine.borrow().layout_count;
         let new_rules = self.font_rules_key != Some(rules_key);
         if !new_rules && layout_count == self.font_layout_seen {
@@ -2905,30 +3004,7 @@ impl Document {
             let _forced = rustomium_base::trace::forced_by(|| "web font discovery".into());
             engine.ensure_layout(&dom, document);
             if new_rules {
-                // The base URL of each rule: the sheet it came from, else the
-                // document (inline `<style>`).
-                let mut bases: Vec<(&rustomium_style::stylesheet::FontFaceRule, Url)> = Vec::new();
-                for r in self.resources.values() {
-                    if let Resource::Sheet(SheetEntry {
-                        sheet: Some(sheet), ..
-                    }) = r
-                    {
-                        let base = sheet
-                            .base_url
-                            .as_deref()
-                            .and_then(|b| Url::parse(b).ok())
-                            .unwrap_or_else(|| self.base.clone());
-                        bases.extend(sheet.font_faces.iter().map(|f| (f, base.clone())));
-                    }
-                }
-                let device = device(engine.viewport);
-                for rule in engine.stylist.font_faces(&dom, document, &device) {
-                    let base = bases
-                        .iter()
-                        .find(|(f, _)| **f == rule)
-                        .map_or_else(|| self.base.clone(), |(_, b)| b.clone());
-                    rules.push((rule, Some(base)));
-                }
+                rules = self.font_rules(&dom, document, &mut engine);
             }
         }
         self.font_rules_key = Some(rules_key);
@@ -2943,6 +3019,16 @@ impl Document {
             let mut fonts = engine.fonts.borrow_mut();
             self.webfonts.wanted(&used, &mut fonts)
         };
+        self.request_fonts(wanted, registered)
+    }
+
+    /// Fetches the `wanted` fonts; `registered`: installed ones were
+    /// registered.
+    fn request_fonts(
+        &mut self,
+        wanted: Vec<crate::webfonts::FontRequest>,
+        registered: bool,
+    ) -> Vec<ResourceRequest> {
         if registered {
             self.fonts_changed();
         }
@@ -3015,9 +3101,9 @@ impl Document {
         self.after_script();
     }
 
-    /// Whether a render-blocking web font is still loading.
+    /// Whether a web font that holds the first paint is still loading.
     pub(crate) fn fonts_blocking(&self) -> bool {
-        self.webfonts.blocking()
+        self.webfonts.blocking() || self.first_fonts_wait(Instant::now()).is_some()
     }
 
     /// Whether the first paint may happen now; otherwise when to check again.
@@ -3031,6 +3117,9 @@ impl Document {
         let font_deadline = self.committed_at + crate::webfonts::FONT_BLOCK_TIMEOUT;
         if self.webfonts.blocking() && now < font_deadline {
             return Err(font_deadline);
+        }
+        if let Some(until) = self.first_fonts_wait(now) {
+            return Err(until);
         }
         if !self.parse_done() && now < self.committed_at + PARSE_PAINT_DELAY {
             return Err(self.committed_at + PARSE_PAINT_DELAY);
