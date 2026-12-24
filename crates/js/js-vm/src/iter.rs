@@ -10,8 +10,12 @@ use crate::object::{ForInData, JsObject, MapKey, ObjectKind, tags};
 /// the index of the next key; the shape id is above them.
 pub(crate) const FOR_IN_POS: u32 = 24;
 use crate::shape::{ShapeId, attrs};
-use crate::value::{ObjRef, PropertyKey, Value};
+use crate::value::{ObjRef, PropertyKey, RawValue, Value};
 use crate::vm::{Halt, JsResult, Throw, Vm};
+
+/// The index register of a lazy array iteration that reached the end
+/// ([`Vm::lazy_array_iterator`]): it stays finished if the array grows.
+pub(crate) const LAZY_ITER_DONE: f64 = -1.0;
 
 impl Vm {
     /// GetIterator(obj, sync): returns (iterator, next method).
@@ -36,6 +40,18 @@ impl Vm {
     /// the lookups and the call, which nothing can observe then (spread,
     /// `for-of`, destructuring; Air spends 15% in GetIterator).
     fn array_values_iterator(&mut self, o: ObjRef, key: &PropertyKey) -> Option<(Value, Value)> {
+        if !self.array_iteration_is_builtin(o, key) {
+            return None;
+        }
+        let it = self.new_array_values_iterator(Value::Object(o), 0.0);
+        let next = self.intrinsics().array_iterator_next;
+        Some((Value::Object(it), Value::Object(next)))
+    }
+
+    /// Whether `o` is a plain Array of this realm whose iteration is the
+    /// built-in one (see [`Vm::array_values_iterator`]); `key` is
+    /// `@@iterator`.
+    fn array_iteration_is_builtin(&self, o: ObjRef, key: &PropertyKey) -> bool {
         let ins = self.intrinsics();
         let (ap, values, aip, next) = (
             ins.array_prototype,
@@ -48,23 +64,118 @@ impl Vm {
             || obj.proto != Some(ap)
             || obj.props.get(&self.shapes, key).is_some()
         {
-            return None;
+            return false;
         }
         if !matches!(self.obj(ap).props.get_data(&self.shapes, key), Some(Value::Object(f)) if f == values)
         {
-            return None;
+            return false;
         }
         let next_key = &self.keys.next;
-        if !matches!(self.obj(aip).props.get_data(&self.shapes, next_key), Some(Value::Object(f)) if f == next)
-        {
-            return None;
-        }
-        let slots = self.slot_values([Value::Object(o), Value::Number(0.0), Value::Number(1.0)]);
-        let it = self.alloc(JsObject::new(
+        matches!(self.obj(aip).props.get_data(&self.shapes, next_key), Some(Value::Object(f)) if f == next)
+    }
+
+    /// A built-in array iterator of kind "values" over `target` (the
+    /// array, or `undefined` once exhausted) at index `index`.
+    fn new_array_values_iterator(&mut self, target: Value, index: f64) -> ObjRef {
+        let aip = self.intrinsics().array_iterator_prototype;
+        let slots = self.slot_values([target, Value::Number(index), Value::Number(1.0)]);
+        self.alloc(JsObject::new(
             Some(aip),
             ObjectKind::Slots(tags::ARRAY_ITERATOR, slots),
-        ));
-        Some((Value::Object(it), Value::Object(next)))
+        ))
+    }
+
+    /// `GetIterator` whose registers only `IterStep`, `IterClose` and
+    /// `IterCloseQuiet` read (`Insn::GetIterator::lazy`), of an array
+    /// iterated the built-in way: no iterator object is made. The state
+    /// the instructions keep in the two registers instead: the index of
+    /// the next element as a Number ([`LAZY_ITER_DONE`] once exhausted;
+    /// an iterator is always an object, so a Number there is this state)
+    /// and the array. Nothing can observe the difference: the iterator
+    /// object would be reachable only through its `return` method, and
+    /// [`Vm::lazy_iter_close`] makes the object when there is one.
+    pub(crate) fn lazy_array_iterator(&self, v: RawValue) -> bool {
+        let Some(o) = v.as_object() else {
+            return false;
+        };
+        let key = PropertyKey::Symbol(self.symbols.iterator.clone());
+        self.array_iteration_is_builtin(o, &key)
+    }
+
+    /// One step of a lazy array iteration ([`Vm::lazy_array_iterator`]) at
+    /// `index` of array `a`, as %ArrayIteratorPrototype%.next does it: the
+    /// element (the caller advances the index), or `None` at the end.
+    pub(crate) fn lazy_iter_step(&mut self, a: ObjRef, index: f64) -> JsResult<Option<RawValue>> {
+        if index < 0.0 {
+            return Ok(None);
+        }
+        let ob = self.obj(a);
+        let ObjectKind::Array { length, .. } = ob.kind else {
+            return Ok(None);
+        };
+        if index >= f64::from(length) {
+            return Ok(None);
+        }
+        let i = index as u32;
+        if let Some(d) = ob.props.dense()
+            && let Some(&v) = d.get(i as usize)
+            && v != RawValue::Empty
+        {
+            return Ok(Some(v));
+        }
+        // A hole or elements kept another way: the element as any
+        // property read gets it (the prototype chain, getters).
+        let v = self.get_v(&Value::Object(a), &PropertyKey::Index(i))?;
+        Ok(Some(self.shapes.prims.raw(&v)))
+    }
+
+    /// Whether closing a built-in array iterator does nothing: no `return`
+    /// property on %ArrayIteratorPrototype% and its prototype chain (a
+    /// proxy in the chain may answer anything).
+    fn array_iterator_has_no_return(&self) -> bool {
+        let key = PropertyKey::from_static("return");
+        let mut cur = Some(self.intrinsics().array_iterator_prototype);
+        let mut depth = 0;
+        while let Some(o) = cur {
+            depth += 1;
+            if depth > 16 || self.c_unforwarded(o).is_some() {
+                return false;
+            }
+            let ob = self.obj(o);
+            if !matches!(ob.kind, ObjectKind::Ordinary)
+                || ob.props.get(&self.shapes, &key).is_some()
+            {
+                return false;
+            }
+            cur = ob.proto;
+        }
+        true
+    }
+
+    /// The iterator to close for the iteration state in registers `iter`
+    /// and `iter + 1` of the frame at `rb`: `None` when they hold a lazy
+    /// array iteration whose closing does nothing; else the iterator (for
+    /// a lazy iteration, the array iterator object it stands for, made
+    /// now and stored in the registers with its `next` method).
+    pub(crate) fn lazy_iter_close(&mut self, rb: usize, iter: u32) -> Option<Value> {
+        let w = self.stack[rb + iter as usize];
+        let Some(index) = w.as_number() else {
+            return Some(self.shapes.prims.val(&w));
+        };
+        if self.array_iterator_has_no_return() {
+            return None;
+        }
+        let a = self.shapes.prims.val(&self.stack[rb + iter as usize + 1]);
+        let (target, index) = if index < 0.0 {
+            (Value::Undefined, 0.0)
+        } else {
+            (a, index)
+        };
+        let it = self.new_array_values_iterator(target, index);
+        let next = self.intrinsics().array_iterator_next;
+        self.stack[rb + iter as usize] = RawValue::Object(it);
+        self.stack[rb + iter as usize + 1] = RawValue::Object(next);
+        Some(Value::Object(it))
     }
 
     /// GetIteratorFromMethod.

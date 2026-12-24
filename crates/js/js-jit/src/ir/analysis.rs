@@ -432,6 +432,11 @@ pub(crate) fn writes(insn: &Insn, out: &mut Vec<u32>) {
             out.extend([dst, dst.wrapping_add(1)]);
         }
         Insn::ForInNext { iter, .. } => out.push(iter.wrapping_add(1)),
+        // The state of a lazy array iteration (`Insn::GetIterator::lazy`).
+        Insn::IterStep { iter, .. } => out.push(iter),
+        Insn::IterClose { iter } | Insn::IterCloseQuiet { iter } => {
+            out.extend([iter, iter.wrapping_add(1)]);
+        }
         _ => {}
     }
 }

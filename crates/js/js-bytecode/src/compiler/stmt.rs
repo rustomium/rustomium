@@ -1044,6 +1044,7 @@ impl Compiler<'_> {
         self.emit(Insn::GetIterator {
             dst: it,
             is_async: is_await,
+            lazy: !is_await,
         });
         let idx = self.push_breakable(labels, true, true);
         let (brk, cont) = self.breakable_labels(idx);

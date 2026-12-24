@@ -2541,6 +2541,56 @@ fn arguments_read_from_the_frame() {
     assert!(r.contains(",inherited,own,"), "{r}");
 }
 
+/// `for-of` and array destructuring over plain arrays keep no iterator
+/// object (`Vm::lazy_array_iterator`): holes and inherited elements,
+/// arrays changed while iterated, a `return` method that appears on the
+/// iterator's prototypes (it gets the iterator object, at the right
+/// position), iteration protocols that are not the built-in one,
+/// generators suspended inside the loop, and other iterables.
+#[test]
+fn lazy_array_iteration() {
+    let (r, _) = check(
+        "var r = []; var AIP = Object.getPrototypeOf([][Symbol.iterator]()); \
+         function d2(q) { var [a, b] = q; return a + '|' + b; } \
+         function d3(q) { var [a, , c = 'dflt', ...rest] = q; return a + '|' + c + '|' + rest.join('+') + '|' + rest.length; } \
+         function nest(q) { var [[a, b], [c] = ['C'], { x } = { x: 'X' }] = q; return a + b + c + x; } \
+         function loop(q) { var s = ''; for (var v of q) s += v + ';'; return s; } \
+         function brk(q, n) { var s = ''; for (var v of q) { if (v === n) break; s += v; } return s; } \
+         function grow(q) { var s = ''; for (var v of q) { s += v; if (q.length < 6) q.push(v * 2); } return s; } \
+         function shrink(q) { var s = ''; for (var v of q) { s += v; q.length = 2; } return s; } \
+         function swap(a, b) { [a, b] = [b, a]; return a + ',' + b; } \
+         function* gen(q) { for (var v of q) { var [x, y] = [v, yield v]; r.push('g' + x + y); } } \
+         function thrower(q) { try { for (var v of q) { if (v == 2) throw new Error('boom'); } } catch (e) { return e.message; } } \
+         for (var k = 0; k < 30; k++) { \
+           r.push(d2([k, 2]), d2([1]), d2([]), d2([, 5]), d2('xy'), d2(new Set([7, 8, 9])), d3([1, 2, , 4, 5]), d3([1]), \
+             nest([[1, 2]]), nest([[1, 2], [3], { x: 4 }]), loop([1, , 3]), loop([]), loop('ab'), brk([1, 2, 3, 4], 3), \
+             grow([1, 2]), shrink([1, 2, 3, 4]), swap(k, 'z'), thrower([1, 2, 3])); \
+           var g = gen([10, 20]); g.next(); g.next('a'); g.next('b'); \
+           var g2 = gen([1, 2, 3]); g2.next(); g2.return(); \
+           try { d2(null); } catch (e) { r.push(e.constructor.name); } \
+           try { d2({}); } catch (e) { r.push(e.constructor.name); } \
+           if (k == 10) { Array.prototype[1] = 'P'; r.push(d2([0]), d2([, , 3]), loop([, 2]), d3([9])); delete Array.prototype[1]; } \
+           if (k == 12) { Object.defineProperty(Array.prototype, 0, { get() { r.push('get0'); return 'G'; }, configurable: true }); \
+             r.push(d2([, 1]), loop([, 1])); delete Array.prototype[0]; } \
+           if (k == 14) { var log = []; AIP.return = function () { log.push('ret' + typeof this.next + JSON.stringify(this.next())); return {}; }; \
+             r.push(d2([1, 2, 3]), d2([1]), brk([5, 6, 7], 6), loop([1, 2]), thrower([1, 2, 3]), log.join('/')); delete AIP.return; } \
+           if (k == 16) { var seen = []; Object.prototype.return = function () { seen.push(Object.getPrototypeOf(this) === AIP); return {}; }; \
+             r.push(d2([1, 2, 3]), brk([5, 6, 7], 6), seen.join()); delete Object.prototype.return; } \
+           if (k == 18) { var saved = Array.prototype[Symbol.iterator]; Array.prototype[Symbol.iterator] = function* () { yield 'mine'; yield this.length; }; \
+             r.push(d2([1, 2, 3]), loop([1])); Array.prototype[Symbol.iterator] = saved; } \
+           if (k == 20) { var savedNext = AIP.next; AIP.next = function () { return { done: false, value: 'N' }; }; \
+             r.push(d2([1, 2]), brk([1, 2], 'N')); AIP.next = savedNext; } \
+           if (k == 22) { var own = [1, 2]; own[Symbol.iterator] = function* () { yield 'own'; }; class Sub extends Array {} var sub = Sub.from([4, 5]); \
+             r.push(d2(own), d2(sub), loop(sub), d2(new Proxy([6, 7], {}))); } \
+         } \
+         var s = r.join(), h = 0; for (var i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) % 1000000007; \
+         h + ':' + s.length",
+    );
+    // What Node prints for the script (a digest of the joined results and
+    // their length).
+    assert_eq!(r, "string 112997334:5074");
+}
+
 /// `typeof` of objects inline: functions (plain, native, bound, class,
 /// proxy of a function) and other objects, including compact ones.
 #[test]

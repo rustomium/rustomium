@@ -139,6 +139,7 @@ impl Compiler<'_> {
         self.emit(Insn::GetIterator {
             dst: it,
             is_async: false,
+            lazy: true,
         });
         self.emit(Insn::LdaFalse);
         self.emit(Insn::Star(done));

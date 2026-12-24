@@ -2000,7 +2000,16 @@ impl Vm {
                 }
             }
             Insn::Debugger | Insn::Nop => {}
-            Insn::GetIterator { dst, is_async } => {
+            Insn::GetIterator {
+                dst,
+                is_async,
+                lazy,
+            } => {
+                if lazy && !is_async && self.lazy_array_iterator(self.acc) {
+                    self.stack[rb + dst as usize] = RawValue::Number(0.0);
+                    self.stack[rb + dst as usize + 1] = self.acc;
+                    return Ok(Flow::Next);
+                }
                 let v = self.acc_val();
                 let (it, next) = if is_async {
                     self.get_async_iterator(&v)?
@@ -2011,6 +2020,23 @@ impl Vm {
                 self.set_reg(rb, dst + 1, &next);
             }
             Insn::IterStep { iter, done } => {
+                // A lazy array iteration (`Vm::lazy_array_iterator`).
+                if let Some(index) = self.stack[rb + iter as usize].as_number() {
+                    let step = match self.stack[rb + iter as usize + 1].as_object() {
+                        Some(a) => self.lazy_iter_step(a, index),
+                        None => Ok(None),
+                    };
+                    let next = match &step {
+                        Ok(Some(_)) => index + 1.0,
+                        _ => crate::iter::LAZY_ITER_DONE,
+                    };
+                    self.stack[rb + iter as usize] = RawValue::Number(next);
+                    match step? {
+                        Some(v) => self.acc = v,
+                        None => self.frames[fi].pc = done as usize,
+                    }
+                    return Ok(Flow::Next);
+                }
                 let it = self.reg(rb, iter);
                 let next = self.reg(rb, iter + 1);
                 if let (Value::Object(ito), Value::Object(nf)) = (&it, &next)
@@ -2036,15 +2062,17 @@ impl Vm {
                 self.set_acc(&r);
             }
             Insn::IterClose { iter } => {
-                let it = self.reg(rb, iter);
-                self.iterator_close(&it)?;
+                if let Some(it) = self.lazy_iter_close(rb, iter) {
+                    self.iterator_close(&it)?;
+                }
             }
             Insn::IterCloseQuiet { iter } => {
-                let it = self.reg(rb, iter);
-                let acc = self.acc_val();
-                self.root(&acc);
-                let _ = self.iterator_close_quiet(&it);
-                self.set_acc(&acc);
+                if let Some(it) = self.lazy_iter_close(rb, iter) {
+                    let acc = self.acc_val();
+                    self.root(&acc);
+                    let _ = self.iterator_close_quiet(&it);
+                    self.set_acc(&acc);
+                }
             }
             Insn::ForInPrepare { dst } => {
                 let v = self.acc_val();

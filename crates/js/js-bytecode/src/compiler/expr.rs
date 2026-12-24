@@ -1378,7 +1378,11 @@ impl Compiler<'_> {
     fn yield_star(&mut self) -> CResult<()> {
         let is_async = self.fs.is_async;
         let it = self.alloc_regs(2)?;
-        self.emit(Insn::GetIterator { dst: it, is_async });
+        self.emit(Insn::GetIterator {
+            dst: it,
+            is_async,
+            lazy: false,
+        });
         let recv = self.alloc_reg()?;
         let res = self.alloc_reg()?;
         let m = self.alloc_reg()?;

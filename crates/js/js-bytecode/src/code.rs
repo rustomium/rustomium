@@ -524,9 +524,14 @@ pub enum Insn {
     Nop,
     // -------------------------------------------------------- iteration
     /// GetIterator(acc): `dst` = iterator, `dst + 1` = next method.
+    /// `lazy`: only `IterStep`, `IterClose` and `IterCloseQuiet` read the
+    /// two registers, so the VM may keep the state of an array's built-in
+    /// iteration in them instead of an iterator object (`dst` = the index
+    /// of the next element, a Number, `dst + 1` = the array).
     GetIterator {
         dst: Reg,
         is_async: bool,
+        lazy: bool,
     },
     /// Calls next; jumps to `done` if the result is done, else acc = value.
     IterStep {

@@ -1077,7 +1077,7 @@ fn encode_insn(w: &mut Writer, insn: &Insn) {
         Insn::RequireObjectCoercible => w.byte(104),
         Insn::Debugger => w.byte(105),
         Insn::Nop => w.byte(106),
-        Insn::GetIterator { dst, is_async } => { w.byte(107); w.u32(*dst); w.byte(u8::from(*is_async)); }
+        Insn::GetIterator { dst, is_async, lazy } => { w.byte(107); w.u32(*dst); w.byte(u8::from(*is_async) | u8::from(*lazy) << 1); }
         Insn::IterStep { iter, done } => { w.byte(108); w.u32(*iter); w.u32(*done); }
         Insn::IterNext { iter } => { w.byte(109); w.u32(*iter); }
         Insn::IterClose { iter } => { w.byte(110); w.u32(*iter); }
@@ -1220,7 +1220,7 @@ fn decode_insn(r: &mut Reader<'_>) -> Option<Insn> {
         104 => Insn::RequireObjectCoercible,
         105 => Insn::Debugger,
         106 => Insn::Nop,
-        107 => Insn::GetIterator { dst: r.u32()?, is_async: r.byte()? != 0 },
+        107 => { let dst = r.u32()?; let f = r.byte()?; Insn::GetIterator { dst, is_async: f & 1 != 0, lazy: f & 2 != 0 } }
         108 => Insn::IterStep { iter: r.u32()?, done: r.u32()? },
         109 => Insn::IterNext { iter: r.u32()? },
         110 => Insn::IterClose { iter: r.u32()? },
