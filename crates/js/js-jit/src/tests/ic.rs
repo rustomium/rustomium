@@ -593,6 +593,85 @@ Number.prototype[0] = "zero"; eq("element on Number.prototype", zero(5), "zero")
 }
 
 #[test]
+fn primitive_receivers_with_dictionary_mode_prototypes() {
+    ok(r#"
+function inc(o) { return o.includes; }
+function ts(o) { return o.toString; }
+function poly(o) { return o.poly; }
+function use(o) { return o.includes("b") ? o.charCodeAt(0) : o.toString().length; }
+// What pages do: methods of String.prototype redefined and deleted, which
+// leaves it in dictionary mode.
+var realIncludes = String.prototype.includes;
+String.prototype.includes = realIncludes;
+String.prototype.gone = 1; delete String.prototype.gone;
+Number.prototype.gone = 1; delete Number.prototype.gone;
+for (var i = 0; i < 60; i++) {
+  eq("method", inc("abc"), realIncludes); eq("number has none", inc(5), undefined);
+  eq("toString of a string", ts("s"), String.prototype.toString);
+  eq("toString of a number", ts(5), Number.prototype.toString);
+  eq("toString of a boolean", ts(true), Boolean.prototype.toString);
+  eq("missing", miss("abc"), undefined); eq("missing on a number", miss(7), undefined);
+  eq("used", use(i & 1 ? "abc" : "xyz"), i & 1 ? 97 : 3);
+}
+// The value is read from the holder at every hit.
+var mine = function () { return true; };
+String.prototype.includes = mine;
+for (var i = 0; i < 3; i++) { eq("replaced", inc("abc"), mine); eq("replaced, used", use("xyz"), 120); }
+// Deleted: the lookup goes on to Object.prototype.
+delete String.prototype.includes;
+for (var i = 0; i < 3; i++) eq("deleted", inc("abc"), undefined);
+Object.prototype.includes = "object's";
+for (var i = 0; i < 3; i++) { eq("found further up", inc("abc"), "object's"); eq("for numbers too", inc(5), "object's"); }
+String.prototype.includes = realIncludes;
+for (var i = 0; i < 3; i++) { eq("shadowed again", inc("abc"), realIncludes); eq("numbers keep the other", inc(5), "object's"); }
+delete Object.prototype.includes;
+for (var i = 0; i < 3; i++) eq("gone for numbers", inc(5), undefined);
+// A missing property appears on each level, then becomes an accessor.
+String.prototype.nope = "s";
+for (var i = 0; i < 3; i++) { eq("appears", miss("abc"), "s"); eq("not for numbers", miss(7), undefined); }
+delete String.prototype.nope;
+Object.prototype.nope = "o";
+for (var i = 0; i < 3; i++) { eq("on Object.prototype", miss("abc"), "o"); eq("for numbers", miss(7), "o"); }
+delete Object.prototype.nope;
+var calls = 0;
+Object.defineProperty(String.prototype, "nope", { get() { "use strict"; calls++; return typeof this; }, configurable: true });
+for (var i = 0; i < 3; i++) eq("getter", miss("abc"), "string");
+eq("getter calls", calls, 3);
+Object.defineProperty(String.prototype, "nope", { get() { throw new TypeError("no"); }, configurable: true });
+for (var i = 0; i < 3; i++) eq("throwing getter", thrown(function () { return miss("abc"); }), "TypeError");
+delete String.prototype.nope;
+for (var i = 0; i < 3; i++) eq("getter gone", miss("abc"), undefined);
+// The prototype's own prototype is replaced, cut and restored.
+var extra = { poly: "extra" };
+for (var i = 0; i < 40; i++) eq("warm", poly("abc"), undefined);
+Object.setPrototypeOf(String.prototype, extra);
+for (var i = 0; i < 3; i++) { eq("longer chain", poly("abc"), "extra"); eq("method survives", inc("abc"), realIncludes); }
+extra.poly = "changed"; eq("value written", poly("abc"), "changed");
+delete extra.poly; eq("deleted from the new level", poly("abc"), undefined);
+Object.setPrototypeOf(String.prototype, null);
+for (var i = 0; i < 3; i++) { eq("cut chain", poly("abc"), undefined); eq("cut chain, method", inc("abc"), realIncludes); }
+Object.setPrototypeOf(String.prototype, Object.prototype);
+// A proxy in the chain answers every key itself.
+var seen = [];
+Object.setPrototypeOf(Number.prototype, new Proxy({}, { get(t, k) { seen.push(k); return "trap"; } }));
+for (var i = 0; i < 3; i++) eq("proxy in the chain", miss(7), "trap");
+eq("trap calls", seen.join(), "nope,nope,nope");
+eq("own methods come first", ts(5), Number.prototype.toString);
+Object.setPrototypeOf(Number.prototype, Object.prototype);
+for (var i = 0; i < 3; i++) eq("proxy gone", miss(7), undefined);
+// Frozen prototypes still answer, and a dictionary-mode Object.prototype too.
+Object.freeze(String.prototype);
+for (var i = 0; i < 3; i++) { eq("frozen", inc("abc"), realIncludes); eq("frozen, missing", miss("abc"), undefined); }
+Object.prototype.gone = 1; delete Object.prototype.gone;
+for (var i = 0; i < 40; i++) { eq("all dictionaries", ts(true), Boolean.prototype.toString); eq("all dictionaries, missing", miss(true), undefined); }
+Object.prototype.nope = 3;
+for (var i = 0; i < 3; i++) { eq("added to a dictionary", miss(true), 3); eq("strings too", miss("abc"), 3); }
+delete Object.prototype.nope;
+for (var i = 0; i < 3; i++) eq("removed from a dictionary", miss(true), undefined);
+"#);
+}
+
+#[test]
 fn keyed_access_with_string_keys() {
     ok(r#"
 function get(o, k) { return o[k]; }

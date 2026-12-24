@@ -200,6 +200,12 @@ pub mod kind {
     pub const X_ADD: u8 = X | ADD;
     /// [`SETTER`] in the extended form.
     pub const X_SETTER: u8 = X | SETTER;
+    /// [`PRIM_DATA`] in the extended form: the chain (`w1`, as for every
+    /// extended kind) starts at the realm's prototype for the primitive's
+    /// type, which a hit compares with the chain's first object.
+    pub const X_PRIM_DATA: u8 = X | PRIM_DATA;
+    /// [`PRIM_MISSING`] in the extended form.
+    pub const X_PRIM_MISSING: u8 = X | PRIM_MISSING;
     /// Global lexical binding `w2`.
     pub const GLOBAL_LEX: u8 = 16;
     /// Global object dictionary entry `w2`.
@@ -671,22 +677,6 @@ impl Vm {
         })
     }
 
-    /// Load through a site for a primitive receiver; `None` on a miss.
-    #[inline]
-    pub(crate) fn ic_prim_load(&self, ic: &InlineCache, recv: &Value) -> Option<Value> {
-        let h = ic.0[0].get();
-        match head_kind(h) {
-            kind::PRIM_LENGTH => match recv {
-                Value::String(s) => Some(Value::Number(s.len() as f64)),
-                _ => None,
-            },
-            kind::PRIM_DATA | kind::PRIM_MISSING => {
-                self.ic_prim_walk(ic, h, self.prim_proto(recv)?)
-            }
-            _ => None,
-        }
-    }
-
     /// A string's `length` through a `PRIM_LENGTH` site (an int32 word),
     /// `None` for other sites and receivers.
     #[inline]
@@ -703,26 +693,31 @@ impl Vm {
         }
     }
 
-    /// [`Vm::ic_prim_load`] for a raw receiver (no decoding).
+    /// A load through a site for primitive receiver `recv` (a method of
+    /// its prototype chain, or a property missing from it), answered with
+    /// the word in the holder's slot (nothing is decoded); `None` on a
+    /// miss. A string's `length` is [`Vm::ic_prim_length_raw`]'s.
     #[inline]
-    pub(crate) fn ic_prim_load_raw(&self, ic: &InlineCache, recv: RawValue) -> Option<Value> {
+    pub(crate) fn ic_prim_load_raw(&self, ic: &InlineCache, recv: RawValue) -> Option<RawValue> {
         let h = ic.0[0].get();
-        match head_kind(h) {
-            kind::PRIM_LENGTH => match recv.unpack() {
-                Raw::String(p) => Some(Value::Number(self.shapes.prims.str(p).len() as f64)),
-                _ => None,
-            },
-            kind::PRIM_DATA | kind::PRIM_MISSING => {
-                let i = self.intrinsics();
-                let start = match recv.unpack() {
-                    Raw::String(_) => i.string_prototype,
-                    Raw::Number(_) => i.number_prototype,
-                    Raw::Bool(_) => i.boolean_prototype,
-                    _ => return None,
-                };
-                self.ic_prim_walk(ic, h, start)
-            }
-            _ => None,
+        let k = head_kind(h);
+        if !matches!(
+            k,
+            kind::PRIM_DATA | kind::PRIM_MISSING | kind::X_PRIM_DATA | kind::X_PRIM_MISSING
+        ) {
+            return None;
+        }
+        let i = self.intrinsics();
+        let start = match recv.unpack() {
+            Raw::String(_) => i.string_prototype,
+            Raw::Number(_) => i.number_prototype,
+            Raw::Bool(_) => i.boolean_prototype,
+            _ => return None,
+        };
+        if k & kind::X == 0 {
+            self.ic_prim_walk(ic, h, start)
+        } else {
+            self.ic_prim_walk_x(ic, h, start)
         }
     }
 
@@ -730,7 +725,7 @@ impl Vm {
     /// `start`. Level 1 is compared with the realm's prototype `start`;
     /// from there each level's shape implies the next level (see
     /// [`Vm::ic_chain`]).
-    fn ic_prim_walk(&self, ic: &InlineCache, h: u64, start: ObjRef) -> Option<Value> {
+    fn ic_prim_walk(&self, ic: &InlineCache, h: u64, start: ObjRef) -> Option<RawValue> {
         let w = &ic.0;
         let depth = head_depth(h);
         let missing = head_kind(h) == kind::PRIM_MISSING;
@@ -752,19 +747,63 @@ impl Vm {
             if i + 1 == depth {
                 if missing {
                     // The shape implies the null prototype.
-                    return Some(Value::Undefined);
+                    return Some(RawValue::Undefined);
                 }
-                return po
-                    .props
-                    .slot_raw(head_slot(h))
-                    .map(|r| self.shapes.prims.val(&r));
+                return po.props.slot_raw(head_slot(h));
             }
         }
         None
     }
 
+    /// [`Vm::ic_prim_walk`] for the extended kinds: the chain table's
+    /// levels, the first of which must be the realm's prototype `start`;
+    /// each level's guard word (a shape, or a dictionary's layout
+    /// version) implies the next level and where the key is.
+    fn ic_prim_walk_x(&self, ic: &InlineCache, h: u64, start: ObjRef) -> Option<RawValue> {
+        let levels = self.ic_chains.get(ic.0[1].get())?;
+        if levels.len() != head_depth(h) || levels.first()?.0 != start.to_bits() {
+            return None;
+        }
+        let mut holder = None;
+        for &(bits, guard) in levels {
+            let po = self.try_obj(ObjRef::from_bits(bits))?;
+            if po.props.ic_guard() != guard {
+                return None;
+            }
+            holder = Some(po);
+        }
+        if head_kind(h) == kind::X_PRIM_MISSING {
+            // The last level's guard implies the null prototype.
+            return Some(RawValue::Undefined);
+        }
+        holder?.props.ic_slot_data(head_slot(h))
+    }
+
+    /// `OXJS_IC_VERIFY`: panics unless the load of `key` on primitive
+    /// `recv` that a site answered with `hit` is what a lookup along the
+    /// primitive's prototype chain finds.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn ic_verify_prim_load(&self, recv: &Value, key: &PropertyKey, hit: RawValue) {
+        if matches!(recv, Value::String(_)) && is_length(key) {
+            return;
+        }
+        let found = self
+            .prim_proto(recv)
+            .and_then(|p| self.ic_pure_lookup(p, key));
+        let ok = match &found {
+            Some((_, _, _, RawSlot::Data(d))) => hit == *d,
+            Some(_) => false,
+            None => hit.is_undefined(),
+        };
+        assert!(
+            ok,
+            "oxide-js: inline cache load of {key:?} on a primitive disagrees with the lookup: {found:?}"
+        );
+    }
+
     /// Records how a load of `key` on primitive `recv` resolves.
-    pub(crate) fn ic_fill_prim_load(&self, ic: &InlineCache, recv: &Value, key: &PropertyKey) {
+    pub(crate) fn ic_fill_prim_load(&mut self, ic: &InlineCache, recv: &Value, key: &PropertyKey) {
         if matches!(recv, Value::String(_)) && is_length(key) {
             ic.0[0].set(head(0, kind::PRIM_LENGTH, 0, 0));
             return;
@@ -794,7 +833,11 @@ impl Vm {
                 return;
             }
             let Some(ps) = po.props.shape() else {
-                return;
+                // A prototype in dictionary mode (a page that redefined
+                // or deleted methods of `String.prototype`, or gave it
+                // more properties than a shape holds).
+                drop(po);
+                return self.ic_fill_prim_load_x(ic, start, key);
             };
             chain[depth] = cur.to_bits();
             shapes[depth] = ps;
@@ -815,6 +858,58 @@ impl Vm {
             self.ic_write_chain(ic, &chain, &shapes);
             ic.0[0].set(head(0, kind::PRIM_MISSING, depth, 0));
         }
+    }
+
+    /// [`Vm::ic_fill_prim_load`] in the extended form, for chains with a
+    /// dictionary-mode prototype (data properties and missing ones only).
+    fn ic_fill_prim_load_x(&mut self, ic: &InlineCache, start: ObjRef, key: &PropertyKey) {
+        let knobs = crate::icstats::knobs();
+        if !knobs.dict {
+            return;
+        }
+        let mut levels = [(0u64, 0u32); MAX_X_DEPTH];
+        let mut depth = 0;
+        let mut found = None;
+        let mut p = Some(start);
+        while let Some(cur) = p {
+            if depth == MAX_X_DEPTH {
+                return;
+            }
+            let po = self.obj(cur);
+            let plain = plain_for_ic(&po.kind) || matches!(po.kind, ObjectKind::String(_));
+            if !plain
+                || (matches!(po.kind, ObjectKind::Array { .. } | ObjectKind::String(_))
+                    && is_length(key))
+            {
+                return;
+            }
+            let Some(guard) = po.props.ic_guard_assign(&self.shapes) else {
+                return;
+            };
+            levels[depth] = (cur.to_bits(), guard);
+            depth += 1;
+            match po.props.ic_find(&self.shapes, key) {
+                Some((slot, a)) => {
+                    if a & attrs::ACCESSOR != 0 || self.dynamic_function_key(&po.kind, key) {
+                        return;
+                    }
+                    found = Some(slot);
+                    break;
+                }
+                // An entry beyond the positions a cache can hold.
+                None if po.props.is_dict() && po.props.contains(&self.shapes, key) => return,
+                None => {}
+            }
+            p = po.proto;
+        }
+        let k = match found {
+            Some(_) => kind::X_PRIM_DATA,
+            None if knobs.prim_missing => kind::X_PRIM_MISSING,
+            None => return,
+        };
+        let id = self.ic_chains.intern(&levels[..depth]);
+        ic.0[1].set(id);
+        ic.0[0].set(head(0, k, depth, found.unwrap_or(0)));
     }
 
     /// The prototype chain guard of an extended site with `depth` levels

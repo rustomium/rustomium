@@ -2954,12 +2954,18 @@ impl Vm {
             self.acc = n;
             return Ok(false);
         } else {
-            let recv = self.shapes.prims.val(recv);
-            let hit = self.ic_prim_load(site, &recv);
+            let hit = self.ic_prim_load_raw(site, *recv);
             if hit.is_some() && icstats::on() {
                 icstats::count(C::LoadPrim);
             }
-            hit.map(|v| LoadHit::Raw(self.shapes.prims.raw(&v)))
+            if let Some(v) = hit
+                && icstats::verify()
+            {
+                let recv = self.shapes.prims.val(&self.stack[at]);
+                let key = self.key_const(fi, name);
+                self.ic_verify_prim_load(&recv, &key, v);
+            }
+            hit.map(LoadHit::Raw)
         };
         match hit {
             Some(LoadHit::Raw(v)) => {

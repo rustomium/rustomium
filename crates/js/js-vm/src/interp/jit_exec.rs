@@ -2215,7 +2215,7 @@ impl Vm {
         }
         match self.ic_prim_load_raw(site, recv) {
             Some(v) => {
-                self.set_acc(&v);
+                self.acc = v;
                 true
             }
             None => false,
