@@ -3153,6 +3153,20 @@ impl Vm {
                 return Ok(self.shapes.prims.val(v));
             }
         }
+        // `s[i]` inside a primitive string: the one-unit string there.
+        if let (Value::String(st), Value::Number(n)) = (o, k) {
+            let i = *n as usize;
+            if i as f64 == *n
+                && *n >= 0.0
+                && i < st.len()
+                && let Some(&u) = st.units().get(i)
+            {
+                if icstats::on() {
+                    icstats::count(C::KeyedGetIndexString);
+                }
+                return Ok(Value::String(JsStr::from_unit(u)));
+            }
+        }
         if o.is_nullish() {
             let ks = match k {
                 Value::Symbol(_) => JsStr::from("symbol"),

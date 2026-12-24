@@ -1510,7 +1510,9 @@ impl Vm {
         recv: RawValue,
         key: RawValue,
     ) -> Option<RawValue> {
-        let o = recv.as_object()?;
+        let Some(o) = recv.as_object() else {
+            return self.jit_string_unit(recv, key);
+        };
         if let Some(n) = key.as_number() {
             let i = n as usize;
             // 2^32 - 1 and above are property names, not indexes.
@@ -1537,23 +1539,68 @@ impl Vm {
         }
     }
 
+    /// `s[i]` for a primitive string `recv` and an index `key` inside it:
+    /// the one-unit string there (the shared one below 256). `None` for
+    /// any other receiver or key, and past the end (the prototype chain
+    /// may answer). Runs no JavaScript; the result is a new entry of the
+    /// primitive table, as a concatenation's is.
+    fn jit_string_unit(&mut self, recv: RawValue, key: RawValue) -> Option<RawValue> {
+        let Raw::String(p) = recv.unpack() else {
+            return None;
+        };
+        let n = key.as_number()?;
+        let i = n as usize;
+        if i as f64 != n || n < 0.0 {
+            return None;
+        }
+        let s = self.shapes.prims.str(p);
+        if i >= s.len() {
+            return None;
+        }
+        let u = *s.units().get(i)?;
+        let c = Value::String(crate::value::JsStr::from_unit(u));
+        Some(self.shapes.prims.raw(&c))
+    }
+
     /// Element `i` of object `o` for [`Vm::jit_inlined_get_keyed`].
     fn jit_element_get(&self, o: crate::value::ObjRef, i: usize) -> Option<RawValue> {
         let ob = self.obj(o);
-        if !matches!(ob.kind, ObjectKind::Ordinary | ObjectKind::Array { .. }) {
+        match ob.kind {
+            ObjectKind::Ordinary | ObjectKind::Array { .. } => {}
+            // An arguments object's own element that no parameter is
+            // mapped to (never a hole: a deleted index may be inherited).
+            ObjectKind::Arguments(ref a) => {
+                if a.as_ref().is_some_and(|a| a.slot(i as u32).is_some()) || i >= u32::MAX as usize
+                {
+                    return None;
+                }
+                return match ob.props.dense()?.get(i) {
+                    Some(v) if !matches!(*v, RawValue::Empty) => Some(*v),
+                    _ => None,
+                };
+            }
             // An in-bounds element of a typed array (not BigInt kinds:
             // their values would allocate).
-            return self
-                .typed_get_fast(&ob, i)
-                .and_then(|v| RawValue::plain(&v));
+            _ => {
+                return self
+                    .typed_get_fast(&ob, i)
+                    .and_then(|v| RawValue::plain(&v));
+            }
         }
-        let d = ob.props.dense()?;
-        match d.get(i) {
-            Some(v) if !matches!(*v, RawValue::Empty) => Some(*v),
-            _ => self
-                .jit_protos_without_elements(o)
-                .then_some(RawValue::Undefined),
-        }
+        let found = match &ob.props.elements {
+            crate::shape::Elements::Dense(d) => match d.get(i) {
+                Some(v) if !matches!(*v, RawValue::Empty) => return Some(*v),
+                _ => false,
+            },
+            // Sparse elements: a data property's value; an accessor is
+            // the VM's to call.
+            crate::shape::Elements::Sparse(m) => match m.get(&u32::try_from(i).ok()?) {
+                Some((_, crate::shape::RawSlot::Data(v))) => return Some(*v),
+                Some(_) => true,
+                None => false,
+            },
+        };
+        (!found && self.jit_protos_without_elements(o)).then_some(RawValue::Undefined)
     }
 
     /// `SetKeyed` of value `v` by an inlined callee after a miss of

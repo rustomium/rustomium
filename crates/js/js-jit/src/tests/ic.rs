@@ -672,6 +672,67 @@ for (var i = 0; i < 3; i++) eq("removed from a dictionary", miss(true), undefine
 }
 
 #[test]
+fn keyed_loads_of_string_units_sparse_elements_and_arguments() {
+    ok(r#"
+function at(o, i) { return o[i]; }
+function args() { return arguments; }
+function sloppy(a, b) { return arguments; }
+// Units of primitive strings, inside and outside them.
+var s = "ab\u00e9\u4e2d\ud83d\ude00", long = "x".repeat(40) + "yz";
+for (var n = 0; n < 60; n++) {
+  eq("unit 0", at(s, 0), "a"); eq("unit 2", at(s, 2), "\u00e9"); eq("unit 3", at(s, 3), "\u4e2d");
+  eq("half of a pair", at(s, 4), "\ud83d"); eq("past the end", at(s, 6), undefined);
+  eq("negative", at(s, -1), undefined); eq("fraction", at(s, 0.5), undefined);
+  eq("string index", at(s, "1"), "b"); eq("rope", at(long + n, 41), "z"); eq("length", at(s, "length"), 6);
+}
+String.prototype[6] = "inherited"; String.prototype[-1] = "minus";
+for (var n = 0; n < 3; n++) { eq("past the end, inherited", at(s, 6), "inherited"); eq("inside still own", at(s, 5), "\ude00"); eq("negative, inherited", at(s, -1), "minus"); }
+delete String.prototype[6]; delete String.prototype[-1];
+Object.defineProperty(String.prototype, 7, { get() { "use strict"; return typeof this; }, configurable: true });
+for (var n = 0; n < 3; n++) eq("getter past the end", at(s, 7), "string");
+delete String.prototype[7];
+eq("gone", at(s, 7), undefined);
+// Sparse arrays and objects: values, holes, accessors, inherited elements.
+var sp = []; sp[5] = "five"; sp[100000] = "far";
+var hits = 0;
+Object.defineProperty(sp, 7, { get() { hits++; return "got"; }, configurable: true });
+var ob = { 3: "three" }; Object.defineProperty(ob, 4, { value: "four", enumerable: false });
+for (var n = 0; n < 60; n++) {
+  eq("sparse value", at(sp, 5), "five"); eq("sparse far", at(sp, 100000), "far");
+  eq("sparse hole", at(sp, 6), undefined); eq("sparse past", at(sp, 200000), undefined);
+  eq("sparse getter", at(sp, 7), "got"); eq("object element", at(ob, 3), "three"); eq("hidden element", at(ob, 4), "four");
+  eq("object hole", at(ob, 9), undefined);
+}
+eq("getter calls", hits, 60);
+Array.prototype[6] = "proto";
+for (var n = 0; n < 3; n++) { eq("hole, inherited", at(sp, 6), "proto"); eq("value still own", at(sp, 5), "five"); }
+delete Array.prototype[6];
+Object.prototype[9] = "object's";
+for (var n = 0; n < 3; n++) { eq("object hole, inherited", at(ob, 9), "object's"); eq("array hole, inherited", at(sp, 9), "object's"); }
+delete Object.prototype[9];
+delete sp[5];
+for (var n = 0; n < 3; n++) eq("deleted", at(sp, 5), undefined);
+Object.freeze(sp);
+for (var n = 0; n < 3; n++) eq("frozen", at(sp, 100000), "far");
+var seen = 0, viaProxy = []; viaProxy[50000] = 1;
+Object.setPrototypeOf(viaProxy, new Proxy([], { get(t, k) { seen++; return "trap"; } }));
+for (var n = 0; n < 3; n++) { eq("proxy prototype", at(viaProxy, 3), "trap"); eq("own before the proxy", at(viaProxy, 50000), 1); }
+eq("trap calls", seen, 3);
+// Arguments objects that escaped: strict (unmapped) and sloppy (mapped).
+var u = (function () { "use strict"; return args(10, 20, 30); })(), m = sloppy(1, 2, 3);
+for (var n = 0; n < 60; n++) {
+  eq("arguments 0", at(u, 0), 10); eq("arguments 2", at(u, 2), 30); eq("arguments past", at(u, 3), undefined);
+  eq("mapped 0", at(m, 0), 1); eq("unmapped extra", at(m, 2), 3); eq("mapped past", at(m, 5), undefined);
+}
+u[1] = "written"; delete u[2]; Object.prototype[2] = "inherited";
+for (var n = 0; n < 3; n++) { eq("arguments written", at(u, 1), "written"); eq("arguments deleted, inherited", at(u, 2), "inherited"); }
+delete Object.prototype[2];
+Object.defineProperty(u, 0, { get() { return "getter"; } });
+for (var n = 0; n < 3; n++) eq("arguments getter", at(u, 0), "getter");
+"#);
+}
+
+#[test]
 fn keyed_access_with_string_keys() {
     ok(r#"
 function get(o, k) { return o[k]; }
