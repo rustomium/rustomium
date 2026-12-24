@@ -2658,12 +2658,11 @@ impl ViewHost for WptView {
         document: NodeId,
         uid: u64,
         control: rustomium_style::timeline::Control,
-        now: f64,
         silent: bool,
     ) {
         self.sync(dom, document);
         self.layout
-            .control_css_animation(dom, document, uid, control, now, silent);
+            .control_css_animation(dom, document, uid, control, silent);
     }
 
     fn set_script_animation(&self, spec: rustomium_bindings::compat::ScriptAnimationSpec) {

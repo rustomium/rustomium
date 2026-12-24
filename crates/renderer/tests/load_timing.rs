@@ -22,6 +22,7 @@ const PAGE: &str = r#"<!doctype html><title>pending</title>
   const other = 'http://localhost:PORT';
   document.write(`<img src="${other}/hidden.png"><img src="${other}/allowed.png"><img src="/redirect">`);
   fetch(other + '/shared.txt').then((r) => r.text());
+  const fade = document.body.animate([{ opacity: 0 }, { opacity: 1 }], 10000);
   addEventListener('load', () => setTimeout(() => {
     const p = performance, checks = [];
     const is = (name, ok) => { if (!ok) checks.push(name); };
@@ -34,6 +35,8 @@ const PAGE: &str = r#"<!doctype html><title>pending</title>
     is('nav size', nav.encodedBodySize > 500 && nav.transferSize === nav.encodedBodySize + 300);
     is('nav protocol', nav.nextHopProtocol === 'http/1.1' && nav.type === 'navigate' && nav.responseStatus === 200);
     is('server timing', nav.serverTiming.length === 1 && nav.serverTiming[0].duration === 7.5);
+    // (The engine's clock starts at the response, the page's at the request.)
+    is('animation', Math.abs(getComputedStyle(document.body).opacity * 10000 - fade.currentTime) < 60);
     const css = get('/slow.css');
     is('css', css.initiatorType === 'link' && css.renderBlockingStatus === 'blocking' && css.responseStart - css.requestStart > 80);
     is('script', get('/s.js').initiatorType === 'script' && get('/s.js').contentType === 'text/javascript');
@@ -64,11 +67,14 @@ fn handle(mut stream: TcpStream, port: u16) {
     }
     let page = PAGE.replace("PORT", &port.to_string());
     let (status, more, body) = match path.as_str() {
-        "/page.html" => (
-            "200 OK",
-            "Content-Type: text/html\r\nServer-Timing: db;dur=7.5\r\n",
-            &*page,
-        ),
+        "/page.html" => {
+            std::thread::sleep(Duration::from_millis(200));
+            (
+                "200 OK",
+                "Content-Type: text/html\r\nServer-Timing: db;dur=7.5\r\n",
+                &*page,
+            )
+        }
         "/slow.css" => {
             std::thread::sleep(Duration::from_millis(100));
             ("200 OK", "Content-Type: text/css\r\n", "p { color: red }")

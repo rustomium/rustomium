@@ -463,18 +463,17 @@ impl ViewHost for LayoutHost {
         document: NodeId,
         uid: u64,
         control: rustomium_style::timeline::Control,
-        now: f64,
         silent: bool,
     ) {
         self.engine
             .borrow_mut()
-            .control_css_animation(dom, document, uid, control, now, silent);
+            .control_css_animation(dom, document, uid, control, silent);
     }
 
     fn set_script_animation(&self, spec: rustomium_bindings::compat::ScriptAnimationSpec) {
         let mut engine = self.engine.borrow_mut();
         let mut timeline = engine.timeline.borrow_mut();
-        let anim = crate::animations::script_animation_on(&spec, timeline.now());
+        let anim = crate::animations::script_animation(&spec);
         timeline.set_script_animation(anim);
         drop(timeline);
         engine.invalidate_style();

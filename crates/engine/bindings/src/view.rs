@@ -1028,7 +1028,6 @@ pub trait ViewHost: std::fmt::Debug {
         _document: NodeId,
         _uid: u64,
         _control: rustomium_style::timeline::Control,
-        _now: f64,
         _silent: bool,
     ) {
     }

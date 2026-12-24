@@ -171,14 +171,15 @@ fn target_data(vm: &Vm, o: ObjRef) -> Option<&EventTargetData> {
 pub fn now(vm: &Vm) -> f64 {
     const RESOLUTION_MS: f64 = 0.1;
     let shared = clock(vm);
-    let origin = env(vm)
-        .state
-        .borrow()
-        .time_origins
-        .get(&vm.realm)
-        .copied()
-        .unwrap_or(0.0);
+    let origin = clock_origin(vm);
     (((shared - origin) / RESOLUTION_MS).floor() * RESOLUTION_MS).max(RESOLUTION_MS)
+}
+
+/// The time origin of the current realm on [`clock`] (ms).
+pub fn clock_origin(vm: &Vm) -> f64 {
+    let env = env(vm);
+    let st = env.state.borrow();
+    st.time_origins.get(&vm.realm).copied().unwrap_or(0.0)
 }
 
 /// The shared high-resolution clock of the event loop (ms, monotonic): its

@@ -102,7 +102,7 @@ fn n_dom_version(vm: &mut Vm, _c: &CallCtx<'_>) -> JsResult<Value> {
 
 /// An `element.animate()` animation handed to the embedder's document
 /// timeline (see [`crate::ViewHost::set_script_animation`]). Times are in
-/// ms on the page clock (`performance.now()`).
+/// ms on the page clock (not `performance.now()`, whose origin is earlier).
 #[derive(Debug, Clone, PartialEq)]
 pub struct ScriptAnimationSpec {
     /// Script-side identity.
@@ -332,7 +332,7 @@ fn n_set_animation(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
         // the clock.
         now: match opt_num(vm, &c.arg(8))? {
             Some(t) if t.is_finite() => t,
-            _ => crate::dom::events::now(vm),
+            _ => crate::dom::events::clock(vm),
         },
         attached,
         auto_duration,

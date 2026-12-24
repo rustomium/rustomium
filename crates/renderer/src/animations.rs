@@ -575,25 +575,17 @@ impl Engine {
         })
     }
 
-    /// A script plays CSS animation `uid` from now on; its clock is at
-    /// `now` (see [`script_animation_on`]).
+    /// A script plays CSS animation `uid` from now on.
     pub(crate) fn control_css_animation(
         &mut self,
         dom: &Dom,
         document: NodeId,
         uid: u64,
-        mut control: rustomium_style::timeline::Control,
-        now: f64,
+        control: rustomium_style::timeline::Control,
         silent: bool,
     ) {
         self.with_document(dom, document, |engine| {
             let mut timeline = engine.timeline.borrow_mut();
-            let ahead = now - timeline.now();
-            if ahead > 0.0
-                && let Some(start) = control.start.as_mut()
-            {
-                *start -= ahead;
-            }
             let target = timeline.control_css(uid, control, silent);
             drop(timeline);
             if let Some((node, _)) = target {
@@ -601,29 +593,6 @@ impl Engine {
             }
         });
     }
-}
-
-/// Converts an `element.animate()` animation from the bindings and places it
-/// on the document timeline, which stands at the last frame's time
-/// (`timeline_now`) while the script's clock (`spec.now`) runs on between
-/// frames. The timeline itself must not move inside a task (running CSS
-/// transitions and animations would advance), so the animation's start is
-/// moved back by the difference instead: its current time on the timeline
-/// is the one the script sees, and `getComputedStyle()` right after
-/// `animate()` shows its effect.
-pub(crate) fn script_animation_on(
-    spec: &rustomium_bindings::compat::ScriptAnimationSpec,
-    timeline_now: f64,
-) -> rustomium_style::timeline::ScriptAnimation {
-    let mut anim = script_animation(spec);
-    let ahead = spec.now - timeline_now;
-    if ahead.is_finite()
-        && ahead > 0.0
-        && let Some(start) = anim.start.as_mut()
-    {
-        *start -= ahead;
-    }
-    anim
 }
 
 /// Converts an `element.animate()` animation from the bindings.
@@ -688,6 +657,7 @@ pub(crate) fn script_animation(
             easing: easing(&spec.easing),
         },
         start: spec.start.filter(|v| v.is_finite()),
+        seen: finite(spec.now, 0.0),
         hold: spec.hold.filter(|v| v.is_finite()),
         rate: finite(spec.rate, 1.0),
         attached: spec.attached.clone(),

@@ -203,11 +203,18 @@ fn n_control_css(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
         hold,
         rate,
         idle: state != 0.0,
+        seen: now,
     };
     ask(vm, |h, dom, doc| {
-        h.control_css_animation(dom, doc, uid, control, now, state == 2.0)
+        h.control_css_animation(dom, doc, uid, control, state == 2.0)
     });
     Ok(Value::Undefined)
+}
+
+/// `N.clockOrigin()`: the time origin of the window on the page's clock,
+/// which is the engine's (ms).
+fn n_clock_origin(vm: &mut Vm, _c: &CallCtx<'_>) -> JsResult<Value> {
+    Ok(Value::Number(crate::dom::events::clock_origin(vm)))
 }
 
 /// `N.easing(text)`: the easing as CSS writes it (`undefined`: it is none);
@@ -239,6 +246,7 @@ pub(crate) fn install_animations_prelude(vm: &mut Vm) {
         ("cssKeyframes", 1, n_css_keyframes),
         ("controlCss", 6, n_control_css),
         ("easing", 3, n_easing),
+        ("clockOrigin", 0, n_clock_origin),
     ]);
     crate::view::run_prelude_module(vm, "rustomium:animations", ANIMATIONS_PRELUDE, &natives);
 }

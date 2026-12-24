@@ -489,6 +489,8 @@ pub struct Control {
     pub rate: f64,
     /// Cancelled, or replaced by a script animation.
     pub idle: bool,
+    /// As [`ScriptAnimation::seen`].
+    pub seen: f64,
 }
 
 impl Control {
@@ -500,7 +502,7 @@ impl Control {
         if self.idle {
             return None;
         }
-        played_time(self.start, self.hold, self.rate, follow, now)
+        played_time(self.start, self.hold, self.rate, follow, now.max(self.seen))
     }
 }
 
@@ -623,6 +625,10 @@ pub struct ScriptAnimation {
     pub attached: Option<(TimelineSource, (RangeBound, RangeBound))>,
     /// `duration` is `auto`.
     pub auto_duration: bool,
+    /// The time the script saw when it made the change: the clock runs on
+    /// between frames, and a style asked for before the next frame shows
+    /// the effect at this time.
+    pub seen: f64,
 }
 
 /// A progress timeline, for the embedder to find.
@@ -648,7 +654,13 @@ pub enum AttachedId {
 impl ScriptState {
     fn local(&self, now: f64) -> Option<f64> {
         let a = self.anim.as_ref()?;
-        played_time(a.start, a.hold, a.rate, self.follow.as_ref(), now)
+        played_time(
+            a.start,
+            a.hold,
+            a.rate,
+            self.follow.as_ref(),
+            now.max(a.seen),
+        )
     }
 
     /// The effect now (`None`: it has no time).
@@ -2482,6 +2494,7 @@ mod tests {
             auto_duration: false,
         };
         let mut tl = Timeline::new();
+            seen: 0.0,
         assert!(tl.only_endless_effects(), "idle");
         tl.set_script_animation(anim(1, f64::INFINITY, 0.0));
         tl.set_time(500.0);

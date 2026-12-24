@@ -61,6 +61,9 @@
     }
     return frozen;
   };
+  // A time on the document's timeline as the engine counts it, whose clock
+  // starts when the document is there and not when it was asked for.
+  const toClock = (t) => t + N.clockOrigin();
   // Animations with something to do at the next frame (pending play or
   // pause, events), done sooner or later also while no frame is drawn.
   const waiting = new Set();
@@ -907,7 +910,8 @@
   const push = (s) => {
     if (s.css) {
       const gone = playState(s) === 'idle';
-      N.controlCss(s.css, s.align ? null : s.start, s.hold, s.rate, gone ? 1 : 0, now());
+      const start = s.align || s.start === null ? null : isProgress(s.timeline) ? s.start : toClock(s.start);
+      N.controlCss(s.css, start, s.hold, s.rate, gone ? 1 : 0, toClock(now()));
       s.adopted = true;
       return;
     }
@@ -939,11 +943,11 @@
       on = [l.subject ? [node, l.axis, l.inset] : [node, l.axis], s.range[0], s.range[1],
         timing.duration === 'auto' || timing.duration === Infinity];
     }
-    const origin = progress ? 0 : of(s.timeline).origin;
     N.setAnimation(s.uid, t, e.pseudo || '', frames,
       [timing.delay, timing.endDelay, timing.duration === 'auto' ? 0 : timing.duration, timing.iterations,
         timing.iterationStart, timing.direction, timing.fill === 'auto' ? 'none' : timing.fill, timing.easing],
-      progress && s.align || s.start === null ? null : s.start + origin, s.hold, s.rate, now(), on);
+      s.start === null || progress && s.align ? null : progress ? s.start : toClock(s.start + of(s.timeline).origin),
+      s.hold, s.rate, toClock(now()), on);
     s.shown = true;
   };
   // "Set the current time" without the finished state.
@@ -1354,7 +1358,7 @@
     if (t) {
       s.paused = t[2];
       s.align = isProgress(s.timeline);
-      s.start = s.align ? (t[1] === null ? 0 : null) : t[0];
+      s.start = s.align ? (t[1] === null ? 0 : null) : t[0] === null ? null : t[0] - N.clockOrigin();
       s.hold = t[1] === null ? null : s.align ? t[1] * rangeLength(s) / 100 : t[1];
       startOf(s);
       if (t[1] === null) {
@@ -1395,7 +1399,7 @@
     e.frames = framesOf(s.effect);
     e.css = 0;
     e.sent = false;
-    N.controlCss(s.css, null, null, 1, 2, now());
+    N.controlCss(s.css, null, null, 1, 2, toClock(now()));
     styled.delete(s.css);
     s.css = 0;
     s.adopted = true;
@@ -1419,7 +1423,7 @@
   const readStyled = () => {
     const seen = new Set();
     const out = [];
-    for (const [uid, target, pseudoElement, transition, name, start, hold, t, line, from, to] of N.cssAnimations()) {
+    for (const [uid, target, pseudoElement, transition, name, , , t, line, from, to] of N.cssAnimations()) {
       seen.add(uid);
       let s = styled.get(uid);
       if (!s) {

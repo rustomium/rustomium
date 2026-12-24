@@ -561,12 +561,11 @@ impl ViewHost for RendererView {
         document: NodeId,
         uid: u64,
         control: rustomium_style::timeline::Control,
-        now: f64,
         silent: bool,
     ) {
         self.engine
             .borrow_mut()
-            .control_css_animation(dom, document, uid, control, now, silent);
+            .control_css_animation(dom, document, uid, control, silent);
     }
 
     fn set_script_animation(&self, spec: rustomium_bindings::compat::ScriptAnimationSpec) {
@@ -574,13 +573,13 @@ impl ViewHost for RendererView {
         // right after animate() or setKeyframes() sees the effect.
         if let Ok(mut engine) = self.engine.try_borrow_mut() {
             let mut timeline = engine.timeline.borrow_mut();
-            let anim = crate::animations::script_animation_on(&spec, timeline.now());
+            let anim = crate::animations::script_animation(&spec);
             timeline.set_script_animation(anim);
             drop(timeline);
             engine.restyle_elements([spec.target]);
         } else if let Ok(engine) = self.engine.try_borrow() {
             let mut timeline = engine.timeline.borrow_mut();
-            let anim = crate::animations::script_animation_on(&spec, timeline.now());
+            let anim = crate::animations::script_animation(&spec);
             timeline.set_script_animation(anim);
         }
     }
