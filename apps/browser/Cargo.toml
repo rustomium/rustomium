@@ -92,10 +92,12 @@ clipboard-win.workspace = true
 # WinRT, already in the tree through wgpu and cpal).
 # The share sheet for Web Share (src/share.rs).
 # Gamepads that are not XInput devices (src/gamepad/windows.rs).
+# The position for the Geolocation API (src/geolocation.rs).
 # Screen capture through Windows.Graphics.Capture on Direct3D 11
 # (src/screen_capture/windows.rs; d3d11.dll and dxgi.dll are in every Windows).
 windows = { workspace = true, features = [
     "ApplicationModel_DataTransfer",
+    "Devices_Geolocation",
     "Foundation",
     "Foundation_Collections",
     "Gaming_Input",

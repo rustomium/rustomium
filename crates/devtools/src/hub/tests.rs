@@ -19,6 +19,7 @@ struct FakeHost {
     navigations: Vec<(u64, String)>,
     stopped: Vec<u64>,
     renderer: bool,
+    positions: Vec<(u64, Option<Option<Position>>)>,
 }
 
 impl Host for FakeHost {
@@ -87,6 +88,9 @@ impl Host for FakeHost {
     }
     fn emulate_viewport(&mut self, _tab: u64, _size: Option<(f32, f32, f32)>) -> bool {
         false
+    }
+    fn override_geolocation(&mut self, tab: u64, position: Option<Option<Position>>) {
+        self.positions.push((tab, position));
     }
     fn observe_network(&mut self, tabs: Vec<NetObserve>) {
         self.observed = tabs;
@@ -472,6 +476,35 @@ fn browser_connection_targets_and_sessions() {
     assert_eq!(
         r["error"]["code"], -32001,
         "the session ended with its target"
+    );
+}
+
+#[test]
+fn position_overrides_reach_the_host() {
+    let (mut hub, mut host) = hub();
+    hub.run(&mut host);
+    let target = hub.target_id(1);
+    let mut c = Conn::open(&mut hub, &mut host, &format!("/devtools/page/{target}"));
+    let set = "Emulation.setGeolocationOverride";
+    let here = json!({"latitude": 45.5, "longitude": 9.25, "accuracy": 10, "speed": 2});
+    c.call(&mut hub, &mut host, set, here, None);
+    // Without a position: there is none.
+    c.call(&mut hub, &mut host, set, json!({}), None);
+    let far = json!({"latitude": 95, "longitude": 0, "accuracy": 1});
+    let r = c.call(&mut hub, &mut host, set, far, None);
+    assert_eq!(r["error"]["code"], -32602);
+    let clear = "Emulation.clearGeolocationOverride";
+    c.call(&mut hub, &mut host, clear, json!({}), None);
+    let position = Position {
+        latitude: 45.5,
+        longitude: 9.25,
+        accuracy: 10.0,
+        speed: Some(2.0),
+        ..Position::default()
+    };
+    assert_eq!(
+        host.positions,
+        [(1, Some(Some(position))), (1, Some(None)), (1, None)]
     );
 }
 

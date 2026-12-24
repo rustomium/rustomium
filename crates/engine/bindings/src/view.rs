@@ -2774,6 +2774,7 @@ pub(crate) fn install_prelude(vm: &mut Vm) {
     crate::mediasession::install_mediasession_prelude(vm);
     crate::wakelock::install_wakelock_prelude(vm);
     crate::gamepad::install_gamepad_prelude(vm);
+    crate::geolocation::install_geolocation_prelude(vm);
     crate::share::install_share_prelude(vm);
     crate::workers::lazy::install(vm, crate::workers::lazy::Lazy::WindowStorage);
     crate::workers::lazy::install(vm, crate::workers::lazy::Lazy::Fs);

@@ -45,6 +45,7 @@ pub mod fonts;
 pub mod frames;
 pub mod fs;
 pub mod gamepad;
+pub mod geolocation;
 pub mod host_bridge;
 mod images;
 pub mod inspector;

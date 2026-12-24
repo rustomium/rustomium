@@ -66,6 +66,13 @@ fn to_protocol(request: BrowserRequest) -> Option<PageRequest> {
         BrowserRequest::StopCapture { source } => PageRequest::StopCapture { source },
         BrowserRequest::WakeLock { hold } => PageRequest::WakeLock { hold },
         BrowserRequest::Gamepads { watch } => PageRequest::Gamepads { watch },
+        BrowserRequest::Geolocation {
+            active,
+            high_accuracy,
+        } => PageRequest::Geolocation {
+            active,
+            high_accuracy,
+        },
         BrowserRequest::GamepadEffect(e) => PageRequest::GamepadEffect(e),
         BrowserRequest::Share { title, text, url } => PageRequest::Share { title, text, url },
         BrowserRequest::PickEntries(r) => PageRequest::PickEntries(r),
@@ -172,6 +179,7 @@ impl Renderer {
                         pads.retain(rustomium_bindings::gamepad::GamepadSnapshot::valid);
                         BrowserReply::Gamepads(pads)
                     }
+                    PageReply::Geolocation(p) => BrowserReply::Geolocation(p),
                     PageReply::Entries(r) => BrowserReply::Entries(r),
                     PageReply::WebAuthn(r) => BrowserReply::WebAuthn(r),
                     PageReply::MediaSessionAction {

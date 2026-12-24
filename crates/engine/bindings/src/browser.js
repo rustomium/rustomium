@@ -209,43 +209,7 @@
     }
   });
 
-  // ------------------------------------------------------------ geolocation, media devices
-  // Not implemented: the permission is "denied", so requests fail the way
-  // a blocked site's do (no exceptions thrown at the call).
-  if (G.Navigator && !('geolocation' in Navigator.prototype)) {
-    class GeolocationPositionError {
-      constructor(token) { if (token !== TOKEN) illegal(); }
-      get code() { return 1; }
-      get message() { return 'User denied Geolocation'; }
-    }
-    for (const [k, v] of [['PERMISSION_DENIED', 1], ['POSITION_UNAVAILABLE', 2], ['TIMEOUT', 3]]) {
-      Object.defineProperty(GeolocationPositionError, k, { value: v, enumerable: true });
-      Object.defineProperty(GeolocationPositionError.prototype, k, { value: v, enumerable: true });
-    }
-    tag(GeolocationPositionError, 'GeolocationPositionError');
-    let watches = 0;
-    const deny = (error) => {
-      if (typeof error === 'function') setTimeout(() => error.call(undefined, new GeolocationPositionError(TOKEN)), 0);
-    };
-    class Geolocation {
-      constructor(token) { if (token !== TOKEN) illegal(); }
-      getCurrentPosition(success, error) {
-        if (typeof success !== 'function') throw new TypeError("Failed to execute 'getCurrentPosition' on 'Geolocation': The callback provided as parameter 1 is not a function.");
-        deny(error);
-      }
-      watchPosition(success, error) {
-        if (typeof success !== 'function') throw new TypeError("Failed to execute 'watchPosition' on 'Geolocation': The callback provided as parameter 1 is not a function.");
-        deny(error);
-        return ++watches;
-      }
-      clearWatch() {}
-    }
-    tag(Geolocation, 'Geolocation');
-    global('Geolocation', Geolocation);
-    global('GeolocationPositionError', GeolocationPositionError);
-    const geo = new Geolocation(TOKEN);
-    getter(Navigator.prototype, 'geolocation', function () { return geo; });
-  }
+  // ------------------------------------------------------------ media devices
   // [SecureContext]: whether the context is secure is only known after the
   // preludes ran (`isSecureContext` was not set yet here, so no page had
   // `navigator.mediaDevices`); the getter answers `undefined` in insecure

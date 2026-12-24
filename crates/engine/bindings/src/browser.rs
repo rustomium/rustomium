@@ -133,6 +133,15 @@ pub enum BrowserRequest {
         /// Whether the page reads gamepads now.
         watch: bool,
     },
+    /// Documents wait for a position (`active`; each time a new one is
+    /// wanted) or no longer do (not answered): the browser sends
+    /// [`BrowserReply::Geolocation`] while they do.
+    Geolocation {
+        /// Whether a document waits.
+        active: bool,
+        /// Whether one asked for high accuracy.
+        high_accuracy: bool,
+    },
     /// `GamepadHapticActuator.playEffect()` / `reset()` (not answered;
     /// the browser plays it only for the focused page).
     GamepadEffect(crate::gamepad::GamepadEffect),
@@ -226,6 +235,9 @@ pub enum BrowserReply {
     /// (Request id 0.) The gamepads now, for the focused page (after a
     /// user gesture on a pad; see [`BrowserRequest::Gamepads`]).
     Gamepads(Vec<crate::gamepad::GamepadSnapshot>),
+    /// (Request id 0.) The position, or why there is none (see
+    /// [`BrowserRequest::Geolocation`]).
+    Geolocation(Result<crate::geolocation::GeoPosition, crate::geolocation::GeoError>),
     /// The picked entries, or the error (a `DOMException` name and
     /// message: `AbortError` when the user canceled).
     Entries(Result<Vec<rustomium_storage::protocol::PickedEntry>, (String, String)>),
@@ -495,6 +507,10 @@ pub fn deliver_browser_reply(vm: &mut Vm, id: u64, reply: BrowserReply) {
                 crate::gamepad::deliver(vm, &pads);
                 Ok(None)
             }
+            BrowserReply::Geolocation(p) => {
+                crate::geolocation::deliver(vm, &p);
+                Ok(None)
+            }
             _ => Ok(None),
         };
         if let Err(t) = r {
@@ -588,7 +604,8 @@ pub fn deliver_browser_reply(vm: &mut Vm, id: u64, reply: BrowserReply) {
         | BrowserReply::CaptureEnded(_)
         | BrowserReply::DevicesChanged
         | BrowserReply::MediaSessionAction(_)
-        | BrowserReply::Gamepads(_) => Value::Undefined,
+        | BrowserReply::Gamepads(_)
+        | BrowserReply::Geolocation(_) => Value::Undefined,
     };
     if let Err(t) = vm.call(&cb, Value::Undefined, &[arg]) {
         let _ = crate::dom::events::report_exception(vm, t);
@@ -705,6 +722,9 @@ pub(crate) fn n_permission(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     // <https://w3c.github.io/permissions/#dfn-permission-state>
     if matches!(name.as_str(), "camera" | "microphone") && !current_policy_allows(vm, &name) {
         return Ok(Value::str(PermissionState::Denied.as_str()));
+    }
+    if name == "geolocation" {
+        return Ok(Value::str(crate::geolocation::state(vm).as_str()));
     }
     let state = match crate::view::host_of(vm) {
         Some(h) if origin == top => h.permission_state(&origin, &name),
@@ -1005,7 +1025,10 @@ fn policy_allows(env: &crate::Env, doc: NodeId, feature: &str) -> bool {
             });
             return !named || allow_delegates(c.allow.as_deref(), feature, &own);
         }
-        if !matches!(feature, "camera" | "microphone" | "display-capture") {
+        if !matches!(
+            feature,
+            "camera" | "microphone" | "display-capture" | "geolocation"
+        ) {
             return false;
         }
         return allow_delegates(c.allow.as_deref(), feature, &own);

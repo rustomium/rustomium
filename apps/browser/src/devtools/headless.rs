@@ -137,6 +137,17 @@ impl Headless {
                         tab.user_answered(true);
                     }
                     TabUpdate::ReadClipboard(id) => tab.clipboard_data(id, None),
+                    TabUpdate::PageRequest(
+                        _,
+                        PageRequest::Geolocation {
+                            active,
+                            high_accuracy,
+                        },
+                        _,
+                    ) => {
+                        let waker = self.waker.clone();
+                        tab.watch_position(active, high_accuracy, &waker);
+                    }
                     TabUpdate::PageRequest(id, request, _) if id != 0 => {
                         let reply = match request {
                             PageRequest::ChooseFiles { .. } => PageReply::Files(Vec::new()),
@@ -170,6 +181,7 @@ impl Headless {
                             | PageRequest::MediaSession(_)
                             | PageRequest::WakeLock { .. }
                             | PageRequest::Gamepads { .. }
+                            | PageRequest::Geolocation { .. }
                             | PageRequest::GamepadEffect(_)
                             | PageRequest::WebAuthnCancel => continue,
                         };
@@ -177,6 +189,11 @@ impl Headless {
                     }
                     _ => {}
                 }
+            }
+        }
+        for (tab, renderer, reading) in crate::geolocation::poll() {
+            if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab) {
+                t.position(renderer, reading);
             }
         }
         for (url, by) in opens {

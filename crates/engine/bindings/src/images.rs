@@ -59,6 +59,7 @@ mod tests {
             crate::mediasession::MEDIASESSION_PRELUDE,
             crate::wakelock::WAKELOCK_PRELUDE,
             crate::gamepad::GAMEPAD_PRELUDE,
+            crate::geolocation::GEOLOCATION_PRELUDE,
             crate::capture::CAPTURE_PRELUDE,
             crate::webcodecs::WEBCODECS_PRELUDE,
             crate::share::SHARE_PRELUDE,

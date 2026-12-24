@@ -128,10 +128,33 @@ pub trait Host {
     /// Overrides the tab's viewport (`Emulation.setDeviceMetricsOverride`;
     /// `None` clears it). Returns `false` if not supported (windows).
     fn emulate_viewport(&mut self, tab: u64, size: Option<(f32, f32, f32)>) -> bool;
+    /// Overrides the position the tab's pages get
+    /// (`Emulation.setGeolocationOverride`; `Some(None)`: there is none,
+    /// `None` clears it).
+    fn override_geolocation(&mut self, _tab: u64, _position: Option<Option<Position>>) {}
     /// The tabs whose requests the network service should report.
     fn observe_network(&mut self, tabs: Vec<NetObserve>);
     /// Closes the browser.
     fn close_browser(&mut self);
+}
+
+/// A position of `Emulation.setGeolocationOverride`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Position {
+    /// Degrees.
+    pub latitude: f64,
+    /// Degrees.
+    pub longitude: f64,
+    /// Meters.
+    pub accuracy: f64,
+    /// Meters.
+    pub altitude: Option<f64>,
+    /// Meters.
+    pub altitude_accuracy: Option<f64>,
+    /// Degrees from north.
+    pub heading: Option<f64>,
+    /// Meters per second.
+    pub speed: Option<f64>,
 }
 
 /// What a tab reports.
@@ -213,6 +236,8 @@ struct Domains {
     dom: bool,
     css: bool,
     cache_disabled: bool,
+    /// The session overrides the position.
+    geolocation: bool,
     extra_headers: Vec<(String, String)>,
     /// `Page.addScriptToEvaluateOnNewDocument` scripts (id, source).
     scripts: Vec<(u64, String)>,
@@ -701,6 +726,9 @@ impl Hub {
             return;
         };
         let s = self.sessions.remove(i);
+        if s.domains.geolocation {
+            host.override_geolocation(s.tab, None);
+        }
         if s.domains.runtime || s.domains.dom || s.domains.css {
             let request = self.request_id();
             host.to_renderer(s.tab, s.number, request, "DevTools.detach", "{}".into());
@@ -1531,6 +1559,36 @@ impl Hub {
                 let (w, h, s) = (num("width"), num("height"), num("deviceScaleFactor"));
                 if w > 0.0 && h > 0.0 {
                     host.emulate_viewport(tab, Some((w, h, if s > 0.0 { s } else { 1.0 })));
+                }
+                Ok(json!({}))
+            }
+            "Emulation.setGeolocationOverride" | "Emulation.clearGeolocationOverride" => {
+                let tab = match self.session_tab(origin) {
+                    Ok(t) => t,
+                    Err(e) => return Some(Err(e)),
+                };
+                let set = c.method == "Emulation.setGeolocationOverride";
+                let num = |n: &str| c.params.get(n).and_then(Value::as_f64);
+                let position = match (num("latitude"), num("longitude"), num("accuracy")) {
+                    (Some(latitude), Some(longitude), Some(accuracy)) => {
+                        if latitude.abs() > 90.0 || longitude.abs() > 180.0 || accuracy < 0.0 {
+                            return Some(Err(RpcError::invalid_params("Invalid position")));
+                        }
+                        Some(Position {
+                            latitude,
+                            longitude,
+                            accuracy,
+                            altitude: num("altitude"),
+                            altitude_accuracy: num("altitudeAccuracy"),
+                            heading: num("heading"),
+                            speed: num("speed"),
+                        })
+                    }
+                    _ => None,
+                };
+                host.override_geolocation(tab, set.then_some(position));
+                if let Some(s) = origin.session.and_then(|i| self.sessions.get_mut(i)) {
+                    s.domains.geolocation = set;
                 }
                 Ok(json!({}))
             }

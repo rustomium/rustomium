@@ -114,6 +114,7 @@ pub fn refuse_page_request(request: &PageRequest) -> Option<PageReply> {
         | PageRequest::MediaSession(_)
         | PageRequest::WakeLock { .. }
         | PageRequest::Gamepads { .. }
+        | PageRequest::Geolocation { .. }
         | PageRequest::GamepadEffect(_)
         | PageRequest::WebAuthnCancel => return None,
     })

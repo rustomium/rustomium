@@ -107,6 +107,27 @@ document.getElementById('b').onclick = () => {\
 window.reportAgain = report;\
 </script>";
 
+const LOCATION: &str = "<!doctype html><title>location</title>\
+<iframe id=own srcdoc='<p>'></iframe>\
+<iframe id=off allow=\"geolocation 'none'\" srcdoc='<p>'></iframe>\
+<script>\
+const g = navigator.geolocation, log = [];\
+const say = (s) => { log.push(s); document.title = 'geo:' + log.join(' '); };\
+const text = (p) => p.coords.latitude + ',' + p.coords.longitude + ',' + p.coords.altitude + ',' + JSON.stringify(p.toJSON()).length;\
+const code = (n) => (e) => say(n + '!' + e.code + (e instanceof GeolocationPositionError));\
+try { g.getCurrentPosition(); } catch (e) { say(e.name); }\
+g.getCurrentPosition((p) => {\
+  say('once:' + text(p));\
+  g.getCurrentPosition(() => say('cached'), null, {maximumAge: Infinity, timeout: 0});\
+}, code('once'));\
+let n = 0;\
+const w = g.watchPosition((p) => { say('watch:' + text(p)); if (++n == 2) { g.clearWatch(w); next(); } }, code('watch'), {enableHighAccuracy: true});\
+const next = () => {\
+  g.getCurrentPosition(() => say('late'), code('late'), {timeout: 30});\
+  document.getElementById('off').contentWindow.navigator.geolocation.getCurrentPosition(() => say('off'), code('off'));\
+};\
+</script>";
+
 const POPUP: &str = "<!doctype html><title>popup</title>\
 <style>body{margin:0} button{position:absolute;left:20px;top:20px;width:200px;height:30px}</style>\
 <button id=b>open</button>\
@@ -227,6 +248,7 @@ fn server() -> (String, Hits) {
                     "/upload" => ("200 OK", "text/html", "", UPLOAD.as_bytes().to_vec()),
                     "/scripted" => ("200 OK", "text/html", "", SCRIPTED.as_bytes().to_vec()),
                     "/perms" => ("200 OK", "text/html", "", PERMS.as_bytes().to_vec()),
+                    "/location" => ("200 OK", "text/html", "", LOCATION.as_bytes().to_vec()),
                     "/clipboard" => ("200 OK", "text/html", "", CLIPBOARD.as_bytes().to_vec()),
                     "/popup" => ("200 OK", "text/html", "", POPUP.as_bytes().to_vec()),
                     "/fullscreen" => ("200 OK", "text/html", "", FULLSCREEN.as_bytes().to_vec()),
@@ -515,7 +537,7 @@ fn permissions_follow_the_browser_store_and_prompt_on_activation() {
     let msgs = load(&r, 1, &format!("{base}/perms"));
     assert_eq!(
         title_after(&r, &msgs, "perm:"),
-        "perm:default:denied:prompt:TypeError"
+        "perm:default:prompt:prompt:TypeError"
     );
     // Asking needs a click; the browser answers.
     click(&r, 60.0, 35.0);
@@ -551,6 +573,112 @@ fn permissions_follow_the_browser_store_and_prompt_on_activation() {
         matches!(msgs.last(), Some(FromRenderer::Title(t)) if t == "asked:granted:shown"),
         "{msgs:?}"
     );
+    r.shutdown();
+}
+
+#[test]
+fn positions_come_from_the_browser_after_one_prompt() {
+    use rustomium_bindings::geolocation::GeoPosition;
+    let (base, _hits) = server();
+    let r = renderer(net());
+    // (Asking may come before the page finished loading.)
+    let mut loaded = load(&r, 1, &format!("{base}/location"));
+    let asks = |m: &FromRenderer| {
+        matches!(
+            m,
+            FromRenderer::PageRequest {
+                request: PageRequest::Permission { .. },
+                ..
+            }
+        )
+    };
+    if !loaded.iter().any(asks) {
+        loaded = wait_for(&r, asks);
+    }
+    let next = |what: &str| {
+        let msgs = wait_for(&r, |m| {
+            matches!(
+                m,
+                FromRenderer::PageRequest {
+                    request: PageRequest::Permission { .. } | PageRequest::Geolocation { .. },
+                    ..
+                }
+            )
+        });
+        match msgs.last() {
+            Some(FromRenderer::PageRequest { id, request, .. }) => (*id, request.clone()),
+            other => panic!("{what}: {other:?}"),
+        }
+    };
+    let state = |active: bool, high_accuracy: bool| PageRequest::Geolocation {
+        active,
+        high_accuracy,
+    };
+    // One prompt for both requests, without a click.
+    let prompts: Vec<_> = loaded.iter().filter(|m| asks(m)).collect();
+    let [FromRenderer::PageRequest { id, request, .. }] = prompts[..] else {
+        panic!("{prompts:?}");
+    };
+    let id = *id;
+    assert_eq!(
+        *request,
+        PageRequest::Permission {
+            name: "geolocation".into(),
+            origin: base.clone(),
+        }
+    );
+    r.send(ToRenderer::Permissions(vec![PermissionEntry {
+        origin: base.clone(),
+        name: "geolocation".into(),
+        state: "granted".into(),
+    }]));
+    r.send(ToRenderer::PageReply {
+        id,
+        reply: PageReply::Permission("granted".into()),
+    });
+    assert_eq!(next("first").1, state(true, false));
+    assert_eq!(next("watch").1, state(true, true));
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::SystemTime::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as f64;
+    let send = |latitude: f64| {
+        r.send(ToRenderer::PageReply {
+            id: 0,
+            reply: PageReply::Geolocation(Ok(GeoPosition {
+                latitude,
+                longitude: 9.0,
+                accuracy: 5.0,
+                timestamp: now,
+                ..GeoPosition::default()
+            })),
+        });
+    };
+    let title = |end: &str| {
+        let end = end.to_owned();
+        let msgs = wait_for(
+            &r,
+            move |m| matches!(m, FromRenderer::Title(t) if t.ends_with(&end)),
+        );
+        match msgs.last() {
+            Some(FromRenderer::Title(t)) => t.clone(),
+            other => panic!("{other:?}"),
+        }
+    };
+    send(45.0);
+    let t = title("cached");
+    assert!(t.starts_with("geo:TypeError "), "{t}");
+    assert!(t.contains("once:45,9,null,"), "{t}");
+    assert!(t.contains("watch:45,9,null,"), "{t}");
+    // The same again is no news to a watch; another is.
+    send(45.0);
+    send(46.0);
+    // The watch is cleared; a request without an answer times out; a frame
+    // whose `allow` attribute leaves the feature out is refused (with an error
+    // of its own realm).
+    let t = title("late!3true");
+    assert_eq!(t.matches("watch:").count(), 2, "{t}");
+    assert!(t.contains("off!1false"), "{t}");
     r.shutdown();
 }
 

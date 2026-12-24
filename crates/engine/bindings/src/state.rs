@@ -396,6 +396,9 @@ pub struct LoopState {
     pub media_session: Option<crate::mediasession::MediaSessionState>,
     /// The realms (documents) holding a screen wake lock.
     pub wake_locks: std::collections::HashSet<oxide_js::vm::RealmId>,
+    /// The realms (documents) waiting for a position, and whether each
+    /// asked for high accuracy (see `geolocation.rs`).
+    pub geolocation: std::collections::HashMap<oxide_js::vm::RealmId, bool>,
     /// Whether the browser was asked for gamepad snapshots (see
     /// `gamepad.rs`).
     pub gamepads_watched: bool,

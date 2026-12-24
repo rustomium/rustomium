@@ -1067,6 +1067,15 @@ pub enum PageRequest {
         /// Whether the page reads gamepads now.
         watch: bool,
     },
+    /// The page waits for a position (sent again when it wants a new one)
+    /// or no longer does (not answered): while it does, and its site has
+    /// the permission, it gets [`PageReply::Geolocation`].
+    Geolocation {
+        /// Whether the page waits.
+        active: bool,
+        /// Whether it asked for high accuracy.
+        high_accuracy: bool,
+    },
     /// A gamepad haptic effect (not answered; played only for the
     /// focused page).
     GamepadEffect(rustomium_bindings::gamepad::GamepadEffect),
@@ -1173,6 +1182,14 @@ pub enum PageReply {
     },
     /// (Request id 0.) The gamepads now (for the focused page).
     Gamepads(Vec<rustomium_bindings::gamepad::GamepadSnapshot>),
+    /// (Request id 0.) The position, or why there is none (for a page that
+    /// waits for one: [`PageRequest::Geolocation`]).
+    Geolocation(
+        Result<
+            rustomium_bindings::geolocation::GeoPosition,
+            rustomium_bindings::geolocation::GeoError,
+        >,
+    ),
 }
 
 impl MediaSessionInfo {
@@ -2255,7 +2272,9 @@ impl Validate for FromRenderer {
                     PageRequest::Devices { origin } => origin.len() <= 2048,
                     PageRequest::StopCapture { .. } => true,
                     PageRequest::MediaSession(m) => m.valid(),
-                    PageRequest::WakeLock { .. } | PageRequest::Gamepads { .. } => true,
+                    PageRequest::WakeLock { .. }
+                    | PageRequest::Gamepads { .. }
+                    | PageRequest::Geolocation { .. } => true,
                     PageRequest::GamepadEffect(e) => e.valid(),
                     PageRequest::Share { title, text, url } => {
                         title.len() <= 4096

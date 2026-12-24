@@ -20,6 +20,7 @@ use rustomium_renderer::{
 
 use super::{Tab, TabUpdate, allowed_page_navigation, retire};
 use crate::frame_tree::{self, Composer, FrameContent, FrameNode, MAX_FRAME_DEPTH, Placement};
+use crate::window::secure_origin;
 
 /// A renderer's answer to the task manager: script heap, frame origins.
 pub(crate) type TaskStats = (Option<u64>, Vec<String>);
@@ -267,6 +268,70 @@ impl Tab {
             waker,
         );
         None
+    }
+
+    /// Whether the tab's page may have the position: a secure context whose
+    /// site the user allowed it.
+    fn may_locate(&self) -> bool {
+        let top = origin_of(&self.url);
+        secure_origin(&top)
+            && crate::profile::permission(self.partition, &top, "geolocation").as_deref()
+                == Some("granted")
+    }
+
+    /// Whether the frame `window` in the renderer `sender` may have it: its
+    /// `allow` attribute delegates the page's permission.
+    fn frame_may_locate(&self, window: u64) -> bool {
+        self.may_locate()
+            && self.frames.iter().any(|f| {
+                let origin = &f.node.origin;
+                f.node.window == window
+                    && secure_origin(origin)
+                    && rustomium_bindings::browser::allow_delegates(
+                        f.allow.as_deref(),
+                        "geolocation",
+                        origin,
+                    )
+            })
+    }
+
+    /// The tab's page waits for a position (`active`) or no longer does.
+    pub(crate) fn watch_position(
+        &mut self,
+        active: bool,
+        high: bool,
+        waker: &rustomium_renderer::Waker,
+    ) {
+        let Some(renderer) = self.main_id() else {
+            return;
+        };
+        self.watch_position_in(renderer, active, self.may_locate(), high, waker);
+    }
+
+    fn watch_position_in(
+        &mut self,
+        renderer: u64,
+        active: bool,
+        allowed: bool,
+        high: bool,
+        waker: &rustomium_renderer::Waker,
+    ) {
+        crate::geolocation::watch(self.id, renderer, active && allowed, high, waker);
+        if active && !allowed {
+            let denied = Err(rustomium_bindings::geolocation::GeoError::Denied);
+            self.reply_to_renderer(renderer, 0, PageReply::Geolocation(denied));
+        }
+    }
+
+    /// Sends a position to the renderer that waits for it (or that the user
+    /// denied it meanwhile).
+    pub(crate) fn position(&mut self, renderer: u64, reading: crate::geolocation::Reading) {
+        let reading = if self.may_locate() {
+            reading
+        } else {
+            Err(rustomium_bindings::geolocation::GeoError::Denied)
+        };
+        self.reply_to_renderer(renderer, 0, PageReply::Geolocation(reading));
     }
 
     /// Sends `reply` to the renderer `renderer` of this tab (its main one
@@ -1158,8 +1223,25 @@ impl Tab {
                     crate::capture::stop(sender, *source);
                     return;
                 }
+                if let R::Geolocation {
+                    active,
+                    high_accuracy,
+                } = request
+                {
+                    let allowed = self.frame_may_locate(window);
+                    if let Some(waker) = self.waker.clone() {
+                        self.watch_position_in(sender, active, allowed, high_accuracy, &waker);
+                    }
+                    return;
+                }
                 let reply = match request {
                     R::ChooseFiles { .. } => Some(PageReply::Files(Vec::new())),
+                    // (Only what the user allowed the page already.)
+                    R::Permission { name, .. }
+                        if name == "geolocation" && self.frame_may_locate(window) =>
+                    {
+                        Some(PageReply::Permission("granted".into()))
+                    }
                     R::Permission { .. } => Some(PageReply::Permission("denied".into())),
                     R::Fullscreen { .. } => Some(PageReply::Fullscreen(false)),
                     // Frames in other processes do not lock the pointer.

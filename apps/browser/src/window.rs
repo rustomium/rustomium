@@ -39,6 +39,7 @@ mod features;
 mod leaving;
 mod manager;
 mod page;
+pub(crate) use page::secure_origin;
 mod pointer_lock;
 mod print;
 

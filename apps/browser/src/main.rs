@@ -18,6 +18,7 @@ mod file_access;
 mod fixup;
 mod frame_tree;
 mod gamepad;
+mod geolocation;
 mod gpu;
 mod headless;
 mod history;

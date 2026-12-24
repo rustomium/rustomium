@@ -20,8 +20,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use rustomium_devtools::{
-    AllowedOrigins, Clip, Host, Hub, LayoutMetrics, NetEvent, NetObserve, Server, ServerConfig,
-    TabInfo,
+    AllowedOrigins, Clip, Host, Hub, LayoutMetrics, NetEvent, NetObserve, Position, Server,
+    ServerConfig, TabInfo,
 };
 use rustomium_gfx::{Affine, CpuRenderer, DisplayList};
 use rustomium_net::{ConnectionId, NetClient, Observation, ObservedConnection, RequestId};
@@ -405,6 +405,26 @@ impl Host for Adapter<'_> {
 
     fn emulate_viewport(&mut self, tab: u64, size: Option<(f32, f32, f32)>) -> bool {
         self.browser.emulate_viewport(tab, size)
+    }
+
+    fn override_geolocation(&mut self, tab: u64, position: Option<Option<Position>>) {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::SystemTime::UNIX_EPOCH)
+            .map_or(0.0, |d| d.as_secs_f64() * 1000.0);
+        let reading = position.map(|p| {
+            p.map(|p| rustomium_bindings::geolocation::GeoPosition {
+                latitude: p.latitude,
+                longitude: p.longitude,
+                accuracy: p.accuracy,
+                altitude: p.altitude,
+                altitude_accuracy: p.altitude_accuracy,
+                heading: p.heading,
+                speed: p.speed,
+                timestamp: now.floor(),
+            })
+            .ok_or(rustomium_bindings::geolocation::GeoError::Unavailable)
+        });
+        crate::geolocation::set_override(tab, reading);
     }
 
     fn observe_network(&mut self, tabs: Vec<NetObserve>) {

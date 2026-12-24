@@ -8,7 +8,7 @@
 //! that tab (transient user activation), and the permission store.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use rustomium_renderer::protocol::{PageReply, PageRequest};
@@ -70,6 +70,9 @@ struct State {
     choosers: HashMap<u64, (u64, u64, String)>,
     /// URLs blocked per tab since its last navigation.
     popups: HashMap<u64, Vec<String>>,
+    /// Tabs whose user closed a prompt for the position without an answer:
+    /// their page does not ask again.
+    location_dismissed: HashSet<u64>,
     /// Windows in fullscreen: window → the tab whose page asked (`None`:
     /// F11).
     fullscreen: HashMap<WindowId, Option<u64>>,
@@ -146,7 +149,7 @@ pub(crate) fn origin_of(url: &str) -> Option<String> {
 }
 
 /// Whether `origin` is a secure context's (HTTPS, or HTTP on loopback).
-fn secure_origin(origin: &str) -> bool {
+pub(crate) fn secure_origin(origin: &str) -> bool {
     if origin.starts_with("https://") {
         return true;
     }
@@ -291,8 +294,10 @@ pub(super) fn sync_chrome(state: &mut WindowState) {
 pub(super) fn navigated(state: &mut WindowState, tab: u64) {
     crate::media_session::tab_gone(tab);
     crate::gamepad::tab_gone(tab);
+    crate::geolocation::navigated(tab);
     crate::wake_lock::set(tab, false);
     let leave = with(|s| {
+        s.location_dismissed.remove(&tab);
         s.popups.remove(&tab);
         s.prompts
             .retain(|p| p.view.tab != tab || matches!(p.action, Action::SignIn(..)));
@@ -310,8 +315,10 @@ pub(super) fn navigated(state: &mut WindowState, tab: u64) {
 pub(super) fn tab_closed(tab: u64) {
     crate::media_session::tab_gone(tab);
     crate::gamepad::tab_gone(tab);
+    crate::geolocation::tab_gone(tab);
     crate::wake_lock::set(tab, false);
     with(|s| {
+        s.location_dismissed.remove(&tab);
         s.prompts.retain(|p| p.view.tab != tab);
         s.popups.remove(&tab);
         s.choosers.remove(&tab);
@@ -369,10 +376,13 @@ pub(super) fn request(
         }
         PageRequest::Permission { name, origin } => {
             let current = crate::profile::permission(partition, &origin, &name);
-            // Pages ask for notifications and for reading the clipboard;
-            // other permissions are not implemented (denied) or not
-            // requestable (pop-ups).
-            let valid = (name == "notifications" || name == "clipboard-read")
+            // Pages ask for notifications, for reading the clipboard and for
+            // the position; other permissions are not implemented (denied)
+            // or not requestable (pop-ups).
+            let location = name == "geolocation";
+            let valid = (name == "notifications"
+                || name == "clipboard-read"
+                || (location && secure_origin(&origin)))
                 && origin_of(url).as_deref() == Some(origin.as_str());
             if !valid {
                 reply(state, PageReply::Permission("denied".into()));
@@ -382,22 +392,28 @@ pub(super) fn request(
                 reply(state, PageReply::Permission(state_now));
                 return;
             }
-            if !activation {
+            // (The position is asked for without a gesture, but not again
+            // after the user closed the prompt.)
+            let again = with(|s| s.location_dismissed.contains(&tab_id));
+            if !activation && (!location || again) {
                 reply(state, PageReply::Permission("prompt".into()));
                 return;
             }
             let host = host_of(&origin).to_owned();
-            let clipboard = name == "clipboard-read";
             queue(
                 |tag| PagePromptView {
                     tab: tab_id,
                     tag,
-                    icon: if clipboard { Icon::Lock } else { Icon::Bell },
+                    icon: match name.as_str() {
+                        "clipboard-read" => Icon::Lock,
+                        "geolocation" => Icon::Globe,
+                        _ => Icon::Bell,
+                    },
                     title: format!("{host} wants to"),
-                    lines: vec![if clipboard {
-                        "See text and images copied to the clipboard".into()
-                    } else {
-                        "Show notifications".into()
+                    lines: vec![match name.as_str() {
+                        "clipboard-read" => "See text and images copied to the clipboard".into(),
+                        "geolocation" => "Know your location".into(),
+                        _ => "Show notifications".into(),
                     }],
                     fields: Vec::new(),
                     choices: Vec::new(),
@@ -406,7 +422,7 @@ pub(super) fn request(
                         PromptButton::new("Allow", true),
                     ],
                 },
-                Action::Permission(id, origin, name),
+                Action::Permission(id, origin, name.clone()),
             );
         }
         PageRequest::Media { origin, request } => {
@@ -552,6 +568,14 @@ pub(super) fn request(
         }
         PageRequest::WakeLock { hold } => crate::wake_lock::set(tab_id, hold),
         PageRequest::Gamepads { watch } => crate::gamepad::watch(tab_id, watch, waker),
+        PageRequest::Geolocation {
+            active,
+            high_accuracy,
+        } => {
+            if let Some(t) = tab_of(state, tab_id) {
+                t.watch_position(active, high_accuracy, waker);
+            }
+        }
         // Only the focused page's pads rumble.
         PageRequest::GamepadEffect(effect) => {
             let focused = (state.focused && active).then_some(tab_id);
@@ -1048,6 +1072,8 @@ impl App {
                 if let Some(d) = decision {
                     crate::profile::set_permission(partition, &origin, &name, Some(d));
                     tab.refresh_permissions();
+                } else if name == "geolocation" {
+                    with(|s| s.location_dismissed.insert(answer.tab));
                 }
                 tab.page_reply(
                     id,
@@ -1338,6 +1364,17 @@ impl App {
                 .find(|t| t.id == tab)
         {
             t.page_reply(0, rustomium_renderer::protocol::PageReply::Gamepads(pads));
+        }
+        // Positions, to the pages that wait and still have the permission.
+        for (tab, renderer, reading) in crate::geolocation::poll() {
+            if let Some(t) = self
+                .windows
+                .iter_mut()
+                .flat_map(|w| w.tabs.iter_mut())
+                .find(|t| t.id == tab)
+            {
+                t.position(renderer, reading);
+            }
         }
         // Media keys and the OS media overlay's buttons.
         for (tab, reply) in crate::media_session::take_actions() {

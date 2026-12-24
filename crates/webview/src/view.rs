@@ -858,6 +858,7 @@ impl WebView {
                     | PageRequest::MediaSession(_)
                     | PageRequest::WakeLock { .. }
                     | PageRequest::Gamepads { .. }
+                    | PageRequest::Geolocation { .. }
                     | PageRequest::GamepadEffect(_)
                     | PageRequest::WebAuthnCancel => None,
                 };
