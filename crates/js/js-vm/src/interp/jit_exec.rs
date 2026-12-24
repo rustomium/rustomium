@@ -777,15 +777,27 @@ impl Vm {
         self.frames[fi].pc = op.pc as usize + 1;
         let start = rb + op.args as usize;
         let prims = &self.shapes.prims;
-        let buf: [Value; super::NATIVE_INLINE_ARGS] = std::array::from_fn(|i| {
-            if i < argc {
-                prims.val(&self.stack[start + i])
-            } else {
-                Value::Undefined
-            }
-        });
         let t = prims.val(&self.stack[rb + op.this as usize]);
-        match self.call_native_rooted(o, f, realm, t, &buf[..argc]) {
+        // (An array of just the arguments: most calls have one or none, and
+        // a longer one is written and dropped on every call.)
+        let arg = |i: usize| prims.val(&self.stack[start + i]);
+        let r = match argc {
+            0 => self.call_native_rooted(o, f, realm, t, &[]),
+            1 => {
+                let args = [arg(0)];
+                self.call_native_rooted(o, f, realm, t, &args)
+            }
+            2 => {
+                let args = [arg(0), arg(1)];
+                self.call_native_rooted(o, f, realm, t, &args)
+            }
+            _ => {
+                let args: [Value; super::NATIVE_INLINE_ARGS] =
+                    std::array::from_fn(|i| if i < argc { arg(i) } else { Value::Undefined });
+                self.call_native_rooted(o, f, realm, t, &args[..argc])
+            }
+        };
+        match r {
             Ok(v) => {
                 self.set_acc(&v);
                 self.jit_sweep_soon();

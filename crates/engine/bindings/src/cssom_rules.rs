@@ -255,7 +255,10 @@ mod tests {
 
     #[test]
     fn the_end_of_the_text_closes_what_is_open() {
-        assert_eq!(split("@media x { a { b: c", false), ["@media x { a { b: c}}"]);
+        assert_eq!(
+            split("@media x { a { b: c", false),
+            ["@media x { a { b: c}}"]
+        );
         assert_eq!(split("a { b: url(x", false), ["a { b: url(x)}"]);
         assert_eq!(split("a { b: 'x", false), ["a { b: 'x'}"]);
         assert_eq!(split("a { /* x", false), ["a { /* x*/}"]);

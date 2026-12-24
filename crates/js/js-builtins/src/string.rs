@@ -169,12 +169,26 @@ pub(crate) fn string_index_of(hay: &[u16], needle: &[u16], from: usize) -> Optio
     let last_start = hay.len() - needle.len();
     let mut i = from;
     while i <= last_start {
-        if hay[i] == first && hay[i..i + needle.len()] == *needle {
+        i += unit_position(&hay[i..=last_start], first)?;
+        if hay[i..i + needle.len()] == *needle {
             return Some(i);
         }
         i += 1;
     }
     None
+}
+
+/// The first position of `u`; whole blocks without it are passed over with
+/// a loop the compiler vectorizes.
+fn unit_position(hay: &[u16], u: u16) -> Option<usize> {
+    const BLOCK: usize = 32;
+    let (blocks, _) = hay.as_chunks::<BLOCK>();
+    let skip = blocks
+        .iter()
+        .take_while(|b| !b.iter().fold(false, |found, &x| found | (x == u)))
+        .count()
+        * BLOCK;
+    hay[skip..].iter().position(|&x| x == u).map(|i| skip + i)
 }
 
 pub(crate) fn is_lead(c: u16) -> bool {
@@ -1140,4 +1154,26 @@ html_methods! {
     strike, "strike", "strike", None;
     sub, "sub", "sub", None;
     sup, "sup", "sup", None;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::string_index_of;
+
+    #[test]
+    fn index_of_across_blocks() {
+        let mut hay = vec![b'a' as u16; 100];
+        for at in [0, 5, 31, 32, 33, 63, 64, 97] {
+            hay[at..at + 2].copy_from_slice(&[1, 2]);
+            let from = |f| string_index_of(&hay, &[1, 2], f);
+            assert_eq!(
+                (from(0), from(at), from(at + 1)),
+                (Some(at), Some(at), None)
+            );
+            assert_eq!(string_index_of(&hay, &[2, 1], 0), None);
+            hay[at..at + 2].fill(b'a' as u16);
+        }
+        assert_eq!(string_index_of(&hay, &[1], 0), None);
+        assert_eq!(string_index_of(&hay, &[], 100), Some(100));
+    }
 }

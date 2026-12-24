@@ -32,7 +32,10 @@ fn decode_utf8(mut bytes: &[u8], fatal: bool) -> Option<Vec<u16>> {
                 }
                 let end = e.valid_up_to();
                 let valid = std::str::from_utf8(&bytes[..end]).unwrap_or_default();
-                (valid, Some(end + e.error_len().unwrap_or(bytes.len() - end)))
+                (
+                    valid,
+                    Some(end + e.error_len().unwrap_or(bytes.len() - end)),
+                )
             }
         };
         if valid.is_ascii() {

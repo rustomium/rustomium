@@ -73,8 +73,11 @@
     }
     const origin = N.origin();
     if (origin === 'null') throw fail('SecurityError', 'Access is denied for this document.');
+    // (Only the events of changes name the document.)
     let url = '';
-    try { url = String(G.location.href); } catch (e) { /* detached */ }
+    if (op === 'set' || op === 'remove' || op === 'clear') {
+      try { url = String(G.location.href); } catch (e) { /* detached */ }
+    }
     return unwrap(N.storage(origin, s.area, op, a, b, url, DOC));
   }
   const keyString = (k) => String(k);
