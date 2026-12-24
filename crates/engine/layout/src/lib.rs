@@ -111,8 +111,9 @@ pub use paint_timing::{PaintScan, PaintedItem, PaintedKind, ScanMemo, ShiftBox};
 pub use paths::FragmentPaths;
 pub use replaced::IMAGE_PLACEHOLDER;
 pub use scroll::{
-    ScrollContainer, WHEEL_MIN_OVERFLOW, apply_scroll_offsets, is_user_scroller, max_scroll,
-    scroll_containers, user_scroll_containers, wheel_scroll_containers,
+    ScrollContainer, WHEEL_MIN_OVERFLOW, apply_scroll_offsets, is_scroll_container,
+    is_user_scroller, margins_bottom, max_scroll, scroll_containers, user_scroll_containers,
+    wheel_scroll_containers,
 };
 pub use sticky::{StickyPass, StickyState, StickyView, apply_sticky_offsets};
 

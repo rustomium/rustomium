@@ -2818,6 +2818,10 @@ impl Engine {
                 r.y + r.height - padding.y
             });
         });
+        if !from_bottom && b.kind != rustomium_layout::BoxFragmentKind::Inline {
+            let end = rustomium_layout::margins_bottom(b) + b.padding.bottom;
+            h = h.max(end - b.border.top);
+        }
         self.scroll_sizes.borrow_mut().insert(node, (w, h));
         (w, h)
     }

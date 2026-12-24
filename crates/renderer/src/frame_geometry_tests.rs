@@ -575,17 +575,17 @@ fn scroll_sizes_follow_layout_changes() {
             .geometry(&p.dom, p.document, n, ScrollSize)
             .map(|g| (g.values[0], g.values[1]))
     };
-    // 4px of padding around 400x200 of contents (the clipped box inside
-    // does not count beyond its own size).
-    assert_eq!(size(&mut p, sc), Some((404.0, 204.0)));
-    assert_eq!(size(&mut p, sc), Some((404.0, 204.0)));
+    // 4px of padding around 400x200 of contents, at the end only below
+    // (the clipped box inside does not count beyond its own size).
+    assert_eq!(size(&mut p, sc), Some((404.0, 208.0)));
+    assert_eq!(size(&mut p, sc), Some((404.0, 208.0)));
     assert_eq!(size(&mut p, clip), Some((900.0, 900.0)));
     // Scrolling moves the contents, not their size.
     assert!(
         p.engine
             .scroll_element_to(&p.dom, p.document, sc, 30.0, 50.0, None)
     );
-    assert_eq!(size(&mut p, sc), Some((404.0, 204.0)));
+    assert_eq!(size(&mut p, sc), Some((404.0, 208.0)));
     let offset = p.engine.geometry(&p.dom, p.document, sc, ScrollOffset);
     assert_eq!(
         offset.map(|g| (g.values[0], g.values[1])),
@@ -593,16 +593,16 @@ fn scroll_sizes_follow_layout_changes() {
     );
     // The contents change size.
     p.dom.set_attribute(wide, "style", "height: 300px");
-    assert_eq!(size(&mut p, sc), Some((404.0, 304.0)));
+    assert_eq!(size(&mut p, sc), Some((404.0, 308.0)));
     p.dom
         .set_attribute(big, "style", "height: 50px; width: 60px");
     assert_eq!(size(&mut p, clip), Some((60.0, 50.0)));
-    assert_eq!(size(&mut p, sc), Some((404.0, 304.0)));
+    assert_eq!(size(&mut p, sc), Some((404.0, 308.0)));
     // The clip goes: its contents count for the scroll container.
     p.dom.set_attribute(clip, "style", "overflow: visible");
     p.dom
         .set_attribute(big, "style", "height: 50px; width: 600px");
-    assert_eq!(size(&mut p, sc), Some((604.0, 304.0)));
+    assert_eq!(size(&mut p, sc), Some((604.0, 308.0)));
     // Inline boxes and unrendered elements have none.
     let (sp, hidden) = (p.id("sp"), p.id("hidden"));
     assert_eq!(size(&mut p, sp), None);

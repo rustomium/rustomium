@@ -89,7 +89,7 @@ impl ScrollContainer {
 }
 
 /// Whether `b` is a scroll container (it clips and may be scrolled).
-pub(crate) fn is_scroll_container(b: &BoxFragment) -> bool {
+pub fn is_scroll_container(b: &BoxFragment) -> bool {
     b.clips_overflow()
         && b.pseudo.is_none()
         && b.node.is_some()
@@ -104,6 +104,75 @@ pub fn is_user_scroller(b: &BoxFragment) -> bool {
     is_scroll_container(b) && (user(b.style.overflow_x) || user(b.style.overflow_y))
 }
 
+/// The bottom edge, in the coordinates of `b`'s children (unscrolled), of
+/// the margin boxes of its in-flow contents: the bottom margin of the last
+/// child belongs to the scrollable overflow, also one that collapses
+/// through its ancestors inside `b` (CSS Overflow 3 §2.2). Zero where the
+/// margin may collapse with `b`'s own.
+pub fn margins_bottom(b: &BoxFragment) -> f32 {
+    use rustomium_style::computed::{Display, DisplayInside, WritingMode};
+    /// The bottom border edge and the bottom margin of the last in-flow
+    /// child (of the lowest item, for flex and grid containers).
+    fn last(b: &BoxFragment, depth: usize) -> Option<(f32, f32)> {
+        let in_flow = |c: &BoxFragment| {
+            !c.is_float
+                && !c.is_abspos
+                && c.pseudo != Some(crate::PseudoElement::Marker)
+                && c.kind != crate::BoxFragmentKind::Inline
+        };
+        let items = matches!(
+            b.style.display,
+            Display::Normal {
+                inside: DisplayInside::Flex | DisplayInside::Grid,
+                ..
+            }
+        );
+        let mut end: Option<(f32, f32)> = None;
+        for c in b.children.iter().rev() {
+            let c = match c {
+                Fragment::Box(c) => c,
+                // (Text ends the block: no margin after it.)
+                _ if items => continue,
+                _ => break,
+            };
+            if !in_flow(c) {
+                continue;
+            }
+            let mut margin = c.margin.bottom;
+            // A child at the very bottom of its parent: the margins are
+            // one (CSS 2 §8.3.1).
+            if !items
+                && depth < 32
+                && c.border.bottom == 0.0
+                && c.padding.bottom == 0.0
+                && !is_scroll_container(c)
+                && let Some((inner, through)) = last(c, depth + 1)
+                && (inner - c.rect.height).abs() < 0.1
+            {
+                margin = margin.max(through).max(0.0) + margin.min(through).min(0.0);
+            }
+            let bottom = c.rect.bottom();
+            if end.is_none_or(|(b, m)| bottom + margin > b + m) {
+                end = Some((bottom, margin));
+            }
+            if !items {
+                break;
+            }
+        }
+        end
+    }
+    let own_context = is_scroll_container(b)
+        || b.style.contain.has(rustomium_style::ui::Contain::LAYOUT)
+        || matches!(
+            b.style.display,
+            Display::Normal { inside, .. } if inside != DisplayInside::Flow
+        );
+    if !own_context || b.style.writing_mode != WritingMode::HorizontalTb {
+        return 0.0;
+    }
+    last(b, 0).map_or(0.0, |(e, m)| e + m + b.scroll_offset.y)
+}
+
 /// The largest scroll offsets of scroll container `b`: its scrollable
 /// overflow (the descendants' extent plus the end padding) minus its
 /// scrollport, measured unscrolled (zero below one pixel).
@@ -113,6 +182,7 @@ pub fn max_scroll(b: &BoxFragment) -> (f32, f32) {
     for c in &b.children {
         crate::scroll_extent(c, o, &transform::IDENTITY, &mut extent, 0);
     }
+    extent.1 = extent.1.max(margins_bottom(b));
     let port = b.padding_rect().translate(-b.rect.x, -b.rect.y);
     // Overflow below a pixel (rounding) does not make a box scrollable,
     // as in browsers (whose scroll ranges are whole pixels).
