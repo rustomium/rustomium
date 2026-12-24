@@ -1184,21 +1184,7 @@ impl CodeBlock {
     /// 1-based line and column (UTF-16 code units) of byte `offset` in
     /// `source`.
     pub fn line_col(&self, offset: u32) -> (u32, u32) {
-        let src = self.source.as_bytes();
-        let end = (offset as usize).min(src.len());
-        let mut line = 1u32;
-        let mut line_start = 0usize;
-        for (i, &b) in src[..end].iter().enumerate() {
-            if b == b'\n' {
-                line += 1;
-                line_start = i + 1;
-            }
-        }
-        let col = self
-            .source
-            .get(line_start..end)
-            .map_or(0, |t| t.encode_utf16().count());
-        (line, col as u32 + 1)
+        crate::lines::line_col(&self.source, offset)
     }
 
     /// The source text of this function.

@@ -405,8 +405,9 @@ pub struct ReleasedTrees {
 /// Releases the syntax trees of this thread's lazily compiled units (see
 /// the module docs): all of them, or (`only_unused`) those no function was
 /// compiled from since the previous call. Units parse their source again
-/// when needed.
+/// when needed. Also forgets where the lines of dead sources are.
 pub fn release_syntax_trees(only_unused: bool) -> ReleasedTrees {
+    crate::lines::release_dead();
     let mut out = ReleasedTrees::default();
     UNITS.with_borrow_mut(|(units, prune_at)| {
         units.retain(|w| {
