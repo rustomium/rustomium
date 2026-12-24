@@ -66,6 +66,7 @@ mod animations;
 mod box_inputs;
 #[cfg(test)]
 mod box_tree_tests;
+mod computed_rest;
 mod css_images;
 mod document;
 mod element_state;

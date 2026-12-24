@@ -3074,13 +3074,40 @@ impl Engine {
         layout: bool,
         custom: bool,
     ) -> Vec<(String, String)> {
+        self.style_values(dom, document, node, pseudo, layout, custom, true)
+    }
+
+    /// The computed values of `node`, custom properties too: not the used
+    /// ones that `getComputedStyle()` gives for some (`computedStyleMap()`).
+    pub(crate) fn computed_values(
+        &mut self,
+        dom: &Dom,
+        document: NodeId,
+        node: NodeId,
+    ) -> Vec<(String, String)> {
+        self.style_values(dom, document, node, None, false, true, false)
+    }
+
+    /// [`Engine::computed_style_with`], with the values that layout used
+    /// only if `resolved`.
+    #[allow(clippy::too_many_arguments)]
+    fn style_values(
+        &mut self,
+        dom: &Dom,
+        document: NodeId,
+        node: NodeId,
+        pseudo: Option<&str>,
+        layout: bool,
+        custom: bool,
+        resolved: bool,
+    ) -> Vec<(String, String)> {
         // Nodes of frame documents are styled by the frame's engine.
         if dom.contains(node) {
             let doc = dom.node_document(node);
             if doc != document
                 && let Some((engine, _)) = self.frame_engine(dom, document, doc)
             {
-                return engine.computed_style_with(dom, doc, node, pseudo, layout, custom);
+                return engine.style_values(dom, doc, node, pseudo, layout, custom, resolved);
             }
         }
         let laid_out = self.style_for_values(dom, document, node, layout);
@@ -3113,6 +3140,7 @@ impl Engine {
         let Some(cv) = cv else {
             return Vec::new();
         };
+        let laid_out = laid_out && resolved;
         let used = if pseudo.is_none() && laid_out && rendered {
             self.used_values(dom, document, node, &cv, None)
         } else {
@@ -3772,7 +3800,7 @@ fn offset_parent(dom: &Dom, styles: &ComputedStyles, node: NodeId) -> Option<Nod
     None
 }
 
-fn num(v: f32) -> String {
+pub(crate) fn num(v: f32) -> String {
     if !v.is_finite() {
         return "0".into();
     }
@@ -3785,11 +3813,11 @@ fn num(v: f32) -> String {
     }
 }
 
-fn px(v: f32) -> String {
+pub(crate) fn px(v: f32) -> String {
     format!("{}px", num(rustomium_style::values::unzoom(v)))
 }
 
-fn length_percentage(l: LengthPercentage) -> String {
+pub(crate) fn length_percentage(l: LengthPercentage) -> String {
     if l.fraction == 0.0 {
         px(l.px)
     } else if l.px == 0.0 {
@@ -3806,7 +3834,7 @@ fn length_percentage_auto(l: LengthPercentageAuto) -> String {
     }
 }
 
-fn size(s: CssSize) -> String {
+pub(crate) fn size(s: CssSize) -> String {
     match s {
         CssSize::Auto => "auto".into(),
         CssSize::LengthPercentage(l) => length_percentage(l),
@@ -3868,7 +3896,7 @@ fn filter_list(list: Option<&[rustomium_style::svg::FilterFunction]>, current: R
     parts.join(" ")
 }
 
-fn color(c: Rgba) -> String {
+pub(crate) fn color(c: Rgba) -> String {
     let ch = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
     if c.a >= 1.0 {
         format!("rgb({}, {}, {})", ch(c.r), ch(c.g), ch(c.b))
@@ -3884,7 +3912,7 @@ fn color(c: Rgba) -> String {
 }
 
 /// `SansSerif` → `sans-serif` (enum variant names to CSS keywords).
-fn keyword(v: &impl std::fmt::Debug) -> String {
+pub(crate) fn keyword(v: &impl std::fmt::Debug) -> String {
     let name = format!("{v:?}");
     let name = name.split(['(', ' ', '{']).next().unwrap_or("");
     let mut out = String::new();
@@ -4593,6 +4621,11 @@ fn common_value(cv: &ComputedValues, name: &str, used: &UsedValues) -> Option<St
     })
 }
 
+/// The computed values of `cv` (without a layout).
+pub(crate) fn computed_text(cv: &ComputedValues) -> Vec<(String, String)> {
+    serialize_computed(cv, &UsedValues::default())
+}
+
 fn serialize_computed(cv: &ComputedValues, used: &UsedValues) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = Vec::new();
     let mut p = |k: &str, v: String| out.push((k.to_owned(), v));
@@ -4872,6 +4905,39 @@ fn serialize_computed(cv: &ComputedValues, used: &UsedValues) -> Vec<(String, St
     c("writing-mode", &mut p);
     p("text-orientation", keyword(&cv.text_orientation));
     p("text-combine-upright", keyword(&cv.text_combine_upright));
+    let border_box = used
+        .size
+        .filter(|_| cv.display != Display::None)
+        .and_then(|(w, h)| {
+            if cv.box_sizing == rustomium_style::computed::BoxSizing::BorderBox {
+                return Some((w, h));
+            }
+            let (b, d) = (&cv.border, &cv.padding);
+            if [d.top, d.right, d.bottom, d.left]
+                .iter()
+                .any(|d| d.fraction != 0.0)
+            {
+                return None;
+            }
+            Some((
+                w + b.left.width + b.right.width + d.left.px + d.right.px,
+                h + b.top.width + b.bottom.width + d.top.px + d.bottom.px,
+            ))
+        });
+    crate::computed_rest::serialize(cv, border_box, &mut p);
+    for (all, prefix) in [
+        ("margin", "margin-"),
+        ("padding", "padding-"),
+        ("inset", ""),
+    ] {
+        let sides = ["top", "right", "bottom", "left"].map(|s| {
+            let name = format!("{prefix}{s}");
+            out.iter()
+                .find(|(k, _)| *k == name)
+                .map_or_else(String::new, |(_, v)| v.clone())
+        });
+        out.push((all.to_owned(), crate::computed_rest::sides(&sides)));
+    }
     logical_aliases(cv, &mut out);
     out
 }
@@ -5645,6 +5711,7 @@ mod tests {
                                             | "margin-right"
                                             | "margin-bottom"
                                             | "margin-left"
+                                            | "transform-origin"
                                     )
                             })
                             .collect()
