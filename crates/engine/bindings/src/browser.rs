@@ -754,11 +754,39 @@ pub(crate) fn n_permission(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     if name == "geolocation" {
         return Ok(Value::str(crate::geolocation::state(vm).as_str()));
     }
+    if name == "storage-access" {
+        let state = match storage_party(vm) {
+            "third" | "opaque" => PermissionState::Denied,
+            _ => PermissionState::Granted,
+        };
+        return Ok(Value::str(state.as_str()));
+    }
     let state = match crate::view::host_of(vm) {
         Some(h) if origin == top => h.permission_state(&origin, &name),
         _ => PermissionState::Denied,
     };
     Ok(Value::str(state.as_str()))
+}
+
+/// Whose cookies the running script's document has: those of the page the
+/// user visits (`top`, or `same`: a frame of its site), or, in a frame of
+/// another site (`third`), only the partitioned ones; `opaque`: none.
+fn storage_party(vm: &Vm) -> &'static str {
+    let (own, top) = origins(vm);
+    let site = crate::workers::remote::site_of;
+    let framed = crate::oopif::context(&env(vm)).is_some()
+        || crate::frames::current_window(vm).is_some_and(|w| w.parent.is_some());
+    match site(&own) {
+        None if own.is_empty() || own == "null" => "opaque",
+        _ if !framed => "top",
+        s if own == top || (s.is_some() && s == site(&top)) => "same",
+        _ => "third",
+    }
+}
+
+/// `N.storageParty()`: [`storage_party`].
+fn n_storage_party(vm: &mut Vm, _c: &CallCtx<'_>) -> JsResult<Value> {
+    Ok(Value::str(storage_party(vm)))
 }
 
 /// `N.activation(consume)`: whether the page has transient user
@@ -1202,6 +1230,8 @@ const NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
     ("filesVersion", 1, n_files_version),
     ("setFiles", 2, n_set_files),
     ("permission", 1, n_permission),
+    ("storageParty", 0, n_storage_party),
+    ("fullyActive", 0, crate::locks::n_fully_active),
     ("activation", 1, n_activation),
     ("activations", 0, n_activations),
     ("request", 3, n_request),

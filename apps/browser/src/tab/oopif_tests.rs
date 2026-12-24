@@ -499,7 +499,9 @@ const CHIPS_FRAME: &str = r#"<!doctype html><script>
   document.cookie = 'jsplain=1; Secure; SameSite=None';
   (window.cookieStore ? cookieStore.set({ name: 'cs', value: '1', sameSite: 'none', partitioned: true }) : Promise.resolve())
     .then(() => fetch('/echo')).then((r) => r.text())
-    .then((sent) => parent.postMessage('sent [' + sent + '] script [' + document.cookie + ']', '*'));
+    .then(async (sent) => parent.postMessage('sent [' + sent + '] script [' + document.cookie + '] access '
+      + [await document.hasStorageAccess(), await document.requestStorageAccess().catch((e) => e.name),
+        (await navigator.permissions.query({ name: 'storage-access' })).state], '*'));
 </script>"#;
 
 const CHIPS_TOP_LEVEL: &str = r#"<!doctype html><script>
@@ -509,7 +511,8 @@ const CHIPS_TOP_LEVEL: &str = r#"<!doctype html><script>
 /// CHIPS: a third-party frame stores and gets `Partitioned` cookies (HTTP,
 /// `document.cookie`, `cookieStore`) in the partition of the top-level
 /// site; its ordinary cookies stay blocked, and the frame's site loaded
-/// as a top-level page sees none of the partitioned ones.
+/// as a top-level page sees none of the partitioned ones. The Storage Access
+/// API says so.
 #[test]
 fn third_party_frames_get_partitioned_cookies_only() {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind");

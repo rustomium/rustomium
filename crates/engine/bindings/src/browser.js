@@ -185,6 +185,40 @@
     const perms = new Permissions(TOKEN);
     getter(Navigator.prototype, 'permissions', function () { return perms; });
   }
+
+  // ------------------------------------------------------------ Storage Access
+  // https://privacycg.github.io/storage-access/ — the frames of other sites
+  // only have partitioned cookies here, whatever the user does: they are
+  // told so, and take their other path.
+  if (G.Document) {
+    const refuse = (msg, name) => { throw new DOMException(msg, name); };
+    const party = (doc, method) => {
+      if (!(doc instanceof Document)) throw new TypeError('Illegal invocation');
+      if (doc !== G.document || !N.fullyActive()) refuse(`${method}: Cannot be used unless the document is fully active.`, 'InvalidStateError');
+      return G.isSecureContext === false && !N.isTopLevel() ? 'opaque' : N.storageParty();
+    };
+    const access = {
+      hasStorageAccess() {
+        return new Promise((resolve) => {
+          resolve(['top', 'same'].includes(party(this, 'hasStorageAccess')));
+        });
+      },
+      requestStorageAccess() {
+        return new Promise((resolve) => {
+          const p = party(this, 'requestStorageAccess');
+          if (p === 'opaque') refuse('requestStorageAccess: Cannot be used in an insecure or opaque context.', 'NotAllowedError');
+          if (p === 'third') {
+            if (!N.activation(true)) refuse('requestStorageAccess: Must be handling a user gesture to use.', 'NotAllowedError');
+            refuse('requestStorageAccess: Permission denied.', 'NotAllowedError');
+          }
+          resolve();
+        });
+      },
+    };
+    for (const k of Object.keys(access)) {
+      Object.defineProperty(Document.prototype, k, { value: access[k], writable: true, enumerable: true, configurable: true });
+    }
+  }
   // The browser changed a permission (prompt answered, site settings).
   N.setHook('permissionsChanged', () => {
     for (const ref of [...statuses]) {
