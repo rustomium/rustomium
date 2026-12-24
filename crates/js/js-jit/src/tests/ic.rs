@@ -802,6 +802,48 @@ eq("still fine", drain(gen(2)), "0,1");
 }
 
 #[test]
+fn array_length_stores() {
+    ok(r#"
+function setLen(o, n) { o.length = n; return o.length; }
+function setLenStrict(o, n) { "use strict"; o.length = n; return o.length; }
+var a = [1, 2, 3, 4, 5];
+for (var n = 0; n < 60; n++) {
+  a = [1, 2, 3, 4, 5];
+  eq("truncate", setLen(a, 2), 2); eq("element gone", a[2], undefined); eq("kept", a[1], 2); eq("not own", 2 in a, false);
+  eq("grow", setLen(a, 10), 10); eq("hole", a[5], undefined); eq("join", a.join(), "1,2,,,,,,,,");
+  eq("zero", setLenStrict(a, 0), 0); eq("empty", a.join(), ""); a.push(7); eq("push after", a[0], 7);
+}
+// Values that need converting, and those that are not lengths.
+eq("string", setLen(a, "3"), 3); eq("object", setLen(a, { valueOf() { return 1; } }), 1);
+eq("true", setLen(a, true), 1); eq("null", setLen(a, null), 0);
+eq("fraction", thrown(function () { setLen(a, 1.5); }), "other RangeError: Invalid array length");
+eq("negative", thrown(function () { setLen(a, -1); }), "other RangeError: Invalid array length");
+eq("too large", thrown(function () { setLen(a, 4294967296); }), "other RangeError: Invalid array length");
+eq("largest", setLen(a, 4294967295), 4294967295); eq("back", setLen(a, 0), 0);
+// Other receivers at the same site.
+var plain = { length: 1 }; eq("plain object", setLen(plain, 5), 5); eq("plain kept", plain.length, 5);
+var seen = []; var acc = { set length(v) { seen.push(v); }, get length() { return "g"; } };
+eq("setter", setLen(acc, 4), "g"); eq("setter got", seen.join(), "4");
+eq("typed array ignores it", setLen(new Uint8Array(3), 1), 3);
+eq("array again", setLen(a, 2), 2);
+// Arrays that refuse.
+var frozen = Object.freeze([1, 2, 3]);
+for (var n = 0; n < 3; n++) { eq("frozen", setLen(frozen, 0), 3); eq("frozen strict", thrown(function () { setLenStrict(frozen, 0); }), "TypeError"); }
+var ro = [1, 2, 3]; Object.defineProperty(ro, "length", { writable: false });
+for (var n = 0; n < 3; n++) { eq("read-only length", setLen(ro, 1), 3); eq("read-only strict", thrown(function () { setLenStrict(ro, 5); }), "TypeError"); }
+var pinned = [1, 2, 3, 4]; Object.defineProperty(pinned, 1, { value: "stay", configurable: false });
+for (var n = 0; n < 3; n++) eq("stops at a non-configurable element", setLen(pinned, 0), 2);
+eq("strict stops and throws", thrown(function () { setLenStrict(pinned, 0); }), "TypeError");
+var sparse = []; sparse[70000] = 1; sparse[3] = 2;
+for (var n = 0; n < 3; n++) { eq("sparse", setLen(sparse, 10), 10); eq("sparse kept", sparse[3], 2); eq("sparse cut", sparse[70000], undefined); }
+var sub = new (class extends Array {})(); sub.push(1, 2, 3);
+for (var n = 0; n < 3; n++) eq("subclass", setLen(sub, 1), 1);
+var viaProxy = new Proxy([1, 2, 3], {});
+for (var n = 0; n < 3; n++) eq("proxy", setLen(viaProxy, 1), 1);
+"#);
+}
+
+#[test]
 fn keyed_access_with_string_keys() {
     ok(r#"
 function get(o, k) { return o[k]; }

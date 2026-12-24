@@ -153,7 +153,8 @@ pub mod kind {
     /// Not found on the receiver or its `depth` prototypes (the last one
     /// has a null prototype): `undefined`.
     pub const MISSING: u8 = 5;
-    /// `length` of an Array receiver (any shape).
+    /// `length` of an Array receiver (any shape). At a store site: the
+    /// site stored an Array's `length` before (`Vm::array_length_store`).
     pub const ARRAY_LENGTH: u8 = 6;
     /// Store: adds a writable, enumerable, configurable data property at
     /// `slot` (shape `w7` after the transition); the key is missing from
@@ -503,6 +504,11 @@ pub fn head_slot(h: u64) -> u32 {
 
 fn head(shape: u32, kind: u8, depth: usize, slot: u32) -> u64 {
     u64::from(shape) | (u64::from(kind) << 32) | ((depth as u64) << 40) | (u64::from(slot) << 48)
+}
+
+/// The head of an `ARRAY_LENGTH` site (no shape: any Array).
+pub(crate) fn array_length_head() -> u64 {
+    head(0, kind::ARRAY_LENGTH, 0, 0)
 }
 
 fn length_flag(key: &PropertyKey) -> u64 {

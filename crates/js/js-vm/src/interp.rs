@@ -3000,6 +3000,9 @@ impl Vm {
                 self.note_compact(fi);
             }
             let h = site.0[0].get();
+            if ic::head_kind(h) == ic::kind::ARRAY_LENGTH && self.array_length_store(o) {
+                return Ok(());
+            }
             let (ob, guard) = self.recv_view(o);
             let head_ok = guard == ic::head_shape(h) && ic::store_ok(h, &ob);
             let pic = if head_ok {
@@ -3045,6 +3048,44 @@ impl Vm {
         }
         let o = self.shapes.prims.val(&self.stack[at]);
         self.set_named_slow(fi, &o, name, site, v)
+    }
+
+    /// `a.length = n` at a site that saw it before (`ARRAY_LENGTH` as a
+    /// store kind), for an Array with a writable `length` and dense
+    /// elements and a Number in the accumulator that is a valid length:
+    /// what `ArraySetLength` does then (dense elements are all
+    /// configurable, so a truncation removes every one). False: nothing
+    /// done, the generic store decides.
+    fn array_length_store(&mut self, o: ObjRef) -> bool {
+        let Some(n) = self.acc.as_number() else {
+            return false;
+        };
+        let len = n as u32;
+        if f64::from(len) != n {
+            return false;
+        }
+        {
+            let ob = self.obj_for_kind(o);
+            if !matches!(
+                ob.kind,
+                ObjectKind::Array {
+                    length_writable: true,
+                    ..
+                }
+            ) || ob.props.dense().is_none()
+            {
+                return false;
+            }
+        }
+        if icstats::on() {
+            icstats::count(C::StoreOwn);
+        }
+        let ob = self.obj_mut(o);
+        ob.props.truncate_elements(len);
+        if let ObjectKind::Array { length, .. } = &mut ob.kind {
+            *length = len;
+        }
+        true
     }
 
     fn get_named_slow(
@@ -3121,6 +3162,17 @@ impl Vm {
                     icstats::slow(why, &key);
                 }
             }
+        }
+        if let Value::Object(obj) = o
+            && filled.is_err()
+            && matches!(&key, PropertyKey::String(n) if n.eq_str("length"))
+            && self.is_live_object(*obj)
+            && matches!(self.obj_for_kind(*obj).kind, ObjectKind::Array { .. })
+        {
+            // An Array's `length`: the site remembers that much, and
+            // `array_length_store` answers the next ones.
+            site.0[0].set(ic::array_length_head());
+            return Ok(());
         }
         if let Value::Object(_) = o
             && ic::head_kind(scratch.0[0].get()) != ic::kind::EMPTY
