@@ -66,12 +66,48 @@ impl Vm {
         {
             return false;
         }
-        if !matches!(self.obj(ap).props.get_data(&self.shapes, key), Some(Value::Object(f)) if f == values)
+        // The two methods, read where the last check found them while the
+        // layouts of both prototypes are the ones it saw (as an inline
+        // cache would: the guard covers keys, positions and kinds).
+        let (app, aipp) = (&self.obj(ap).props, &self.obj(aip).props);
+        let word = |g: u32, slot: u32| u64::from(g) << 32 | u64::from(slot);
+        let c = self.array_iter_cache.get();
+        if crate::icstats::knobs().dict
+            && c[0] == ap.to_bits()
+            && c[1] >> 32 == u64::from(app.ic_guard())
+            && c[2] >> 32 == u64::from(aipp.ic_guard())
         {
+            let is = |v: Option<RawValue>, f: ObjRef| v.and_then(|v| v.as_object()) == Some(f);
+            let hit = is(app.ic_slot_data(c[1] as u32), values)
+                && is(aipp.ic_slot_data(c[2] as u32), next);
+            if crate::icstats::verify() {
+                let found = matches!(app.get_data(&self.shapes, key), Some(Value::Object(f)) if f == values)
+                    && matches!(aipp.get_data(&self.shapes, &self.keys.next), Some(Value::Object(f)) if f == next);
+                assert!(
+                    hit == found,
+                    "oxide-js: the cached check of built-in array iteration disagrees with the lookups"
+                );
+            }
+            return hit;
+        }
+        if !matches!(app.get_data(&self.shapes, key), Some(Value::Object(f)) if f == values) {
             return false;
         }
         let next_key = &self.keys.next;
-        matches!(self.obj(aip).props.get_data(&self.shapes, next_key), Some(Value::Object(f)) if f == next)
+        if !matches!(aipp.get_data(&self.shapes, next_key), Some(Value::Object(f)) if f == next) {
+            return false;
+        }
+        if let (Some(g1), Some(g2)) = (
+            app.ic_guard_assign(&self.shapes),
+            aipp.ic_guard_assign(&self.shapes),
+        ) && let (Some((s1, _)), Some((s2, _))) = (
+            app.ic_find(&self.shapes, key),
+            aipp.ic_find(&self.shapes, next_key),
+        ) {
+            self.array_iter_cache
+                .set([ap.to_bits(), word(g1, s1), word(g2, s2)]);
+        }
+        true
     }
 
     /// A built-in array iterator of kind "values" over `target` (the

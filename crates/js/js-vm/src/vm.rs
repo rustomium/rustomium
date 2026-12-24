@@ -508,6 +508,11 @@ pub struct Vm {
     /// The prototype chains extended inline-cache sites guard on (see
     /// `ic`).
     pub(crate) ic_chains: crate::ic::IcChains,
+    /// Where `Vm::array_iteration_is_builtin` found the two methods it
+    /// checks last time: `Array.prototype` (its bits), then the layout
+    /// guard and position of its `@@iterator`, then those of `next` in
+    /// `%ArrayIteratorPrototype%`. All zero: nothing.
+    pub(crate) array_iter_cache: std::cell::Cell<[u64; 3]>,
     /// The `Symbol.for` registry.
     pub symbol_registry: HashMap<JsStr, Symbol>,
     /// Output of the host `print` function.
@@ -776,6 +781,7 @@ impl Vm {
             mega: Vec::new(),
             keyed_mega: Vec::new(),
             ic_chains: crate::ic::IcChains::default(),
+            array_iter_cache: std::cell::Cell::new([0; 3]),
             symbol_registry: HashMap::new(),
             printed: Vec::new(),
             steps_left: u64::MAX,

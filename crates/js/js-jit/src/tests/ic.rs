@@ -844,6 +844,52 @@ for (var n = 0; n < 3; n++) eq("proxy", setLen(viaProxy, 1), 1);
 }
 
 #[test]
+fn array_iteration_follows_changes_to_its_methods() {
+    ok(r#"
+function sum(a) { var t = 0; for (var v of a) t += v; return t; }
+function spread(a) { return [...a].join(); }
+function first(a) { var [x, y] = a; return x + "/" + y; }
+var a = [1, 2, 3];
+for (var n = 0; n < 60; n++) { eq("for-of", sum(a), 6); eq("spread", spread(a), "1,2,3"); eq("destructuring", first(a), "1/2"); }
+// Unrelated properties on the prototypes change their layouts, not the answer.
+Array.prototype.extra = 1; delete Array.prototype.extra;
+for (var n = 0; n < 3; n++) eq("after an unrelated change", sum(a), 6);
+var AIP = Object.getPrototypeOf([][Symbol.iterator]());
+AIP.extra = 1;
+for (var n = 0; n < 3; n++) eq("after an unrelated change of the iterator prototype", spread(a), "1,2,3");
+delete AIP.extra;
+// A replaced `next`.
+var realNext = AIP.next, calls = 0;
+AIP.next = function () { calls++; return realNext.call(this); };
+for (var n = 0; n < 3; n++) { eq("patched next", sum(a), 6); eq("patched next, spread", spread(a), "1,2,3"); }
+eq("patched next was called", calls, 3 * 8);
+AIP.next = realNext;
+for (var n = 0; n < 3; n++) eq("restored next", sum(a), 6);
+// A replaced `@@iterator`, as a value and as a getter.
+var realIter = Array.prototype[Symbol.iterator];
+Array.prototype[Symbol.iterator] = function* () { yield 10; yield 20; };
+for (var n = 0; n < 3; n++) { eq("patched iterator", sum(a), 30); eq("patched iterator, destructuring", first(a), "10/20"); }
+Array.prototype[Symbol.iterator] = realIter;
+for (var n = 0; n < 3; n++) eq("restored iterator", sum(a), 6);
+var gets = 0;
+Object.defineProperty(Array.prototype, Symbol.iterator, { get() { gets++; return realIter; }, configurable: true });
+for (var n = 0; n < 3; n++) eq("getter", sum(a), 6);
+eq("getter was called", gets, 3);
+Object.defineProperty(Array.prototype, Symbol.iterator, { value: realIter, writable: true, configurable: true });
+for (var n = 0; n < 3; n++) eq("data again", sum(a), 6);
+// An own `@@iterator`, another prototype, a subclass.
+var own = [1, 2]; own[Symbol.iterator] = function* () { yield 5; };
+var other = [1, 2]; Object.setPrototypeOf(other, { [Symbol.iterator]: function* () { yield 7; } });
+class Sub extends Array { *[Symbol.iterator]() { yield 9; } }
+for (var n = 0; n < 3; n++) { eq("own", sum(own), 5); eq("other prototype", sum(other), 7); eq("subclass", sum(Sub.of(1, 2)), 9); eq("plain still", sum(a), 6); }
+delete Array.prototype[Symbol.iterator];
+for (var n = 0; n < 3; n++) eq("deleted", thrown(function () { return sum(a); }), "TypeError");
+Array.prototype[Symbol.iterator] = realIter;
+eq("back", sum(a), 6);
+"#);
+}
+
+#[test]
 fn keyed_access_with_string_keys() {
     ok(r#"
 function get(o, k) { return o[k]; }
