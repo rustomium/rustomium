@@ -768,6 +768,14 @@ pub(crate) fn n_permission(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     Ok(Value::str(state.as_str()))
 }
 
+/// Whether `<script type=speculationrules>` holds a JSON object.
+/// <https://html.spec.whatwg.org/multipage/speculative-loading.html#parse-a-speculation-rule-set-string>
+pub fn check_speculation_rules(text: &str) -> Result<(), String> {
+    serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(text)
+        .map(drop)
+        .map_err(|e| e.to_string())
+}
+
 /// Whose cookies the running script's document has: those of the page the
 /// user visits (`top`, or `same`: a frame of its site), or, in a frame of
 /// another site (`third`), only the partitioned ones; `opaque`: none.

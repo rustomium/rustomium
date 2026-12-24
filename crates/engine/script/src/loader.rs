@@ -1692,6 +1692,12 @@ fn script_kind(dom: &Dom, el: NodeId) -> Option<bool> {
     is_classic_script(dom, el).then_some(false)
 }
 
+/// <https://html.spec.whatwg.org/multipage/speculative-loading.html>
+fn speculation_rules(dom: &Dom, el: NodeId) -> bool {
+    dom.get_attribute(el, "type")
+        .is_some_and(|t| t.trim().eq_ignore_ascii_case("speculationrules"))
+}
+
 fn is_classic_script(dom: &Dom, el: NodeId) -> bool {
     let ty = dom.get_attribute(el, "type");
     let lang = dom.get_attribute(el, "language");
@@ -1807,6 +1813,17 @@ fn prepare_script(vm: &mut Vm, s: &Rc<Shared>, el: NodeId, parser_inserted: bool
             integrity_attribute(&dom, el),
         )
     };
+    // (Speculation rules only advise: they are read for their errors, and
+    // nothing is loaded ahead.)
+    if kind.is_none() && src.is_none() && speculation_rules(&s.env.dom.borrow(), el) {
+        if s.env.state.borrow_mut().started_scripts.insert(el)
+            && let Err(e) = rustomium_bindings::browser::check_speculation_rules(&text)
+        {
+            let message = format!("Speculation rules are not a JSON object: {e}");
+            rustomium_bindings::dom::window::console_message(vm, "warn", &message);
+        }
+        return Ok(());
+    }
     // (An import map is one even without text.)
     let Some(kind) = kind.filter(|k| k.is_none() || src.is_some() || !text.is_empty()) else {
         return Ok(());
