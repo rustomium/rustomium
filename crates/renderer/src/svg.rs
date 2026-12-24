@@ -322,8 +322,8 @@ const MAX_FILTER_CACHE: usize = 64;
 /// Most bytes of filter result pixels kept in all (results are images of
 /// up to twice the viewport each).
 const MAX_FILTER_CACHE_BYTES: usize = 64 << 20;
-/// The largest part of a backdrop filtered again alone when it changed (it
-/// is little next to the whole then, and made every frame).
+/// The largest part of what is filtered that is filtered again alone when
+/// it changed (it is little next to the whole then, and made every frame).
 const MAX_REFILTERED_PART: f32 = 0.25;
 
 /// Bytes of the images (pixels) `list` draws, nested lists included.
@@ -352,7 +352,7 @@ struct FilterEntry {
     filters: Arc<[rustomium_style::svg::FilterFunction]>,
     content: DisplayList,
     output: DisplayList,
-    /// The backdrop after small changes, and its result (made from
+    /// The content after small changes, and its result (made from
     /// `output`, see [`Provider::refilter_part`]).
     patched: Option<(DisplayList, DisplayList)>,
     /// [`image_bytes`] of `output`.
@@ -368,6 +368,14 @@ fn filter_cache() -> std::sync::MutexGuard<'static, VecDeque<FilterEntry>> {
 #[cfg(test)]
 pub(crate) fn forget_filter_results() {
     filter_cache().clear();
+}
+
+/// Held by tests that count on the cache of filter results (tests run at
+/// the same time share it).
+#[cfg(test)]
+pub(crate) fn lock_filter_results() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: Mutex<()> = Mutex::new(());
+    LOCK.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Loads `data:` URL images for `<image>` elements.
@@ -921,11 +929,9 @@ impl Provider<'_> {
             document_url: None,
             raster_scale: self.scale,
         };
-        if backdrop
-            && let Some(out) = self.refilter_part(
-                node, &filters, content, border_box, transform, viewport, ids, &options,
-            )
-        {
+        if let Some(out) = self.refilter_part(
+            node, &filters, backdrop, content, border_box, transform, viewport, ids, &options,
+        ) {
             return Some(out);
         }
         let out = if backdrop {
@@ -939,6 +945,7 @@ impl Provider<'_> {
                 border_box,
                 transform,
                 Some(viewport),
+                true,
                 None,
                 &options,
             )?
@@ -985,16 +992,17 @@ impl Provider<'_> {
         Some(out)
     }
 
-    /// The backdrop filter's result for `content` made from the cached one
-    /// of the same element, when only a small part of the backdrop changed
-    /// since (an animation under a dialog's blurred, page-sized overlay):
-    /// the cached result, with that part filtered again over it. `None`
-    /// when everything has to be filtered.
+    /// The filter's result for `content` made from the cached one of the
+    /// same element, when only a small part of the content changed since (an
+    /// animation under a dialog's blurred, page-sized overlay, or inside a
+    /// large element with a shadow): the cached result, with that part
+    /// filtered again over it. `None` when everything has to be filtered.
     #[allow(clippy::too_many_arguments)]
     fn refilter_part(
         &self,
         node: NodeId,
         filters: &Arc<[rustomium_style::svg::FilterFunction]>,
+        backdrop: bool,
         content: &DisplayList,
         border_box: rustomium_gfx::Rect,
         transform: rustomium_gfx::Affine,
@@ -1003,8 +1011,9 @@ impl Provider<'_> {
         options: &RenderOptions<'_>,
     ) -> Option<DisplayList> {
         use rustomium_gfx::{Difference, Rect};
-        let reach =
-            rustomium_svg::partial_filter_reach(filters, border_box, transform, self.scale)?;
+        let reach = rustomium_svg::partial_filter_reach(
+            filters, border_box, transform, self.scale, backdrop,
+        )?;
         let is_base = |e: &FilterEntry| {
             e.node == node
                 && e.version == 0
@@ -1032,7 +1041,16 @@ impl Provider<'_> {
             found
         };
         let inflate = |r: Rect, by: f32| Rect::new(r.x0 - by, r.y0 - by, r.x1 + by, r.y1 + by);
-        let changed = match rustomium_gfx::difference(&old, content, inflate(border_box, reach)) {
+        // Where the content matters, and where it is filtered now. (An
+        // element's own content may be anywhere.)
+        const EVERYWHERE: Rect = Rect::new(-1e7, -1e7, 1e7, 1e7);
+        let (read, whole) = if backdrop {
+            let r = inflate(border_box, reach);
+            (r, r)
+        } else {
+            (EVERYWHERE, rustomium_svg::list_bounds(&base)?)
+        };
+        let changed = match rustomium_gfx::difference(&old, content, read) {
             Difference::Anywhere => return None,
             Difference::Within(r) if r.is_empty() => return Some(base),
             Difference::Within(r) => r,
@@ -1069,11 +1087,11 @@ impl Provider<'_> {
         let area = |r: Rect| r.width() * r.height();
         // (The pixels filtered: what the parts read around them, too.)
         let filtered: f32 = parts.iter().map(|&p| area(inflate(p, reach))).sum();
-        if filtered.is_nan() || filtered > area(inflate(border_box, reach)) * MAX_REFILTERED_PART {
+        if filtered.is_nan() || filtered > area(whole) * MAX_REFILTERED_PART {
             return None;
         }
         // The old result around the parts, the new ones in them.
-        let mut around = rustomium_gfx::Path::rect(inflate(border_box, reach + 2.0));
+        let mut around = rustomium_gfx::Path::rect(inflate(whole, 2.0));
         for part in &parts {
             around.extend(&rustomium_gfx::Path::rect(*part));
         }
@@ -1095,6 +1113,7 @@ impl Provider<'_> {
                 border_box,
                 transform,
                 Some(viewport),
+                backdrop,
                 Some(part),
                 options,
             )?;

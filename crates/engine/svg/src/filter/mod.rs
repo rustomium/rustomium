@@ -311,7 +311,7 @@ impl Renderer<'_> {
     /// `backdrop-filter` when `backdrop`: `content` is then clipped to the
     /// border box and its mirror images around it, and the filter region
     /// keeps to that, see [`backdrop_clip`]). `part` (in the coordinates of
-    /// `border_box`): the part of a backdrop's result that is needed.
+    /// `border_box`): the part of the result that is needed.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn filter_html_with(
         &mut self,
@@ -344,26 +344,22 @@ impl Renderer<'_> {
         }
         local.pop();
         let bbox = (w > 0.0 && h > 0.0).then(|| Rect::new(0.0, 0.0, w, h));
-        self.filter_clip = if backdrop {
-            Some(bbox.map_or(Rect::new(0.0, 0.0, 0.0, 0.0), |b| {
-                let clip = backdrop_clip(b, filters);
-                match part {
-                    Some(p) => {
-                        // What the filters read around the part, too.
-                        let reach = reach(filters);
-                        let p = Rect::new(
-                            p.x0 - border_box.x0,
-                            p.y0 - border_box.y0,
-                            p.x1 - border_box.x0,
-                            p.y1 - border_box.y0,
-                        );
-                        clip.intersect(&p.inflate(reach, reach))
-                    }
-                    None => clip,
-                }
-            }))
-        } else {
-            None
+        let clip = backdrop
+            .then(|| bbox.map_or(Rect::new(0.0, 0.0, 0.0, 0.0), |b| backdrop_clip(b, filters)));
+        let part = part.map(|p| {
+            // What the filters read around the part, too.
+            let reach = reach(filters);
+            Rect::new(
+                p.x0 - border_box.x0,
+                p.y0 - border_box.y0,
+                p.x1 - border_box.x0,
+                p.y1 - border_box.y0,
+            )
+            .inflate(reach, reach)
+        });
+        self.filter_clip = match (clip, part) {
+            (Some(c), Some(p)) => Some(c.intersect(&p)),
+            (c, p) => c.or(p),
         };
         self.list
             .push_transform(Affine::translate(border_box.x0, border_box.y0));
@@ -1348,7 +1344,7 @@ fn fe_convolve(e: &ElementData, src: &Buffer, edges: IRect, sub: IRect) -> Buffe
 }
 
 /// Whether a filter function leaves its input unchanged.
-fn is_identity(f: &FilterFunction) -> bool {
+pub(crate) fn is_identity(f: &FilterFunction) -> bool {
     match *f {
         FilterFunction::Url(_) => false,
         FilterFunction::Blur(s) => s <= 0.0,
@@ -1404,20 +1400,25 @@ pub(crate) fn reach(filters: &[FilterFunction]) -> f32 {
         .sum()
 }
 
-/// Whether a filter over `border_box` is rasterized at full resolution,
-/// on the device pixel grid: a part filtered alone then has the pixels of
-/// the whole.
-pub(crate) fn on_device_grid(
+/// Whether the backdrop filter of a box `border_box` is rasterized at full
+/// resolution (another filter over that region would be).
+pub(crate) fn at_full_resolution(
     border_box: Rect,
     filters: &[FilterFunction],
     ctm: Affine,
     raster_scale: f32,
 ) -> bool {
-    let [_, b, c, ..] = ctm.0;
-    let r = backdrop_clip(border_box, filters);
     // (Two pixels: `Grid::new` rounds the region out.)
-    let r = r.inflate(2.0, 2.0);
-    b.abs() < 1e-9 && c.abs() < 1e-9 && !Grid::too_large(r, ctm, raster_scale)
+    let r = backdrop_clip(border_box, filters).inflate(2.0, 2.0);
+    !Grid::too_large(r, ctm, raster_scale)
+}
+
+/// Whether filters under `ctm` are rasterized on the device pixel grid (at
+/// full resolution, a part filtered alone then has the pixels of the
+/// whole).
+pub(crate) fn on_device_grid(ctm: Affine) -> bool {
+    let [_, b, c, ..] = ctm.0;
+    b.abs() < 1e-9 && c.abs() < 1e-9
 }
 
 /// Applies a CSS filter function (in sRGB) to `src`.

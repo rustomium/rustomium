@@ -34,8 +34,8 @@ pub(crate) fn blend(m: BlendMode) -> GBlend {
 /// How `items` (balanced) blend a group that is not normal with what is
 /// drawn before them: through a `PushBlend` that only transforms, scroll
 /// groups and clips enclose (an opacity, mask or blend group around it is
-/// the group it blends in). `Some(true)` when a clip encloses it (the
-/// encoder draws what is under such a clip again inside it). The
+/// the group it blends in). `Some(true)` when a clip encloses it (clips
+/// do not isolate: it still blends with what is under the clip). The
 /// stacking context whose content they are must then be an isolated
 /// group of its own.
 pub(crate) fn blends_at_top(items: &[DisplayItem]) -> Option<bool> {

@@ -295,8 +295,8 @@ pub fn filter_html(
 }
 
 /// [`filter_html`] with the filter functions `filters` instead of `node`'s
-/// `filter` (its `backdrop-filter`, run on its backdrop `content`), or
-/// only the `part` of it (in document coordinates) that is needed: what is
+/// `filter` (its `backdrop-filter`, run on its backdrop `content`, when
+/// `backdrop`), or only the `part` of it (in document coordinates) that is needed: what is
 /// drawn outside the part is then wrong, to be clipped away.
 #[allow(clippy::too_many_arguments)]
 pub fn filter_html_with(
@@ -309,29 +309,42 @@ pub fn filter_html_with(
     border_box: rustomium_gfx::Rect,
     transform: rustomium_gfx::Affine,
     visible: Option<rustomium_gfx::Rect>,
+    backdrop: bool,
     part: Option<rustomium_gfx::Rect>,
     options: &RenderOptions<'_>,
 ) -> Option<(DisplayList, bool)> {
     let mut r = render::Renderer::new(dom, styles, ids, options);
     r.filter_limit = visible;
-    let out = r.filter_html_with(node, filters, content, border_box, transform, true, part)?;
+    let out = r.filter_html_with(
+        node, filters, content, border_box, transform, backdrop, part,
+    )?;
     Some((out, r.filter_limited))
 }
 
 /// How far around a pixel `filters` read, in the units of the element, if
-/// a part of a backdrop filtered alone gives the same pixels as the whole
-/// (see [`filter_html_with`]); `None` if it may not (`url()` filters, a
-/// rotated element, a raster at a reduced resolution).
+/// a part filtered alone gives the same pixels as the whole (see
+/// [`filter_html_with`]), which for a `filter` that is no `backdrop` must be
+/// at full resolution; `None` if it may not (`url()` filters, a rotated
+/// element, a backdrop at a reduced resolution), or nothing is filtered.
 pub fn partial_filter_reach(
     filters: &[rustomium_style::svg::FilterFunction],
     border_box: rustomium_gfx::Rect,
     transform: rustomium_gfx::Affine,
     raster_scale: f32,
+    backdrop: bool,
 ) -> Option<f32> {
     let url = |f| matches!(f, &rustomium_style::svg::FilterFunction::Url(_));
     (!filters.iter().any(url)
-        && filter::on_device_grid(border_box, filters, transform, raster_scale))
+        && !filters.iter().all(filter::is_identity)
+        && filter::on_device_grid(transform)
+        && (!backdrop || filter::at_full_resolution(border_box, filters, transform, raster_scale)))
     .then(|| filter::reach(filters))
+}
+
+/// The bounds of what `list` draws (approximate, clips left out); `None`
+/// if nothing.
+pub fn list_bounds(list: &DisplayList) -> Option<rustomium_gfx::Rect> {
+    filter::list_bounds(list)
 }
 
 /// The length of a path (`SVGGeometryElement.getTotalLength()`).
