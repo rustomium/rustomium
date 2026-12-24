@@ -2239,8 +2239,10 @@ impl Engine {
                 ..options
             };
             let fresh = rustomium_paint::paint_with_options(tree, options);
-            self.check
-                .report_paint(dom, rustomium_paint::first_difference(&list, &fresh));
+            let size = tree.document_size();
+            let difference = rustomium_paint::first_difference(&list, &fresh)
+                .filter(|_| !crate::style_check::look_alike(&list, &fresh, size));
+            self.check.report_paint(dom, difference);
         }
         crate::selection::paint_caret(
             &mut self.selection,

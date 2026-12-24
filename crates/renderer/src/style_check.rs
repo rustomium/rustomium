@@ -78,6 +78,26 @@ pub(crate) fn paint_enabled() -> bool {
     *ON || forced()
 }
 
+/// Whether two display lists that differ draw the same on a page of `size`
+/// (what a filter made of an element depends on which parts of it changed
+/// since it was last filtered as a whole, see `crate::svg`). Pages too large
+/// to draw here count as different.
+pub(crate) fn look_alike(
+    a: &rustomium_gfx::DisplayList,
+    b: &rustomium_gfx::DisplayList,
+    size: rustomium_layout::Size,
+) -> bool {
+    let (w, h) = (size.width.ceil(), size.height.ceil());
+    if !(w >= 1.0 && h >= 1.0 && w <= 16384.0 && h <= 16384.0 && w * h <= 6.4e7) {
+        return false;
+    }
+    let mut cpu = rustomium_gfx::CpuRenderer::new();
+    let mut draw = |list| cpu.render(list, w as u32, h as u32, 1.0, rustomium_gfx::Color::WHITE);
+    let (a, b) = (draw(a), draw(b));
+    // (Rounding, of the filter and of what is drawn with its result.)
+    a.data.iter().zip(&b.data).all(|(a, b)| a.abs_diff(*b) <= 2)
+}
+
 /// Whether kept and incremental layouts are verified
 /// (`RUSTOMIUM_VERIFY_LAYOUT`).
 pub(crate) fn layout_enabled() -> bool {
