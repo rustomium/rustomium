@@ -320,14 +320,21 @@ pub(crate) fn deliver_fallback(
     };
     let events = match result.take() {
         Some(Ok(mut r)) => {
+            let begun = env
+                .net_streams
+                .borrow_mut()
+                .map
+                .get_mut(&id)
+                .and_then(|e| e.begun.take());
+            if let Some(b) = begun {
+                b.answered(&env, &mut r);
+            }
             let body = std::mem::take(&mut r.body);
             let opaque = matches!(r.kind.as_str(), "opaque" | "opaqueredirect");
-            let timing = r.timing.take();
             let mut v = vec![StreamEvent::Head(r)];
             if !body.is_empty() && !opaque {
                 v.push(StreamEvent::Chunk(body));
             }
-            v.extend(timing.map(StreamEvent::Timing));
             v.push(StreamEvent::End);
             v
         }

@@ -232,6 +232,9 @@ pub struct LoopState {
     /// The windows with a style sheet whose response their scripts may not
     /// read: what it loads is a secret.
     pub opaque_sheets: std::collections::HashSet<oxide_js::vm::RealmId>,
+    /// The `<link>` and `<style>` elements that scripts inserted: they do
+    /// not block rendering unless they ask to.
+    pub scripted_sheets: std::collections::HashSet<NodeId>,
     /// A frame is being navigated by the attributes of its element: the
     /// document around it gets a Resource Timing entry.
     pub frame_attributes: bool,

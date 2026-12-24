@@ -2298,7 +2298,7 @@ impl Document {
                     let key = self.key();
                     let in_head = self.with_page(|p| {
                         let dom = p.env().dom.borrow();
-                        rustomium_bindings::loadtiming::blocks_rendering(&dom, node, true)
+                        rustomium_bindings::loadtiming::sheet_blocks_rendering(p.env(), &dom, node)
                     });
                     let blocks = blocking && in_head == Some(true);
                     self.timed.insert(key, (doc, "link", blocks));
@@ -2531,7 +2531,9 @@ impl Document {
     /// Starts fetches for the CSS images used by the last layout (see
     /// [`crate::css_images`]).
     pub(crate) fn discover_css_images(&mut self) -> Vec<ResourceRequest> {
-        let wanted = self.engine.borrow_mut().take_wanted_css_images();
+        let mut wanted = self.engine.borrow_mut().take_wanted_css_images();
+        // (`url()` is no image, not the document itself.)
+        wanted.retain(|(_, url)| !url.trim().is_empty());
         if wanted.is_empty() {
             return Vec::new();
         }
@@ -2714,6 +2716,7 @@ impl Document {
                 if depth < MAX_IMPORT_DEPTH {
                     for (index, import) in sheet.imports.iter().enumerate() {
                         if !import.supports
+                            || import.url.trim().is_empty()
                             || self.sheet_counts.get(&doc).copied().unwrap_or(0) >= MAX_STYLESHEETS
                         {
                             continue;

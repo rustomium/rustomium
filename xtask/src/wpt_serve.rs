@@ -1763,8 +1763,13 @@ impl WptView {
                     sheets.styles.insert(text.clone());
                     let media = e.attribute("media").unwrap_or("").trim();
                     let blocks = matches!(media, "" | "all" | "screen");
-                    self.sheet_blocks
-                        .set(blocks && loadtiming::blocks_rendering(dom, n, true));
+                    let env = self.env.borrow().upgrade();
+                    self.sheet_blocks.set(
+                        blocks
+                            && env.is_some_and(|env| {
+                                loadtiming::sheet_blocks_rendering(&env, dom, n)
+                            }),
+                    );
                     if let Some(sheet) = self.load_sheet(document, &base, Some(&text), 0, faces) {
                         self.layout.set_style_element_sheet(&text, Arc::new(sheet));
                     }
@@ -1817,7 +1822,7 @@ impl WptView {
         let shared = served.is_some() && cors != CorsSetting::NoCors;
         let media = dom.get_attribute(link, "media").unwrap_or("").trim();
         let blocks = matches!(media.to_ascii_lowercase().as_str(), "" | "all" | "screen");
-        let blocks = blocks && loadtiming::blocks_rendering(dom, link, true);
+        let blocks = blocks && loadtiming::sheet_blocks_rendering(&env, dom, link);
         self.sheet_blocks.set(blocks);
         self.timed_as(document, "link", true, blocks, shared);
         Some(sheet_text(&served?))
@@ -1948,7 +1953,7 @@ impl WptView {
                 .imports
                 .iter()
                 .enumerate()
-                .filter(|(_, i)| i.supports)
+                .filter(|(_, i)| i.supports && !i.url.trim().is_empty())
                 .filter_map(|(index, i)| Some((index, base.join(i.url.trim()).ok()?.href())))
                 .collect();
             for (index, u) in imports {

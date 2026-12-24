@@ -2273,11 +2273,7 @@ fn n_net_sync(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
         None => Err("network requests are not available".into()),
     };
     match &mut result {
-        Ok(r) => {
-            if let Some(t) = r.timing.take() {
-                begun.ended(&env(vm), Some(*t));
-            }
-        }
+        Ok(r) => begun.answered(&env(vm), r),
         Err(_) => begun.ended(&env(vm), None),
     }
     match result {
@@ -2366,11 +2362,7 @@ pub fn deliver_net_response(
     let mut result = result;
     if let Some(begun) = begun {
         match &mut result {
-            Ok(r) => {
-                if let Some(t) = r.timing.take() {
-                    begun.ended(&env, Some(*t));
-                }
-            }
+            Ok(r) => begun.answered(&env, r),
             Err(_) => begun.ended(&env, None),
         }
     }

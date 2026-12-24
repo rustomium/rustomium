@@ -75,6 +75,7 @@ fn after_insert(vm: &mut Vm, nodes: &[NodeId]) -> JsResult<()> {
             crate::frames::connect_frames_in(vm, n);
         }
     }
+    let mut sheets = Vec::new();
     let scripts: Vec<NodeId> = with_dom(vm, |d| {
         let mut out = Vec::new();
         for &n in nodes {
@@ -93,11 +94,16 @@ fn after_insert(vm: &mut Vm, nodes: &[NodeId]) -> JsResult<()> {
             for x in d.descendants(n) {
                 if is_script(d, x) {
                     out.push(x);
+                } else if d.is_html_element(x, "link") || d.is_html_element(x, "style") {
+                    sheets.push(x);
                 }
             }
         }
         out
     });
+    if !sheets.is_empty() {
+        env(vm).state.borrow_mut().scripted_sheets.extend(sheets);
+    }
     if scripts.is_empty() {
         return Ok(());
     }

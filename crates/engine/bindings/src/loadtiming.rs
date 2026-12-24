@@ -94,6 +94,29 @@ impl Started {
         }
     }
 
+    /// It was answered by `response`, whose timing the entry takes. (One
+    /// without a timing came from no network: a service worker's.)
+    pub fn answered(self, env: &Env, response: &mut crate::view::NetResponse) {
+        let timing = response.timing.take().map_or_else(
+            || {
+                let of_type = response
+                    .headers
+                    .iter()
+                    .find(|(k, _)| k.eq_ignore_ascii_case("content-type"));
+                answered_by_worker(
+                    &self.url,
+                    self.at,
+                    response.status,
+                    of_type.map(|(_, v)| v.clone()).unwrap_or_default(),
+                    response.body.len() as u64,
+                    matches!(response.kind.as_str(), "opaque" | "opaqueredirect"),
+                )
+            },
+            |t| *t,
+        );
+        self.ended(env, Some(timing));
+    }
+
     /// It ended: queues its entry (a failure has no timing).
     pub fn ended(self, env: &Env, timing: Option<LoadTiming>) {
         let timing = timing.unwrap_or_else(|| failed(&self.url, self.at));
@@ -215,6 +238,16 @@ pub fn initiator_of(env: &Env, element: NodeId) -> &'static str {
         .find(|n| Some(**n) == name)
         .copied()
         .unwrap_or("other")
+}
+
+/// Whether the style sheet of `el` blocks rendering in its document.
+pub fn sheet_blocks_rendering(env: &Env, dom: &rustomium_dom::Dom, el: NodeId) -> bool {
+    // (A layout query may come while the state is in use.)
+    let scripted = env
+        .state
+        .try_borrow()
+        .is_ok_and(|s| s.scripted_sheets.contains(&el));
+    blocks_rendering(dom, el, !scripted)
 }
 
 /// Whether the resource of `el` (a script or a style sheet) blocks

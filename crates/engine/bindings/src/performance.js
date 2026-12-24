@@ -423,13 +423,14 @@
     observe(options) {
       const st = O.get(this);
       if (!st) throw new TypeError('Illegal invocation');
-      N.flushLoads();
       if (options !== undefined && options !== null && typeof options !== 'object' && typeof options !== 'function') {
         throw new TypeError("Failed to execute 'observe' on 'PerformanceObserver': The provided value is not of type 'PerformanceObserverInit'.");
       }
       const o = options == null ? {} : options;
       // Dictionary members in lexicographic order.
       const buffered = o.buffered === undefined ? undefined : !!o.buffered;
+      // (What loaded in this task is news to an observer.)
+      if (buffered) N.flushLoads();
       const threshold = o.durationThreshold === undefined ? undefined : Number(o.durationThreshold);
       let entryTypes;
       if (o.entryTypes !== undefined) {
