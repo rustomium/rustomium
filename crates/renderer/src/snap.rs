@@ -237,10 +237,15 @@ pub(crate) fn snap_position(
 ) -> (f64, f64) {
     let mut engine = engine.borrow_mut();
     let (x, y) = (x as f32, y as f32);
-    let (x, y) = match (node, intent(snap)) {
-        (None, _) => engine.document_scroll_target(dom, document, x, y, snap),
-        (Some(n), Some(i)) => engine.snap_position(dom, document, Some(n), x, y, i),
-        (Some(_), None) => (x, y),
+    let (x, y) = match node {
+        None => engine.document_scroll_target(dom, document, x, y, snap),
+        Some(n) => {
+            let (x, y) = match intent(snap) {
+                Some(i) => engine.snap_position(dom, document, node, x, y, i),
+                None => (x, y),
+            };
+            engine.clamp_element_scroll(dom, document, n, x, y)
+        }
     };
     (f64::from(x), f64::from(y))
 }

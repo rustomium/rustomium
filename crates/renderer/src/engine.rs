@@ -2008,6 +2008,41 @@ impl Engine {
         true
     }
 
+    /// Where a scroll of `node` to `(x, y)` (in its unzoomed CSS px, as
+    /// scripts give it) ends: within its scroll range, and at the start for
+    /// a box that has nothing to scroll.
+    pub(crate) fn clamp_element_scroll(
+        &mut self,
+        dom: &Dom,
+        document: NodeId,
+        node: NodeId,
+        x: f32,
+        y: f32,
+    ) -> (f32, f32) {
+        if !dom.contains(node) {
+            return (0.0, 0.0);
+        }
+        let doc = dom.node_document(node);
+        if doc != document
+            && let Some((engine, _)) = self.frame_engine(dom, document, doc)
+        {
+            return engine.clamp_element_scroll(dom, doc, node, x, y);
+        }
+        let zoom = self.effective_zoom(node) as f32;
+        let max = rustomium_layout::scroll_containers(self.ensure_layout(dom, document))
+            .into_iter()
+            .find(|c| c.node == node)
+            .map_or((0.0, 0.0), |c| c.max);
+        let fix = |v: f32, max: f32| {
+            if v.is_finite() {
+                v.clamp(0.0, max / zoom)
+            } else {
+                0.0
+            }
+        };
+        (fix(x, max.0), fix(y, max.1))
+    }
+
     /// Wheel input at a document point over `target` (the element hit
     /// there): scrolls the innermost scroll container among `target`'s
     /// inclusive ancestors whose scrollport contains the point and that

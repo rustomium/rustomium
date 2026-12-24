@@ -293,3 +293,21 @@ fn lazy_images_load_near_the_viewport() {
     assert_eq!(t, "lazy: near=1 margin=1 far=1 hidden=0 eager=1");
     let _ = r.shutdown();
 }
+
+/// `scrollIntoView` counts for each scroll container only what it really
+/// scrolls: a tall `overflow: hidden` box around the page (Discord's
+/// `<main>`) has nothing to scroll and moves nothing.
+#[test]
+fn scroll_into_view_passes_boxes_that_cannot_scroll() {
+    let (r, title) = load(
+        "<!doctype html><style>body{margin:0} div{height:2000px}</style>\
+<main style='overflow:hidden'><div></div><p id=a style='height:100px;margin:0'></p><div></div></main>\
+<section id=s style='overflow:hidden;height:300px'><p id=b style='height:100px;margin:0'></p><div></div></section><div></div>\
+<script>\
+const at = (e, block) => { scrollTo(0, 0); s.scrollTop = 0; e.scrollIntoView({ block }); return scrollY + '/' + s.scrollTop; };\
+document.title = [at(a, 'center'), at(a, 'end'), at(b, 'center'), at(b, 'start')].join();\
+</script>",
+    );
+    assert_eq!(title, "1750/0,1500/0,3850/0,4100/0");
+    drop(r);
+}
