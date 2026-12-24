@@ -639,6 +639,11 @@ pub enum ToRenderer {
     /// Forget the documents kept for Back and Forward (browsing data was
     /// cleared).
     DropKept,
+    /// The tab goes to another site: the document goes, as with a
+    /// navigation in a tab with this history, or is kept for Back and
+    /// Forward with those kept before. Answered with
+    /// [`FromRenderer::Parked`]; a navigation ends it.
+    Park(SessionHistory),
     /// Unload the page and exit.
     Shutdown,
     /// Embedder settings (see [`EmbedderSettings`]).
@@ -1590,6 +1595,12 @@ pub enum FromRenderer {
     MayAskToStay(bool),
     /// The answer to [`ToRenderer::BeforeUnload`]: whether the page asks.
     BeforeUnloadDone(bool),
+    /// After [`ToRenderer::Park`], and whenever it changes until the next
+    /// navigation: how many documents are kept.
+    Parked {
+        /// Their number.
+        documents: u32,
+    },
     /// Page `index` of `count` of print job `job` (see
     /// [`ToRenderer::PrintLayout`]); a page may come in several parts.
     PrintPage {
@@ -2320,6 +2331,7 @@ impl ToRenderer {
             ToRenderer::Pdf(_) => "Pdf",
             ToRenderer::BeforeUnload => "BeforeUnload",
             ToRenderer::DropKept => "DropKept",
+            ToRenderer::Park(_) => "Park",
             ToRenderer::Shutdown => "Shutdown",
             ToRenderer::Embedder { .. } => "Embedder",
             ToRenderer::LoadHtml { .. } => "LoadHtml",
@@ -2361,7 +2373,7 @@ impl Validate for ToRenderer {
             ToRenderer::Navigate { url, .. }
             | ToRenderer::NavigationGuard { url, .. }
             | ToRenderer::Traverse { url, .. } => check_url(url),
-            ToRenderer::SessionHistory(h) => h.check(),
+            ToRenderer::SessionHistory(h) | ToRenderer::Park(h) => h.check(),
             ToRenderer::NavigateHtml { url, html, .. } => {
                 check_url(url)?;
                 if !url.starts_with("rustomium:") || html.len() > 64 * 1024 * 1024 {

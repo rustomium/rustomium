@@ -24,7 +24,7 @@ use crate::protocol::{FromRenderer, HistoryStep, NavigationId, SessionHistory};
 const MAX_KEPT: usize = 6;
 /// ...for this long at most...
 const MAX_AGE: Duration = Duration::from_secs(600);
-/// ...and while the renderer's memory stays below this.
+/// ...and while the memory of the renderer's process stays below this.
 const MAX_MEMORY: usize = 512 << 20;
 
 fn enabled() -> bool {
@@ -64,6 +64,9 @@ pub(super) struct Cache {
     pub(super) screen: u64,
     /// The document being left, as [`Renderer::leave`] decided to keep it.
     leaving: Option<Entry>,
+    /// While only kept documents are here ([`ToRenderer::Park`]): how many
+    /// the browser knows of.
+    parked: Option<Option<usize>>,
 }
 
 impl Renderer {
@@ -145,6 +148,47 @@ impl Renderer {
             });
         } else {
             fonts.clear_web_fonts();
+        }
+    }
+
+    /// The tab goes to another site ([`ToRenderer::Park`]).
+    ///
+    /// [`ToRenderer::Park`]: crate::protocol::ToRenderer::Park
+    pub(super) fn park(&mut self, h: &SessionHistory) {
+        self.navigation_starts();
+        self.pending = None;
+        self.session = None;
+        self.new_generation();
+        self.leave(Some(h));
+        self.new_document_state();
+        self.keep();
+        self.retired = None;
+        self.forget_kept(h);
+        for k in &mut self.cache.kept {
+            if !std::mem::replace(&mut k.trimmed, true) {
+                k.doc.trim_memory(true, true);
+            }
+        }
+        rustomium_alloc::trim();
+        self.cache.parked = Some(None);
+    }
+
+    /// Tells the browser how many documents are kept, while no other is
+    /// shown.
+    pub(super) fn report_parked(&mut self) {
+        let Some(told) = self.cache.parked else {
+            return;
+        };
+        if self.doc.is_some() || self.pending.is_some() {
+            self.cache.parked = None;
+            return;
+        }
+        let now = self.cache.kept.len();
+        if told != Some(now) {
+            self.cache.parked = Some(Some(now));
+            self.send(FromRenderer::Parked {
+                documents: now as u32,
+            });
         }
     }
 
@@ -294,6 +338,10 @@ impl Renderer {
     }
 
     fn limit_kept_memory(&mut self) {
+        // (Renderers that are threads share one heap.)
+        if !self.out.is_out_of_process() {
+            return;
+        }
         while !self.cache.kept.is_empty() {
             let a = rustomium_alloc::stats();
             if a.in_use.iter().sum::<usize>() + a.huge_live <= MAX_MEMORY {

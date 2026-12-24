@@ -591,3 +591,96 @@ fn kept_pages_are_forgotten() {
     drive(&mut tab, |t, tab| t == "keep" && !tab.loading);
     assert_eq!(requests(&log, "/keep"), 2);
 }
+
+/// Back to a page of another site shows it as it was left too, in the
+/// renderer it was in; and so on for each site.
+#[test]
+fn back_to_another_site_shows_the_kept_page() {
+    let (base, log) = server();
+    let other = base.replace("127.0.0.1", "localhost");
+    let mut tab = tab();
+    load(&mut tab, &format!("{base}/keep"), "keep");
+    let first = tab.renderer().expect("a renderer").id();
+    load(&mut tab, &format!("{other}/keep/plain"), "kept plain");
+    let second = tab.renderer().expect("a renderer").id();
+    assert_ne!(first, second);
+    assert_eq!(tab.parked_renderers().count(), 1);
+    std::thread::sleep(Duration::from_millis(300));
+    for shows in 1..=3 {
+        tab.back(0.0);
+        let title = drive(&mut tab, |t, tab| {
+            t.matches("show").count() == shows && !tab.loading
+        });
+        assert!(
+            title.ends_with("hide:true,hidden,visible,show,ran 0,2"),
+            "{title}"
+        );
+        assert_eq!(tab.renderer().expect("a renderer").id(), first);
+        assert_eq!(tab.url, format!("{base}/keep"));
+        assert!(!tab.history.can_go_back() && tab.history.can_go_forward());
+        tab.forward(0.0);
+        drive(&mut tab, |t, tab| t == "kept plain" && !tab.loading);
+        assert_eq!(tab.renderer().expect("a renderer").id(), second);
+        assert_eq!(tab.parked_renderers().count(), 1);
+    }
+    assert_eq!(requests(&log, "/keep"), 1);
+    assert_eq!(requests(&log, "/keep/plain"), 1);
+    // A new page of the first site uses its renderer; the way back from
+    // there leads through both.
+    load(&mut tab, &format!("{base}/keep/look"), "look 1");
+    assert_eq!(tab.renderer().expect("a renderer").id(), first);
+    tab.back(0.0);
+    drive(&mut tab, |t, tab| t == "kept plain" && !tab.loading);
+    tab.back(0.0);
+    drive(&mut tab, |t, _| t.matches("show").count() == 4);
+    tab.go(2, 0.0);
+    drive(&mut tab, |t, tab| t == "look 1" && !tab.loading);
+    assert_eq!(requests(&log, "/keep"), 1);
+    assert_eq!(requests(&log, "/keep/plain"), 1);
+    assert_eq!(requests(&log, "/keep/look"), 1);
+}
+
+/// The renderer of a page that cannot be kept exits, once the page got its
+/// last events; so do those of sites the history lost, and all of them
+/// when browsing data is cleared.
+#[test]
+fn renderers_that_keep_nothing_exit() {
+    let (base, log) = server();
+    let other = base.replace("127.0.0.1", "localhost");
+    let mut tab = tab();
+    load(&mut tab, &format!("{base}/leave"), "leave");
+    load(&mut tab, &format!("{other}/keep/plain"), "kept plain");
+    drive(&mut tab, |_, tab| tab.parked_renderers().count() == 0);
+    wait_for_request(&log, GOING);
+    // The site is no longer in the history.
+    tab.back(0.0);
+    drive(&mut tab, |t, tab| t == "leave" && !tab.loading);
+    assert_eq!(tab.parked_renderers().count(), 1);
+    load(&mut tab, &format!("{base}/plain"), "plain");
+    assert_eq!(tab.parked_renderers().count(), 0);
+    // Cleared data.
+    load(&mut tab, &format!("{base}/keep"), "keep");
+    load(&mut tab, &format!("{other}/keep/plain"), "kept plain");
+    assert_eq!(tab.parked_renderers().count(), 1);
+    tab.cleared = tab.cleared.wrapping_sub(1);
+    tab.back(0.0);
+    drive(&mut tab, |t, tab| t == "keep" && !tab.loading);
+    assert_eq!(requests(&log, "/keep"), 2);
+}
+
+/// A parked renderer that is gone only means that the page is loaded.
+#[test]
+fn a_kept_page_whose_renderer_is_gone_is_loaded() {
+    let (base, log) = server();
+    let other = base.replace("127.0.0.1", "localhost");
+    let mut tab = tab();
+    load(&mut tab, &format!("{base}/keep"), "keep");
+    load(&mut tab, &format!("{other}/keep/plain"), "kept plain");
+    let parked = tab.parked_renderers().next().expect("a parked renderer");
+    parked.send(rustomium_renderer::ToRenderer::Shutdown);
+    drive(&mut tab, |_, tab| tab.parked_renderers().count() == 0);
+    assert_eq!(tab.title, "kept plain");
+    tab.back(0.0);
+    drive(&mut tab, |t, tab| t == "keep" && !tab.loading);
+    assert_eq!(requests(&log, "/keep"), 2);
+}

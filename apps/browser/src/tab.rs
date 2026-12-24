@@ -17,6 +17,7 @@ use crate::history::History;
 use crate::partition::Partition;
 
 mod frames;
+mod kept;
 mod leaving;
 mod printing;
 pub(crate) use frames::tracing as oopif_tracing;
@@ -236,6 +237,8 @@ pub(crate) struct Tab {
     /// The shell's tab id.
     pub(crate) id: u64,
     renderer: Option<RendererHandle>,
+    /// Those of the sites the tab left (see `tab/kept.rs`).
+    parked: Vec<kept::Parked>,
     net: NetClient,
     waker: Option<Waker>,
     options: RendererOptions,
@@ -392,6 +395,7 @@ impl Tab {
         let tab = Tab {
             id,
             renderer: None,
+            parked: Vec::new(),
             net,
             waker,
             options,
@@ -458,8 +462,10 @@ impl Tab {
 
     /// The renderer for documents at `url`: the current one if it serves
     /// that site, else a new one (site isolation: a cross-site navigation
-    /// swaps the renderer process; the old one shuts down in the background).
-    fn renderer_for(&mut self, url: &str) -> Option<&RendererHandle> {
+    /// swaps the renderer process; the old one is parked for Back and
+    /// Forward, or shuts down in the background). `step`: what the
+    /// navigation does to the history.
+    fn renderer_for(&mut self, url: &str, step: HistoryStep) -> Option<&RendererHandle> {
         let lock = SiteLock::for_url_str(url);
         if let Some(net) = crate::process::replace_dead_network(&self.net, self.partition) {
             // The network service was restarted: the renderer's connection
@@ -468,6 +474,7 @@ impl Tab {
             if let Some(old) = self.renderer.take() {
                 retire(old);
             }
+            self.drop_all_parked();
         }
         if self
             .renderer
@@ -475,7 +482,7 @@ impl Tab {
             .is_some_and(|r| r.site_lock() != Some(&lock))
             && let Some(old) = self.renderer.take()
         {
-            retire(old);
+            self.park(old, step);
         }
         // A stuck renderer cannot load anything: start over.
         if self.probe.unresponsive(Instant::now())
@@ -500,6 +507,10 @@ impl Tab {
             // Frames of the previous renderer's document go with it.
             self.retire_all_frames();
             self.main_frame = None;
+            if let Some(r) = self.unpark(&lock) {
+                self.show_renderer(r);
+                return self.renderer.as_ref();
+            }
             match crate::process::spawn_tab_renderer(
                 &self.net,
                 lock,
@@ -524,33 +535,34 @@ impl Tab {
                     }
                     // Cross-site frames in their own processes.
                     self.setup_main_renderer(&r);
-                    r.send(ToRenderer::Resize(self.viewport));
-                    r.send(ToRenderer::Screen(self.screen_info()));
-                    if self.hidden {
-                        r.send(ToRenderer::SetHidden(true));
-                    }
-                    if self.ax_enabled {
-                        r.send(ToRenderer::Accessibility(
-                            rustomium_accessibility::AxRequest::Enable(true),
-                        ));
-                    }
-                    // The permission store's decisions for its site.
-                    self.permissions_sent = crate::profile::permissions_version();
-                    r.send(ToRenderer::Permissions(
-                        crate::page_requests::permissions_for(self.partition, r.site_lock()),
-                    ));
-                    // A new renderer starts unscrolled.
-                    self.last_scroll = (0.0, 0.0);
-                    self.video_players.clear();
-                    self.task_stats = None;
-                    self.renderer = Some(r);
-                    self.renderer_starts += 1;
-                    self.devtools_event(rustomium_devtools::TabEvent::RendererStarted);
+                    self.show_renderer(r);
                 }
                 Err(e) => eprintln!("rustomium: cannot start a renderer: {e}"),
             }
         }
         self.renderer.as_ref()
+    }
+
+    /// Makes `r` the tab's renderer: it learns the tab's state.
+    fn show_renderer(&mut self, r: RendererHandle) {
+        r.send(ToRenderer::Resize(self.viewport));
+        r.send(ToRenderer::Screen(self.screen_info()));
+        r.send(ToRenderer::SetHidden(self.hidden));
+        r.send(ToRenderer::Accessibility(
+            rustomium_accessibility::AxRequest::Enable(self.ax_enabled),
+        ));
+        // The permission store's decisions for its site.
+        self.permissions_sent = crate::profile::permissions_version();
+        r.send(ToRenderer::Permissions(
+            crate::page_requests::permissions_for(self.partition, r.site_lock()),
+        ));
+        // Its next document starts unscrolled.
+        self.last_scroll = (0.0, 0.0);
+        self.video_players.clear();
+        self.task_stats = None;
+        self.renderer = Some(r);
+        self.renderer_starts += 1;
+        self.devtools_event(rustomium_devtools::TabEvent::RendererStarted);
     }
 
     /// Sends to the current renderer (there is none before the first
@@ -672,17 +684,15 @@ impl Tab {
             },
         };
         self.traversing = None;
-        let history = self.history.for_navigation(
-            url,
-            match action {
-                NavAction::Push => HistoryStep::Push,
-                NavAction::Replace => HistoryStep::Replace,
-                NavAction::Reload => HistoryStep::Reload,
-                NavAction::GoTo(i) => HistoryStep::Traverse(i as u32),
-            },
-        );
+        let step = match action {
+            NavAction::Push => HistoryStep::Push,
+            NavAction::Replace => HistoryStep::Replace,
+            NavAction::Reload => HistoryStep::Reload,
+            NavAction::GoTo(i) => HistoryStep::Traverse(i as u32),
+        };
+        let history = self.history.for_navigation(url, step);
         let guard = self.navigation_guard.take().filter(|(u, _)| *u == url);
-        if let Some(r) = self.renderer_for(url) {
+        if let Some(r) = self.renderer_for(url, step) {
             r.send(ToRenderer::SessionHistory(history));
             if let Some((url, csp)) = guard {
                 r.send(ToRenderer::NavigationGuard { url, csp });
@@ -697,6 +707,7 @@ impl Tab {
         let cleared = CLEARED.load(Ordering::Relaxed);
         if std::mem::replace(&mut self.cleared, cleared) != cleared {
             self.send_existing(ToRenderer::DropKept);
+            self.drop_all_parked();
         }
     }
 
@@ -834,14 +845,18 @@ impl Tab {
 
     /// When [`Tab::poll`] must run next to probe the renderer.
     pub(crate) fn next_probe(&self) -> Option<Instant> {
-        self.renderer.as_ref()?;
+        let parked = self.parked_deadline();
+        if self.renderer.is_none() {
+            return parked;
+        }
         let p = &self.probe;
         let due = match p.sent {
             None => p.next.unwrap_or_else(Instant::now),
             Some(sent) => sent + UNRESPONSIVE_AFTER,
         };
         let grace = p.stop_sent.map(|t| t + STOP_GRACE);
-        Some(grace.map_or(due, |g| if g > Instant::now() { g.min(due) } else { due }))
+        let due = grace.map_or(due, |g| if g > Instant::now() { g.min(due) } else { due });
+        Some(parked.map_or(due, |t| t.min(due)))
     }
 
     /// Sends a probe when one is due and updates the unresponsive notice.
@@ -1125,6 +1140,7 @@ impl Tab {
     /// Reads the renderer's messages.
     pub(crate) fn poll(&mut self) -> Vec<TabUpdate> {
         self.forget_cleared();
+        self.poll_parked();
         let mut out = Vec::new();
         while let Some(renderer) = self.renderer.as_ref() {
             let msg = match renderer.try_recv() {
@@ -1250,6 +1266,7 @@ impl Tab {
                     }
                 });
                 if !same_doc {
+                    self.forget_parked_sites();
                     if std::mem::take(&mut self.leaving.may_ask) {
                         out.push(TabUpdate::AsksBeforeClosing(false));
                     }
@@ -1611,6 +1628,8 @@ impl Tab {
                 out.push(TabUpdate::AsksBeforeClosing(may_ask));
             }
             FromRenderer::BeforeUnloadDone(ask) => self.page_answered(ask, out),
+            // (Said before it was used again.)
+            FromRenderer::Parked { .. } => {}
             FromRenderer::DevTools(message) => {
                 self.devtools_event(match message {
                     DevToolsOut::Reply { request, result } => {
@@ -1822,6 +1841,7 @@ impl Tab {
     /// preview): like [`Tab::close`], but the id stays registered.
     pub(crate) fn discard(mut self) {
         self.retire_all_frames();
+        self.drop_all_parked();
         if let Some(r) = self.renderer.take() {
             retire(r);
         }
@@ -1841,6 +1861,7 @@ impl Tab {
     pub(crate) fn close(mut self) {
         crate::partition::tab_closed(self.id);
         self.retire_all_frames();
+        self.drop_all_parked();
         if let Some(r) = self.renderer.take() {
             // The network service stays until the page sent its last
             // requests (a private session ends with its last window).

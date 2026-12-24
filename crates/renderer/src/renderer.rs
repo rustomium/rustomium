@@ -806,7 +806,9 @@ impl Renderer {
 
     /// When the loop must wake up next.
     fn next_deadline(&self) -> Option<Instant> {
-        let doc = self.doc.as_ref()?;
+        let Some(doc) = self.doc.as_ref() else {
+            return self.kept_deadline();
+        };
         let now = Instant::now();
         let mut deadline: Option<Instant> = None;
         let mut at = |t: Instant| deadline = Some(deadline.map_or(t, |d| d.min(t)));
@@ -1037,6 +1039,7 @@ impl Renderer {
             }
             ToRenderer::BeforeUnload => self.before_unload(),
             ToRenderer::DropKept => self.drop_kept(0),
+            ToRenderer::Park(h) => self.park(&h),
             ToRenderer::SessionHistory(h) => self.session = Some(h),
             ToRenderer::Traverse { index, url } => self.traverse(index, url),
             ToRenderer::NavigatePost {
@@ -2826,6 +2829,7 @@ impl Renderer {
         self.accessibility_update();
         self.maybe_trim_memory();
         self.expire_kept();
+        self.report_parked();
     }
 
     /// Runs the memory trim when due, and schedules the next one: after

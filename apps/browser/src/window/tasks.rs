@@ -175,6 +175,10 @@ impl App {
                     tab.end_renderer();
                     return format!("Ended renderer process {pid} (tab \u{201c}{title}\u{201d})");
                 }
+                if let Some(r) = tab.parked_renderers().find(|r| r.pid() == Some(pid)) {
+                    r.terminate();
+                    return format!("Ended renderer process {pid} (kept for Back and Forward)");
+                }
                 if let Some(url) = tab.end_frame_renderer(pid) {
                     return format!("Ended frame renderer process {pid} ({url})");
                 }
@@ -243,6 +247,24 @@ impl App {
                     .map_or(NetSource::None, |c| NetSource::Connections(vec![c.0]));
                 p.can_end = r.pid().is_some();
                 out.push(p);
+                // Those of the sites it left (`tab/kept.rs`).
+                for r in tab.parked_renderers() {
+                    let site = r.site_lock().map_or_else(String::new, ToString::to_string);
+                    let info = TaskTab {
+                        id: tab.id,
+                        title: format!("Back/forward cache: {site}"),
+                        url: site,
+                    };
+                    tabs_of.entry(r.id()).or_default().push(info.clone());
+                    let mut p = ProcessInfo::new(ProcessType::Renderer, r.pid());
+                    p.thread_id = r.id();
+                    p.tabs = vec![info];
+                    p.net = r
+                        .net_connection()
+                        .map_or(NetSource::None, |c| NetSource::Connections(vec![c.0]));
+                    p.can_end = r.pid().is_some();
+                    out.push(p);
+                }
                 // Its out-of-process iframes (docs/design-oopif.md).
                 for (fr, url, stats) in tab.frame_renderers() {
                     let site = fr

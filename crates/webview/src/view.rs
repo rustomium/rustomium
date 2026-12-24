@@ -716,7 +716,9 @@ impl WebView {
             // history of the previous ones.
             FromRenderer::TraverseFailed { .. } | FromRenderer::HistoryEntry(_) => {}
             // Nor does it ask before it leaves a page.
-            FromRenderer::MayAskToStay(_) | FromRenderer::BeforeUnloadDone(_) => {}
+            FromRenderer::MayAskToStay(_)
+            | FromRenderer::BeforeUnloadDone(_)
+            | FromRenderer::Parked { .. } => {}
             FromRenderer::UrlChanged { url, replace } => {
                 if !same_origin(&self.url, &url) {
                     return;
