@@ -413,6 +413,12 @@ fn ensure(vm: &mut Vm, el: NodeId) -> Option<u64> {
     });
     let mut state = MediaElement::new(dom.has_attribute(el, "muted"));
     let _ = state.set_attributes(attributes(&dom, el));
+    // (Not on screen until told.)
+    if dom.is_html_element(el, "video")
+        && crate::view::host_of(vm).is_some_and(|h| h.tells_visible_videos())
+    {
+        let _ = state.set_visible(false, 0.0, &|_| false);
+    }
     let connected = dom.is_connected(el);
     reg.elements.insert(
         el,
@@ -1640,6 +1646,37 @@ fn toggle_fullscreen(vm: &mut Vm, el: NodeId) {
     let w = crate::rt::wrap_node(vm, el);
     if let Err(t) = vm.call(&f, Value::Undefined, &[Value::Object(w)]) {
         let _ = crate::dom::events::report_exception(vm, t);
+    }
+}
+
+/// The videos that play, or wait to, only while they are on screen
+/// (`autoplay` without sound).
+pub fn videos_to_watch(env: &crate::Env) -> Vec<NodeId> {
+    let reg = env.media.borrow();
+    if reg.elements.is_empty() {
+        return Vec::new();
+    }
+    let dom = env.dom.borrow();
+    let watched = |n: NodeId, e: &Entry| {
+        e.state.watches_visibility() && dom.contains(n) && dom.is_html_element(n, "video")
+    };
+    reg.elements
+        .iter()
+        .filter_map(|(&n, e)| watched(n, e).then_some(n))
+        .collect()
+}
+
+/// Which of [`videos_to_watch`] are on screen now.
+pub fn videos_visible(vm: &mut Vm, videos: &[(NodeId, bool)]) {
+    let t = now(vm);
+    for &(el, visible) in videos {
+        let allowed_unmuted = autoplay_allowed(vm, false) || plays_stream(vm, el);
+        let actions = with_state(vm, el, |s| {
+            s.set_visible(visible, t, &|muted| muted || allowed_unmuted)
+        });
+        if let Some(a) = actions.filter(|a| !a.is_empty()) {
+            apply(vm, el, a);
+        }
     }
 }
 

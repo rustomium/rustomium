@@ -1026,6 +1026,12 @@ pub trait ViewHost: std::fmt::Debug {
     fn autoplay_allowed(&self, _origin: &str) -> bool {
         false
     }
+
+    /// Whether the embedder tells which videos are on screen
+    /// ([`crate::media::videos_visible`]).
+    fn tells_visible_videos(&self) -> bool {
+        false
+    }
     /// An `AudioContext` needs an output: the embedder gets a PCM ring
     /// (`channels` interleaved at `sample_rate`) from the browser's audio
     /// service and hands it to `done` (from any thread). Returns an id for

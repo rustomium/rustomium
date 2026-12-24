@@ -104,6 +104,28 @@ a.addEventListener('ended', () => {{\
             .into_bytes(),
         ),
         (
+            "/onscreen",
+            "text/html",
+            "<!doctype html><title>start</title><style>body{margin:0}\
+video{display:block;width:300px;height:200px} div{height:3000px}</style>\
+<video id=a src=/long.wav autoplay muted loop></video><div></div>\
+<video id=b src=/long.wav autoplay muted loop></video>\
+<video id=c src=/long.wav muted loop></video>\
+<script>\
+c.play();\
+const now = () => [a, b, c].map((v) => v.paused ? 'paused' : 'playing').join();\
+let step = 0;\
+setInterval(() => {\
+  if ([a, b, c].some((v) => v.readyState < 4)) return;\
+  if (step === 0 && !a.paused) { step = 1; setTimeout(() => {\
+    document.title = 'top|' + now(); step = 2; scrollTo(0, 3000); }, 300); }\
+  if (step === 2 && !b.paused && a.paused) { step = 3; document.title = 'down|' + now(); scrollTo(0, 0); }\
+  if (step === 3 && !a.paused && b.paused) { step = 4; document.title = 'back|' + now(); }\
+}, 20);\
+</script>"
+                .into(),
+        ),
+        (
             "/policy",
             "text/html",
             format!(
@@ -431,6 +453,19 @@ fn muted_autoplay_plays_to_the_end_with_the_standard_events() {
         ["true", "true", "0.6", "0.6", "4", "1"],
         "{title}"
     );
+    t.host.shutdown();
+}
+
+/// Videos with `autoplay` and no sound play only while they are on screen;
+/// one a script started goes on.
+#[test]
+fn muted_videos_autoplay_only_on_screen() {
+    let base = server();
+    let t = tab();
+    t.load(1, &format!("{base}/onscreen"));
+    assert_eq!(t.title("top|"), "top|playing,paused,playing");
+    assert_eq!(t.title("down|"), "down|paused,playing,playing");
+    assert_eq!(t.title("back|"), "back|playing,paused,playing");
     t.host.shutdown();
 }
 

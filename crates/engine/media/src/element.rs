@@ -229,6 +229,12 @@ pub struct MediaElement {
     default_start: f64,
     at_end: bool,
     can_autoplay: bool,
+    /// The element is on screen, or nobody tells (see
+    /// [`MediaElement::set_visible`]).
+    visible: bool,
+    /// It plays because of `autoplay` alone, and may only as long as it is
+    /// muted and on screen.
+    plays_while_visible: bool,
     pending_play: Vec<u64>,
     load: u64,
     mode: Option<Mode>,
@@ -430,6 +436,8 @@ impl MediaElement {
             default_start: 0.0,
             at_end: false,
             can_autoplay: true,
+            visible: true,
+            plays_while_visible: false,
             pending_play: Vec::new(),
             load: 0,
             mode: None,
@@ -705,6 +713,7 @@ impl MediaElement {
         }
         self.error = None;
         self.can_autoplay = true;
+        self.plays_while_visible = false;
         self.playing_sent = false;
         self.deferred = None;
         self.mode = None;
@@ -911,6 +920,7 @@ impl MediaElement {
             }
         }
         self.can_autoplay = false;
+        self.plays_while_visible = false;
     }
 
     fn notify_playing(&mut self, out: &mut Vec<Action>) {
@@ -934,6 +944,7 @@ impl MediaElement {
 
     fn internal_pause(&mut self, out: &mut Vec<Action>, now: f64) {
         self.can_autoplay = false;
+        self.plays_while_visible = false;
         if !self.paused {
             self.position = self.current_time(now);
             self.end_play_range(now);
@@ -1314,22 +1325,74 @@ impl MediaElement {
             }
         }
         if state == ReadyState::EnoughData {
-            if self.paused
-                && self.can_autoplay
-                && self.attrs.autoplay
-                && autoplay_allowed(self.muted || self.volume == 0.0)
-            {
-                self.paused = false;
-                self.show_poster = false;
-                self.play_start = Some(self.current_time(now));
-                Self::fire(out, "play");
-                self.notify_playing(out);
-                self.playing_sent = true;
-                out.push(Action::Send(Command::Play));
-                self.can_autoplay = false;
-            }
+            self.autoplay(out, now, autoplay_allowed);
             Self::fire(out, "canplaythrough");
         }
+    }
+
+    /// Starts an element with `autoplay` whose data is there, if the policy
+    /// allows it. What may play only because it is muted plays only while
+    /// it is on screen, as in Chrome.
+    fn autoplay(
+        &mut self,
+        out: &mut Vec<Action>,
+        now: f64,
+        autoplay_allowed: &dyn Fn(bool) -> bool,
+    ) {
+        if !(self.paused && self.can_autoplay && self.attrs.autoplay) {
+            return;
+        }
+        let always = autoplay_allowed(false);
+        if !always && !(self.visible && self.silent() && autoplay_allowed(true)) {
+            return;
+        }
+        self.paused = false;
+        self.show_poster = false;
+        self.play_start = Some(self.current_time(now));
+        Self::fire(out, "play");
+        self.notify_playing(out);
+        self.playing_sent = true;
+        out.push(Action::Send(Command::Play));
+        self.can_autoplay = false;
+        self.plays_while_visible = !always;
+    }
+
+    fn silent(&self) -> bool {
+        self.muted || self.volume == 0.0
+    }
+
+    /// Whether it matters if the element is on screen: it plays, or waits
+    /// to play, because of `autoplay`.
+    pub fn watches_visibility(&self) -> bool {
+        self.attrs.autoplay
+            && self.silent()
+            && if self.paused {
+                self.can_autoplay && self.ready == ReadyState::EnoughData
+            } else {
+                self.plays_while_visible
+            }
+    }
+
+    /// The element came on screen or left it (videos start as not visible
+    /// where that is told): one that plays because of `autoplay` alone
+    /// pauses, and goes on when it is back.
+    pub fn set_visible(
+        &mut self,
+        visible: bool,
+        now: f64,
+        autoplay_allowed: &dyn Fn(bool) -> bool,
+    ) -> Vec<Action> {
+        let mut out = Vec::new();
+        self.visible = visible;
+        if visible {
+            if self.ready == ReadyState::EnoughData {
+                self.autoplay(&mut out, now, autoplay_allowed);
+            }
+        } else if self.plays_while_visible && self.silent() && !self.paused {
+            self.internal_pause(&mut out, now);
+            self.can_autoplay = true;
+        }
+        out
     }
 }
 
@@ -1954,6 +2017,64 @@ mod tests {
             &yes,
         );
         assert_eq!(fired(&a), ["durationchange", "loadedmetadata"]);
+    }
+
+    /// A video playing because of `autoplay` alone pauses off screen and
+    /// goes on when it is back; a script's `play()` or `pause()` ends that.
+    #[test]
+    fn muted_autoplay_plays_only_on_screen() {
+        let muted_only = |muted: bool| muted;
+        let video = |policy: &dyn Fn(bool) -> bool| {
+            let mut e = MediaElement::new(true);
+            e.set_attributes(Attributes {
+                autoplay: true,
+                ..Attributes::default()
+            });
+            assert!(e.set_visible(false, 0.0, policy).is_empty());
+            e.load(0.0);
+            e.select(Candidates::Attribute(Some("https://a/x.webm".into())));
+            e.player_event(
+                1,
+                PlayerEvent::Metadata {
+                    duration: 3.0,
+                    seekable: true,
+                    video: Some((320, 240)),
+                },
+                0.0,
+                policy,
+            );
+            assert!(!e.watches_visibility());
+            let event = PlayerEvent::ReadyState(ReadyState::EnoughData);
+            let a = e.player_event(1, event, 0.0, policy);
+            (e, a)
+        };
+        let (mut e, a) = video(&muted_only);
+        assert_eq!(fired(&a), ["loadeddata", "canplay", "canplaythrough"]);
+        assert!(e.paused() && e.watches_visibility() && e.busy());
+        let a = e.set_visible(true, 0.0, &muted_only);
+        assert_eq!(fired(&a), ["play", "playing"]);
+        assert!(sent(&a).contains(&Command::Play) && e.watches_visibility());
+        let a = e.set_visible(false, 0.0, &muted_only);
+        assert_eq!(fired(&a), ["timeupdate", "pause"]);
+        assert!(sent(&a).contains(&Command::Pause) && e.watches_visibility());
+        assert_eq!(
+            fired(&e.set_visible(true, 0.0, &muted_only)),
+            ["play", "playing"]
+        );
+        // With sound turned on, or started by a script, it goes on.
+        e.set_volume(1.0, false);
+        assert!(!e.watches_visibility());
+        assert!(e.set_visible(false, 0.0, &muted_only).is_empty());
+        let (mut e, _) = video(&muted_only);
+        e.play(1, true, 0.0);
+        assert!(!e.watches_visibility());
+        assert!(e.set_visible(false, 0.0, &muted_only).is_empty());
+        // Paused by a script, it stays paused.
+        e.pause(0.0);
+        assert!(e.set_visible(true, 0.0, &muted_only).is_empty() && e.paused());
+        // Where media may play with sound anyway, it need not show.
+        let (e, _) = video(&yes);
+        assert!(!e.paused() && !e.watches_visibility());
     }
 
     #[test]

@@ -1578,6 +1578,20 @@ impl Page {
         });
     }
 
+    /// The videos that play only while they are on screen (see
+    /// [`Self::videos_visible`]).
+    pub fn videos_to_watch(&self) -> Vec<NodeId> {
+        rustomium_bindings::media::videos_to_watch(&self.env)
+    }
+
+    /// Which of the watched videos are on screen now.
+    pub fn videos_visible(&mut self, videos: &[(NodeId, bool)]) {
+        self.guard(|vm, s| {
+            rustomium_bindings::media::videos_visible(vm, videos);
+            loader::microtask_checkpoint(vm, s)
+        });
+    }
+
     /// The players of these media elements are gone (the media process
     /// ended, or no player could be created).
     pub fn media_players_lost(&mut self, elements: &[u64]) {

@@ -1686,9 +1686,49 @@ impl Document {
         !released.is_empty()
     }
 
-    /// Whether lazy images wait (scrolling checks them).
-    pub(crate) fn has_lazy_images(&self) -> bool {
-        !self.lazy_pending.is_empty()
+    /// Whether something waits for its place in the viewport: lazy images,
+    /// or videos that play only on screen (scrolling checks them).
+    pub(crate) fn watches_viewport(&self) -> bool {
+        !self.lazy_pending.is_empty() || !self.watched_videos().is_empty()
+    }
+
+    fn watched_videos(&self) -> Vec<NodeId> {
+        match &self.tree {
+            Tree::Scripted(p) if !p.is_halted() && !self.script_crashed => p.videos_to_watch(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Tells the videos that play only on screen whether they are (in the
+    /// current layout).
+    pub(crate) fn check_videos(&mut self) {
+        self.lazy_check = false;
+        let targets = self.watched_videos();
+        if targets.is_empty() || !self.first_paint_done {
+            return;
+        }
+        self.sync_frames();
+        let shown: Vec<(NodeId, bool)> = {
+            let Some((dom, document)) = self.dom() else {
+                return;
+            };
+            let none = rustomium_bindings::view::MarginLength::default();
+            let query = rustomium_bindings::view::IntersectionQuery {
+                root: rustomium_bindings::view::IntersectionRoot::Implicit,
+                root_margin: [none; 4],
+                scroll_margin: [none; 4],
+                same_origin: vec![true; targets.len()],
+                targets,
+            };
+            let geometry = self
+                .engine
+                .borrow_mut()
+                .intersections(&dom, document, &query);
+            let shown = geometry.iter().map(|g| g.intersection.is_some());
+            query.targets.iter().copied().zip(shown).collect()
+        };
+        self.with_page(|p| p.videos_visible(&shown));
+        self.after_script();
     }
 
     /// Whether the page has intersection or resize observers.

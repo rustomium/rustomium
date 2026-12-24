@@ -966,6 +966,10 @@ impl ViewHost for RendererView {
                 == rustomium_bindings::browser::PermissionState::Granted
     }
 
+    fn tells_visible_videos(&self) -> bool {
+        true
+    }
+
     fn popup_blocked(&self, url: &str) {
         let mut outbox = self.outbox.borrow_mut();
         // A page looping over `window.open()` reports a few.

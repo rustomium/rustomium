@@ -2810,7 +2810,7 @@ impl Renderer {
         if std::mem::take(&mut self.input.scrolled)
             && let Some(doc) = self.doc.as_mut()
         {
-            doc.lazy_check = doc.has_lazy_images();
+            doc.lazy_check = doc.watches_viewport();
             // PDF pages that came near the viewport are rendered by a paint.
             if let Some(pdf) = doc.pdf() {
                 let (sy, vh, scale) = {
@@ -3054,6 +3054,7 @@ impl Renderer {
                 doc.run_intersection_observers();
                 doc.run_timeline();
                 doc.release_lazy_images();
+                doc.check_videos();
                 doc.next_render_at = cadence;
                 self.discover();
             }
@@ -3160,6 +3161,9 @@ impl Renderer {
             // Lazy images that came near the viewport.
             if doc.release_lazy_images() {
                 self.discover();
+            }
+            if let Some(doc) = self.doc.as_mut() {
+                doc.check_videos();
             }
         }
         if let Some(y) = scroll_to {
