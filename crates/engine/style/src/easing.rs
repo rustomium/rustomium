@@ -33,6 +33,37 @@ pub enum EasingFunction {
 }
 
 impl EasingFunction {
+    /// The computed value as CSS text.
+    pub fn to_css(&self) -> String {
+        let n = |v: f32| crate::values::css_number(v);
+        match self {
+            EasingFunction::Linear => "linear".into(),
+            EasingFunction::CubicBezier(a, b, c, d) => {
+                match (*a, *b, *c, *d) {
+                    (0.25, 0.1, 0.25, 1.0) => return "ease".into(),
+                    (0.42, 0.0, 1.0, 1.0) => return "ease-in".into(),
+                    (0.0, 0.0, 0.58, 1.0) => return "ease-out".into(),
+                    (0.42, 0.0, 0.58, 1.0) => return "ease-in-out".into(),
+                    _ => {}
+                }
+                format!("cubic-bezier({}, {}, {}, {})", n(*a), n(*b), n(*c), n(*d))
+            }
+            EasingFunction::Steps(count, at) => match at {
+                StepPosition::JumpStart => format!("steps({count}, start)"),
+                StepPosition::JumpEnd => format!("steps({count})"),
+                StepPosition::JumpNone => format!("steps({count}, jump-none)"),
+                StepPosition::JumpBoth => format!("steps({count}, jump-both)"),
+            },
+            EasingFunction::LinearPoints(points) => {
+                let points: Vec<String> = points
+                    .iter()
+                    .map(|(x, y)| format!("{} {}%", n(*y), n(x * 100.0)))
+                    .collect();
+                format!("linear({})", points.join(", "))
+            }
+        }
+    }
+
     /// `ease`, the initial value of the timing-function properties.
     pub const EASE: EasingFunction = EasingFunction::CubicBezier(0.25, 0.1, 0.25, 1.0);
 

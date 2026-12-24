@@ -250,6 +250,12 @@ pub(crate) struct Engine {
     /// sticky offsets were last computed for (see
     /// [`rustomium_layout::apply_sticky_offsets`]).
     sticky_applied: Option<(u64, u64, (f32, f32))>,
+    /// The same when the progress timelines were sampled (see
+    /// `crate::scroll_timelines`).
+    pub(crate) timelines_sampled: Option<(u64, u64, (f32, f32))>,
+    pub(crate) timeline_names: crate::scroll_timelines::Names,
+    /// The layout they were last sampled after.
+    timelines_checked: Option<u64>,
     /// The areas each snap container (`None`: the viewport) is snapped
     /// to (see [`crate::snap`]).
     pub(crate) snap_targets: HashMap<Option<NodeId>, crate::snap::SnapTargets>,
@@ -590,6 +596,9 @@ impl Engine {
             element_scroll_applied: None,
             element_scroll_left: false,
             sticky_applied: None,
+            timelines_sampled: None,
+            timeline_names: Default::default(),
+            timelines_checked: None,
             no_sticky_layout: None,
             snap_targets: HashMap::new(),
             snap_checked: None,
@@ -1137,6 +1146,27 @@ impl Engine {
 
     /// Restyles and relays out if any input changed; returns the layout.
     pub(crate) fn ensure_layout(&mut self, dom: &Dom, document: NodeId) -> &FragmentTree {
+        self.ensure_layout_scrolled(dom, document);
+        // A frame's new layout moves the timelines that follow it: once
+        // more styles and layout if that changes an effect. (Between
+        // frames, for scripts, they stay where they were.)
+        if self.painting && self.timelines_checked != Some(self.layout_count) {
+            self.timelines_checked = Some(self.layout_count);
+            if self.timelines_moved() && self.sample_timelines(dom, document) {
+                let update = self.timeline.borrow_mut().update();
+                if update.structure_changed || !update.changing.is_empty() {
+                    self.restyle_animated(&update);
+                    self.ensure_layout_scrolled(dom, document);
+                    self.timelines_checked = Some(self.layout_count);
+                }
+            }
+        }
+        self.layout.get_or_insert_with(|| empty_tree(self.viewport))
+    }
+
+    /// [`Engine::ensure_layout`] with the progress timelines where they
+    /// were.
+    fn ensure_layout_scrolled(&mut self, dom: &Dom, document: NodeId) -> &FragmentTree {
         self.ensure_layout_unscrolled(dom, document);
         // Snap containers snap again after a layout.
         if self.snap_checked != Some(self.layout_count) {
@@ -4102,6 +4132,164 @@ fn scroll_origin_end(s: &ComputedValues) -> (bool, bool) {
     (right, bottom)
 }
 
+/// `translate`, `rotate` and `scale`.
+///
+/// <https://drafts.csswg.org/css-transforms-2/#individual-transform-serialization>
+fn serialize_individual_transforms(cv: &ComputedValues, p: &mut impl FnMut(&str, String)) {
+    use rustomium_style::scroll_timeline::LengthText as _;
+    let none = || "none".to_owned();
+    let t = &cv.transforms;
+    p(
+        "translate",
+        t.translate.map_or_else(none, |(x, y, z)| {
+            let mut out = x.text();
+            if z != 0.0 || y != LengthPercentage::ZERO {
+                out = format!("{out} {}", y.text());
+            }
+            if z != 0.0 {
+                out = format!("{out} {}", px(z));
+            }
+            out
+        }),
+    );
+    p(
+        "rotate",
+        t.rotate.map_or_else(none, |r| {
+            let (axis, sign) = match (r.x, r.y, r.z) {
+                (x, y, z) if x == 0.0 && y == 0.0 && z != 0.0 => (String::new(), z),
+                (x, y, z) if y == 0.0 && z == 0.0 && x != 0.0 => ("x ".into(), x),
+                (x, y, z) if x == 0.0 && z == 0.0 && y != 0.0 => ("y ".into(), y),
+                (x, y, z) => (format!("{} {} {} ", num(x), num(y), num(z)), 1.0),
+            };
+            format!("{axis}{}deg", num(r.angle * sign.signum()))
+        }),
+    );
+    p(
+        "scale",
+        t.scale.map_or_else(none, |(x, y, z)| {
+            if z != 1.0 {
+                format!("{} {} {}", num(x), num(y), num(z))
+            } else if x != y {
+                format!("{} {}", num(x), num(y))
+            } else {
+                num(x)
+            }
+        }),
+    );
+}
+
+/// The properties of animations, transitions and progress timelines.
+fn serialize_animations(cv: &ComputedValues, p: &mut impl FnMut(&str, String)) {
+    use rustomium_style::animation::{
+        AUTO_DURATION, AnimationDirection as Dir, AnimationFillMode as Fill,
+        AnimationPlayState as Play, TransitionProperty,
+    };
+    use rustomium_style::scroll_timeline as st;
+    fn list<T>(v: &[T], f: impl Fn(&T) -> String) -> String {
+        v.iter().map(f).collect::<Vec<_>>().join(", ")
+    }
+    let time = |v: &f32| format!("{}s", num(*v));
+    let easing = |e: &rustomium_style::animation::EasingFunction| e.to_css();
+    let a = &cv.animations;
+    // (`auto` reads as 0s for animations of the document's timeline.)
+    let clock = a.timelines.iter().all(|t| *t == st::TimelineRef::Auto);
+    let duration = |v: &f32| match *v {
+        AUTO_DURATION if clock => "0s".into(),
+        AUTO_DURATION => "auto".into(),
+        v => time(&v),
+    };
+    p("animation-name", st::names_css(&a.names));
+    p("animation-duration", list(&a.durations, duration));
+    p("animation-delay", list(&a.delays, time));
+    p(
+        "animation-iteration-count",
+        list(&a.iteration_counts, |v| {
+            if v.is_infinite() {
+                "infinite".into()
+            } else {
+                num(*v)
+            }
+        }),
+    );
+    p(
+        "animation-direction",
+        list(&a.directions, |d| {
+            (match d {
+                Dir::Normal => "normal",
+                Dir::Reverse => "reverse",
+                Dir::Alternate => "alternate",
+                Dir::AlternateReverse => "alternate-reverse",
+            })
+            .into()
+        }),
+    );
+    p(
+        "animation-fill-mode",
+        list(&a.fill_modes, |f| {
+            (match f {
+                Fill::None => "none",
+                Fill::Forwards => "forwards",
+                Fill::Backwards => "backwards",
+                Fill::Both => "both",
+            })
+            .into()
+        }),
+    );
+    p(
+        "animation-play-state",
+        list(&a.play_states, |s| {
+            (match s {
+                Play::Running => "running",
+                Play::Paused => "paused",
+            })
+            .into()
+        }),
+    );
+    p(
+        "animation-timing-function",
+        list(&a.timing_functions, easing),
+    );
+    p("animation-timeline", st::timelines_css(&a.timelines));
+    p(
+        "animation-range-start",
+        st::range_css(&a.range_starts, false),
+    );
+    p("animation-range-end", st::range_css(&a.range_ends, true));
+    p(
+        "animation-range",
+        st::range_shorthand_css(&a.range_starts, &a.range_ends),
+    );
+    p(
+        "transition-property",
+        list(&a.transition_properties, |t| match t {
+            TransitionProperty::None => "none".into(),
+            TransitionProperty::All => "all".into(),
+            TransitionProperty::Named(n, _) => n.to_string(),
+        }),
+    );
+    p("transition-duration", list(&a.transition_durations, time));
+    p("transition-delay", list(&a.transition_delays, time));
+    p(
+        "transition-timing-function",
+        list(&a.transition_timing_functions, easing),
+    );
+    let t = &cv.scroll.timelines;
+    p("scroll-timeline-name", st::names_css(&t.scroll_names));
+    p("scroll-timeline-axis", st::axes_css(&t.scroll_axes));
+    p(
+        "scroll-timeline",
+        st::timeline_shorthand_css::<LengthPercentage>(&t.scroll_names, &t.scroll_axes, None),
+    );
+    p("view-timeline-name", st::names_css(&t.view_names));
+    p("view-timeline-axis", st::axes_css(&t.view_axes));
+    p("view-timeline-inset", st::insets_css(&t.view_insets));
+    p(
+        "view-timeline",
+        st::timeline_shorthand_css(&t.view_names, &t.view_axes, Some(&t.view_insets)),
+    );
+    p("timeline-scope", st::scope_css(&t.scope));
+}
+
 /// The scrolling properties (`scroll-snap-*`, `scroll-padding*`,
 /// `scroll-margin*`, `scroll-behavior`), logical ones by `direction`.
 fn serialize_scroll(cv: &ComputedValues, p: &mut impl FnMut(&str, String)) {
@@ -4323,7 +4511,7 @@ fn common_value(cv: &ComputedValues, name: &str, used: &UsedValues) -> Option<St
         "max-width" => max_size(cv.max_width),
         "max-height" => max_size(cv.max_height),
         "background-color" => cv.background_color_css(),
-        "opacity" => num(cv.opacity),
+        "opacity" => rustomium_style::values::css_number(cv.opacity),
         "zoom" => num(cv.zoom),
         "color" => cv.color_css(),
         "font-family" => font_family(&cv.font.family),
@@ -4436,6 +4624,7 @@ fn serialize_computed(cv: &ComputedValues, used: &UsedValues) -> Vec<(String, St
     p("overscroll-behavior-inline", keyword(&ox));
     p("overscroll-behavior-block", keyword(&oy));
     serialize_scroll(cv, &mut p);
+    serialize_animations(cv, &mut p);
     c("overflow", &mut p);
     for name in ["top", "right", "bottom", "left"] {
         c(name, &mut p);
@@ -4674,6 +4863,7 @@ fn serialize_computed(cv: &ComputedValues, used: &UsedValues) -> Vec<(String, St
         p("grid-column-start", g::serialize_line(&gv.column_start));
         p("grid-column-end", g::serialize_line(&gv.column_end));
         c("transform", &mut p);
+        serialize_individual_transforms(cv, &mut p);
         p(
             "aspect-ratio",
             rustomium_style::transform::serialize_aspect_ratio(cv.aspect_ratio),

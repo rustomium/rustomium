@@ -2605,6 +2605,19 @@ impl ViewHost for WptView {
         self.layout.selection_text(dom, document)
     }
 
+    fn timeline_progress(
+        &self,
+        dom: &Dom,
+        document: NodeId,
+        timeline: rustomium_style::timeline::TimelineSource,
+    ) -> Option<rustomium_style::scroll_timeline::Progress> {
+        self.sync(dom, document);
+        self.layout.timeline_progress(dom, document, timeline)
+    }
+    fn nearest_scroller(&self, dom: &Dom, document: NodeId, node: NodeId) -> Option<NodeId> {
+        self.sync(dom, document);
+        self.layout.nearest_scroller(dom, document, node)
+    }
     fn set_script_animation(&self, spec: rustomium_bindings::compat::ScriptAnimationSpec) {
         self.layout.set_script_animation(spec);
     }

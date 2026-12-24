@@ -170,6 +170,8 @@ impl LayoutHost {
     ) -> Vec<(NodeId, &'static str, &'static str, String, f64)> {
         use rustomium_style::selectors::PseudoElement;
         let mut engine = self.engine.borrow_mut();
+        // (A frame lays out: animations on progress timelines start.)
+        engine.ensure_layout(dom, document);
         engine.tick_animations(dom, document, now);
         // Queries re-sample running effects at the new time (the tick
         // patches only the styles of the last layout).
@@ -398,6 +400,23 @@ impl ViewHost for LayoutHost {
 
     fn inner_text(&self, dom: &Dom, document: NodeId, node: NodeId) -> Option<String> {
         self.engine.borrow_mut().inner_text(dom, document, node)
+    }
+
+    fn timeline_progress(
+        &self,
+        dom: &Dom,
+        document: NodeId,
+        timeline: rustomium_style::timeline::TimelineSource,
+    ) -> Option<rustomium_style::scroll_timeline::Progress> {
+        self.engine
+            .borrow_mut()
+            .timeline_progress(dom, document, timeline)
+    }
+
+    fn nearest_scroller(&self, dom: &Dom, document: NodeId, node: NodeId) -> Option<NodeId> {
+        self.engine
+            .borrow_mut()
+            .nearest_scroller(dom, document, node)
     }
 
     fn selection_text(&self, dom: &Dom, document: NodeId) -> Option<String> {

@@ -680,6 +680,14 @@ pub fn is_animatable(id: LonghandId) -> bool {
             | L::AnimationPlayState
             | L::AnimationComposition
             | L::AnimationTimeline
+            | L::AnimationRangeStart
+            | L::AnimationRangeEnd
+            | L::ScrollTimelineName
+            | L::ScrollTimelineAxis
+            | L::ViewTimelineName
+            | L::ViewTimelineAxis
+            | L::ViewTimelineInset
+            | L::TimelineScope
             | L::TransitionProperty
             | L::TransitionDuration
             | L::TransitionTimingFunction

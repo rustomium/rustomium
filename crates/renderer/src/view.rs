@@ -810,6 +810,23 @@ impl ViewHost for RendererView {
         self.engine.borrow_mut().inner_text(dom, document, node)
     }
 
+    fn timeline_progress(
+        &self,
+        dom: &Dom,
+        document: NodeId,
+        timeline: rustomium_style::timeline::TimelineSource,
+    ) -> Option<rustomium_style::scroll_timeline::Progress> {
+        self.engine
+            .borrow_mut()
+            .timeline_progress(dom, document, timeline)
+    }
+
+    fn nearest_scroller(&self, dom: &Dom, document: NodeId, node: NodeId) -> Option<NodeId> {
+        self.engine
+            .borrow_mut()
+            .nearest_scroller(dom, document, node)
+    }
+
     fn selection_text(&self, dom: &Dom, document: NodeId) -> Option<String> {
         self.engine.borrow_mut().selection_text(dom, document)
     }

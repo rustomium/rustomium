@@ -7,9 +7,10 @@
 //! document timeline that runs them is [`crate::timeline`]. Without a
 //! timeline (static rendering), an animation whose effect persists after
 //! it ends (`animation-fill-mode: forwards` / `both`, a finite iteration
-//! count) contributes the keyframe it ends on. `animation-composition` and
-//! `animation-timeline` are validated (for `@supports` and
-//! `CSS.supports()`) and otherwise ignored.
+//! count) contributes the keyframe it ends on. `animation-composition` is
+//! validated (for `@supports` and `CSS.supports()`) and otherwise ignored.
+//! `animation-timeline` and `animation-range` are parsed in
+//! [`crate::scroll_timeline`].
 
 use std::sync::Arc;
 
@@ -20,6 +21,11 @@ pub use crate::easing::EasingFunction;
 use crate::easing::parse_easing;
 use crate::input::{Input, split_commas};
 use crate::properties::{LonghandId, ShorthandId, SpecifiedValue};
+use crate::scroll_timeline::{RangeBound, TimelineRef, TimelineValue};
+
+/// `animation-duration: auto` in [`AnimationValues::durations`]: the
+/// whole of a progress timeline, 0 s on the document's.
+pub const AUTO_DURATION: f32 = -1.0;
 
 /// One `transition-property` entry.
 #[derive(Debug, Clone, PartialEq)]
@@ -28,10 +34,9 @@ pub enum TransitionProperty {
     None,
     /// `all`.
     All,
-    /// A longhand, or the longhands of a shorthand.
-    Longhands(Arc<[LonghandId]>),
-    /// An unrecognized property name (kept for the list lengths).
-    Unknown,
+    /// A property by its name, and its longhand or those of a shorthand
+    /// (none: an unrecognized name, kept for the list lengths).
+    Named(Arc<str>, Arc<[LonghandId]>),
 }
 
 /// `animation-direction`.
@@ -71,7 +76,7 @@ pub enum AnimationPlayState {
 pub struct AnimationValues {
     /// `animation-name` (`None` is `none`).
     pub names: Arc<[Option<Arc<str>>]>,
-    /// `animation-duration` in seconds (`auto` is 0).
+    /// `animation-duration` in seconds (or [`AUTO_DURATION`]).
     pub durations: Arc<[f32]>,
     /// `animation-delay` in seconds.
     pub delays: Arc<[f32]>,
@@ -85,6 +90,12 @@ pub struct AnimationValues {
     pub play_states: Arc<[AnimationPlayState]>,
     /// `animation-timing-function`.
     pub timing_functions: Arc<[EasingFunction]>,
+    /// `animation-timeline`.
+    pub timelines: Arc<[TimelineRef]>,
+    /// `animation-range-start`.
+    pub range_starts: Arc<[RangeBound]>,
+    /// `animation-range-end`.
+    pub range_ends: Arc<[RangeBound]>,
     /// `transition-property`.
     pub transition_properties: Arc<[TransitionProperty]>,
     /// `transition-duration` in seconds.
@@ -101,13 +112,16 @@ impl Default for AnimationValues {
     fn default() -> Self {
         AnimationValues {
             names: Arc::from([None]),
-            durations: Arc::from([0.0]),
+            durations: Arc::from([AUTO_DURATION]),
             delays: Arc::from([0.0]),
             iteration_counts: Arc::from([1.0]),
             directions: Arc::from([AnimationDirection::Normal]),
             fill_modes: Arc::from([AnimationFillMode::None]),
             play_states: Arc::from([AnimationPlayState::Running]),
             timing_functions: Arc::from([EasingFunction::EASE]),
+            timelines: Arc::from([TimelineRef::Auto]),
+            range_starts: Arc::from([None]),
+            range_ends: Arc::from([None]),
             transition_properties: Arc::from([TransitionProperty::All]),
             transition_durations: Arc::from([0.0]),
             transition_delays: Arc::from([0.0]),
@@ -129,7 +143,7 @@ pub(crate) fn initial_animations() -> Arc<AnimationValues> {
 pub struct Animation {
     /// The `@keyframes` name.
     pub name: Arc<str>,
-    /// Duration in seconds.
+    /// Duration in seconds (or [`AUTO_DURATION`]).
     pub duration: f32,
     /// Delay in seconds.
     pub delay: f32,
@@ -143,6 +157,10 @@ pub struct Animation {
     pub play_state: AnimationPlayState,
     /// Timing function (applied per keyframe interval).
     pub timing_function: EasingFunction,
+    /// The timeline.
+    pub timeline: TimelineRef,
+    /// The part of the timeline it is attached to: its start and end.
+    pub range: (RangeBound, RangeBound),
 }
 
 impl Animation {
@@ -230,6 +248,21 @@ impl AnimationValues {
                         .get(pick(i, self.timing_functions.len()))
                         .cloned()
                         .unwrap_or(EasingFunction::EASE),
+                    timeline: self
+                        .timelines
+                        .get(pick(i, self.timelines.len()))
+                        .cloned()
+                        .unwrap_or_default(),
+                    range: (
+                        self.range_starts
+                            .get(pick(i, self.range_starts.len()))
+                            .copied()
+                            .flatten(),
+                        self.range_ends
+                            .get(pick(i, self.range_ends.len()))
+                            .copied()
+                            .flatten(),
+                    ),
                 })
             })
             .collect()
@@ -267,7 +300,7 @@ impl AnimationValues {
         for (i, p) in self.transition_properties.iter().enumerate() {
             let hit = match p {
                 TransitionProperty::All => true,
-                TransitionProperty::Longhands(l) => l.contains(&id),
+                TransitionProperty::Named(_, l) => l.contains(&id),
                 _ => false,
             };
             if hit {
@@ -302,7 +335,7 @@ impl AnimationValues {
     pub fn transition_longhands(&self) -> Vec<LonghandId> {
         let mut out = Vec::new();
         for p in self.transition_properties.iter() {
-            if let TransitionProperty::Longhands(l) = p {
+            if let TransitionProperty::Named(_, l) = p {
                 out.extend(l.iter().copied());
             }
         }
@@ -331,8 +364,7 @@ pub enum AnimValue {
     TransitionProperties(Vec<TransitionProperty>),
     /// `transition-behavior` (`true` = `allow-discrete`).
     Behaviors(Vec<bool>),
-    /// A validated value without computed effect (`animation-composition`,
-    /// `animation-timeline`).
+    /// A validated value without computed effect (`animation-composition`).
     Ignored,
 }
 
@@ -350,7 +382,6 @@ pub(crate) fn is_animation_longhand(id: LonghandId) -> bool {
             | L::AnimationPlayState
             | L::AnimationTimingFunction
             | L::AnimationComposition
-            | L::AnimationTimeline
             | L::TransitionProperty
             | L::TransitionDuration
             | L::TransitionDelay
@@ -369,6 +400,9 @@ pub(crate) const ANIMATION_LONGHANDS: &[LonghandId] = &[
     LonghandId::AnimationDirection,
     LonghandId::AnimationFillMode,
     LonghandId::AnimationPlayState,
+    LonghandId::AnimationTimeline,
+    LonghandId::AnimationRangeStart,
+    LonghandId::AnimationRangeEnd,
 ];
 
 /// The longhands of the `transition` shorthand.
@@ -488,11 +522,11 @@ pub fn transition_property_named(id: &str) -> TransitionProperty {
         "all" => TransitionProperty::All,
         _ => {
             if let Some(l) = LonghandId::from_name(id) {
-                TransitionProperty::Longhands(Arc::from([l]))
+                TransitionProperty::Named(l.name().into(), Arc::from([l]))
             } else if let Some(s) = ShorthandId::from_name(id) {
-                TransitionProperty::Longhands(s.longhands().into())
+                TransitionProperty::Named(s.name().into(), s.longhands().into())
             } else {
-                TransitionProperty::Unknown
+                TransitionProperty::Named(id.into(), Arc::from([]))
             }
         }
     }
@@ -505,7 +539,7 @@ pub(crate) fn parse_longhand(id: LonghandId, value: &[ComponentValue]) -> Option
         L::AnimationName => AnimValue::Names(list(value, parse_name)?),
         L::AnimationDuration => AnimValue::Times(list(value, |i| {
             if i.expect_ident("auto") {
-                Some(0.0)
+                Some(AUTO_DURATION)
             } else {
                 parse_time(i).filter(|t| *t >= 0.0)
             }
@@ -525,17 +559,6 @@ pub(crate) fn parse_longhand(id: LonghandId, value: &[ComponentValue]) -> Option
         L::AnimationComposition => {
             list(value, |i| {
                 keyword(i, &[("replace", ()), ("add", ()), ("accumulate", ())])
-            })?;
-            AnimValue::Ignored
-        }
-        L::AnimationTimeline => {
-            list(value, |i| {
-                if i.ident().is_some() {
-                    return Some(());
-                }
-                i.function()
-                    .filter(|f| matches!(f.name.to_ascii_lowercase().as_str(), "scroll" | "view"))
-                    .map(|_| ())
             })?;
             AnimValue::Ignored
         }
@@ -573,6 +596,10 @@ pub(crate) fn parse_animation_shorthand(
         let (mut name, mut dur, mut delay, mut count, mut dir, mut fill, mut play, mut easing) =
             (None, None, None, None, None, None, None, None);
         while !input.is_exhausted() {
+            if dur.is_none() && input.expect_ident("auto") {
+                dur = Some(AUTO_DURATION);
+                continue;
+            }
             if let Some(t) = parse_time(&mut input) {
                 if dur.is_none() {
                     if t < 0.0 {
@@ -625,7 +652,7 @@ pub(crate) fn parse_animation_shorthand(
             return None;
         }
         names.push(name.unwrap_or(None));
-        durations.push(dur.unwrap_or(0.0));
+        durations.push(dur.unwrap_or(AUTO_DURATION));
         delays.push(delay.unwrap_or(0.0));
         counts.push(count.unwrap_or(1.0));
         dirs.push(dir.unwrap_or_default());
@@ -647,6 +674,19 @@ pub(crate) fn parse_animation_shorthand(
         (L::AnimationDirection, v(AnimValue::Directions(dirs))),
         (L::AnimationFillMode, v(AnimValue::FillModes(fills))),
         (L::AnimationPlayState, v(AnimValue::PlayStates(plays))),
+        // (Reset only.)
+        (
+            L::AnimationTimeline,
+            crate::scroll_timeline::value(TimelineValue::Timelines(vec![TimelineRef::Auto])),
+        ),
+        (
+            L::AnimationRangeStart,
+            crate::scroll_timeline::value(TimelineValue::Range(vec![None])),
+        ),
+        (
+            L::AnimationRangeEnd,
+            crate::scroll_timeline::value(TimelineValue::Range(vec![None])),
+        ),
     ])
 }
 

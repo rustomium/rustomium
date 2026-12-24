@@ -23,16 +23,25 @@
 //! (inherited paint-only properties such as `color`), or whether the next
 //! frame needs a full restyle and relayout. When nothing is running, the
 //! timeline asks for no frames.
+//!
+//! Animations attached to a scroll or view progress timeline
+//! ([`crate::scroll_timeline`]) do not follow the clock: the embedder finds
+//! where their timelines stand ([`Timeline::attached`],
+//! [`Timeline::set_progress`]). Their times are percentages of their
+//! attachment range.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use rustomium_dom::NodeId;
 
-use crate::animation::{AnimationDirection, AnimationFillMode, AnimationPlayState, EasingFunction};
+use crate::animation::{
+    AUTO_DURATION, AnimationDirection, AnimationFillMode, AnimationPlayState, EasingFunction,
+};
 use crate::computed::{ComputedValues, Display};
 use crate::interpolate;
 use crate::properties::{DeclarationBlock, LonghandId, PropertyDeclaration};
+use crate::scroll_timeline::{Axis, Inset, Progress, RangeBound, RangeName, Span, TimelineRef};
 use crate::selectors::PseudoElement;
 use crate::stylesheet::KeyframesRule;
 
@@ -122,13 +131,22 @@ impl Timing {
     ///
     /// <https://drafts.csswg.org/web-animations-1/#calculating-the-transformed-progress>
     pub fn sample(&self, local: f64, rate_negative: bool) -> Sample {
+        self.sample_at(local, rate_negative, false)
+    }
+
+    /// [`Timing::sample`]; with the timeline `at_boundary` (an end of a
+    /// progress timeline) the ends of the active interval belong to it.
+    fn sample_at(&self, local: f64, rate_negative: bool, at_boundary: bool) -> Sample {
         let ad = self.active_duration();
         let end = self.end_time();
         let before_boundary = self.delay.min(end).max(0.0);
         let after_boundary = (self.delay + ad).min(end).max(0.0);
-        let phase = if local < before_boundary || (rate_negative && local == before_boundary) {
+        let open = !at_boundary;
+        let phase = if local < before_boundary
+            || (open && rate_negative && local == before_boundary)
+        {
             Phase::Before
-        } else if local > after_boundary || (!rate_negative && local == after_boundary) {
+        } else if local > after_boundary || (open && !rate_negative && local == after_boundary) {
             Phase::After
         } else {
             Phase::Active
@@ -205,6 +223,86 @@ impl Timing {
     }
 }
 
+impl Timing {
+    /// The timing on a progress timeline, whose whole is 100: the active
+    /// interval with its delays fills the attachment range (`auto`: the
+    /// iterations alone do).
+    ///
+    /// <https://drafts.csswg.org/web-animations-2/#normalize-specified-timing>
+    fn along(mut self, auto: bool) -> Timing {
+        if auto {
+            self.delay = 0.0;
+            self.end_delay = 0.0;
+            self.duration = if self.iterations.is_finite() && self.iterations > 0.0 {
+                100.0 / self.iterations
+            } else {
+                0.0
+            };
+            return self;
+        }
+        let end = self.delay + self.active_duration() + self.end_delay;
+        let scale = if end > 0.0 && end.is_finite() {
+            100.0 / end
+        } else {
+            0.0
+        };
+        self.delay *= scale;
+        self.end_delay *= scale;
+        self.duration *= scale;
+        self
+    }
+}
+
+/// How an animation is attached to a progress timeline.
+#[derive(Debug, Clone, Default)]
+struct Follow {
+    range: (RangeBound, RangeBound),
+    /// Where the timeline stands (`None`: it is inactive, or there is
+    /// none).
+    progress: Option<Progress>,
+    /// The embedder was asked for it.
+    known: bool,
+    /// The iteration progress at the last update.
+    shown: Option<f64>,
+}
+
+impl Follow {
+    fn new(range: (RangeBound, RangeBound)) -> Self {
+        Follow {
+            range,
+            ..Follow::default()
+        }
+    }
+
+    fn span(&self) -> Option<Span> {
+        self.progress
+            .map(|p| p.attachment(&self.range.0, &self.range.1))
+    }
+
+    /// The time along the attachment range (0 to 100 inside it).
+    fn local(&self) -> Option<f64> {
+        let (start, end) = self.span()?;
+        let at = self.progress?.offset;
+        Some(if start == end {
+            if at < start { -1.0 } else { 101.0 }
+        } else {
+            (at - start) / (end - start) * 100.0
+        })
+    }
+
+    fn at_boundary(&self) -> bool {
+        self.progress.is_some_and(|p| p.at_boundary())
+    }
+}
+
+/// An effect that does not apply.
+const IDLE: Sample = Sample {
+    phase: Phase::Idle,
+    progress: None,
+    iteration: 0.0,
+    before_flag: false,
+};
+
 /// One keyframe, computed in the element's context.
 #[derive(Debug, Clone)]
 struct Keyframe {
@@ -222,6 +320,61 @@ struct KeyframeSet {
     frames: Vec<Keyframe>,
     /// Every property animated by some keyframe.
     props: Vec<LonghandId>,
+    /// The keyframes in named ranges, and the others: `frames` has both,
+    /// for where the timeline stands.
+    placed: Vec<((RangeName, f64), Keyframe)>,
+    fixed: Vec<Keyframe>,
+}
+
+impl KeyframeSet {
+    /// Puts the keyframes in named ranges where they are along the
+    /// attachment range (nowhere without a view timeline).
+    fn place(&mut self, follow: Option<&Follow>) {
+        if self.placed.is_empty() {
+            return;
+        }
+        let Some(base) = self.base.clone() else {
+            return;
+        };
+        let at = follow.and_then(|f| {
+            let p = f.progress.filter(|p| p.view.is_some())?;
+            let (start, end) = f.span().filter(|(a, b)| a != b)?;
+            Some((p, start, end))
+        });
+        let mut frames = self.fixed.clone();
+        if let Some((p, start, end)) = at {
+            frames.extend(self.placed.iter().map(|((name, part), k)| {
+                let (a, b) = p.named(*name);
+                Keyframe {
+                    offset: (a + part * (b - a) - start) / (end - start),
+                    ..k.clone()
+                }
+            }));
+        }
+        frames.sort_by(|a, b| a.offset.total_cmp(&b.offset));
+        // Properties without a keyframe at or before 0 %, or at or after
+        // 100 %, have the element's value there.
+        let easing = frames
+            .first()
+            .map_or(EasingFunction::Linear, |k| k.easing.clone());
+        let missing = |done: &dyn Fn(&Keyframe) -> bool| -> Vec<LonghandId> {
+            let has = |p: &LonghandId| frames.iter().any(|k| done(k) && k.props.contains(p));
+            self.props.iter().copied().filter(|p| !has(p)).collect()
+        };
+        let (first, last) = (missing(&|k| k.offset <= 0.0), missing(&|k| k.offset >= 1.0));
+        for (offset, props) in [(0.0, first), (1.0, last)] {
+            if !props.is_empty() {
+                frames.push(Keyframe {
+                    offset,
+                    style: base.clone(),
+                    props,
+                    easing: easing.clone(),
+                });
+            }
+        }
+        frames.sort_by(|a, b| a.offset.total_cmp(&b.offset));
+        self.frames = frames;
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -237,11 +390,28 @@ struct CssAnimation {
     keyframes: KeyframeSet,
     last_phase: Phase,
     last_iteration: f64,
+    timeline: TimelineRef,
+    /// On a progress timeline (or on none), not the document's.
+    follow: Option<Follow>,
 }
 
 impl CssAnimation {
+    /// The local time (0 for an animation whose timeline is inactive).
     fn local(&self, now: f64) -> f64 {
-        self.paused_local.unwrap_or(now - self.start)
+        self.paused_local.unwrap_or_else(|| match &self.follow {
+            Some(f) => f.local().unwrap_or(0.0),
+            None => now - self.start,
+        })
+    }
+
+    fn sample(&self, now: f64) -> Sample {
+        match &self.follow {
+            Some(f) if f.progress.is_none() => IDLE,
+            Some(f) => self
+                .timing
+                .sample_at(self.local(now), false, f.at_boundary()),
+            None => self.timing.sample(self.local(now), false),
+        }
     }
 }
 
@@ -262,6 +432,8 @@ struct Transition {
 pub struct ScriptKeyframe {
     /// Offset in 0..=1 (computed by the caller).
     pub offset: f64,
+    /// In a named range of a view timeline instead (a fraction of it).
+    pub place: Option<(RangeName, f64)>,
     /// Easing to the next keyframe.
     pub easing: EasingFunction,
     /// The declarations.
@@ -286,14 +458,72 @@ pub struct ScriptAnimation {
     pub hold: Option<f64>,
     /// Playback rate.
     pub rate: f64,
+    /// The progress timeline it is attached to and the range (`None`: the
+    /// document's timeline). Its times are percentages then, and without a
+    /// `start` it begins where the range does.
+    pub attached: Option<(TimelineSource, (RangeBound, RangeBound))>,
+    /// `duration` is `auto`.
+    pub auto_duration: bool,
 }
 
-impl ScriptAnimation {
+/// A progress timeline, for the embedder to find.
+#[derive(Debug, Clone, PartialEq)]
+pub enum TimelineSource {
+    /// `animation-timeline` of the animation's element.
+    Css(TimelineRef),
+    /// A `ScrollTimeline` of an element (`None`: without a source).
+    Scroll(Option<NodeId>, Axis),
+    /// A `ViewTimeline` of an element.
+    View(NodeId, Axis, Inset<crate::computed::LengthPercentage>),
+}
+
+/// An animation on a progress timeline.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AttachedId {
+    /// A CSS animation: its element and its place among that's.
+    Css(AnimKey, usize),
+    /// A script animation (its id).
+    Script(u64),
+}
+
+impl ScriptState {
     fn local(&self, now: f64) -> Option<f64> {
-        if let Some(h) = self.hold {
+        let a = self.anim.as_ref()?;
+        if let Some(h) = a.hold {
             return Some(h);
         }
-        self.start.map(|s| (now - s) * self.rate)
+        match (&self.follow, a.start) {
+            (Some(f), Some(start)) => Some((f.progress?.fraction()? * 100.0 - start) * a.rate),
+            (Some(f), None) => {
+                let t = f.local()?;
+                Some(if a.rate < 0.0 { 100.0 - t } else { t })
+            }
+            (None, start) => start.map(|s| (now - s) * a.rate),
+        }
+    }
+
+    /// The effect now (`None`: it has no time).
+    fn sample(&self, now: f64) -> Option<Sample> {
+        let a = self.anim.as_ref()?;
+        let local = self.local(now)?;
+        let boundary = self.follow.as_ref().is_some_and(Follow::at_boundary);
+        Some(self.timing.sample_at(local, a.rate < 0.0, boundary))
+    }
+
+    fn set(&mut self, anim: ScriptAnimation) {
+        self.timing = anim.timing.clone();
+        self.follow = anim.attached.as_ref().map(|(_, range)| {
+            self.timing = anim.timing.clone().along(anim.auto_duration);
+            let old = self.follow.take().unwrap_or_default();
+            let same =
+                self.anim.as_ref().and_then(|a| a.attached.as_ref()) == anim.attached.as_ref();
+            Follow {
+                range: *range,
+                known: old.known && same,
+                ..old
+            }
+        });
+        self.anim = Some(anim);
     }
 }
 
@@ -301,6 +531,9 @@ impl ScriptAnimation {
 struct ScriptState {
     anim: Option<ScriptAnimation>,
     keyframes: KeyframeSet,
+    /// The timing in the units of its timeline.
+    timing: Timing,
+    follow: Option<Follow>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -437,6 +670,9 @@ pub struct Timeline {
     effective: HashSet<AnimKey>,
     /// Elements whose animations changed since the last update (structure).
     structure_dirty: HashSet<AnimKey>,
+    /// An animation came to a progress timeline whose place the embedder
+    /// has not said yet.
+    unplaced: bool,
     /// Recent answers of `transition: all`'s value comparisons.
     all_diffs: AllDiffs,
     /// The DOM version at which every element tracked was last known to
@@ -698,21 +934,24 @@ impl Timeline {
             let same_frames = s.anim.as_ref().is_some_and(|a| {
                 a.target == anim.target
                     && a.keyframes.len() == anim.keyframes.len()
-                    && a.keyframes
-                        .iter()
-                        .zip(&anim.keyframes)
-                        .all(|(x, y)| x.offset == y.offset && Arc::ptr_eq(&x.block, &y.block))
+                    && a.keyframes.iter().zip(&anim.keyframes).all(|(x, y)| {
+                        x.offset == y.offset
+                            && x.place == y.place
+                            && Arc::ptr_eq(&x.block, &y.block)
+                    })
             });
             if !same_frames {
                 s.keyframes = KeyframeSet::default();
             }
-            s.anim = Some(anim);
+            s.set(anim);
+            s.keyframes.place(s.follow.as_ref());
+            self.unplaced |= s.follow.as_ref().is_some_and(|f| !f.known);
             return;
         }
-        self.script.push(ScriptState {
-            anim: Some(anim),
-            keyframes: KeyframeSet::default(),
-        });
+        let mut s = ScriptState::default();
+        s.set(anim);
+        self.unplaced |= s.follow.is_some();
+        self.script.push(s);
     }
 
     /// Removes a script animation.
@@ -732,6 +971,74 @@ impl Timeline {
         self.script
             .iter()
             .any(|s| s.anim.as_ref().is_some_and(|a| a.target == key))
+    }
+
+    // ----- progress timelines -----
+
+    /// Whether an animation is on a progress timeline (`new`: on one whose
+    /// place is not known yet).
+    pub fn has_attached(&self, new: bool) -> bool {
+        if new {
+            return self.unplaced;
+        }
+        self.elements
+            .values()
+            .any(|e| e.css.iter().any(|a| a.follow.is_some()))
+            || self.script.iter().any(|s| s.follow.is_some())
+    }
+
+    /// The animations on progress timelines, with their elements.
+    pub fn attached(&self) -> Vec<(AttachedId, AnimKey, TimelineSource)> {
+        let mut out = Vec::new();
+        for (key, e) in &self.elements {
+            for (i, a) in e.css.iter().enumerate() {
+                if a.follow.is_some() {
+                    let source = TimelineSource::Css(a.timeline.clone());
+                    out.push((AttachedId::Css(*key, i), *key, source));
+                }
+            }
+        }
+        for s in &self.script {
+            if let Some(a) = &s.anim
+                && let Some((source, _)) = &a.attached
+            {
+                out.push((AttachedId::Script(a.id), a.target, source.clone()));
+            }
+        }
+        out
+    }
+
+    /// Says where the timelines of animations stand (`None`: inactive).
+    /// Returns whether one moved: the next [`Timeline::update`] tells what
+    /// changes.
+    pub fn set_progress(&mut self, at: &[(AttachedId, Option<Progress>)]) -> bool {
+        self.unplaced = false;
+        let mut moved = false;
+        let mut set = |f: &mut Option<Follow>, k: &mut KeyframeSet, p: Option<Progress>| {
+            let Some(f) = f else { return };
+            moved |= !f.known || f.progress != p;
+            f.known = true;
+            if f.progress != p {
+                f.progress = p;
+                k.place(Some(f));
+            }
+        };
+        for (id, p) in at {
+            match id {
+                AttachedId::Css(key, i) => {
+                    if let Some(a) = self.elements.get_mut(key).and_then(|e| e.css.get_mut(*i)) {
+                        set(&mut a.follow, &mut a.keyframes, *p);
+                    }
+                }
+                AttachedId::Script(id) => {
+                    let has = |s: &&mut ScriptState| s.anim.as_ref().is_some_and(|a| a.id == *id);
+                    if let Some(s) = self.script.iter_mut().find(has) {
+                        set(&mut s.follow, &mut s.keyframes, *p);
+                    }
+                }
+            }
+        }
+        moved
     }
 
     // ----- resolution -----
@@ -842,16 +1149,22 @@ impl Timeline {
             let Some(rule) = keyframes(&d.name) else {
                 continue;
             };
-            let timing = Timing {
+            let auto = d.duration == AUTO_DURATION;
+            let mut timing = Timing {
                 delay: d.delay as f64 * 1000.0,
                 end_delay: 0.0,
-                duration: d.duration as f64 * 1000.0,
+                duration: d.duration.max(0.0) as f64 * 1000.0,
                 iterations: d.iteration_count as f64,
                 iteration_start: 0.0,
                 direction: d.direction,
                 fill: d.fill_mode,
                 easing: EasingFunction::Linear,
             };
+            let clock_end = timing.end_time();
+            let follows = !matches!(d.timeline, TimelineRef::Auto | TimelineRef::None);
+            if follows {
+                timing = timing.along(auto);
+            }
             let mut a = if let Some(i) = old.iter().position(|a| a.name == d.name) {
                 let mut a = old.remove(i);
                 if !Arc::ptr_eq(&a.rule, &rule) {
@@ -864,6 +1177,22 @@ impl Timeline {
                 }
                 a.timing = timing;
                 a.easing = d.timing_function.clone();
+                if a.timeline != d.timeline {
+                    structure = true;
+                    if !follows && let Some(f) = &a.follow {
+                        // It goes on from where it was.
+                        let part = f.local().unwrap_or(0.0) / 100.0;
+                        a.start = now - part * clock_end.min(1e15);
+                    }
+                    a.follow = follows.then(|| Follow::new(d.range));
+                    a.paused_local = None;
+                    a.timeline = d.timeline.clone();
+                    a.keyframes = KeyframeSet::default();
+                } else if let Some(f) = a.follow.as_mut().filter(|f| f.range != d.range) {
+                    structure = true;
+                    f.range = d.range;
+                    a.keyframes.place(a.follow.as_ref());
+                }
                 a
             } else {
                 structure = true;
@@ -877,10 +1206,15 @@ impl Timeline {
                     keyframes: KeyframeSet::default(),
                     last_phase: Phase::Idle,
                     last_iteration: 0.0,
+                    timeline: d.timeline.clone(),
+                    follow: follows.then(|| Follow::new(d.range)),
                 }
             };
+            self.unplaced |= a.follow.as_ref().is_some_and(|f| !f.known);
             match (d.play_state, a.paused_local) {
-                (AnimationPlayState::Paused, None) => a.paused_local = Some(now - a.start),
+                // Without a timeline it stays at its start.
+                _ if d.timeline == TimelineRef::None => a.paused_local = Some(0.0),
+                (AnimationPlayState::Paused, None) => a.paused_local = Some(a.local(now)),
                 (AnimationPlayState::Running, Some(l)) => {
                     a.start = now - l;
                     a.paused_local = None;
@@ -889,6 +1223,7 @@ impl Timeline {
             }
             if !same_style(&a.keyframes.base, base) {
                 a.keyframes = build_css_keyframes(&a.rule, base, &a.easing, compute);
+                a.keyframes.place(a.follow.as_ref());
             }
             css.push(a);
         }
@@ -912,6 +1247,7 @@ impl Timeline {
                 continue;
             }
             s.keyframes = build_script_keyframes(&a.keyframes, base, compute);
+            s.keyframes.place(s.follow.as_ref());
         }
 
         // Transitions. An element that was not rendered has no
@@ -965,15 +1301,13 @@ impl Timeline {
             // after the change: no transition starts for these.
             let mut covered: Vec<LonghandId> = Vec::new();
             for a in &entry.css {
-                if a.timing.sample(a.local(now), false).progress.is_some() {
+                if a.sample(now).progress.is_some() {
                     covered.extend(&a.keyframes.props);
                 }
             }
             for s in &self.script {
-                if let Some(a) = &s.anim
-                    && a.target == key
-                    && let Some(local) = a.local(now)
-                    && a.timing.sample(local, a.rate < 0.0).progress.is_some()
+                if s.anim.as_ref().is_some_and(|a| a.target == key)
+                    && s.sample(now).is_some_and(|s| s.progress.is_some())
                 {
                     covered.extend(&s.keyframes.props);
                 }
@@ -1133,7 +1467,7 @@ impl Timeline {
                 }
             }
             for a in &e.css {
-                let s = a.timing.sample(a.local(now), false);
+                let s = a.sample(now);
                 if let Some(p) = s.progress
                     && !a.keyframes.props.is_empty()
                 {
@@ -1147,8 +1481,7 @@ impl Timeline {
             if a.target != key || s.keyframes.props.is_empty() {
                 continue;
             }
-            let Some(local) = a.local(now) else { continue };
-            let smp = a.timing.sample(local, a.rate < 0.0);
+            let Some(smp) = s.sample(now) else { continue };
             if let Some(p) = smp.progress {
                 let o = out.get_or_insert_with(|| (**base).clone());
                 apply_keyframes(&s.keyframes, base, p, smp.before_flag, o);
@@ -1186,14 +1519,18 @@ impl Timeline {
             let mut changing = false;
             let mut has_effect = false;
             for a in &mut e.css {
-                let local = a.local(now);
-                let s = a.timing.sample(local, false);
-                css_events(*key, a, &s, local, &mut events);
+                let s = a.sample(now);
+                css_events(*key, a, &s, &mut events);
                 a.last_phase = s.phase;
                 a.last_iteration = s.iteration;
+                // (One on a progress timeline changes when that moved.)
+                let moves = match &mut a.follow {
+                    Some(f) => std::mem::replace(&mut f.shown, s.progress) != s.progress,
+                    None => s.phase == Phase::Active && a.paused_local.is_none(),
+                };
                 if s.progress.is_some() && !a.keyframes.props.is_empty() {
                     has_effect = true;
-                    if s.phase == Phase::Active && a.paused_local.is_none() {
+                    if moves {
                         changing = true;
                         note(&mut out, &mut a.keyframes.props.iter().copied());
                     }
@@ -1220,13 +1557,20 @@ impl Timeline {
                 out.changing.push(*key);
             }
         }
-        for s in &self.script {
-            let Some(a) = &s.anim else { continue };
-            let Some(local) = a.local(now) else { continue };
-            let smp = a.timing.sample(local, a.rate < 0.0);
+        for s in &mut self.script {
+            let smp = s.sample(now);
+            let shown = smp.and_then(|s| s.progress);
+            let moved = match &mut s.follow {
+                Some(f) => Some(std::mem::replace(&mut f.shown, shown) != shown),
+                None => None,
+            };
+            let (Some(a), Some(smp)) = (&s.anim, smp) else {
+                continue;
+            };
             if smp.progress.is_some() && !s.keyframes.props.is_empty() {
                 effective.insert(a.target);
-                if smp.phase == Phase::Active && a.hold.is_none() && a.rate != 0.0 {
+                if moved.unwrap_or(smp.phase == Phase::Active && a.hold.is_none() && a.rate != 0.0)
+                {
                     if !out.changing.contains(&a.target) {
                         out.changing.push(a.target);
                     }
@@ -1264,6 +1608,7 @@ impl Timeline {
             }
             for a in &e.css {
                 if a.paused_local.is_none()
+                    && a.follow.is_none()
                     && !endless(&a.timing)
                     && pending(&a.timing, a.local(now), false)
                 {
@@ -1273,10 +1618,10 @@ impl Timeline {
         }
         for st in &self.script {
             let Some(a) = &st.anim else { continue };
-            if a.hold.is_some() || a.rate == 0.0 || endless(&a.timing) {
+            if a.hold.is_some() || a.rate == 0.0 || endless(&a.timing) || st.follow.is_some() {
                 continue;
             }
-            if let Some(local) = a.local(now)
+            if let Some(local) = st.local(now)
                 && pending(&a.timing, local, a.rate < 0.0)
             {
                 return false;
@@ -1332,7 +1677,7 @@ impl Timeline {
             if a.paused_local.is_some() {
                 continue;
             }
-            let Some(p) = a.timing.sample(a.local(self.now), false).progress else {
+            let Some(p) = a.sample(self.now).progress else {
                 continue;
             };
             let Some(base) = a.keyframes.base.as_ref() else {
@@ -1370,16 +1715,12 @@ impl Timeline {
         let mut next: Option<f64> = None;
         let mut at = |t: f64| next = Some(next.map_or(t, |n: f64| n.min(t)));
         let script = self.script.iter().any(|s| {
-            s.anim.as_ref().is_some_and(|a| {
-                a.hold.is_none()
-                    && a.rate != 0.0
-                    && a.local(now).is_some_and(|l| {
-                        matches!(
-                            a.timing.sample(l, a.rate < 0.0).phase,
-                            Phase::Before | Phase::Active
-                        )
-                    })
-            })
+            s.follow.is_none()
+                && s.anim
+                    .as_ref()
+                    .is_some_and(|a| a.hold.is_none() && a.rate != 0.0)
+                && s.sample(now)
+                    .is_some_and(|s| matches!(s.phase, Phase::Before | Phase::Active))
         });
         if script {
             return Some(now);
@@ -1389,7 +1730,7 @@ impl Timeline {
                 return Some(now);
             }
             for a in &e.css {
-                if a.paused_local.is_some() {
+                if a.paused_local.is_some() || a.follow.is_some() {
                     continue;
                 }
                 let t = &a.timing;
@@ -1445,7 +1786,7 @@ impl Timeline {
         };
         for e in self.elements.values() {
             for a in &e.css {
-                if a.paused_local.is_some() {
+                if a.paused_local.is_some() || a.follow.is_some() {
                     continue;
                 }
                 check(&a.timing, a.local(now), &mut at, a.start);
@@ -1461,7 +1802,7 @@ impl Timeline {
         }
         for s in &self.script {
             let Some(a) = &s.anim else { continue };
-            if a.hold.is_some() || a.rate == 0.0 {
+            if a.hold.is_some() || a.rate == 0.0 || s.follow.is_some() {
                 continue;
             }
             let Some(start) = a.start else { continue };
@@ -1477,11 +1818,11 @@ impl Timeline {
         }
         // Effects whose last sampled phase differs from the current one
         // need a frame for their events.
-        if self.elements.values().any(|e| {
-            e.css
-                .iter()
-                .any(|a| a.timing.sample(a.local(now), false).phase != a.last_phase)
-        }) {
+        if self
+            .elements
+            .values()
+            .any(|e| e.css.iter().any(|a| a.sample(now).phase != a.last_phase))
+        {
             at(now);
         }
         next
@@ -1527,13 +1868,7 @@ fn cancel_elapsed(t: &Timing, local: f64) -> f64 {
     ((local - t.delay).clamp(0.0, t.active_duration().min(1e15))) / 1000.0
 }
 
-fn css_events(
-    key: AnimKey,
-    a: &CssAnimation,
-    s: &Sample,
-    _local: f64,
-    out: &mut Vec<AnimationEvent>,
-) {
+fn css_events(key: AnimKey, a: &CssAnimation, s: &Sample, out: &mut Vec<AnimationEvent>) {
     let t = &a.timing;
     let ad = t.active_duration();
     let start_elapsed = ((-t.delay).max(0.0).min(ad)) / 1000.0;
@@ -1620,8 +1955,15 @@ fn build_css_keyframes(
         base: Some(base.clone()),
         ..KeyframeSet::default()
     };
-    for o in offsets {
-        let blocks: Vec<&Arc<DeclarationBlock>> = rule.blocks_at(o).collect();
+    let places = rule.keyframes.iter().flat_map(|k| {
+        k.places
+            .iter()
+            .map(move |p| (Some(*p), 0.0, vec![&k.block]))
+    });
+    let blocks = offsets
+        .iter()
+        .map(|&o| (None, o, rule.blocks_at(o).collect::<Vec<_>>()));
+    for (place, o, blocks) in blocks.chain(places) {
         let mut props = Vec::new();
         let mut easing_declared = false;
         for b in &blocks {
@@ -1658,12 +2000,20 @@ fn build_css_keyframes(
                 set.props.push(*p);
             }
         }
-        set.frames.push(Keyframe {
+        let frame = Keyframe {
             offset: o as f64,
             style,
             props,
             easing,
-        });
+        };
+        match place {
+            Some((name, part)) => set.placed.push(((name, f64::from(part)), frame)),
+            None => set.frames.push(frame),
+        }
+    }
+    if !set.placed.is_empty() {
+        set.fixed = std::mem::take(&mut set.frames);
+        return set;
     }
     // Properties without a 0% / 100% keyframe use the element's base
     // value there with the animation's easing: add explicit frames so
@@ -1728,12 +2078,20 @@ fn build_script_keyframes(
                 set.props.push(*p);
             }
         }
-        set.frames.push(Keyframe {
+        let frame = Keyframe {
             offset: f.offset.clamp(0.0, 1.0),
             style,
             props,
             easing: f.easing.clone(),
-        });
+        };
+        match f.place {
+            Some(place) => set.placed.push((place, frame)),
+            None => set.frames.push(frame),
+        }
+    }
+    if !set.placed.is_empty() {
+        set.fixed = std::mem::take(&mut set.frames);
+        return set;
     }
     set.frames.sort_by(|a, b| a.offset.total_cmp(&b.offset));
     if !set.frames.iter().any(|k| k.offset == 0.0) {
@@ -1777,6 +2135,8 @@ mod tests {
             start: Some(0.0),
             hold: None,
             rate: 1.0,
+            attached: None,
+            auto_duration: false,
         };
         let mut tl = Timeline::new();
         assert!(tl.only_endless_effects(), "idle");

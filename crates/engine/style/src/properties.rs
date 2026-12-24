@@ -355,6 +355,14 @@ longhands! {
     AnimationPlayState = "animation-play-state", inherited: false;
     AnimationComposition = "animation-composition", inherited: false;
     AnimationTimeline = "animation-timeline", inherited: false;
+    AnimationRangeStart = "animation-range-start", inherited: false;
+    AnimationRangeEnd = "animation-range-end", inherited: false;
+    ScrollTimelineName = "scroll-timeline-name", inherited: false;
+    ScrollTimelineAxis = "scroll-timeline-axis", inherited: false;
+    ViewTimelineName = "view-timeline-name", inherited: false;
+    ViewTimelineAxis = "view-timeline-axis", inherited: false;
+    ViewTimelineInset = "view-timeline-inset", inherited: false;
+    TimelineScope = "timeline-scope", inherited: false;
     TransitionProperty = "transition-property", inherited: false;
     TransitionDuration = "transition-duration", inherited: false;
     TransitionTimingFunction = "transition-timing-function", inherited: false;
@@ -768,6 +776,8 @@ pub enum SpecifiedValue {
     /// Scroll snapping, `scroll-padding`, `scroll-margin`, `scroll-behavior`
     /// (see [`crate::scroll_snap`]).
     Scroll(Box<crate::scroll_snap::ScrollValue>),
+    /// Scroll-driven animations (see [`crate::scroll_timeline`]).
+    Timeline(Box<crate::scroll_timeline::TimelineValue>),
     /// Font features, variations, kerning, synthesis (see
     /// [`crate::font_features`]).
     FontFeature(Box<crate::font_features::FontFeatureValue>),
@@ -1191,6 +1201,9 @@ shorthands! {
     GridArea = "grid-area";
     Marker = "marker";
     Animation = "animation";
+    AnimationRange = "animation-range";
+    ScrollTimeline = "scroll-timeline";
+    ViewTimeline = "view-timeline";
     Transition = "transition";
     Outline = "outline";
     Columns = "columns";
@@ -1339,6 +1352,11 @@ impl ShorthandId {
             ],
             S::Marker => vec![L::MarkerStart, L::MarkerMid, L::MarkerEnd],
             S::Animation => crate::animation::ANIMATION_LONGHANDS.to_vec(),
+            S::AnimationRange | S::ScrollTimeline | S::ViewTimeline => {
+                crate::scroll_timeline::longhands(self)
+                    .unwrap_or_default()
+                    .to_vec()
+            }
             S::Transition => crate::animation::TRANSITION_LONGHANDS.to_vec(),
             S::Outline => crate::outline::OUTLINE_LONGHANDS.to_vec(),
             S::Columns => crate::multicol::COLUMNS_LONGHANDS.to_vec(),
@@ -1610,6 +1628,10 @@ pub fn parse_longhand_value(id: LonghandId, value: &[ComponentValue]) -> Option<
     if crate::scroll_snap::is_scroll_longhand(id) {
         return crate::scroll_snap::parse_longhand(id, value)
             .map(|v| SpecifiedValue::Scroll(Box::new(v)));
+    }
+    if crate::scroll_timeline::is_timeline_longhand(id) {
+        return crate::scroll_timeline::parse_longhand(id, value)
+            .map(crate::scroll_timeline::value);
     }
     if crate::compositing::is_compositing_longhand(id) {
         return crate::compositing::parse_longhand(id, value).map(crate::compositing::value);
@@ -2775,7 +2797,6 @@ fn parse_longhand(id: LonghandId, input: &mut Input<'_>) -> Option<SpecifiedValu
         | L::AnimationFillMode
         | L::AnimationPlayState
         | L::AnimationComposition
-        | L::AnimationTimeline
         | L::TransitionProperty
         | L::TransitionDuration
         | L::TransitionTimingFunction
@@ -2784,6 +2805,19 @@ fn parse_longhand(id: LonghandId, input: &mut Input<'_>) -> Option<SpecifiedValu
             let v = crate::animation::parse_longhand(id, input.rest())?;
             while input.next_raw().is_some() {}
             V::Animation(Box::new(v))
+        }
+        L::AnimationTimeline
+        | L::AnimationRangeStart
+        | L::AnimationRangeEnd
+        | L::ScrollTimelineName
+        | L::ScrollTimelineAxis
+        | L::ViewTimelineName
+        | L::ViewTimelineAxis
+        | L::ViewTimelineInset
+        | L::TimelineScope => {
+            let v = crate::scroll_timeline::parse_longhand(id, input.rest())?;
+            while input.next_raw().is_some() {}
+            crate::scroll_timeline::value(v)
         }
         L::ScrollBehavior
         | L::ScrollSnapType
@@ -3695,6 +3729,9 @@ pub fn parse_shorthand(id: ShorthandId, value: &[ComponentValue]) -> Option<Pars
             ]
         }
         S::Animation => return crate::animation::parse_animation_shorthand(value),
+        S::AnimationRange | S::ScrollTimeline | S::ViewTimeline => {
+            return crate::scroll_timeline::parse_shorthand(id, value);
+        }
         S::Transition => return crate::animation::parse_transition_shorthand(value),
         S::Outline => return crate::outline::parse_shorthand(value),
         S::Columns => return crate::multicol::parse_shorthand(true, value),

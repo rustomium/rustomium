@@ -973,6 +973,20 @@ pub trait ViewHost: std::fmt::Debug {
     /// Creates or updates an `element.animate()` animation on the
     /// document timeline (see [`crate::compat::ScriptAnimationSpec`]).
     fn set_script_animation(&self, _spec: crate::compat::ScriptAnimationSpec) {}
+    /// Where a script's scroll or view timeline stands (`None`: it is
+    /// inactive).
+    fn timeline_progress(
+        &self,
+        _dom: &Dom,
+        _document: NodeId,
+        _timeline: rustomium_style::timeline::TimelineSource,
+    ) -> Option<rustomium_style::scroll_timeline::Progress> {
+        None
+    }
+    /// The scroll container `node` scrolls in (`None`: the document).
+    fn nearest_scroller(&self, _dom: &Dom, _document: NodeId, _node: NodeId) -> Option<NodeId> {
+        None
+    }
     /// Removes a script animation from the document timeline.
     fn remove_script_animation(&self, _id: u64) {}
     /// A request to the browser (file chooser, permission prompt,

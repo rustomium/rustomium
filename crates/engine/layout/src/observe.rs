@@ -41,6 +41,8 @@ pub struct ObservedBox {
     /// The first box fragment's content box, untransformed (position in
     /// document coordinates, used to snap to device pixels).
     pub layout_content: Rect,
+    /// The first box fragment's border box, untransformed.
+    pub layout_border: Rect,
     /// The first box fragment's left and top padding (ResizeObserver
     /// `contentRect.x` / `y`).
     pub padding_left_top: Point,
@@ -163,6 +165,7 @@ impl FragmentTree {
                                     content_box: r,
                                     layout_border_size: Size::new(0.0, 0.0),
                                     layout_content: Rect::new(abs.x, abs.y, 0.0, 0.0),
+                                    layout_border: abs,
                                     padding_left_top: Point::ZERO,
                                     inline: true,
                                     clips_overflow: false,
@@ -202,6 +205,7 @@ impl FragmentTree {
                                 content_box: mapped(&acc, content),
                                 layout_border_size: Size::new(abs.width, abs.height),
                                 layout_content: content,
+                                layout_border: abs,
                                 padding_left_top: Point::new(b.padding.left, b.padding.top),
                                 inline: b.kind == BoxFragmentKind::Inline,
                                 clips_overflow: clips,
@@ -233,6 +237,30 @@ impl FragmentTree {
             }
         }
         out
+    }
+}
+
+impl FragmentTree {
+    /// The untransformed border box of pseudo-element `pseudo` of `node`
+    /// (its first box; one walk of the tree).
+    pub fn pseudo_box(&self, node: NodeId, pseudo: PseudoElement) -> Option<Rect> {
+        let mut stack: Vec<(&Fragment, Point)> = self
+            .root
+            .children
+            .iter()
+            .map(|c| (c, Point::ZERO))
+            .collect();
+        while let Some((frag, origin)) = stack.pop() {
+            let abs = frag.rect().translate(origin.x, origin.y);
+            if let Fragment::Box(b) = frag
+                && b.node == Some(node)
+                && b.pseudo == Some(pseudo)
+            {
+                return Some(abs);
+            }
+            stack.extend(frag.children().iter().map(|c| (c, abs.origin())));
+        }
+        None
     }
 }
 

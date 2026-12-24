@@ -6,6 +6,10 @@
 
 use oxide_js::vm::{CallCtx, JsResult, Value, Vm};
 use rustomium_dom::NodeId;
+use rustomium_style::scroll_timeline::{
+    Axis, RangeBound, RangeName, script_inset, script_place, script_range,
+};
+use rustomium_style::timeline::TimelineSource;
 
 /// The script-facing implementation, in JavaScript.
 pub const COMPAT_PRELUDE: &str = include_str!("compat.js");
@@ -109,6 +113,9 @@ pub struct ScriptAnimationSpec {
     pub pseudo: String,
     /// Keyframes: (computed offset, easing text, declarations text).
     pub keyframes: Vec<(f64, String, String)>,
+    /// Those in a named range of a view timeline: (range, fraction of it),
+    /// easing text, declarations text.
+    pub placed_keyframes: Vec<((RangeName, f64), String, String)>,
     /// `delay`.
     pub delay: f64,
     /// `endDelay`.
@@ -135,6 +142,11 @@ pub struct ScriptAnimationSpec {
     /// timeline is at least this far (the script's clock runs on between
     /// frames, so `start` can be later than the last frame's time).
     pub now: f64,
+    /// The progress timeline it is attached to, and the range (`None`: the
+    /// document's timeline). Times are percentages then.
+    pub attached: Option<(TimelineSource, (RangeBound, RangeBound))>,
+    /// `duration` is `auto`.
+    pub auto_duration: bool,
 }
 
 fn num_arg(vm: &mut Vm, v: &Value) -> JsResult<f64> {
@@ -160,10 +172,68 @@ fn index(vm: &mut Vm, arr: &Value, i: u32) -> JsResult<Value> {
     }
 }
 
-/// `N.setAnimation(id, target, pseudo, frames, timing, start, hold, rate, now)`:
-/// `frames` is `[[offset, easing, cssText], …]`, `timing` is `[delay,
-/// endDelay, duration, iterations, iterationStart, direction, fill,
-/// easing]`.
+/// A script's progress timeline: `[subject or source, axis, inset]`, the
+/// inset (CSS text) only of a view timeline.
+fn timeline_arg(vm: &mut Vm, v: &Value) -> JsResult<Option<TimelineSource>> {
+    let at = index(vm, v, 0)?;
+    let node = crate::rt::wrap::node_of_value(vm, &at);
+    let axis = index(vm, v, 1)?;
+    let axis = Axis::from_name(&str_arg(vm, &axis)?).unwrap_or_default();
+    Ok(match index(vm, v, 2)? {
+        Value::Undefined => Some(TimelineSource::Scroll(node, axis)),
+        inset => {
+            let inset = script_inset(&str_arg(vm, &inset)?);
+            node.map(|n| TimelineSource::View(n, axis, inset))
+        }
+    })
+}
+
+/// `N.timelineProgress(timeline)`: `[offset, start, end]` of a progress
+/// timeline in px of scrolling (`undefined`: it is inactive).
+fn n_timeline_progress(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let source = timeline_arg(vm, &c.arg(0))?;
+    let (Some(source), Some(host)) = (source, crate::view::host_of(vm)) else {
+        return Ok(Value::Undefined);
+    };
+    let at = crate::view::document(vm).and_then(|document| {
+        let env = crate::state::env(vm);
+        let dom = env.dom.borrow();
+        host.timeline_progress(&dom, document, source)
+    });
+    Ok(match at {
+        Some(p) => Value::Object(vm.new_array(vec![
+            Value::Number(p.offset),
+            Value::Number(p.range.0),
+            Value::Number(p.range.1),
+        ])),
+        None => Value::Undefined,
+    })
+}
+
+/// `N.nearestScroller(element)`: the scroll container it scrolls in
+/// (`null`: the document).
+fn n_nearest_scroller(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let node = crate::rt::wrap::node_of_value(vm, &c.arg(0));
+    let (Some(node), Some(host)) = (node, crate::view::host_of(vm)) else {
+        return Ok(Value::Null);
+    };
+    let at = crate::view::document(vm).and_then(|document| {
+        let env = crate::state::env(vm);
+        let dom = env.dom.borrow();
+        host.nearest_scroller(&dom, document, node)
+    });
+    Ok(match at {
+        Some(n) => Value::Object(crate::rt::wrap::wrap_node(vm, n)),
+        None => Value::Null,
+    })
+}
+
+/// `N.setAnimation(id, target, pseudo, frames, timing, start, hold, rate,
+/// now, attached)`: `frames` is `[[offset, easing, cssText], …]` (an offset
+/// can be text: `entry 25%`), `timing` is `[delay, endDelay, duration,
+/// iterations, iterationStart, direction, fill, easing]`; on a progress
+/// timeline `attached` is `[timeline, rangeStart, rangeEnd, duration is
+/// auto]`.
 fn n_set_animation(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     let Some(target) = crate::rt::wrap::node_of_value(vm, &c.arg(1)) else {
         return Ok(Value::Undefined);
@@ -185,30 +255,52 @@ fn n_set_animation(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
         }
         _ => 0,
     };
-    let mut keyframes = Vec::new();
+    let (mut keyframes, mut placed_keyframes) = (Vec::new(), Vec::new());
     for i in 0..len {
         let f = index(vm, &frames, i)?;
         let o = index(vm, &f, 0)?;
         let e = index(vm, &f, 1)?;
         let t = index(vm, &f, 2)?;
+        let place = match &o {
+            Value::String(s) => script_place(&s.to_rust_string()),
+            _ => None,
+        };
         let offset = num_arg(vm, &o)?;
         let easing = str_arg(vm, &e)?;
         let text = str_arg(vm, &t)?;
         if text.len() > 64 * 1024 {
             continue;
         }
-        keyframes.push((offset, easing, text));
+        match place {
+            Some(place) => placed_keyframes.push((place, easing, text)),
+            None => keyframes.push((offset, easing, text)),
+        }
     }
     let timing = c.arg(4);
     let mut tv = Vec::new();
     for i in 0..8 {
         tv.push(index(vm, &timing, i)?);
     }
+    let on = c.arg(9);
+    let (mut attached, mut auto_duration) = (None, false);
+    if matches!(on, Value::Object(_)) {
+        let timeline = index(vm, &on, 0)?;
+        let source = timeline_arg(vm, &timeline)?.unwrap_or(TimelineSource::Scroll(None, Axis::X));
+        let (start, end) = (index(vm, &on, 1)?, index(vm, &on, 2)?);
+        let range = (
+            script_range(&str_arg(vm, &start)?, false),
+            script_range(&str_arg(vm, &end)?, true),
+        );
+        attached = Some((source, range));
+        let auto = index(vm, &on, 3)?;
+        auto_duration = matches!(auto, Value::Bool(true));
+    }
     let spec = ScriptAnimationSpec {
         id: id as u64,
         target,
         pseudo,
         keyframes,
+        placed_keyframes,
         delay: num_arg(vm, &tv[0])?,
         end_delay: num_arg(vm, &tv[1])?,
         duration: num_arg(vm, &tv[2])?,
@@ -226,6 +318,8 @@ fn n_set_animation(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
             Some(t) if t.is_finite() => t,
             _ => crate::dom::events::now(vm),
         },
+        attached,
+        auto_duration,
     };
     host.set_script_animation(spec);
     Ok(Value::Undefined)
@@ -307,6 +401,8 @@ const NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
     ("linkSheetEpoch", 0, n_link_sheet_epoch),
     ("linkSheetText", 1, n_link_sheet_text),
     ("setAnimation", 8, n_set_animation),
+    ("timelineProgress", 1, n_timeline_progress),
+    ("nearestScroller", 1, n_nearest_scroller),
     ("removeAnimation", 1, n_remove_animation),
     ("setHook", 2, crate::view::n_set_hook),
     ("dispatch", 2, crate::view::n_dispatch),

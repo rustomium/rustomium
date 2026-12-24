@@ -145,6 +145,8 @@ pub struct ScrollValues {
     pub margin: Sides<f32>,
     /// `scroll-behavior`.
     pub behavior: ScrollBehavior,
+    /// `scroll-timeline-*`, `view-timeline-*`, `timeline-scope`.
+    pub timelines: crate::scroll_timeline::DeclaredTimelines,
 }
 
 impl ScrollValues {
@@ -166,6 +168,7 @@ impl ScrollValues {
                 left: 0.0,
             },
             behavior: ScrollBehavior::Auto,
+            timelines: crate::scroll_timeline::DeclaredTimelines::default(),
         }
     }
 

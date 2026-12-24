@@ -109,6 +109,8 @@ pub struct FontFaceRule {
 pub struct Keyframe {
     /// Keyframe selectors as offsets in `0.0..=1.0` (`from` = 0, `to` = 1).
     pub offsets: Vec<f32>,
+    /// Those in a named range of a view timeline (`entry 25%`).
+    pub places: Vec<(crate::scroll_timeline::RangeName, f32)>,
     /// The declarations (`!important` ones are ignored, as specified).
     pub block: Arc<DeclarationBlock>,
 }
@@ -706,10 +708,15 @@ fn parse_keyframes(
     let mut keyframes = Vec::new();
     for rule in parse_rule_list_from(block).into_iter().flatten() {
         let Rule::Qualified(q) = rule else { continue };
-        let mut offsets = Vec::new();
+        let (mut offsets, mut places) = (Vec::new(), Vec::new());
         let mut valid = true;
         for part in split_commas(&q.prelude) {
             let mut i = Input::new(part);
+            if let Some(p) = i.try_parse(crate::scroll_timeline::parse_keyframe_place) {
+                valid &= i.is_exhausted();
+                places.push(p);
+                continue;
+            }
             let o = match i.next() {
                 Some(v) if v.is_ident("from") => Some(0.0),
                 Some(v) if v.is_ident("to") => Some(1.0),
@@ -724,7 +731,7 @@ fn parse_keyframes(
                 _ => valid = false,
             }
         }
-        if !valid || offsets.is_empty() {
+        if !valid || (offsets.is_empty() && places.is_empty()) {
             continue;
         }
         let mut decls = DeclarationBlock::default();
@@ -737,6 +744,7 @@ fn parse_keyframes(
         }
         keyframes.push(Keyframe {
             offsets,
+            places,
             block: Arc::new(decls),
         });
     }

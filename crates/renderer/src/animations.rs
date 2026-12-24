@@ -69,7 +69,7 @@ pub(crate) struct Throttle {
     viewport: (f32, f32),
 }
 
-fn layout_pseudo(p: Option<PseudoElement>) -> Option<Option<LayoutPseudo>> {
+pub(crate) fn layout_pseudo(p: Option<PseudoElement>) -> Option<Option<LayoutPseudo>> {
     Some(match p {
         None => None,
         Some(PseudoElement::Before) => Some(LayoutPseudo::Before),
@@ -147,6 +147,11 @@ impl Engine {
 
     fn tick_own_animations(&mut self, dom: &Dom, document: NodeId, now: f64) -> Tick {
         let mut span = trace::span(Category::Style, "Animation tick");
+        if self.timelines_moved() {
+            self.timeline.borrow_mut().set_time(now);
+            self.ensure_layout(dom, document);
+            self.sample_timelines(dom, document);
+        }
         let update = {
             let mut tl = self.timeline.borrow_mut();
             tl.set_time(now);
@@ -290,7 +295,7 @@ impl Engine {
     /// whose effects started or ended and those animating (each with its
     /// descendants where its values change), or everything when the
     /// timeline cannot tell which elements changed.
-    fn restyle_animated(&mut self, update: &rustomium_style::timeline::Update) {
+    pub(crate) fn restyle_animated(&mut self, update: &rustomium_style::timeline::Update) {
         if update.structure_changed && update.restyle.is_empty() {
             self.invalidate_style();
             return;
@@ -390,6 +395,7 @@ impl Engine {
     /// the next frame (ms on the page clock).
     pub(crate) fn animation_deadline(&self) -> Option<f64> {
         let own = self.timeline.borrow().next_frame_time();
+        let moved = self.timelines_moved().then(|| self.timeline.borrow().now());
         let own = match self.current_throttle() {
             Some(until) if until.is_infinite() => None,
             Some(until) => own.map(|t| t.max(until)),
@@ -399,6 +405,7 @@ impl Engine {
             .values()
             .filter_map(|c| c.engine.animation_deadline())
             .chain(own)
+            .chain(moved)
             .reduce(f64::min)
     }
 
@@ -463,8 +470,15 @@ pub(crate) fn script_animation(
         .keyframes
         .iter()
         .filter(|(o, _, _)| o.is_finite())
-        .map(|(offset, e, text)| ScriptKeyframe {
-            offset: *offset,
+        .map(|(offset, e, text)| (*offset, None, e, text))
+        .chain(
+            spec.placed_keyframes
+                .iter()
+                .map(|(place, e, text)| (0.0, Some(*place), e, text)),
+        )
+        .map(|(offset, place, e, text)| ScriptKeyframe {
+            offset,
+            place,
             easing: easing(e),
             block: Arc::new(DeclarationBlock::parse_style_attribute(text)),
         })
@@ -502,6 +516,8 @@ pub(crate) fn script_animation(
         start: spec.start.filter(|v| v.is_finite()),
         hold: spec.hold.filter(|v| v.is_finite()),
         rate: finite(spec.rate, 1.0),
+        attached: spec.attached.clone(),
+        auto_duration: spec.auto_duration,
     }
 }
 
@@ -894,5 +910,49 @@ mod tests {
         let tick = p.engine.tick_animations(&p.dom, p.document, 266.0);
         assert_eq!(tick, Tick::Repaint);
         assert_eq!(p.engine.animation_deadline(), Some(266.0));
+    }
+
+    /// Animations along the document's scrolling: they stand where it
+    /// does, ask for no frames of their own, and one after a scroll.
+    #[test]
+    fn scroll_driven_animations_follow_the_scroll_offset() {
+        let mut p = Page::new(
+            "<style>body { margin: 0 }
+             @keyframes o { from { opacity: 0 } to { opacity: 1 } }
+             @keyframes w { from { width: 100px } to { width: 200px } }
+             @keyframes e { entry 0% { opacity: 0 } entry 100% { opacity: 1 } }
+             #a { height: 10px; animation: o linear both; animation-timeline: scroll() }
+             #b { height: 10px; animation: w linear both; animation-timeline: scroll(root) }
+             #c { height: 100px; margin-top: 780px; animation: e linear both; animation-timeline: view() }
+             #d { height: 10px; animation: o linear; animation-timeline: --none }
+             </style><div id=a></div><div id=b></div><div id=c></div><div id=d></div>
+             <div style='height: 690px'></div>",
+        );
+        let ids = ["a", "b", "c", "d"].map(|n| p.id(n));
+        let read = |p: &mut Page, i: usize, name: &str| {
+            p.engine
+                .computed_style_property(&p.dom, p.document, ids[i], None, name, false)
+                .unwrap()
+        };
+        // (No effect before the first frame.)
+        assert_eq!(read(&mut p, 0, "opacity"), "1");
+        p.engine.tick_animations(&p.dom, p.document, 16.0);
+        assert_eq!(read(&mut p, 0, "opacity"), "0");
+        assert_eq!(read(&mut p, 1, "width"), "100px");
+        assert_eq!(read(&mut p, 3, "opacity"), "1");
+        assert_eq!(p.engine.animation_deadline(), None);
+        // The document is 1600 px high, the viewport 600.
+        p.engine.scroll = (0.0, 250.0);
+        assert_eq!(p.engine.animation_deadline(), Some(16.0));
+        p.engine.tick_animations(&p.dom, p.document, 32.0);
+        assert_eq!(read(&mut p, 0, "opacity"), "0.25");
+        assert_eq!(read(&mut p, 1, "width"), "125px");
+        // `#c` begins at 800: half in when 250 is scrolled.
+        assert_eq!(read(&mut p, 2, "opacity"), "0.5");
+        assert_eq!(p.engine.animation_deadline(), None);
+        p.engine.scroll = (0.0, 1000.0);
+        p.engine.tick_animations(&p.dom, p.document, 48.0);
+        assert_eq!(read(&mut p, 0, "opacity"), "1");
+        assert_eq!(read(&mut p, 2, "opacity"), "1");
     }
 }
