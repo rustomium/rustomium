@@ -721,6 +721,7 @@ impl ElementAnimations {
                     kind: AnimationEventKind::AnimationCancel,
                     name: a.name.to_string(),
                     elapsed: cancel_elapsed(&a.timing, a.local(now)),
+                    at: now,
                 });
             }
         }
@@ -731,6 +732,7 @@ impl ElementAnimations {
                     kind: AnimationEventKind::TransitionCancel,
                     name: t.prop.name().to_owned(),
                     elapsed: cancel_elapsed(&t.timing, t.local(now)),
+                    at: now,
                 });
             }
         }
@@ -797,6 +799,30 @@ pub struct AnimationEvent {
     pub name: String,
     /// `elapsedTime` in seconds.
     pub elapsed: f64,
+    /// When it happened, on the timeline (ms): events go to the page in the
+    /// order of these times.
+    /// <https://drafts.csswg.org/web-animations-1/#scheduled-event-time>
+    pub at: f64,
+}
+
+/// What turns times of an animation into times of the timeline.
+#[derive(Clone, Copy)]
+struct Clock {
+    now: f64,
+    local: f64,
+    rate: f64,
+    /// Its times are not those of the timeline (scroll-driven).
+    progress: bool,
+}
+
+impl Clock {
+    /// When its local time was `local` (not after now).
+    fn at(self, local: f64) -> f64 {
+        if self.progress || self.rate == 0.0 {
+            return self.now;
+        }
+        (self.now + (local - self.local) / self.rate).min(self.now)
+    }
 }
 
 /// What the next frame needs after [`Timeline::update`].
@@ -1277,6 +1303,7 @@ impl Timeline {
                     kind,
                     name,
                     elapsed,
+                    at: now,
                 });
             }
             self.structure_dirty.insert(*key);
@@ -1556,6 +1583,7 @@ impl Timeline {
                     kind: AnimationEventKind::AnimationCancel,
                     name: a.name.to_string(),
                     elapsed: cancel_elapsed(&a.timing, a.local(now)),
+                    at: now,
                 });
             }
         }
@@ -1676,6 +1704,7 @@ impl Timeline {
                             kind: AnimationEventKind::TransitionCancel,
                             name: prop.name().to_owned(),
                             elapsed: cancel_elapsed(&t.timing, t.local(now)),
+                            at: now,
                         });
                     }
                     let Some((duration, delay, easing, discrete)) = params else {
@@ -1842,7 +1871,13 @@ impl Timeline {
             let mut has_effect = false;
             for a in &mut e.css {
                 let s = a.sample(now);
-                css_events(*key, a, &s, &mut events);
+                let clock = Clock {
+                    now,
+                    local: a.local(now),
+                    rate: a.control.as_ref().map_or(1.0, |c| c.rate),
+                    progress: a.follow.is_some(),
+                };
+                css_events(*key, a, &s, clock, &mut events);
                 a.last_phase = s.phase;
                 a.last_iteration = s.iteration;
                 // (One on a progress timeline changes when that moved.)
@@ -1860,7 +1895,13 @@ impl Timeline {
             }
             e.transitions.retain_mut(|t| {
                 let s = t.sample(now);
-                transition_events(*key, t, &s, now, &mut events);
+                let clock = Clock {
+                    now,
+                    local: t.local(now),
+                    rate: t.control.as_ref().map_or(1.0, |c| c.rate),
+                    progress: false,
+                };
+                transition_events(*key, t, &s, clock, &mut events);
                 t.last_phase = s.phase;
                 if s.phase == Phase::After {
                     return false;
@@ -2225,7 +2266,13 @@ fn cancel_elapsed(t: &Timing, local: f64) -> f64 {
     ((local - t.delay).clamp(0.0, t.active_duration().min(1e15))) / 1000.0
 }
 
-fn css_events(key: AnimKey, a: &CssAnimation, s: &Sample, out: &mut Vec<AnimationEvent>) {
+fn css_events(
+    key: AnimKey,
+    a: &CssAnimation,
+    s: &Sample,
+    clock: Clock,
+    out: &mut Vec<AnimationEvent>,
+) {
     let t = &a.timing;
     let ad = t.active_duration();
     let start_elapsed = ((-t.delay).max(0.0).min(ad)) / 1000.0;
@@ -2235,6 +2282,7 @@ fn css_events(key: AnimKey, a: &CssAnimation, s: &Sample, out: &mut Vec<Animatio
         kind,
         name: a.name.to_string(),
         elapsed,
+        at: clock.at(t.delay + elapsed * 1000.0),
     };
     use AnimationEventKind as K;
     match (a.last_phase, s.phase) {
@@ -2262,7 +2310,7 @@ fn transition_events(
     key: AnimKey,
     t: &Transition,
     s: &Sample,
-    _now: f64,
+    clock: Clock,
     out: &mut Vec<AnimationEvent>,
 ) {
     let ad = t.timing.active_duration();
@@ -2272,6 +2320,7 @@ fn transition_events(
         kind,
         name: t.prop.name().to_owned(),
         elapsed,
+        at: clock.at(t.timing.delay + elapsed * 1000.0),
     };
     use AnimationEventKind as K;
     match (t.last_phase, s.phase) {

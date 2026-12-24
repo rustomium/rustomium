@@ -1552,7 +1552,10 @@ impl Document {
 
     /// Dispatches the queued `animation*` / `transition*` events.
     pub(crate) fn dispatch_animation_events(&mut self) {
-        let events = self.engine.borrow().take_animation_events();
+        let events = {
+            let Some((dom, _)) = self.dom() else { return };
+            self.engine.borrow().take_animation_events(&dom)
+        };
         if events.is_empty() {
             return;
         }

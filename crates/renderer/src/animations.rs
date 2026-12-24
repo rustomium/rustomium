@@ -419,14 +419,44 @@ impl Engine {
                 .all(|c| c.engine.only_endless_animations())
     }
 
-    /// Takes the animation events to dispatch (frame documents' too).
-    pub(crate) fn take_animation_events(&self) -> Vec<AnimationEvent> {
+    /// Takes the animation events to dispatch (frame documents' too): each
+    /// document's by their times, those of one time by the order of their
+    /// elements.
+    /// <https://drafts.csswg.org/css-animations-2/#event-dispatch>
+    pub(crate) fn take_animation_events(&self, dom: &Dom) -> Vec<AnimationEvent> {
         let mut events = self.timeline.borrow_mut().take_events();
+        sort_events(dom, &mut events);
         for child in self.children.values() {
-            events.extend(child.engine.take_animation_events());
+            events.extend(child.engine.take_animation_events(dom));
         }
         events
     }
+}
+
+fn sort_events(dom: &Dom, events: &mut [AnimationEvent]) {
+    if events.len() < 2 {
+        return;
+    }
+    // (Times that differ by rounding alone are one.)
+    let time = |e: &AnimationEvent| (e.at * 1000.0).round();
+    let pseudo = |e: &AnimationEvent| match e.target.1 {
+        None => 0,
+        Some(PseudoElement::Marker) => 1,
+        Some(PseudoElement::Before) => 2,
+        Some(PseudoElement::After) => 4,
+        Some(_) => 3,
+    };
+    events.sort_by(|a, b| {
+        let (x, y) = (a.target.0, b.target.0);
+        time(a)
+            .total_cmp(&time(b))
+            .then_with(|| match (dom.contains(x), dom.contains(y)) {
+                (true, true) => dom.tree_order(x, y),
+                // (Elements that are gone, first.)
+                (p, q) => p.cmp(&q),
+            })
+            .then_with(|| pseudo(a).cmp(&pseudo(b)))
+    });
 }
 
 impl Engine {

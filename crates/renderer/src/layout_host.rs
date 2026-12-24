@@ -179,7 +179,7 @@ impl LayoutHost {
             engine.invalidate_style();
         }
         engine
-            .take_animation_events()
+            .take_animation_events(dom)
             .into_iter()
             .map(|e| {
                 let pseudo = match e.target.1 {

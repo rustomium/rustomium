@@ -251,3 +251,23 @@ fn animations_follow_scrolling_and_scripts_play_those_of_style_sheets() {
     assert_eq!(out.title.split(',').collect::<Vec<_>>(), want);
     let _ = r.shutdown();
 }
+
+/// Events of one frame: by when they happened, then in document order.
+#[test]
+fn animation_events_come_in_order() {
+    let r = renderer();
+    let url = file_url(&pages().join("animation-order.html"));
+    let mut out = load_blocking(&r, NavigationId(1), &url, VIEWPORT, Duration::from_secs(60));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !out.title.starts_with("order:") && Instant::now() < deadline {
+        if let Ok(Some(FromRenderer::Title(t))) = r.recv_timeout(Duration::from_millis(100)) {
+            out.title = t;
+        }
+    }
+    // (The first iterated the longest ago; the ends are now.)
+    assert_eq!(
+        out.title,
+        "order:s0,s1,s2,s3,s4,s5,s6,s7,s8,s9,s10,s11,i0,i1,i2,i3,i4,i5,e6,e7,e8,e9,e10,e11"
+    );
+    let _ = r.shutdown();
+}

@@ -1,0 +1,28 @@
+<!doctype html>
+<title>start</title>
+<style>
+@keyframes fade { from { opacity: 0.5 } to { opacity: 1 } }
+i { animation: fade 100s 2 paused }
+</style>
+<body>
+<script>
+// Twelve animations start in one frame; then six iterate, each a second
+// before the next, and six end.
+const log = [];
+for (let n = 0; n < 12; n++) {
+  const i = document.body.appendChild(document.createElement('i'));
+  for (const type of ['start', 'iteration', 'end']) {
+    i.addEventListener('animation' + type, () => {
+      log.push(type[0] + n);
+      if (log.length === 12) setTimeout(move);
+      if (log.length === 24) document.title = 'order:' + log.join();
+    });
+  }
+}
+function move() {
+  const all = [...document.querySelectorAll('i')];
+  all.forEach((i, n) => {
+    i.getAnimations()[0].currentTime = n < 6 ? 101000 + (6 - n) * 1000 : 200000;
+  });
+}
+</script>
