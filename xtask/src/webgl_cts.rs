@@ -190,6 +190,7 @@ fn run_page(
             url: String::new(),
             root: root.to_path_buf(),
             agent: crate::wpt::AgentSlot::default(),
+            missing: String::new(),
         }),
         console_to_stderr: std::env::var_os("WEBGL_CTS_LOG").is_some(),
         view: Some(host),

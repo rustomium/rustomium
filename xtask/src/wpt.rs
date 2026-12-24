@@ -462,6 +462,8 @@ pub(crate) struct WptHost {
     pub(crate) url: String,
     /// The page's agent, once it is there (its service workers).
     pub(crate) agent: AgentSlot,
+    /// The last document of a frame that was not there.
+    pub(crate) missing: String,
 }
 
 /// The agent of a page that is made after its host.
@@ -695,7 +697,11 @@ impl Host for WptHost {
                 && !path.ends_with(".py")
                 && target.starts_with("http")
                 && crate::wpt_serve::listens(&target)
+                // (Loads are over at once here: a window whose `load` handler
+                // navigates it stays, and would do so for ever.)
+                && self.missing != target
             {
+                self.missing.clone_from(&target);
                 let text = r#"{"error": {"code": 404, "message": ""}}"#;
                 return FetchResponse::Document(Box::new(rustomium_script::FrameDocument {
                     content_type: Some("text/html".into()),
@@ -1440,6 +1446,7 @@ fn run_test(root: &Path, job: &Job) -> Vec<(String, Outcome)> {
             root: root.to_path_buf(),
             url: page_url.clone(),
             agent: agent.clone(),
+            missing: String::new(),
         }),
         console_to_stderr: std::env::var_os("WPT_LOG").is_some(),
         view: Some(view_host),

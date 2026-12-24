@@ -276,6 +276,7 @@ pub(crate) fn serve(root: &Path, url: &str) -> Option<Served> {
             root: root.to_path_buf(),
             url: String::new(),
             agent: crate::wpt::AgentSlot::default(),
+            missing: String::new(),
         };
         let file = host.path_for(url)?;
         if !file.is_file() {
