@@ -1919,50 +1919,25 @@
 
   class TextEncoder {
     get encoding() { return 'utf-8'; }
-    encode(s = '') {
-      s = String(s);
-      const out = [];
-      for (let i = 0; i < s.length; i++) {
-        let c = s.charCodeAt(i);
-        if (c >= 0xd800 && c < 0xdc00 && i + 1 < s.length) {
-          const d = s.charCodeAt(i + 1);
-          if (d >= 0xdc00 && d < 0xe000) {
-            c = 0x10000 + ((c - 0xd800) << 10) + (d - 0xdc00);
-            i++;
-          } else c = 0xfffd;
-        } else if (c >= 0xd800 && c < 0xe000) c = 0xfffd;
-        if (c < 0x80) out.push(c);
-        else if (c < 0x800) out.push(0xc0 | (c >> 6), 0x80 | (c & 63));
-        else if (c < 0x10000) out.push(0xe0 | (c >> 12), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63));
-        else out.push(0xf0 | (c >> 18), 0x80 | ((c >> 12) & 63), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63));
+    encode(s = '') { return new Uint8Array(N.encodeText(String(s))); }
+    encodeInto(source, destination) {
+      if (arguments.length < 2) throw new TypeError(`Failed to execute 'encodeInto' on 'TextEncoder': 2 arguments required, but only ${arguments.length} present.`);
+      if (!(destination instanceof Uint8Array)) throw new TypeError("Failed to execute 'encodeInto' on 'TextEncoder': parameter 2 is not of type 'Uint8Array'.");
+      source = String(source);
+      // (A code unit takes at most three bytes: no more of the text than fits.)
+      const text = source.length > destination.length ? source.slice(0, destination.length) : source;
+      let bytes = new Uint8Array(N.encodeText(text));
+      let read = text.length;
+      if (bytes.length > destination.length) {
+        // Whole characters only.
+        let end = destination.length;
+        while (end > 0 && (bytes[end] & 0xc0) === 0x80) end--;
+        bytes = bytes.subarray(0, end);
+        read = N.decodeText(bytes.buffer, 0, end, 0, 0).length;
       }
-      return new Uint8Array(out);
+      destination.set(bytes);
+      return { read, written: bytes.length };
     }
-  }
-  // UTF-16 decoding for TextDecoder (unpaired surrogates and an odd final
-  // byte become U+FFFD, or throw when fatal).
-  function decodeUtf16(b, { encoding, fatal, ignoreBOM }) {
-    const le = encoding === 'utf-16le';
-    const bad = () => {
-      if (fatal) throw new TypeError('The encoded data was not valid.');
-      return 0xfffd;
-    };
-    let i = 0;
-    if (!ignoreBOM && b.length >= 2 && (le ? b[0] === 0xff && b[1] === 0xfe : b[0] === 0xfe && b[1] === 0xff)) i = 2;
-    const units = [];
-    const n = b.length - ((b.length - i) & 1);
-    for (; i < n; i += 2) {
-      const u = le ? b[i] | (b[i + 1] << 8) : (b[i] << 8) | b[i + 1];
-      if (u >= 0xd800 && u < 0xdc00) {
-        const v = i + 3 < n ? (le ? b[i + 2] | (b[i + 3] << 8) : (b[i + 2] << 8) | b[i + 3]) : -1;
-        if (v >= 0xdc00 && v < 0xe000) { units.push(u, v); i += 2; } else units.push(bad());
-      } else if (u >= 0xdc00 && u < 0xe000) units.push(bad());
-      else units.push(u);
-    }
-    if (n < b.length) units.push(bad());
-    let s = '';
-    for (let k = 0; k < units.length; k += 4096) s += String.fromCharCode(...units.slice(k, k + 4096));
-    return s;
   }
   // UTF-16 labels of the Encoding Standard (https://encoding.spec.whatwg.org/#names-and-labels).
   const utf16Labels = {
@@ -1977,48 +1952,65 @@
       if (!encoding) {
         throw new RangeError(`Failed to construct 'TextDecoder': The encoding label provided ('${label}') is not supported.`);
       }
-      hidden.set(this, { encoding, fatal: !!(options && options.fatal), ignoreBOM: !!(options && options.ignoreBOM) });
+      hidden.set(this, { encoding, fatal: !!(options && options.fatal), ignoreBOM: !!(options && options.ignoreBOM), pending: null, started: false });
     }
     get encoding() { return hidden.get(this).encoding; }
     get fatal() { return hidden.get(this).fatal; }
     get ignoreBOM() { return hidden.get(this).ignoreBOM; }
-    decode(input) {
-      if (input === undefined) return '';
-      const b = input instanceof ArrayBuffer ? new Uint8Array(input) : new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
-      if (hidden.get(this).encoding !== 'utf-8') return decodeUtf16(b, hidden.get(this));
-      let s = '';
-      let i = 0;
-      if (!hidden.get(this).ignoreBOM && b[0] === 0xef && b[1] === 0xbb && b[2] === 0xbf) i = 3;
-      const bad = () => {
-        if (hidden.get(this).fatal) throw new TypeError('The encoded data was not valid.');
-        return 0xfffd;
-      };
-      const parts = [];
-      for (; i < b.length; ) {
-        const c = b[i];
-        let cp, n = 0;
-        if (c < 0x80) { cp = c; n = 1; }
-        else if (c >= 0xc2 && c < 0xe0) { cp = c & 31; n = 2; }
-        else if (c >= 0xe0 && c < 0xf0) { cp = c & 15; n = 3; }
-        else if (c >= 0xf0 && c < 0xf5) { cp = c & 7; n = 4; }
-        else { cp = bad(); i++; parts.push(cp); continue; }
-        let ok = i + n <= b.length;
-        for (let j = 1; ok && j < n; j++) {
-          if ((b[i + j] & 0xc0) !== 0x80) ok = false;
-          else cp = (cp << 6) | (b[i + j] & 63);
-        }
-        if (!ok || (n === 3 && cp < 0x800) || (n === 4 && (cp < 0x10000 || cp > 0x10ffff)) || (cp >= 0xd800 && cp < 0xe000)) {
-          parts.push(bad());
-          i++;
-          continue;
-        }
-        parts.push(cp);
-        i += n;
+    decode(input, options) {
+      const st = hidden.get(this);
+      let b;
+      if (input === undefined) b = new Uint8Array(0);
+      else if (ArrayBuffer.isView(input)) b = new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
+      else if (typeof input === 'object' && input !== null) b = new Uint8Array(input);
+      else throw new TypeError("Failed to execute 'decode' on 'TextDecoder': parameter 1 is not of type 'ArrayBuffer' or 'ArrayBufferView'.");
+      if (st.pending) {
+        const all = new Uint8Array(st.pending.length + b.length);
+        all.set(st.pending);
+        all.set(b, st.pending.length);
+        b = all;
+        st.pending = null;
       }
-      for (let k = 0; k < parts.length; k += 4096) s += String.fromCodePoint(...parts.slice(k, k + 4096));
+      const stream = !!(options && options.stream);
+      let n = b.length;
+      if (stream) {
+        // The start of a character stays for the next call.
+        n -= st.encoding === 'utf-8' ? unfinishedUtf8(b) : unfinishedUtf16(b, st.encoding === 'utf-16le');
+        if (n < b.length) st.pending = b.slice(n);
+      }
+      const kind = st.encoding === 'utf-8' ? 0 : st.encoding === 'utf-16le' ? 1 : 2;
+      const s = N.decodeText(b.buffer, b.byteOffset, n, kind, (st.fatal ? 1 : 0) | (st.ignoreBOM || st.started ? 0 : 2));
+      if (s === null) {
+        st.pending = null;
+        st.started = false;
+        throw new TypeError('The encoded data was not valid.');
+      }
+      // (A byte order mark is only one at the start of a stream.)
+      st.started = stream && (st.started || n > 0);
       return s;
     }
   }
+  // How many bytes at the end of `b` start a character that is not whole.
+  const unfinishedUtf8 = (b) => {
+    for (let k = 1; k <= 3 && k <= b.length; k++) {
+      const c = b[b.length - k];
+      if ((c & 0xc0) === 0x80) continue;
+      const need = c >= 0xf0 && c < 0xf5 ? 4 : c >= 0xe0 && c < 0xf0 ? 3 : c >= 0xc2 && c < 0xe0 ? 2 : 1;
+      if (need <= k) return 0;
+      // (Not after bytes that cannot follow: those are errors now.)
+      if (k > 1) {
+        const d = b[b.length - k + 1];
+        if ((c === 0xe0 && d < 0xa0) || (c === 0xed && d > 0x9f) || (c === 0xf0 && d < 0x90) || (c === 0xf4 && d > 0x8f)) return 0;
+      }
+      return k;
+    }
+    return 0;
+  };
+  const unfinishedUtf16 = (b, le) => {
+    const odd = b.length & 1;
+    const high = b.length - odd >= 2 ? b[b.length - odd - (le ? 1 : 2)] : 0;
+    return odd + ((high & 0xfc) === 0xd8 ? 2 : 0);
+  };
   global('TextEncoder', TextEncoder);
   global('TextDecoder', TextDecoder);
 

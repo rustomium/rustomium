@@ -675,6 +675,50 @@ fn get_element_by_id_follows_dom_changes() {
     assert_eq!(log(&mut p), ["one one two front two front null deep null"]);
 }
 
+/// Characters split between the chunks of a stream, and `encodeInto`.
+#[test]
+fn text_decoder_streams_and_encode_into() {
+    let mut p = page_with(&[]);
+    p.load(
+        r#"<script>
+        const chunks = (label, bytes, size, options) => {
+          const d = new TextDecoder(label, options), out = [];
+          for (let i = 0; i < bytes.length; i += size) out.push(d.decode(new Uint8Array(bytes.slice(i, i + size)), { stream: true }));
+          out.push(d.decode());
+          return out.join('');
+        };
+        const text = '\u{FEFF}h\u00e9\u20ac\u{1F600}!\u{FEFF}';
+        const utf8 = [0xef, 0xbb, 0xbf, ...new TextEncoder().encode(text)];
+        const utf16 = [0xff, 0xfe, ...new Uint8Array(new Uint16Array([...text].flatMap((c) => c.split('')).map((c) => c.charCodeAt(0))).buffer)];
+        let ok = true;
+        for (let size = 1; size < 8; size++) {
+          ok = ok && chunks('utf-8', utf8, size) === text && chunks('utf-16le', utf16, size) === text;
+          ok = ok && chunks('utf-8', utf8, size, { ignoreBOM: true }) === '\u{FEFF}' + text;
+          // One U+FFFD for the start of a character, one each for what cannot be in one.
+          ok = ok && chunks('utf-8', [0x61, 0xf0, 0x9f, 0x98], size) === 'a\ufffd';
+          ok = ok && chunks('utf-8', [0xed, 0xa0, 0x80, 0xc3, 0x28], size) === '\ufffd\ufffd\ufffd\ufffd(';
+        }
+        console.log(ok);
+        const fatal = new TextDecoder('utf-8', { fatal: true });
+        fatal.decode(new Uint8Array([0xe2, 0x82]), { stream: true });
+        try { fatal.decode(); } catch (e) { console.log(e.name, fatal.decode(new Uint8Array([0x41]))); }
+        console.log(new TextDecoder().decode(new DataView(new Uint8Array([0x41, 0x42, 0x43]).buffer, 1)) + new TextDecoder().decode());
+        const into = (s, n) => { const d = new Uint8Array(n), r = new TextEncoder().encodeInto(s, d); return `${r.read}/${r.written}:${[...d]}`; };
+        console.log(into('ab', 4), into('a\u20acb', 3), into('\u{1F600}x', 5), into('\u{1F600}', 3), into('\ud800', 3), into('x', 0));
+        </script>"#,
+        1000.0,
+    );
+    assert_eq!(
+        log(&mut p),
+        [
+            "true",
+            "TypeError A",
+            "BC",
+            "2/2:97,98,0,0 1/1:97,0,0 3/5:240,159,152,128,120 0/0:0,0,0 1/3:239,191,189 0/0:",
+        ]
+    );
+}
+
 /// `TextDecoder` decodes UTF-16 (Emscripten output, e.g. JetStream's
 /// tsf-wasm, creates `new TextDecoder('utf-16le')` at startup).
 #[test]

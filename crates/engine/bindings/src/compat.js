@@ -1774,25 +1774,7 @@
     };
     // The end of a qualified rule's prelude (its `{`), past strings,
     // comments and () and [] blocks; -1 for none.
-    const blockStart = (t) => {
-      let depth = 0;
-      for (let i = 0; i < t.length; i++) {
-        const c = t[i];
-        if (c === '{' && depth === 0) return i;
-        if (c === '(' || c === '[') depth++;
-        else if ((c === ')' || c === ']') && depth > 0) depth--;
-        else if (c === '\\') i++;
-        else if (c === '"' || c === "'") {
-          i++;
-          while (i < t.length && t[i] !== c) i += t[i] === '\\' ? 2 : 1;
-        } else if (c === '/' && t[i + 1] === '*') {
-          const e = t.indexOf('*/', i + 2);
-          if (e < 0) return -1;
-          i = e + 1;
-        }
-      }
-      return -1;
-    };
+    const blockStart = (t) => N.cssBlockStart(t);
     // A style rule with its selector list validated and serialized by the
     // style engine's parser (`N.cssSelector`, cached by text): null when
     // the selector list is invalid, as the parser drops the rule (and
@@ -1841,74 +1823,17 @@
     };
     // The top-level rules of `text`; with `whole`, every part unfiltered.
     const splitRules = (text, whole = false, nested = false) => {
-      const out = [];
-      const stack = [];
-      const n = text.length;
-      let start = 0, i = 0, tail = '';
-      const pending = (end) => text.slice(start, end).trim();
-      while (i < n) {
-        const c = text[i];
-        if (c === '/' && text[i + 1] === '*') {
-          const e = text.indexOf('*/', i + 2);
-          if (e < 0) { tail = '*/'; break; }
-          if (stack.length === 0 && pending(i) === '') start = e + 2;
-          i = e + 2;
-          continue;
-        }
-        if (c === '\\') { i += /[\n\r\f]/.test(text[i + 1] || '') ? 1 : 2; continue; }
-        if (c === '"' || c === "'") {
-          let j = i + 1;
-          while (j < n && text[j] !== c && !/[\n\r\f]/.test(text[j])) j += text[j] === '\\' ? 2 : 1;
-          if (j >= n) { tail = c; break; }
-          // (A newline ends a bad string before it.)
-          i = text[j] === c ? j + 1 : j;
-          continue;
-        }
-        if ((c === 'u' || c === 'U') && /^url\(/i.test(text.slice(i, i + 4)) && !/[-\w\u0080-\uffff\\]/.test(text[i - 1] || '')) {
-          let j = i + 4;
-          while (j < n && /[ \t\n\r\f]/.test(text[j])) j++;
-          if (text[j] !== '"' && text[j] !== "'") {
-            // An unquoted url token (or a bad url): through the next `)`.
-            while (j < n && text[j] !== ')') j += text[j] === '\\' ? 2 : 1;
-            if (j >= n) { tail = ')'; break; }
-            i = j + 1;
-            continue;
-          }
-        }
-        if ((c === '<' || c === '-') && (text.startsWith('<!--', i) || text.startsWith('-->', i)) && stack.length === 0 && pending(i) === '') {
-          // CDO and CDC tokens are ignored at the top level.
-          i += c === '<' ? 4 : 3;
-          start = i;
-          continue;
-        }
-        if (c === '{') stack.push('}');
-        else if (c === '(') stack.push(')');
-        else if (c === '[') stack.push(']');
-        else if (c === '}' || c === ')' || c === ']') {
-          // (A closer that ends no open block is an ordinary token.)
-          if (stack[stack.length - 1] === c) {
-            stack.pop();
-            if (c === '}' && stack.length === 0) { out.push(pending(i + 1)); start = i + 1; }
-          }
-        } else if (c === ';' && stack.length === 0 && pending(i).startsWith('@')) {
-          out.push(pending(i + 1));
-          start = i + 1;
-        }
-        i++;
-      }
-      let rest = text.slice(start).trim();
-      if (rest !== '' || tail !== '') {
-        const at = rest.startsWith('@');
-        if (at || stack[0] === '}') {
-          rest = (text.slice(start) + tail + stack.reverse().join('')).trim();
-          if (at && !rest.endsWith('}') && !rest.endsWith(';')) rest += ';';
-          out.push(rest);
-        } else if (whole && out.length) {
-          out.push(rest);
-        }
-      }
+      const out = N.cssSplitRules(text, whole);
       return whole ? out : keepRules(out, nested);
     };
+    // `s.rules`, split from `text` when first read: most scripts that get
+    // at a sheet only look at its `href`, `ownerNode` or `disabled`.
+    const lazyRules = (s, text) => Object.defineProperty(s, 'rules', {
+      configurable: true,
+      enumerable: true,
+      get() { return (this.rules = splitRules(text)); },
+      set(rules) { Object.defineProperty(this, 'rules', { value: rules, writable: true, configurable: true, enumerable: true }); },
+    });
     const BaseRule = G.CSSRule;
     const KINDS = { import: 3, media: 4, 'font-face': 5, page: 6, keyframes: 7, namespace: 10, supports: 12 };
     const ruleKind = (t) => {
@@ -2840,7 +2765,7 @@
         const text = childText(s.owner);
         if (text !== s.base) {
           s.base = text;
-          s.rules = splitRules(s.base);
+          lazyRules(s, text);
           // (The CSSRuleList object stays the same: it is live.)
           relist(s);
         }
@@ -2853,7 +2778,7 @@
           const text = N.linkSheetText(s.owner) || '';
           if (text !== s.base) {
             s.base = text;
-            s.rules = splitRules(text);
+            lazyRules(s, text);
             relist(s);
           }
         }
@@ -2960,7 +2885,7 @@
       if (!sheet) {
         sheet = new ElementSheet();
         const base = el.localName === 'style' ? childText(el) : '';
-        owned.set(sheet, { sheet, owner: el, base, rules: splitRules(base), disabled: false });
+        owned.set(sheet, lazyRules({ sheet, owner: el, base, disabled: false }, base));
         sheetOf.set(el, sheet);
       }
       return sheet;

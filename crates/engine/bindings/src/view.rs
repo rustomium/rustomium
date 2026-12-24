@@ -2760,6 +2760,7 @@ pub(crate) fn run_main_prelude(vm: &mut Vm) {
     vm.root(&Value::Object(natives));
     for &(name, len, f) in NATIVES
         .iter()
+        .chain(crate::encoding::NATIVES)
         .chain(crate::urlpattern::NATIVES)
         .chain(crate::navigation::NATIVES)
     {
