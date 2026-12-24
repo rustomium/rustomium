@@ -162,7 +162,7 @@ fn n_now(vm: &mut Vm, _c: &CallCtx<'_>) -> JsResult<Value> {
 }
 
 /// `N.report(error)`: reports an exception of an action handler.
-fn n_report(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+pub(crate) fn n_report(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     crate::dom::events::report_exception(vm, oxide_js::vm::Throw::Value(c.arg(0)))?;
     Ok(Value::Undefined)
 }

@@ -53,6 +53,9 @@ pub struct EventTargetData {
     pub handlers: Vec<(String, Value)>,
     /// AbortSignal: listeners to remove on abort, with their targets.
     pub abort_algorithms: Vec<(Value, Rc<Listener>)>,
+    /// AbortSignal: functions of the preludes to call on abort, before the
+    /// event.
+    pub abort_steps: Vec<Value>,
 }
 
 impl HostPayload for EventTargetData {
@@ -67,6 +70,7 @@ impl HostPayload for EventTargetData {
             mark(t);
             mark(&l.callback);
         }
+        self.abort_steps.iter().for_each(mark);
     }
     fn externals(&self, report: &mut dyn FnMut(u64)) {
         if let Some(n) = self.node {
@@ -1893,11 +1897,14 @@ pub fn signal_abort(vm: &mut Vm, s: ObjRef, reason: Value) -> JsResult<()> {
     }
     let reason = abort_reason(vm, reason);
     vm.root(&reason);
-    let algorithms = match vm.host_data_mut(s) {
+    let (algorithms, steps) = match vm.host_data_mut(s) {
         Some(h) => {
             h.slots = vec![Value::Bool(true), reason];
             h.payload_mut::<EventTargetData>()
-                .map(|d| std::mem::take(&mut d.abort_algorithms))
+                .map(|d| {
+                    let steps = std::mem::take(&mut d.abort_steps);
+                    (std::mem::take(&mut d.abort_algorithms), steps)
+                })
                 .unwrap_or_default()
         }
         None => return Ok(()),
@@ -1907,9 +1914,41 @@ pub fn signal_abort(vm: &mut Vm, s: ObjRef, reason: Value) -> JsResult<()> {
             remove_listener_rc(vm, t, &l);
         }
     }
+    for f in &steps {
+        vm.root(f);
+    }
+    let mut result = Ok(());
+    for f in steps {
+        // (What the first throws goes to the caller of `abort()`.)
+        let r = vm.call(&f, Value::Undefined, &[]).map(drop);
+        result = result.and(r);
+    }
     let e = new_trusted_event(vm, "abort", false, false);
     dispatch(vm, s, e)?;
-    Ok(())
+    result
+}
+
+/// `N.onAbort(signal, f)`: calls `f` when `signal` is aborted, before its
+/// event ("add an algorithm").
+pub(crate) fn n_on_abort(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    if let Some(d) = abort_steps(vm, &c.arg(0)) {
+        d.push(c.arg(1));
+    }
+    Ok(Value::Undefined)
+}
+
+/// `N.offAbort(signal, f)`: not any more.
+pub(crate) fn n_off_abort(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let f = c.arg(1).as_object();
+    if let Some(d) = abort_steps(vm, &c.arg(0)) {
+        d.retain(|x| x.as_object() != f);
+    }
+    Ok(Value::Undefined)
+}
+
+fn abort_steps<'a>(vm: &'a mut Vm, signal: &Value) -> Option<&'a mut Vec<Value>> {
+    let h = vm.host_data_mut(signal.as_object()?)?;
+    Some(&mut h.payload_mut::<EventTargetData>()?.abort_steps)
 }
 
 impl AbortSignalMethods for Imp {

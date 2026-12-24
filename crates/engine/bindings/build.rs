@@ -242,6 +242,7 @@ const PRELUDES: &[&str] = &[
     "animations.js",
     "typedom.js",
     "speech.js",
+    "observable.js",
 ];
 
 /// Writes the code image of every prelude and the table `images.rs`

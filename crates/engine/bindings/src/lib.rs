@@ -59,6 +59,7 @@ pub mod mediajobs;
 pub mod mediasession;
 pub mod navigation;
 pub mod netstream;
+mod observable;
 pub mod observers;
 pub mod oopif;
 pub mod pip;

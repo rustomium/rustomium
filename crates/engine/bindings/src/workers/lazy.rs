@@ -69,6 +69,8 @@ pub enum Lazy {
     TypedOm,
     /// `speech.js` (window realms, where the embedder can speak).
     Speech,
+    /// `observable.js` (window and worker realms).
+    Observable,
 }
 
 impl Lazy {
@@ -95,6 +97,7 @@ impl Lazy {
             Lazy::Animations => "animations",
             Lazy::TypedOm => "typedom",
             Lazy::Speech => "speech",
+            Lazy::Observable => "observable",
         }
     }
 
@@ -131,6 +134,7 @@ impl Lazy {
             "animations" => Lazy::Animations,
             "typedom" => Lazy::TypedOm,
             "speech" => Lazy::Speech,
+            "observable" => Lazy::Observable,
             _ => return None,
         })
     }
@@ -168,6 +172,7 @@ impl Lazy {
             Lazy::Animations => crate::animations::GLOBALS,
             Lazy::TypedOm => crate::typedom::GLOBALS,
             Lazy::Speech => crate::speech::GLOBALS,
+            Lazy::Observable => &["Subscriber", "Observable"],
         }
     }
 
@@ -194,6 +199,7 @@ impl Lazy {
             Lazy::Animations => ANIMATIONS_MEMBERS,
             Lazy::TypedOm => TYPED_OM_MEMBERS,
             Lazy::Speech => &[],
+            Lazy::Observable => OBSERVABLE_MEMBERS,
         }
     }
 
@@ -236,6 +242,7 @@ impl Lazy {
             Lazy::Animations => crate::animations::install_animations_prelude(vm),
             Lazy::TypedOm => crate::typedom::install_typedom_prelude(vm),
             Lazy::Speech => crate::speech::install_speech_prelude(vm),
+            Lazy::Observable => crate::observable::install_observable_prelude(vm),
             Lazy::WebCodecs => crate::webcodecs::install_webcodecs_prelude(vm),
             Lazy::SvgAnimated => crate::view::run_prelude_module(
                 vm,
@@ -304,6 +311,8 @@ const ANIMATIONS_MEMBERS: &[Member] = &[
     member("Document", "timeline", On::Prototype, false),
     member("ShadowRoot", "getAnimations", On::Prototype, false),
 ];
+
+const OBSERVABLE_MEMBERS: &[Member] = &[member("EventTarget", "when", On::Prototype, false)];
 
 /// The style maps, and `CSS.px()` and the like.
 const TYPED_OM_MEMBERS: &[Member] = &[

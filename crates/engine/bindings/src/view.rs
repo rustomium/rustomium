@@ -2857,6 +2857,7 @@ pub(crate) fn install_prelude(vm: &mut Vm) {
     crate::workers::lazy::install(vm, crate::workers::lazy::Lazy::WebCodecs);
     crate::workers::lazy::install(vm, crate::workers::lazy::Lazy::Animations);
     crate::workers::lazy::install(vm, crate::workers::lazy::Lazy::TypedOm);
+    crate::workers::lazy::install(vm, crate::workers::lazy::Lazy::Observable);
     crate::speech::offer(vm);
 }
 
