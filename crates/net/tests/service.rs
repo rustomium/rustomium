@@ -641,7 +641,7 @@ fn raw_protocol_validation_and_cancel() {
         }
     );
 
-    // A normal fetch: head, body, done.
+    // A normal fetch: head, body, timing, done.
     ep.sender
         .send(ToNetwork::Fetch {
             id: RequestId(3),
@@ -662,6 +662,13 @@ fn raw_protocol_validation_and_cancel() {
             chunk: b"hello world".to_vec()
         }
     );
+    assert!(matches!(
+        ep.receiver.recv().unwrap(),
+        FromNetwork::Timing {
+            id: RequestId(3),
+            ..
+        }
+    ));
     assert_eq!(
         ep.receiver.recv().unwrap(),
         FromNetwork::Done { id: RequestId(3) }

@@ -48,7 +48,7 @@ const PAGE: &str = r#"<!doctype html><title>pending</title>
     const shared = get('/shared.txt');
     is('shared', shared.responseStatus === 200 && shared.encodedBodySize === 4 && shared.requestStart === 0);
     const moved = get('/redirect');
-    is('redirect', moved.redirectStart === moved.startTime && moved.redirectEnd === moved.fetchStart && moved.redirectEnd > 0);
+    is('redirect', moved.redirectStart === moved.startTime && moved.redirectEnd > moved.startTime && moved.redirectEnd <= moved.fetchStart);
     document.title = checks.length ? 'failed: ' + checks.join(', ') : 'passed';
   }, 300));
 </script>"#;
