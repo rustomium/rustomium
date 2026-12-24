@@ -2591,6 +2591,44 @@ fn lazy_array_iteration() {
     assert_eq!(r, "string 112997334:5074");
 }
 
+/// Spread of packed arrays iterated the built-in way copies their
+/// elements (`Vm::array_spread`); holes, inherited elements and getters,
+/// replaced iteration protocols, other iterables and non-iterables take
+/// the protocol.
+#[test]
+fn spread_of_arrays() {
+    let (r, _) = check(
+        "var r = []; \
+         function f() { return arguments.length + ':' + Array.prototype.join.call(arguments, '+'); \
+         } function g(a, b, ...c) { return a + '/' + b + '/' + c.join('+'); } var big = []; for (var i = 0; \
+         i < 300; i++) big.push(i % 7 ? i : 's' + i); \
+         var objs = [{ k: 1 }, [2], 'str', 4.5, null, undefined, 7n, Symbol.iterator]; for (var k = 0; \
+         k < 30; k++) { var a = [k, 'x', 2.5], e = [], h = [1, , 3], h2 = [, ,]; h2.length = 3; \
+         r.push([...a].join(), [...e].length, [0, ...a, ...e, ...a, 9].join(), [...h].join('|'), [...h2].length + String(1 in [...h2]), [...'ab', ...new Set([k, k, 1])].join(), f(...a), f(...a, ...e, k), g(...a, ...a), Math.max(...a.slice(0, 1), ...[3, 4]), [...big].length, [...big, ...big][301], [...objs].length, typeof [...objs][6], [...objs][0] === objs[0], [...[...a], ...[...[k]]].join()); \
+         var c = [...a]; c.push(1); r.push(a.length, c.length); if (k == 8) { Array.prototype[1] = 'P'; \
+         r.push([...h].join('|'), [...h2].join('|')); delete Array.prototype[1]; \
+         } if (k == 10) { Object.defineProperty(Array.prototype, 1, { get() { r.push('get1'); \
+         h.push('grown'); return 'G'; }, configurable: true }); r.push([...h].join('|')); \
+         delete Array.prototype[1]; } if (k == 12) { var saved = Array.prototype[Symbol.iterator]; \
+         Array.prototype[Symbol.iterator] = function* () { yield 'mine'; yield this.length; }; \
+         r.push([...a].join(), f(...a)); Array.prototype[Symbol.iterator] = saved; \
+         } if (k == 14) { var AIP = Object.getPrototypeOf([][Symbol.iterator]()); var sn = AIP.next; \
+         var n = 0; \
+         AIP.next = function () { return n++ < 2 ? { done: false, value: 'N' + n } : { done: true }; }; \
+         r.push([...a].join(), [...a].join()); AIP.next = sn; } if (k == 16) { var own = [1, 2]; \
+         own[Symbol.iterator] = function* () { yield 'own'; }; \
+         class Sub extends Array {} var sub = Sub.from([4, 5]); var fr = Object.freeze([6, 7]); \
+         r.push([...own].join(), [...sub].join(), [...fr, ...fr].join(), [...new Proxy([8, 9], {})].join(), Object.isFrozen([...fr])); \
+         } if (k % 9 == 0 && typeof gc === 'function') gc(); } try { [...null]; \
+         } catch (e2) { r.push(e2.constructor.name); } try { f(...5); \
+         } catch (e3) { r.push(e3.constructor.name); } var s = r.join(), hh = 0; for (var i = 0; \
+         i < s.length; i++) hh = (hh * 31 + s.charCodeAt(i)) % 1000000007; hh + ':' + s.length",
+    );
+    // What Node prints for the script (a digest of the joined results and
+    // their length).
+    assert_eq!(r, "string 617336074:4023");
+}
+
 /// `typeof` of objects inline: functions (plain, native, bound, class,
 /// proxy of a function) and other objects, including compact ones.
 #[test]

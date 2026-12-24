@@ -51,7 +51,7 @@ impl Vm {
     /// Whether `o` is a plain Array of this realm whose iteration is the
     /// built-in one (see [`Vm::array_values_iterator`]); `key` is
     /// `@@iterator`.
-    fn array_iteration_is_builtin(&self, o: ObjRef, key: &PropertyKey) -> bool {
+    pub(crate) fn array_iteration_is_builtin(&self, o: ObjRef, key: &PropertyKey) -> bool {
         let ins = self.intrinsics();
         let (ap, values, aip, next) = (
             ins.array_prototype,
@@ -106,33 +106,40 @@ impl Vm {
     /// `index` of array `a`, as %ArrayIteratorPrototype%.next does it: the
     /// element (the caller advances the index), or `None` at the end.
     pub(crate) fn lazy_iter_step(&mut self, a: ObjRef, index: f64) -> JsResult<Option<RawValue>> {
-        if index < 0.0 {
-            return Ok(None);
-        }
-        let ob = self.obj(a);
-        let ObjectKind::Array { length, .. } = ob.kind else {
-            return Ok(None);
-        };
-        if index >= f64::from(length) {
-            return Ok(None);
+        if let Some(step) = self.lazy_iter_step_dense(a, index) {
+            return Ok(step);
         }
         let i = index as u32;
-        if let Some(d) = ob.props.dense()
-            && let Some(&v) = d.get(i as usize)
-            && v != RawValue::Empty
-        {
-            return Ok(Some(v));
-        }
         // A hole or elements kept another way: the element as any
         // property read gets it (the prototype chain, getters).
         let v = self.get_v(&Value::Object(a), &PropertyKey::Index(i))?;
         Ok(Some(self.shapes.prims.raw(&v)))
     }
 
+    /// [`Vm::lazy_iter_step`] where it needs no property read: the end of
+    /// the array (`Some(None)`) or an element of dense storage; `None` for
+    /// a hole or elements kept another way (the index is then in range).
+    pub(crate) fn lazy_iter_step_dense(&self, a: ObjRef, index: f64) -> Option<Option<RawValue>> {
+        if index < 0.0 {
+            return Some(None);
+        }
+        let ob = self.obj(a);
+        let ObjectKind::Array { length, .. } = ob.kind else {
+            return Some(None);
+        };
+        if index >= f64::from(length) {
+            return Some(None);
+        }
+        match *ob.props.dense()?.get(index as usize)? {
+            RawValue::Empty => None,
+            v => Some(Some(v)),
+        }
+    }
+
     /// Whether closing a built-in array iterator does nothing: no `return`
     /// property on %ArrayIteratorPrototype% and its prototype chain (a
     /// proxy in the chain may answer anything).
-    fn array_iterator_has_no_return(&self) -> bool {
+    pub(crate) fn array_iterator_has_no_return(&self) -> bool {
         let key = PropertyKey::from_static("return");
         let mut cur = Some(self.intrinsics().array_iterator_prototype);
         let mut depth = 0;

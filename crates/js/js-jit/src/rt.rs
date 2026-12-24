@@ -109,6 +109,8 @@ pub(crate) struct Helpers {
     pub(crate) for_in_next: i64,
     /// [`h_get_arg_keyed`]: as `exec`, for `GetArgKeyed`.
     pub(crate) get_arg_keyed: i64,
+    /// [`h_iter`]: as `exec`, for the iteration instructions.
+    pub(crate) iter: i64,
     /// [`h_call`]: `(ctx, call site) -> next pc or exit code`, for `Call`.
     pub(crate) call: i64,
     /// [`h_call_intrinsic`]: `(ctx, call site, which) -> next pc or
@@ -243,6 +245,7 @@ impl Helpers {
             light_v: h_light_v as *const () as i64,
             for_in_next: h_for_in_next as *const () as i64,
             get_arg_keyed: h_get_arg_keyed as *const () as i64,
+            iter: h_iter as *const () as i64,
             call: h_call as *const () as i64,
             call_intrinsic: h_call_intrinsic as *const () as i64,
             safepoint: h_safepoint as *const () as i64,
@@ -1954,6 +1957,24 @@ extern "C" fn h_for_in_next(ctx: *mut Ctx, pc: u32) -> i64 {
     }
     // SAFETY: as for `h_exec`.
     unsafe { vm_call(ctx, pc, |vm| vm.jit_exec(pc)) }
+}
+
+/// `GetIterator`, `IterStep`, `IterClose` and `IterCloseQuiet`: a lazy
+/// array iteration's fast path ([`Vm::jit_iter_light`]) without
+/// synchronizing the frame pointers and the step budget, else as
+/// [`h_exec`].
+extern "C" fn h_iter(ctx: *mut Ctx, pc: u32) -> i64 {
+    // SAFETY: only called by compiled code, with its context block; the
+    // fast path never calls into JavaScript, allocates or resizes the
+    // stacks.
+    let r = unsafe { with_vm_light(ctx, |vm| vm.jit_iter_light(pc)) };
+    if r != EXEC_NOT_LIGHT {
+        if crate::stats_enabled() {
+            count_exec(ctx, pc, "light");
+        }
+        return r;
+    }
+    h_exec(ctx, pc)
 }
 
 thread_local! {

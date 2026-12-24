@@ -636,6 +636,10 @@ impl<M: Masm> Gen<'_, M> {
             }
             Insn::ForInNext { .. } => self.exec_via(pc, entry::FOR_IN_NEXT, true),
             Insn::GetArgKeyed { .. } => self.exec_via(pc, entry::GET_ARG_KEYED, true),
+            Insn::GetIterator { .. }
+            | Insn::IterStep { .. }
+            | Insn::IterClose { .. }
+            | Insn::IterCloseQuiet { .. } => self.exec_via(pc, entry::ITER, true),
             _ => self.exec(pc),
         }
         Some(())

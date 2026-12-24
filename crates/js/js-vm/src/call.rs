@@ -790,9 +790,15 @@ impl Vm {
 
     /// Appends all values of an iterable to an array literal.
     pub(crate) fn array_spread(&mut self, a: ObjRef, src: &Value) -> JsResult<()> {
-        // Fast path for plain dense arrays with the default iterator would
-        // be observable if Array.prototype[@@iterator] was replaced; use the
-        // protocol.
+        // A packed array iterated the built-in way (checked as
+        // `GetIterator` checks it): its elements, which is all the
+        // protocol would read, with no code run between the steps.
+        if let Value::Object(s) = src
+            && *s != a
+            && self.spread_packed(a, *s)
+        {
+            return Ok(());
+        }
         let (it, next) = self.get_iterator(src)?;
         loop {
             match self.iterator_step_value(&it, &next)? {
@@ -800,6 +806,53 @@ impl Vm {
                 None => return Ok(()),
             }
         }
+    }
+
+    /// [`Vm::array_spread`] of the packed array `s` iterated the built-in
+    /// way into the packed array literal `a`; `false` (nothing done) for
+    /// anything else.
+    fn spread_packed(&mut self, a: ObjRef, s: ObjRef) -> bool {
+        let key = PropertyKey::Symbol(self.symbols.iterator.clone());
+        if !self.array_iteration_is_builtin(s, &key) || self.shapes.building != 0 {
+            return false;
+        }
+        let sob = self.obj(s);
+        let ObjectKind::Array { length: n, .. } = sob.kind else {
+            return false;
+        };
+        let Some(sd) = sob.props.dense() else {
+            return false;
+        };
+        if sd.len() != n as usize || sd.contains(&RawValue::Empty) {
+            return false;
+        }
+        let aob = self.obj_for_kind(a);
+        let ObjectKind::Array {
+            length: len,
+            length_writable: true,
+            ..
+        } = aob.kind
+        else {
+            return false;
+        };
+        if !aob.extensible
+            || !aob.props.dense().is_some_and(|d| d.len() == len as usize)
+            || u64::from(len) + u64::from(n) >= u64::from(u32::MAX - 1)
+        {
+            return false;
+        }
+        let vals: Vec<RawValue> = sd.clone();
+        // The elements are in heap storage already (strings are marked
+        // escaped); the plain mutable borrow is the write barrier for any
+        // of them (an old array is remembered whatever is stored).
+        let ob = self.obj_mut(a);
+        if let Some(d) = ob.props.dense_mut() {
+            d.extend_from_slice(&vals);
+            if let ObjectKind::Array { length, .. } = &mut ob.kind {
+                *length = len + n;
+            }
+        }
+        true
     }
 
     /// CopyDataProperties ([§7.3.25](https://tc39.es/ecma262/#sec-copydataproperties)).

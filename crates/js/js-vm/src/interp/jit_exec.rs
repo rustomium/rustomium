@@ -880,6 +880,61 @@ impl Vm {
         next as i64
     }
 
+    /// `GetIterator`, `IterStep`, `IterClose` or `IterCloseQuiet` at `pc`
+    /// of the top frame for compiled code when it starts, advances or ends
+    /// a lazy array iteration ([`Vm::lazy_array_iterator`]) without a
+    /// property read: returns the next pc. [`EXEC_NOT_LIGHT`] (nothing
+    /// done) otherwise. Never calls into JavaScript, allocates or resizes
+    /// the stacks.
+    pub fn jit_iter_light(&mut self, pc: u32) -> i64 {
+        let fi = self.frames.len() - 1;
+        let rb = self.frames[fi].regs;
+        let next = pc as usize + 1;
+        match self.frames[fi].code.insns.get(pc as usize) {
+            Some(&Insn::GetIterator {
+                dst,
+                is_async: false,
+                lazy: true,
+            }) => {
+                if !self.lazy_array_iterator(self.acc) {
+                    return EXEC_NOT_LIGHT;
+                }
+                self.stack[rb + dst as usize] = RawValue::Number(0.0);
+                self.stack[rb + dst as usize + 1] = self.acc;
+            }
+            Some(&Insn::IterStep { iter, done }) => {
+                let at = rb + iter as usize;
+                let (Some(index), Some(a)) =
+                    (self.stack[at].as_number(), self.stack[at + 1].as_object())
+                else {
+                    return EXEC_NOT_LIGHT;
+                };
+                match self.lazy_iter_step_dense(a, index) {
+                    Some(Some(v)) => {
+                        self.stack[at] = RawValue::Number(index + 1.0);
+                        self.acc = v;
+                    }
+                    Some(None) => {
+                        self.stack[at] = RawValue::Number(crate::iter::LAZY_ITER_DONE);
+                        self.frames[fi].pc = done as usize;
+                        return i64::from(done);
+                    }
+                    None => return EXEC_NOT_LIGHT,
+                }
+            }
+            Some(&Insn::IterClose { iter } | &Insn::IterCloseQuiet { iter }) => {
+                if !self.stack[rb + iter as usize].is_number()
+                    || !self.array_iterator_has_no_return()
+                {
+                    return EXEC_NOT_LIGHT;
+                }
+            }
+            _ => return EXEC_NOT_LIGHT,
+        }
+        self.frames[fi].pc = next;
+        next as i64
+    }
+
     /// A `Call` of compiled code whose callee is an ordinary built-in
     /// (no [`NativeSpecial`] behaviour) with few arguments: calls it with
     /// the arguments read from the caller's registers (which root them),

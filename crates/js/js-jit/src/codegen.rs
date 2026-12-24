@@ -2542,6 +2542,14 @@ impl Tx<'_, '_> {
                 self.exit_at(pc);
             }
             Insn::ForInNext { .. } => self.exec_via(pc, self.helpers.for_in_next),
+            Insn::GetIterator { .. }
+            | Insn::IterStep { .. }
+            | Insn::IterClose { .. }
+            | Insn::IterCloseQuiet { .. }
+                if !matches!(self.drv, Driver::Stub(_)) =>
+            {
+                self.exec_via(pc, self.helpers.iter);
+            }
             // `arguments.length` and `arguments[i]` of a function whose
             // arguments object is not made: read from the frame (an index
             // that is not one of a passed argument: the VM).
