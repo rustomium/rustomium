@@ -2061,7 +2061,9 @@ impl Timeline {
                 if a.held() || a.follow.is_some() {
                     continue;
                 }
-                if a.control.is_some() {
+                // (`display` changes between keyframes, and what has no box
+                // now gets one.)
+                if a.control.is_some() || a.keyframes.props.contains(&LonghandId::Display) {
                     return Some(now);
                 }
                 let t = &a.timing;
@@ -2492,9 +2494,9 @@ mod tests {
             rate: 1.0,
             attached: None,
             auto_duration: false,
+            seen: 0.0,
         };
         let mut tl = Timeline::new();
-            seen: 0.0,
         assert!(tl.only_endless_effects(), "idle");
         tl.set_script_animation(anim(1, f64::INFINITY, 0.0));
         tl.set_time(500.0);

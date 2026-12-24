@@ -11,8 +11,8 @@
 use std::sync::Arc;
 
 use crate::computed::{
-    ComputedValues, LengthPercentage, LengthPercentageAuto, LineHeight, MaxSize, Rgba, Rotate,
-    Shadow, Size, TransformFunction, Visibility,
+    ComputedValues, Display, LengthPercentage, LengthPercentageAuto, LineHeight, MaxSize, Rgba,
+    Rotate, Shadow, Size, TransformFunction, Visibility,
 };
 use crate::properties::LonghandId;
 use crate::svg::{FilterFunction, SvgColor, SvgPaint};
@@ -127,6 +127,19 @@ fn lerp_lp(a: LengthPercentage, b: LengthPercentage, p: f64) -> LengthPercentage
     }
 }
 
+/// [`lerp_lp`] for properties that take no negative values: what is negative
+/// at any percentage basis is 0.
+fn lerp_positive(a: LengthPercentage, b: LengthPercentage, p: f64) -> LengthPercentage {
+    let mut v = lerp_lp(a, b, p);
+    if v.fraction <= 0.0 {
+        v.px = v.px.max(0.0);
+    }
+    if v.px <= 0.0 {
+        v.fraction = v.fraction.max(0.0);
+    }
+    v
+}
+
 fn lerp_lpa(
     a: LengthPercentageAuto,
     b: LengthPercentageAuto,
@@ -143,11 +156,8 @@ fn lerp_lpa(
 fn lerp_size(a: Size, b: Size, p: f64, non_negative: bool) -> Option<Size> {
     match (a, b) {
         (Size::LengthPercentage(x), Size::LengthPercentage(y)) => {
-            let mut v = lerp_lp(x, y, p);
-            if non_negative && v.fraction <= 0.0 {
-                v.px = v.px.max(0.0);
-            }
-            Some(Size::LengthPercentage(v))
+            let f = if non_negative { lerp_positive } else { lerp_lp };
+            Some(Size::LengthPercentage(f(x, y, p)))
         }
         _ => None,
     }
@@ -156,7 +166,7 @@ fn lerp_size(a: Size, b: Size, p: f64, non_negative: bool) -> Option<Size> {
 fn lerp_max(a: MaxSize, b: MaxSize, p: f64) -> Option<MaxSize> {
     match (a, b) {
         (MaxSize::LengthPercentage(x), MaxSize::LengthPercentage(y)) => {
-            Some(MaxSize::LengthPercentage(lerp_lp(x, y, p)))
+            Some(MaxSize::LengthPercentage(lerp_positive(x, y, p)))
         }
         _ => None,
     }
@@ -405,6 +415,28 @@ fn lerp_matrix(a: &Affine, b: &Affine, p: f64) -> Option<Affine> {
 
 fn to_f32(m: Affine) -> [f32; 6] {
     m.map(|v| v as f32)
+}
+
+/// Whether `f` is a matrix without inverse, which nothing interpolates to
+/// (CSS Transforms 1 §12.2).
+fn is_singular(f: &TransformFunction) -> bool {
+    match f {
+        TransformFunction::Matrix(m) => m[0] * m[3] - m[1] * m[2] == 0.0,
+        TransformFunction::Matrix3d(m) => {
+            // (By the 2×2 minors of the first two and the last two columns.)
+            let d = |c: usize, i: usize, j: usize| {
+                let at = |c: usize, r: usize| f64::from(m[c * 4 + r]);
+                at(c, i) * at(c + 1, j) - at(c, j) * at(c + 1, i)
+            };
+            let det = d(0, 0, 1) * d(2, 2, 3) - d(0, 0, 2) * d(2, 1, 3)
+                + d(0, 0, 3) * d(2, 1, 2)
+                + d(0, 1, 2) * d(2, 0, 3)
+                - d(0, 1, 3) * d(2, 0, 2)
+                + d(0, 2, 3) * d(2, 0, 1);
+            det == 0.0
+        }
+        _ => false,
+    }
 }
 
 /// The identity function of the same kind as `f`.
@@ -916,7 +948,19 @@ pub fn interpolate(
         out.visibility = v;
         return true;
     }
-    copy_value(id, if p < 0.5 { from } else { to }, out);
+    // Between its ends an element that is to be seen is (CSS Display 4
+    // §2.9, CSS Containment 3 §4.1).
+    let hidden = |cv: &ComputedValues| match id {
+        L::Display => cv.display == Display::None,
+        L::ContentVisibility => cv.content_visibility == crate::ui::ContentVisibility::Hidden,
+        _ => false,
+    };
+    let first = match (hidden(from), hidden(to)) {
+        (true, false) => p <= 0.0,
+        (false, true) => p < 1.0,
+        _ => p < 0.5,
+    };
+    copy_value(id, if first { from } else { to }, out);
     false
 }
 
@@ -924,6 +968,10 @@ pub fn interpolate(
 /// discretely).
 pub fn interpolates_smoothly(id: LonghandId, from: &ComputedValues, to: &ComputedValues) -> bool {
     if !is_interpolable(id) {
+        return false;
+    }
+    let singular = |cv: &ComputedValues| cv.transforms.transform.iter().any(is_singular);
+    if id == L::Transform && (singular(from) || singular(to)) {
         return false;
     }
     let mut probe = from.clone();
@@ -956,19 +1004,19 @@ fn interpolate_smooth(
         L::MarginBottom => lpa!(margin.bottom),
         L::MarginLeft => lpa!(margin.left),
         L::PaddingTop => {
-            out.padding.top = lerp_lp(a.padding.top, b.padding.top, p);
+            out.padding.top = lerp_positive(a.padding.top, b.padding.top, p);
             true
         }
         L::PaddingRight => {
-            out.padding.right = lerp_lp(a.padding.right, b.padding.right, p);
+            out.padding.right = lerp_positive(a.padding.right, b.padding.right, p);
             true
         }
         L::PaddingBottom => {
-            out.padding.bottom = lerp_lp(a.padding.bottom, b.padding.bottom, p);
+            out.padding.bottom = lerp_positive(a.padding.bottom, b.padding.bottom, p);
             true
         }
         L::PaddingLeft => {
-            out.padding.left = lerp_lp(a.padding.left, b.padding.left, p);
+            out.padding.left = lerp_positive(a.padding.left, b.padding.left, p);
             true
         }
         L::ZIndex => match (a.z_index, b.z_index) {
@@ -1058,7 +1106,7 @@ fn interpolate_smooth(
                 _ => c.bottom_left,
             };
             let (x, y) = (pick(&a.border_radius), pick(&b.border_radius));
-            let v = (lerp_lp(x.0, y.0, p), lerp_lp(x.1, y.1, p));
+            let v = (lerp_positive(x.0, y.0, p), lerp_positive(x.1, y.1, p));
             match id {
                 L::BorderTopLeftRadius => out.border_radius.top_left = v,
                 L::BorderTopRightRadius => out.border_radius.top_right = v,
@@ -1138,7 +1186,9 @@ fn interpolate_smooth(
             true
         }
         L::Zoom => {
-            out.zoom = lerp(a.zoom, b.zoom, p).max(0.0);
+            // (`zoom: 0` is `zoom: 1`.)
+            let v = lerp(a.zoom, b.zoom, p);
+            out.zoom = if v > 0.0 { v } else { 1.0 };
             true
         }
         L::FlexShrink => {
@@ -1159,14 +1209,14 @@ fn interpolate_smooth(
         },
         L::RowGap => match (a.row_gap, b.row_gap) {
             (Some(x), Some(y)) => {
-                out.row_gap = Some(lerp_lp(x, y, p));
+                out.row_gap = Some(lerp_positive(x, y, p));
                 true
             }
             _ => false,
         },
         L::ColumnGap => match (a.column_gap, b.column_gap) {
             (Some(x), Some(y)) => {
-                out.column_gap = Some(lerp_lp(x, y, p));
+                out.column_gap = Some(lerp_positive(x, y, p));
                 true
             }
             _ => false,
@@ -1363,7 +1413,7 @@ fn interpolate_smooth(
         }
         L::StrokeWidth => {
             Arc::make_mut(&mut out.svg).stroke_width =
-                lerp_lp(a.svg.stroke_width, b.svg.stroke_width, p);
+                lerp_positive(a.svg.stroke_width, b.svg.stroke_width, p);
             true
         }
         L::StopColor => {
@@ -1456,6 +1506,34 @@ mod tests {
         let m = lerp_matrix(&a, &b, 0.5).unwrap();
         let s = std::f64::consts::FRAC_1_SQRT_2;
         assert!((m[0] - s).abs() < 1e-9 && (m[1] - s).abs() < 1e-9);
+    }
+
+    #[test]
+    fn singular_matrices() {
+        let mut m = [0.0; 16];
+        for i in [0, 5, 10, 15] {
+            m[i] = 2.0;
+        }
+        assert!(!is_singular(&TransformFunction::Matrix3d(m)));
+        m[10] = 0.0;
+        assert!(is_singular(&TransformFunction::Matrix3d(m)));
+    }
+
+    #[test]
+    fn negative_lengths_are_clamped() {
+        let lp = |px, fraction| LengthPercentage { px, fraction };
+        assert_eq!(
+            lerp_positive(lp(0.0, 0.0), lp(20.0, 0.0), -0.5),
+            lp(0.0, 0.0)
+        );
+        assert_eq!(
+            lerp_positive(lp(0.0, 0.0), lp(0.0, 1.0), -0.5),
+            lp(0.0, 0.0)
+        );
+        assert_eq!(
+            lerp_positive(lp(0.0, 1.0), lp(20.0, 1.0), -0.5),
+            lp(-10.0, 1.0)
+        );
     }
 
     #[test]

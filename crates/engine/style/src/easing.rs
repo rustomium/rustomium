@@ -35,7 +35,14 @@ pub enum EasingFunction {
 impl EasingFunction {
     /// The computed value as CSS text.
     pub fn to_css(&self) -> String {
-        let n = |v: f32| crate::values::css_number(v);
+        // (Every digit: scripts hand these texts back to the engine.)
+        let n = |v: f32| {
+            if v == 0.0 {
+                "0".to_owned()
+            } else {
+                format!("{v}")
+            }
+        };
         match self {
             EasingFunction::Linear => "linear".into(),
             EasingFunction::CubicBezier(a, b, c, d) => {

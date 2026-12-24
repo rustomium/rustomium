@@ -899,6 +899,7 @@ impl Parser<'_> {
                                     | Component::FocusVisible
                                     | Component::FocusWithin
                                     | Component::Never
+                                    | Component::PictureInPicture
                                     | Component::State(_)
                                     | Component::Is(_)
                                     | Component::Where(_)

@@ -1471,6 +1471,16 @@ fn is_presentation_attribute(an: &str) -> bool {
     yes
 }
 
+/// Whether `an` is the `fill` of an animation element (what it does once it
+/// has ended), and no paint.
+fn is_freeze(name: &str, an: &str) -> bool {
+    an == "fill"
+        && matches!(
+            name,
+            "animate" | "animateMotion" | "animateTransform" | "set"
+        )
+}
+
 /// Everything [`presentation_hints`] reads of SVG element `e`: the
 /// attributes it maps (name and value, in order) are appended to `out`;
 /// returns a hash of them with the element's name and the flags. Elements
@@ -1491,7 +1501,7 @@ pub fn hint_inputs<'e>(
             continue;
         }
         let an = &*attr.local_name;
-        if is_presentation_attribute(an)
+        if (is_presentation_attribute(an) && !is_freeze(name, an))
             || (outermost && geometry_attribute(name, an, outermost))
             || (outermost && an == "transform")
             || (document_root && name == "svg" && matches!(an, "width" | "height"))
@@ -1548,7 +1558,7 @@ pub fn presentation_hints(e: &ElementData, outermost: bool, document_root: bool)
             continue;
         }
         let an = &*attr.local_name;
-        if is_presentation_attribute(an) {
+        if is_presentation_attribute(an) && !is_freeze(name, an) {
             if let Some(v) = clean(&attr.value) {
                 let v = if matches!(an, "font-size" | "letter-spacing" | "word-spacing")
                     && v.parse::<f64>().is_ok()
