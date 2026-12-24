@@ -20,20 +20,36 @@
 //! stub   <jit> <name> <start> <bytes>          a shared stub installed (codegen::stubs)
 //! ```
 //!
+//! `OXJS_JIT_MAP=stderr` writes the same lines to standard error instead,
+//! each prefixed with `oxjs-jit-map <pid>` and a tab: a sandboxed renderer
+//! cannot create files, but its standard error is the browser's, and
+//! whoever keeps that can split it into the per-process files.
+//!
 //! Off by default; when off, every hook is one test of a lazily initialized
 //! static.
 
 use std::io::Write as _;
 
-/// The map file, if `OXJS_JIT_MAP` names a prefix (opened on first use).
-fn target() -> Option<&'static std::sync::Mutex<std::fs::File>> {
-    static TARGET: std::sync::OnceLock<Option<std::sync::Mutex<std::fs::File>>> =
-        std::sync::OnceLock::new();
+/// Where the map goes.
+enum Target {
+    /// `<prefix>.<pid>.map`.
+    File(std::sync::Mutex<std::fs::File>),
+    /// Standard error (`OXJS_JIT_MAP=stderr`).
+    Stderr,
+}
+
+/// The map's target, if `OXJS_JIT_MAP` is set (the file is opened on first
+/// use).
+fn target() -> Option<&'static Target> {
+    static TARGET: std::sync::OnceLock<Option<Target>> = std::sync::OnceLock::new();
     TARGET
         .get_or_init(|| {
             let prefix = std::env::var_os("OXJS_JIT_MAP")?;
             if prefix.is_empty() || prefix == "0" {
                 return None;
+            }
+            if prefix == "stderr" {
+                return Some(Target::Stderr);
             }
             let mut path = prefix;
             path.push(format!(".{}.map", std::process::id()));
@@ -42,7 +58,7 @@ fn target() -> Option<&'static std::sync::Mutex<std::fs::File>> {
                 .append(true)
                 .open(path)
                 .ok()
-                .map(std::sync::Mutex::new)
+                .map(|f| Target::File(std::sync::Mutex::new(f)))
         })
         .as_ref()
 }
@@ -54,10 +70,18 @@ pub(crate) fn enabled() -> bool {
 
 /// Appends one line (fields joined by tabs) if the map is on.
 pub(crate) fn line(fields: std::fmt::Arguments<'_>) {
-    if let Some(f) = target()
-        && let Ok(mut f) = f.lock()
-    {
-        let _ = writeln!(f, "{fields}");
+    match target() {
+        Some(Target::File(f)) => {
+            if let Ok(mut f) = f.lock() {
+                let _ = writeln!(f, "{fields}");
+            }
+        }
+        Some(Target::Stderr) => {
+            // One write per line: several processes share the stream.
+            let line = format!("oxjs-jit-map {}\t{fields}\n", std::process::id());
+            let _ = std::io::stderr().write_all(line.as_bytes());
+        }
+        None => {}
     }
 }
 
