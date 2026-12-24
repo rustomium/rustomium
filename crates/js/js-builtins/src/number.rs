@@ -9,6 +9,7 @@ use std::cmp::Ordering;
 
 use oxide_js_vm::bigint::BigInt;
 use oxide_js_vm::conv::{Numeric, number_to_jsstr};
+use oxide_js_vm::object::{NativeSpecial, PureNative};
 use oxide_js_vm::{CallCtx, JsResult, JsStr, ObjectKind, Value, Vm};
 
 use crate::util::make_ctor;
@@ -31,6 +32,7 @@ pub(crate) fn init(vm: &mut Vm) {
     vm.intrinsics_mut().number_prototype = proto;
     let ctor = make_ctor(vm, "Number", 1, number_ctor, proto);
     vm.intrinsics_mut().extra.insert("Number", ctor);
+    vm.set_native_special(ctor, NativeSpecial::Pure(PureNative::NumberCall));
     // Fallbacks forwarding to the global functions; `global.rs` should
     // replace these with the global function objects themselves
     // (`vm.intrinsic("Number")`), as §21.1.2.12/13 require identity.
@@ -60,26 +62,30 @@ pub(crate) fn init(vm: &mut Vm) {
     ] {
         vm.define_value(ctor, name, Value::Number(v), 0);
     }
-    vm.define_method(ctor, "isFinite", 1, |_, c| {
+    let h = vm.define_method(ctor, "isFinite", 1, |_, c| {
         Ok(Value::Bool(
             matches!(c.arg(0), Value::Number(n) if n.is_finite()),
         ))
     });
-    vm.define_method(ctor, "isInteger", 1, |_, c| {
+    vm.set_native_special(h, NativeSpecial::Pure(PureNative::NumberIsFinite));
+    let h = vm.define_method(ctor, "isInteger", 1, |_, c| {
         Ok(Value::Bool(
             matches!(c.arg(0), Value::Number(n) if is_integral(n)),
         ))
     });
-    vm.define_method(ctor, "isNaN", 1, |_, c| {
+    vm.set_native_special(h, NativeSpecial::Pure(PureNative::NumberIsInteger));
+    let h = vm.define_method(ctor, "isNaN", 1, |_, c| {
         Ok(Value::Bool(
             matches!(c.arg(0), Value::Number(n) if n.is_nan()),
         ))
     });
-    vm.define_method(ctor, "isSafeInteger", 1, |_, c| {
+    vm.set_native_special(h, NativeSpecial::Pure(PureNative::NumberIsNaN));
+    let h = vm.define_method(ctor, "isSafeInteger", 1, |_, c| {
         Ok(Value::Bool(
             matches!(c.arg(0), Value::Number(n) if is_integral(n) && n.abs() <= 9007199254740991.0),
         ))
     });
+    vm.set_native_special(h, NativeSpecial::Pure(PureNative::NumberIsSafeInteger));
 
     vm.define_method(proto, "toExponential", 1, to_exponential);
     vm.define_method(proto, "toFixed", 1, to_fixed);
@@ -96,7 +102,8 @@ pub(crate) fn init(vm: &mut Vm) {
     #[cfg(not(feature = "intl"))]
     crate::util::define_locale_fallback(vm, proto, "toLocaleString", "toString");
     vm.define_method(proto, "toPrecision", 1, to_precision);
-    vm.define_method(proto, "toString", 1, to_string);
+    let ts = vm.define_method(proto, "toString", 1, to_string);
+    vm.set_native_special(ts, NativeSpecial::Pure(PureNative::NumberToString));
     vm.define_method(proto, "valueOf", 0, |vm, c| {
         Ok(Value::Number(this_number(vm, &c.this)?))
     });

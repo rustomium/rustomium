@@ -22,9 +22,13 @@ pub(crate) fn init(vm: &mut Vm) {
         f,
         oxide_js_vm::object::NativeSpecial::Pure(oxide_js_vm::object::PureNative::IsNaN),
     );
-    vm.define_method(g, "isFinite", 1, |vm, c| {
+    let f = vm.define_method(g, "isFinite", 1, |vm, c| {
         Ok(Value::Bool(vm.to_number(&c.arg(0))?.is_finite()))
     });
+    vm.set_native_special(
+        f,
+        oxide_js_vm::object::NativeSpecial::Pure(oxide_js_vm::object::PureNative::IsFinite),
+    );
     let pf = vm.define_method(g, "parseFloat", 1, parse_float);
     vm.intrinsics_mut().extra.insert("parseFloat", pf);
     let pi = vm.define_method(g, "parseInt", 2, parse_int);

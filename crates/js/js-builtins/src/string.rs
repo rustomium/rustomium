@@ -2,6 +2,7 @@
 //! including the Annex B additions
 //! ([§B.2.2](https://tc39.es/ecma262/#sec-additional-properties-of-the-string.prototype-object)).
 
+use oxide_js_vm::object::{NativeSpecial, PureNative};
 use oxide_js_vm::shape::attrs;
 use oxide_js_vm::{
     CallCtx, JsResult, JsStr, MAX_STRING_LEN, NativeFn, ObjectKind, PropertyKey, Value, Vm,
@@ -29,7 +30,9 @@ pub(crate) fn init(vm: &mut Vm) {
     vm.define_value(proto, "length", Value::Number(0.0), 0);
     vm.intrinsics_mut().string_prototype = proto;
     let ctor = make_ctor(vm, "String", 1, string_ctor, proto);
-    vm.define_method(ctor, "fromCharCode", 1, from_char_code);
+    let f = vm.define_method(ctor, "fromCharCode", 1, from_char_code);
+    vm.set_native_special(f, NativeSpecial::Pure(PureNative::StringFromCharCode));
+    vm.set_native_special(ctor, NativeSpecial::Pure(PureNative::StringCall));
     vm.define_method(ctor, "fromCodePoint", 1, from_code_point);
     vm.define_method(ctor, "raw", 1, raw);
 
@@ -83,7 +86,14 @@ pub(crate) fn init(vm: &mut Vm) {
         ("sup", 0, sup),
     ];
     for &(name, len, f) in methods {
-        vm.define_method(proto, name, len, f);
+        let m = vm.define_method(proto, name, len, f);
+        let pure = match name {
+            "charCodeAt" => PureNative::StringCharCodeAt,
+            "includes" => PureNative::StringIncludes,
+            "indexOf" => PureNative::StringIndexOf,
+            _ => continue,
+        };
+        vm.set_native_special(m, NativeSpecial::Pure(pure));
     }
     // §B.2.2.15-16: trimLeft/trimRight are the same function objects.
     let ts = vm.define_method(proto, "trimStart", 0, trim_start);
@@ -157,39 +167,7 @@ fn require_string_coercible(vm: &mut Vm, v: &Value, method: &str) -> JsResult<()
     Ok(())
 }
 
-/// StringIndexOf ([§6.1.4.1](https://tc39.es/ecma262/#sec-stringindexof)).
-pub(crate) fn string_index_of(hay: &[u16], needle: &[u16], from: usize) -> Option<usize> {
-    if needle.is_empty() {
-        return (from <= hay.len()).then_some(from);
-    }
-    if needle.len() > hay.len() {
-        return None;
-    }
-    let first = needle[0];
-    let last_start = hay.len() - needle.len();
-    let mut i = from;
-    while i <= last_start {
-        i += unit_position(&hay[i..=last_start], first)?;
-        if hay[i..i + needle.len()] == *needle {
-            return Some(i);
-        }
-        i += 1;
-    }
-    None
-}
-
-/// The first position of `u`; whole blocks without it are passed over with
-/// a loop the compiler vectorizes.
-fn unit_position(hay: &[u16], u: u16) -> Option<usize> {
-    const BLOCK: usize = 32;
-    let (blocks, _) = hay.as_chunks::<BLOCK>();
-    let skip = blocks
-        .iter()
-        .take_while(|b| !b.iter().fold(false, |found, &x| found | (x == u)))
-        .count()
-        * BLOCK;
-    hay[skip..].iter().position(|&x| x == u).map(|i| skip + i)
-}
+pub(crate) use oxide_js_vm::conv::string_index_of;
 
 pub(crate) fn is_lead(c: u16) -> bool {
     (0xD800..=0xDBFF).contains(&c)

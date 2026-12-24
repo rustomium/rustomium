@@ -2312,6 +2312,145 @@ fn native_call_fast_paths() {
     );
 }
 
+/// The built-ins answered without an activation (`Vm::pure_native`, from
+/// the interpreter and from compiled calls) give what the built-ins
+/// themselves give through `Reflect.apply`, for every kind of receiver and
+/// argument, and leave conversions with side effects, exceptions and
+/// redefinitions to the built-ins.
+#[test]
+fn pure_natives_match_the_builtins() {
+    let (r, _) = check(
+        "var vs = [0, -0, NaN, 1, -1, 1.5, -1.5, 2.5, 0.5, -0.5, 3, 7, 65, 97, 65536, 65601, 2147483647, -2147483648, \
+           4294967295, 4294967296, 9007199254740991, 9007199254740992, 1e21, 1e300, -1e-7, Infinity, -Infinity, \
+           '', ' ', '1', ' 12 ', '0x10', '1e3', 'a', 'abc', 'bcabca', 'NaN', '-0', 'Infinity', '\\u00e9\\ud83d\\ude00x', \
+           null, undefined, true, false, {}, [], [5], { valueOf() { return 2; } }, { toString() { return 'b'; } }, \
+           function () {}, new String('abc'), new Number(5), /b/]; \
+         var bad = []; var n = 0; \
+         function same(x, y) { return Object.is(x, y); } \
+         function ref(f, t, a) { try { return Reflect.apply(f, t, a); } catch (e) { return 'throw ' + e.constructor.name; } } \
+         function ck(name, got, f, t, a) { n++; var w = ref(f, t, a); if (!same(got, w)) bad.push(name + '(' + typeof t + ' ' + String(t) + ';' + a.map(String).join() + ')=' + String(got) + ' want ' + String(w)); } \
+         function t1(a) { \
+           var x; \
+           try { x = Math.abs(a); } catch (e) { x = 'throw ' + e.constructor.name; } ck('abs', x, Math.abs, Math, [a]); \
+           try { x = Math.floor(a); } catch (e) { x = 'throw ' + e.constructor.name; } ck('floor', x, Math.floor, Math, [a]); \
+           try { x = Math.ceil(a); } catch (e) { x = 'throw ' + e.constructor.name; } ck('ceil', x, Math.ceil, Math, [a]); \
+           try { x = Math.trunc(a); } catch (e) { x = 'throw ' + e.constructor.name; } ck('trunc', x, Math.trunc, Math, [a]); \
+           try { x = Math.sqrt(a); } catch (e) { x = 'throw ' + e.constructor.name; } ck('sqrt', x, Math.sqrt, Math, [a]); \
+           try { x = Math.sign(a); } catch (e) { x = 'throw ' + e.constructor.name; } ck('sign', x, Math.sign, Math, [a]); \
+           try { x = Math.fround(a); } catch (e) { x = 'throw ' + e.constructor.name; } ck('fround', x, Math.fround, Math, [a]); \
+           try { x = Math.clz32(a); } catch (e) { x = 'throw ' + e.constructor.name; } ck('clz32', x, Math.clz32, Math, [a]); \
+           try { x = Math.log(a); } catch (e) { x = 'throw ' + e.constructor.name; } ck('log', x, Math.log, Math, [a]); \
+           try { x = Math.round(a); } catch (e) { x = 'throw ' + e.constructor.name; } ck('round', x, Math.round, Math, [a]); \
+           try { x = Math.max(a); } catch (e) { x = 'throw ' + e.constructor.name; } ck('max1', x, Math.max, Math, [a]); \
+           try { x = Math.min(a); } catch (e) { x = 'throw ' + e.constructor.name; } ck('min1', x, Math.min, Math, [a]); \
+           try { x = isNaN(a); } catch (e) { x = 'throw ' + e.constructor.name; } ck('isNaN', x, isNaN, undefined, [a]); \
+           try { x = isFinite(a); } catch (e) { x = 'throw ' + e.constructor.name; } ck('isFinite', x, isFinite, undefined, [a]); \
+           ck('N.isFinite', Number.isFinite(a), Number.isFinite, Number, [a]); \
+           ck('N.isNaN', Number.isNaN(a), Number.isNaN, Number, [a]); \
+           ck('N.isInteger', Number.isInteger(a), Number.isInteger, Number, [a]); \
+           ck('N.isSafeInteger', Number.isSafeInteger(a), Number.isSafeInteger, Number, [a]); \
+           try { x = Number(a); } catch (e) { x = 'throw ' + e.constructor.name; } ck('Number', x, Number, undefined, [a]); \
+           try { x = String(a); } catch (e) { x = 'throw ' + e.constructor.name; } ck('String', x, String, undefined, [a]); \
+           try { x = String.fromCharCode(a); } catch (e) { x = 'throw ' + e.constructor.name; } ck('fromCharCode', x, String.fromCharCode, String, [a]); \
+           try { x = a.toString(); } catch (e) { x = 'throw ' + e.constructor.name; } \
+           if (typeof a === 'number') ck('toString', x, Number.prototype.toString, a, []); \
+         } \
+         function t2(a, b) { \
+           var x; \
+           try { x = Math.imul(a, b); } catch (e) { x = 'throw ' + e.constructor.name; } ck('imul', x, Math.imul, Math, [a, b]); \
+           try { x = Math.max(a, b); } catch (e) { x = 'throw ' + e.constructor.name; } ck('max', x, Math.max, Math, [a, b]); \
+           try { x = Math.min(a, b); } catch (e) { x = 'throw ' + e.constructor.name; } ck('min', x, Math.min, Math, [a, b]); \
+           try { x = Math.max(a, b, a); } catch (e) { x = 'throw ' + e.constructor.name; } ck('max3', x, Math.max, Math, [a, b, a]); \
+           try { x = Number(a, b); } catch (e) { x = 'throw ' + e.constructor.name; } ck('Number2', x, Number, undefined, [a, b]); \
+           try { x = String.fromCharCode(a, b); } catch (e) { x = 'throw ' + e.constructor.name; } ck('fromCharCode2', x, String.fromCharCode, String, [a, b]); \
+           if (a != null) { \
+             try { x = a.charCodeAt(b); } catch (e) { x = 'throw ' + e.constructor.name; } \
+             if (typeof a === 'string') ck('charCodeAt', x, String.prototype.charCodeAt, a, [b]); \
+             try { x = a.includes(b); } catch (e) { x = 'throw ' + e.constructor.name; } \
+             if (typeof a === 'string') ck('includes', x, String.prototype.includes, a, [b]); \
+             try { x = a.indexOf(b); } catch (e) { x = 'throw ' + e.constructor.name; } \
+             if (typeof a === 'string') ck('indexOf', x, String.prototype.indexOf, a, [b]); \
+             try { x = a.toString(b); } catch (e) { x = 'throw ' + e.constructor.name; } \
+             if (typeof a === 'number') ck('toString1', x, Number.prototype.toString, a, [b]); \
+           } \
+         } \
+         function t3(a, b, c) { \
+           var x; \
+           try { x = a.includes(b, c); } catch (e) { x = 'throw ' + e.constructor.name; } ck('includes2', x, String.prototype.includes, a, [b, c]); \
+           try { x = a.indexOf(b, c); } catch (e) { x = 'throw ' + e.constructor.name; } ck('indexOf2', x, String.prototype.indexOf, a, [b, c]); \
+           try { x = a.charCodeAt(c, b); } catch (e) { x = 'throw ' + e.constructor.name; } ck('charCodeAt2', x, String.prototype.charCodeAt, a, [c, b]); \
+         } \
+         for (var i = 0; i < vs.length; i++) t1(vs[i]); \
+         for (var i = 0; i < vs.length; i++) for (var j = 0; j < vs.length; j++) t2(vs[i], vs[j]); \
+         var ss = ['', 'a', 'abc', 'bcabca', '\\u00e9\\ud83d\\ude00x'], qs = ['', 'a', 'bc', 'ca', 'x', '\\ude00']; \
+         for (var i = 0; i < ss.length; i++) for (var j = 0; j < qs.length; j++) for (var k = 0; k < vs.length; k++) t3(ss[i], qs[j], vs[k]); \
+         var x0; \
+         try { x0 = Math.abs(); } catch (e) { x0 = 'throw'; } ck('abs0', x0, Math.abs, Math, []); \
+         ck('imul0', Math.imul(), Math.imul, Math, []); ck('imul1', Math.imul(3), Math.imul, Math, [3]); \
+         ck('max0', Math.max(), Math.max, Math, []); ck('min0', Math.min(), Math.min, Math, []); \
+         ck('isNaN0', isNaN(), isNaN, undefined, []); ck('isFinite0', isFinite(), isFinite, undefined, []); \
+         ck('Number0', Number(), Number, undefined, []); ck('String0', String(), String, undefined, []); \
+         ck('fcc0', String.fromCharCode(), String.fromCharCode, String, []); \
+         ck('cca0', 'abc'.charCodeAt(), String.prototype.charCodeAt, 'abc', []); \
+         ck('inc0', 'undefined'.includes(), String.prototype.includes, 'undefined', []); \
+         ck('idx0', 'xundefined'.indexOf(), String.prototype.indexOf, 'xundefined', []); \
+         bad.length ? bad.slice(0, 20).join('\\n') : 'ok ' + n",
+    );
+    assert!(r.starts_with("string ok "), "{r}");
+    // Symbols and BigInts throw (or not) as the built-ins do; conversions
+    // with side effects run once and in order.
+    let (r, _) = check(
+        "var r = []; var log = []; \
+         function t(f) { try { r.push(String(f())); } catch (e) { r.push(e.constructor.name); } } \
+         for (var k = 0; k < 6; k++) { \
+           t(() => Math.floor(Symbol())); t(() => Math.floor(1n)); t(() => Math.imul(1n, 2)); t(() => Math.max(1, 2n)); \
+           t(() => isNaN(1n)); t(() => isFinite(Symbol())); t(() => Number(10n)); t(() => Number(Symbol())); \
+           t(() => String(Symbol('s'))); t(() => String(10n)); t(() => Number.isInteger(1n)); t(() => Number.isNaN(Symbol())); \
+           t(() => 'abc'.charCodeAt(1n)); t(() => 'abc'.includes(/b/)); t(() => 'abc'.indexOf(/b/)); \
+           t(() => 'a1b'.includes(1)); t(() => 'a1b'.indexOf(1)); t(() => 'anullb'.indexOf(null)); \
+           t(() => String.fromCharCode(1n)); t(() => (5).toString(2)); t(() => (5).toString(1)); \
+           t(() => Number.prototype.toString.call('x')); t(() => String.prototype.charCodeAt.call(null, 0)); \
+           var o = { valueOf() { log.push('v' + k); return 3; } }; \
+           t(() => Math.imul(o, o)); t(() => Math.max(o, 1)); t(() => 'abcdef'.charCodeAt(o)); \
+           t(() => 'abcdef'.indexOf('e', o)); t(() => isFinite(o)); t(() => Number(o)); \
+           var q = { toString() { log.push('s' + k); return 'cd'; } }; \
+           t(() => 'abcdef'.includes(q)); t(() => 'abcdef'.indexOf(q)); t(() => String(q)); \
+         } \
+         r.join() + '|' + log.join()",
+    );
+    let one = "TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,10,TypeError,Symbol(s),10,false,false,\
+               TypeError,TypeError,-1,true,1,1,TypeError,101,RangeError,TypeError,TypeError,\
+               9,3,100,4,true,3,true,2,cd";
+    let want_r = vec![one.replace(' ', ""); 6].join(",");
+    let want_log = (0..6)
+        .map(|k| format!("v{k},v{k},v{k},v{k},v{k},v{k},v{k},s{k},s{k},s{k}"))
+        .collect::<Vec<_>>()
+        .join(",");
+    assert_eq!(r, format!("string {want_r}|{want_log}"));
+    // Redefined and replaced built-ins, wrong receivers, a patched
+    // prototype: the call goes where the program says.
+    let (r, _) = check(
+        "var r = []; function f(s, i) { return s.charCodeAt(i); } function g(a, b) { return Math.imul(a, b); } \
+         function h(s, q) { return s.includes(q); } function n(x) { return Number(x); } function ts(x) { return x.toString(); } \
+         for (var k = 0; k < 40; k++) { \
+           if (k == 20) { String.prototype.charCodeAt = function (i) { return 'cc' + i + this; }; Math.imul = (a, b) => a + '*' + b; \
+             String.prototype.includes = String.prototype.indexOf; \
+             Number.prototype.toString = function () { return 'n' + (this + 1); }; Number = function (x) { return 'N' + x; }; } \
+           if (k == 30) { var o = { charCodeAt: ''.codePointAt, includes: [].includes, 0: 'q', length: 1 }; \
+             r.push(f(o, 0), h(o, 'q'), ts(o)); } \
+           r.push(f('abc', k % 4), g(k, 3), h('abc', 'c'), n('0x1' + k % 2), ts(k)); \
+         } \
+         var cca = 'x'.charCodeAt; \
+         r.join()",
+    );
+    assert!(
+        r.starts_with("string 97,0,true,16,0,98,3,true,17,1,"),
+        "{r}"
+    );
+    assert!(r.contains("cc0abc,20*3,2,N0x10,n21"), "{r}");
+    assert!(r.contains(",91,true,[object Object],cc2abc,30*3,"), "{r}");
+}
+
 /// `typeof` of objects inline: functions (plain, native, bound, class,
 /// proxy of a function) and other objects, including compact ones.
 #[test]

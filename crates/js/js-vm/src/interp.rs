@@ -2290,10 +2290,28 @@ impl Vm {
                 self.acc = RawValue::Bool(b);
                 return Ok(false);
             }
+            let argc = argc as usize;
+            // A built-in answered without an activation.
+            if let crate::object::NativeSpecial::Pure(p) = special
+                && icstats::knobs().native_call
+            {
+                let start = rb + args as usize;
+                let arg = |vm: &Vm, i: usize| {
+                    if i < argc {
+                        vm.stack[start + i]
+                    } else {
+                        RawValue::Undefined
+                    }
+                };
+                let (t, a, b) = (self.stack[rb + this as usize], arg(self, 0), arg(self, 1));
+                if let Some(r) = self.pure_native(p, t, a, b, argc) {
+                    self.acc = r;
+                    return Ok(false);
+                }
+            }
             // The callee, `this` and the arguments stay in this frame's
             // registers (rooted) while the built-in runs.
             let t = self.shapes.prims.val(&self.stack[rb + this as usize]);
-            let argc = argc as usize;
             if argc <= NATIVE_INLINE_ARGS && icstats::knobs().native_call {
                 // Few arguments (nearly every call): decoded into a buffer
                 // of this native frame, no argument vector.

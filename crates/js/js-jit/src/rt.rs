@@ -937,24 +937,29 @@ extern "C" fn h_call(ctx: *mut Ctx, site: *const CallSite) -> i64 {
         }
         // Built-in callees: answered without a native activation
         // (`hasOwnProperty`, pure built-ins), else called directly.
+        // The built-in a site calls is recorded for the optimizing tier
+        // (`CallSite::native`), whichever way the call is answered.
+        let note = || {
+            // SAFETY: as above: `regs` is the running frame's register
+            // file (the light call before resized no stack) and the
+            // callee register is in it; the shared reference to the VM
+            // lives for the read only.
+            let w = (*ctx)
+                .regs
+                .add(site.op.callee as usize)
+                .cast::<u64>()
+                .read();
+            if w != site.native_word.get() {
+                site.native_word.set(w);
+                if let Some(f) = (*(*ctx).vm).jit_callee_native(site.op.callee) {
+                    site.note_native(f);
+                }
+            }
+        };
         match with_vm_light(ctx, |vm| vm.jit_call_pure(&site.op)) {
             CALL_NOT_NATIVE => {}
             CALL_NATIVE => {
-                // SAFETY: as above: `regs` is the running frame's register
-                // file (the light call before resized no stack) and the
-                // callee register is in it; the shared reference to the VM
-                // lives for the read only.
-                let w = (*ctx)
-                    .regs
-                    .add(site.op.callee as usize)
-                    .cast::<u64>()
-                    .read();
-                if w != site.native_word.get() {
-                    site.native_word.set(w);
-                    if let Some(f) = (*(*ctx).vm).jit_callee_native(site.op.callee) {
-                        site.note_native(f);
-                    }
-                }
+                note();
                 #[cfg(feature = "wasm")]
                 if let Some(call) = wasm_direct(ctx, site, &site.op) {
                     return with_vm(ctx, |vm| call.run(vm, &site.op));
@@ -964,7 +969,12 @@ extern "C" fn h_call(ctx: *mut Ctx, site: *const CallSite) -> i64 {
                     return r;
                 }
             }
-            r => return r,
+            r => {
+                if r >= 0 {
+                    note();
+                }
+                return r;
+            }
         }
         let pc = site.op.pc;
         let jit = &*(*ctx).jit;

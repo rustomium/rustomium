@@ -128,7 +128,9 @@ pub enum NativeSpecial {
     Pure(PureNative),
 }
 
-/// The built-ins of [`NativeSpecial::Pure`].
+/// The built-ins of [`NativeSpecial::Pure`]: each is answered by
+/// `Vm::pure_native` when its receiver and arguments are primitives that
+/// need no observable conversion, and runs as usual otherwise.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PureNative {
     /// `Object.is`.
@@ -137,8 +139,58 @@ pub enum PureNative {
     ArrayIsArray,
     /// `Math.round` of a Number.
     MathRound,
-    /// The global `isNaN` of a Number.
+    /// The global `isNaN`.
     IsNaN,
+    /// The global `isFinite`.
+    IsFinite,
+    /// A `Math` function of one Number.
+    MathUnary(MathFn),
+    /// `Math.imul` of two Numbers.
+    MathImul,
+    /// `Math.min` of two Numbers.
+    MathMin,
+    /// `Math.max` of two Numbers.
+    MathMax,
+    /// `Number.isFinite`.
+    NumberIsFinite,
+    /// `Number.isNaN`.
+    NumberIsNaN,
+    /// `Number.isInteger`.
+    NumberIsInteger,
+    /// `Number.isSafeInteger`.
+    NumberIsSafeInteger,
+    /// `Number(x)` called as a function.
+    NumberCall,
+    /// `String(s)` called as a function with a string.
+    StringCall,
+    /// `String.prototype.charCodeAt` of a string.
+    StringCharCodeAt,
+    /// `String.prototype.includes` of a string, with a string.
+    StringIncludes,
+    /// `String.prototype.indexOf` of a string, with a string.
+    StringIndexOf,
+    /// `String.fromCharCode` of one Number.
+    StringFromCharCode,
+    /// `Number.prototype.toString` of a Number in base 10.
+    NumberToString,
+}
+
+/// The function of a [`PureNative::MathUnary`] built-in.
+#[derive(Clone, Copy)]
+pub struct MathFn(pub fn(f64) -> f64);
+
+impl PartialEq for MathFn {
+    fn eq(&self, other: &MathFn) -> bool {
+        std::ptr::fn_addr_eq(self.0, other.0)
+    }
+}
+
+impl Eq for MathFn {}
+
+impl std::fmt::Debug for MathFn {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("MathFn")
+    }
 }
 
 /// A bound function exotic object.

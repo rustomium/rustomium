@@ -503,6 +503,7 @@ impl Vm {
         let ObjectKind::Native(n) = &self.obj_for_kind(o).kind else {
             return CALL_NOT_NATIVE;
         };
+        let special = n.special;
         let next = i64::from(op.pc) + 1;
         let args = rb + op.args as usize;
         let argc = op.argc as usize;
@@ -519,7 +520,7 @@ impl Vm {
         } else {
             CALL_NOT_NATIVE
         };
-        let r = match n.special {
+        let r = match special {
             NativeSpecial::None => return native,
             NativeSpecial::LazyProperty | NativeSpecial::FunctionApply => return CALL_NOT_NATIVE,
             NativeSpecial::HasOwnProperty => {
@@ -547,10 +548,17 @@ impl Vm {
                     None => return CALL_NOT_NATIVE,
                 }
             }
-            NativeSpecial::Pure(p) => match self.pure_native(p, arg(self, 0), arg(self, 1)) {
-                Some(r) => r,
-                None => return native,
-            },
+            NativeSpecial::Pure(p) => {
+                let (this, a, b) = (
+                    self.stack[rb + op.this as usize],
+                    arg(self, 0),
+                    arg(self, 1),
+                );
+                match self.pure_native(p, this, a, b, argc) {
+                    Some(r) => r,
+                    None => return native,
+                }
+            }
         };
         self.acc = r;
         next
@@ -640,14 +648,15 @@ impl Vm {
                 return i64::from(op.pc) + 1;
             }
             i::OBJECT_IS => {
-                match self.pure_native(PureNative::ObjectIs, arg(self, 0), arg(self, 1)) {
+                let (a, b) = (arg(self, 0), arg(self, 1));
+                match self.pure_native(PureNative::ObjectIs, RawValue::Undefined, a, b, 2) {
                     Some(r) => r,
                     None => return CALL_NOT_NATIVE,
                 }
             }
             i::ARRAY_IS_ARRAY => {
-                match self.pure_native(PureNative::ArrayIsArray, arg(self, 0), RawValue::Undefined)
-                {
+                let (a, u) = (arg(self, 0), RawValue::Undefined);
+                match self.pure_native(PureNative::ArrayIsArray, u, a, u, 1) {
                     Some(r) => r,
                     None => return CALL_NOT_NATIVE,
                 }
@@ -661,10 +670,35 @@ impl Vm {
         i64::from(op.pc) + 1
     }
 
-    /// The result of built-in `p` called with the first two arguments `a`
-    /// and `b` (raw, `undefined` when absent), if computing it needs no
-    /// conversion, allocation or JavaScript; `None`: call the built-in.
-    fn pure_native(&self, p: PureNative, a: RawValue, b: RawValue) -> Option<RawValue> {
+    /// ToNumber of a primitive that converts without a call or an
+    /// exception (not a Symbol, a BigInt or an object).
+    #[inline]
+    fn pure_to_number(&self, v: RawValue) -> Option<f64> {
+        Some(match v.unpack() {
+            Raw::Number(n) => n,
+            Raw::Undefined => f64::NAN,
+            Raw::Null => 0.0,
+            Raw::Bool(b) => f64::from(u8::from(b)),
+            Raw::String(p) => crate::conv::string_to_number(self.shapes.prims.str(p)),
+            _ => return None,
+        })
+    }
+
+    /// The result of built-in `p` called on `this` with `argc` arguments,
+    /// the first two `a` and `b` (raw, `undefined` when absent), if
+    /// computing it needs no observable conversion and no JavaScript: the
+    /// receiver and the arguments are primitives of the kinds the built-in
+    /// takes as they are. `None`: call the built-in (which also produces
+    /// its exceptions). Results that are strings are entered in the
+    /// primitive table; nothing else is allocated.
+    pub(crate) fn pure_native(
+        &mut self,
+        p: PureNative,
+        this: RawValue,
+        a: RawValue,
+        b: RawValue,
+        argc: usize,
+    ) -> Option<RawValue> {
         Some(match p {
             PureNative::ObjectIs => {
                 let same = match (a.unpack(), b.unpack()) {
@@ -707,7 +741,104 @@ impl Vm {
                     r
                 })
             }
-            PureNative::IsNaN => RawValue::Bool(a.as_number()?.is_nan()),
+            PureNative::IsNaN => RawValue::Bool(self.pure_to_number(a)?.is_nan()),
+            PureNative::IsFinite => RawValue::Bool(self.pure_to_number(a)?.is_finite()),
+            PureNative::MathUnary(f) => RawValue::Number((f.0)(a.as_number()?)),
+            PureNative::MathImul => {
+                let (x, y) = (a.as_number()?, b.as_number()?);
+                RawValue::int(
+                    crate::conv::f64_to_int32(x).wrapping_mul(crate::conv::f64_to_int32(y)),
+                )
+            }
+            PureNative::MathMin | PureNative::MathMax => {
+                if argc != 2 {
+                    return None;
+                }
+                let (x, y) = (a.as_number()?, b.as_number()?);
+                let r = if x.is_nan() || y.is_nan() {
+                    f64::NAN
+                } else if p == PureNative::MathMax {
+                    // +0 is larger than -0.
+                    if x > y || (x == y && y.is_sign_negative()) {
+                        x
+                    } else {
+                        y
+                    }
+                } else if x < y || (x == y && x.is_sign_negative()) {
+                    x
+                } else {
+                    y
+                };
+                RawValue::Number(r)
+            }
+            PureNative::NumberIsFinite => RawValue::Bool(a.as_number().is_some_and(f64::is_finite)),
+            PureNative::NumberIsNaN => RawValue::Bool(a.as_number().is_some_and(f64::is_nan)),
+            PureNative::NumberIsInteger => RawValue::Bool(
+                a.as_number()
+                    .is_some_and(|n| n.is_finite() && n.trunc() == n),
+            ),
+            PureNative::NumberIsSafeInteger => RawValue::Bool(a.as_number().is_some_and(|n| {
+                n.is_finite() && n.trunc() == n && n.abs() <= 9_007_199_254_740_991.0
+            })),
+            PureNative::NumberCall => {
+                if argc == 0 {
+                    RawValue::int(0)
+                } else if a.is_number() {
+                    a
+                } else {
+                    RawValue::Number(self.pure_to_number(a)?)
+                }
+            }
+            PureNative::StringCall => {
+                if argc == 0 || !a.is_string() {
+                    return None;
+                }
+                a
+            }
+            PureNative::StringCharCodeAt => {
+                let Raw::String(s) = this.unpack() else {
+                    return None;
+                };
+                let i = crate::conv::f64_to_integer(self.pure_to_number(a)?);
+                let s = self.shapes.prims.str(s);
+                if i < 0.0 || i >= s.len() as f64 {
+                    RawValue::Number(f64::NAN)
+                } else {
+                    RawValue::int(i32::from(s.units()[i as usize]))
+                }
+            }
+            PureNative::StringIncludes | PureNative::StringIndexOf => {
+                let (Raw::String(s), Raw::String(q)) = (this.unpack(), a.unpack()) else {
+                    return None;
+                };
+                let from = crate::conv::f64_to_integer(self.pure_to_number(b)?);
+                let (s, q) = (self.shapes.prims.str(s), self.shapes.prims.str(q));
+                let from = from.clamp(0.0, s.len() as f64) as usize;
+                let at = crate::conv::string_index_of(s.units(), q.units(), from);
+                if p == PureNative::StringIncludes {
+                    RawValue::Bool(at.is_some())
+                } else {
+                    at.map_or(RawValue::int(-1), |i| {
+                        u32::try_from(i).map_or(RawValue::Number(i as f64), RawValue::uint)
+                    })
+                }
+            }
+            PureNative::StringFromCharCode => {
+                if argc != 1 {
+                    return None;
+                }
+                let u = crate::conv::f64_to_uint32(a.as_number()?) as u16;
+                let s = Value::String(crate::value::JsStr::from_unit(u));
+                self.shapes.prims.raw(&s)
+            }
+            PureNative::NumberToString => {
+                let x = this.as_number()?;
+                if !a.is_undefined() {
+                    return None;
+                }
+                let s = Value::String(crate::conv::number_to_jsstr(x));
+                self.shapes.prims.raw(&s)
+            }
         })
     }
 

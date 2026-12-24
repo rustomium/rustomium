@@ -3,6 +3,7 @@
 use std::cell::Cell;
 
 use oxide_js_vm::conv::{f64_to_int32, f64_to_uint32, js_pow};
+use oxide_js_vm::object::{MathFn, NativeSpecial, PureNative};
 use oxide_js_vm::{CallCtx, JsResult, Value, Vm};
 
 use crate::util::{define_global, to_string_tag};
@@ -27,11 +28,12 @@ pub(crate) fn init(vm: &mut Vm) {
 
     macro_rules! unary {
         ($name:literal, $f:expr) => {
-            vm.define_method(m, $name, 1, |vm, c| {
+            let h = vm.define_method(m, $name, 1, |vm, c| {
                 let x = vm.to_number(&c.arg(0))?;
                 let f: fn(f64) -> f64 = $f;
                 Ok(Value::Number(f(x)))
             });
+            vm.set_native_special(h, NativeSpecial::Pure(PureNative::MathUnary(MathFn($f))));
         };
     }
     unary!("abs", f64::abs);
@@ -61,10 +63,7 @@ pub(crate) fn init(vm: &mut Vm) {
     let r = vm.define_method(m, "round", 1, |vm, c| {
         Ok(Value::Number(round(vm.to_number(&c.arg(0))?)))
     });
-    vm.set_native_special(
-        r,
-        oxide_js_vm::object::NativeSpecial::Pure(oxide_js_vm::object::PureNative::MathRound),
-    );
+    vm.set_native_special(r, NativeSpecial::Pure(PureNative::MathRound));
     unary!("sign", |x| if x.is_nan() || x == 0.0 {
         x
     } else {
@@ -91,14 +90,15 @@ pub(crate) fn init(vm: &mut Vm) {
         let n = vm.to_number(&c.arg(0))?;
         Ok(Value::Number(f64::from(f64_to_uint32(n).leading_zeros())))
     });
-    vm.define_method(m, "imul", 2, |vm, c| {
+    let h = vm.define_method(m, "imul", 2, |vm, c| {
         let a = vm.to_number(&c.arg(0))?;
         let b = vm.to_number(&c.arg(1))?;
         Ok(Value::Number(f64::from(
             f64_to_int32(a).wrapping_mul(f64_to_int32(b)),
         )))
     });
-    vm.define_method(m, "max", 2, |vm, c| {
+    vm.set_native_special(h, NativeSpecial::Pure(PureNative::MathImul));
+    let h = vm.define_method(m, "max", 2, |vm, c| {
         let ns = coerce_all(vm, c)?;
         let mut r = f64::NEG_INFINITY;
         for n in ns {
@@ -110,7 +110,8 @@ pub(crate) fn init(vm: &mut Vm) {
         }
         Ok(Value::Number(r))
     });
-    vm.define_method(m, "min", 2, |vm, c| {
+    vm.set_native_special(h, NativeSpecial::Pure(PureNative::MathMax));
+    let h = vm.define_method(m, "min", 2, |vm, c| {
         let ns = coerce_all(vm, c)?;
         let mut r = f64::INFINITY;
         for n in ns {
@@ -122,6 +123,7 @@ pub(crate) fn init(vm: &mut Vm) {
         }
         Ok(Value::Number(r))
     });
+    vm.set_native_special(h, NativeSpecial::Pure(PureNative::MathMin));
     vm.define_method(m, "hypot", 2, |vm, c| {
         let ns = coerce_all(vm, c)?;
         Ok(Value::Number(hypot(&ns)))

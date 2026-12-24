@@ -115,6 +115,40 @@ fn parse_numeric_literal(text: &str) -> Option<f64> {
     rest.parse::<f64>().ok().map(|v| sign * v)
 }
 
+/// StringIndexOf ([§6.1.4.1](https://tc39.es/ecma262/#sec-stringindexof)).
+pub fn string_index_of(hay: &[u16], needle: &[u16], from: usize) -> Option<usize> {
+    if needle.is_empty() {
+        return (from <= hay.len()).then_some(from);
+    }
+    if needle.len() > hay.len() {
+        return None;
+    }
+    let first = needle[0];
+    let last_start = hay.len() - needle.len();
+    let mut i = from;
+    while i <= last_start {
+        i += unit_position(&hay[i..=last_start], first)?;
+        if hay[i..i + needle.len()] == *needle {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+/// The first position of `u`; whole blocks without it are passed over with
+/// a loop the compiler vectorizes.
+fn unit_position(hay: &[u16], u: u16) -> Option<usize> {
+    const BLOCK: usize = 32;
+    let (blocks, _) = hay.as_chunks::<BLOCK>();
+    let skip = blocks
+        .iter()
+        .take_while(|b| !b.iter().fold(false, |found, &x| found | (x == u)))
+        .count()
+        * BLOCK;
+    hay[skip..].iter().position(|&x| x == u).map(|i| skip + i)
+}
+
 /// Number::toString as a JS string.
 pub fn number_to_jsstr(n: f64) -> JsStr {
     // A direct-mapped cache of recent conversions (as V8's number-string
