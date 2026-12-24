@@ -869,6 +869,22 @@ fn shorthands() {
 }
 
 #[test]
+fn math_on_times() {
+    let time = |t: &str| {
+        let v = rustomium_css_parser::parse_component_values(t).output;
+        let mut i = crate::input::Input::new(&v);
+        crate::values::parse_time(&mut i).map(|t| (t * 1e6).round() / 1e6)
+    };
+    assert_eq!(time("250ms"), Some(0.25));
+    assert_eq!(time("calc(3 * 100ms)"), Some(0.3));
+    assert_eq!(time("calc(1s + (2 - 1) * 500ms)"), Some(1.5));
+    assert_eq!(time("min(1s, 200ms)"), Some(0.2));
+    assert_eq!(time("calc(1s + 1px)"), None);
+    assert_eq!(time("calc(10deg)"), None);
+    assert_eq!(time("calc(3)"), None);
+}
+
+#[test]
 fn units_and_calc() {
     let (dom, d) = doc(&format!(
         "{STD}<style>html {{ font-size: 20px }} #p {{ font-size: 10px }}\

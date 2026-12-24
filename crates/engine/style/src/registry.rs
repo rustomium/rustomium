@@ -369,7 +369,7 @@ fn compute_single(
             "{}deg",
             num(f64::from(values::parse_angle(&mut input, false)?))
         ),
-        DataType::Time => format!("{}s", num(parse_time(&mut input)?)),
+        DataType::Time => format!("{}s", num(values::parse_time(&mut input)?)),
         DataType::Resolution => format!("{}dppx", num(parse_resolution(&mut input)?)),
         DataType::Color => {
             let color = crate::color::parse_color(&mut input)?;
@@ -507,20 +507,6 @@ fn compute_transform_text(f: &rustomium_css_parser::Function, ctx: &Context) -> 
         f.name.to_ascii_lowercase(),
         args.join(", ")
     ))
-}
-
-/// `<time>` in seconds.
-fn parse_time(input: &mut Input<'_>) -> Option<f64> {
-    input.try_parse(|i| match i.next()? {
-        ComponentValue::Token(Token::Dimension(n, unit), _) => {
-            match unit.to_ascii_lowercase().as_str() {
-                "s" => Some(n.value),
-                "ms" => Some(n.value / 1000.0),
-                _ => None,
-            }
-        }
-        _ => None,
-    })
 }
 
 /// `<resolution>` in dppx.

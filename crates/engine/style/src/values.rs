@@ -1096,6 +1096,51 @@ pub fn parse_percentage(input: &mut Input<'_>) -> Option<f32> {
     })
 }
 
+/// Parses `<time>` in seconds.
+pub fn parse_time(input: &mut Input<'_>) -> Option<f64> {
+    let seconds = |n: f64, unit: &str| {
+        if unit.eq_ignore_ascii_case("s") {
+            Some(n)
+        } else {
+            unit.eq_ignore_ascii_case("ms").then_some(n / 1000.0)
+        }
+    };
+    // Math on times is that on angles, a second for a degree (what has
+    // other units is no time).
+    fn as_angles(values: &[ComponentValue], depth: u32) -> Option<Vec<ComponentValue>> {
+        if depth > MAX_CALC_DEPTH {
+            return None;
+        }
+        let mut out = values.to_vec();
+        for v in &mut out {
+            match v {
+                ComponentValue::Token(Token::Dimension(n, unit), _) => {
+                    if unit.eq_ignore_ascii_case("ms") {
+                        n.value /= 1000.0;
+                    } else if !unit.eq_ignore_ascii_case("s") {
+                        return None;
+                    }
+                    *unit = "deg".into();
+                }
+                ComponentValue::Function(f) => f.arguments = as_angles(&f.arguments, depth + 1)?,
+                ComponentValue::Block(b) => b.contents = as_angles(&b.contents, depth + 1)?,
+                ComponentValue::Token(..) => {}
+            }
+        }
+        Some(out)
+    }
+    input.try_parse(|i| match i.next()? {
+        ComponentValue::Token(Token::Dimension(n, unit), _) => seconds(n.value, unit),
+        ComponentValue::Function(f) if is_math_function(&f.name) => {
+            let mut f = f.clone();
+            f.arguments = as_angles(&f.arguments, 0)?;
+            let c = parse_math_function(&f)?;
+            (c.kind()? == CalcKind::Angle).then(|| c.eval(&Context::default(), 0.0).number)
+        }
+        _ => None,
+    })
+}
+
 /// Parses `<angle>` in degrees (a unitless zero is accepted when `allow_zero`).
 pub fn parse_angle(input: &mut Input<'_>, allow_zero: bool) -> Option<f32> {
     input.try_parse(|i| match i.next()? {

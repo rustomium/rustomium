@@ -416,19 +416,7 @@ pub(crate) const TRANSITION_LONGHANDS: &[LonghandId] = &[
 
 /// `<time>` in seconds.
 fn parse_time(input: &mut Input<'_>) -> Option<f32> {
-    input.try_parse(|i| match i.next()? {
-        ComponentValue::Token(Token::Dimension(n, unit), _) => {
-            let v = n.f32();
-            match unit.to_ascii_lowercase().as_str() {
-                "s" => Some(v),
-                "ms" => Some(v / 1000.0),
-                _ => None,
-            }
-        }
-        // Unitless zero is not a valid <time>, but browsers accept `0` in
-        // the shorthand only as an iteration count; keep it strict.
-        _ => None,
-    })
+    crate::values::parse_time(input).map(|t| t as f32)
 }
 
 fn keyword<T: Copy>(input: &mut Input<'_>, table: &[(&str, T)]) -> Option<T> {
