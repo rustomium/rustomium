@@ -29,6 +29,8 @@
 //! events are due) instead of the next display frame. Their timeline
 //! advances meanwhile, so they are right when they show: a scroll, a new
 //! layout or a frame drawn for any reason ticks them again at once.
+//! Animations that show only in that margin around the viewport tick a few
+//! times a second: soon enough for a scroll the renderer has not heard of.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -48,6 +50,9 @@ use crate::engine::Engine;
 const THROTTLE_MARGIN: f32 = 1.0;
 /// Ink around boxes (shadows, outlines, glyph overhang), CSS px.
 const THROTTLE_INK: f32 = 64.0;
+/// The time between ticks when all that changes is outside the viewport,
+/// but near it, ms.
+const THROTTLE_NEAR_MS: f64 = 100.0;
 /// Throttling is not worth it when the next keyframe is this close, ms.
 const THROTTLE_MIN_MS: f64 = 50.0;
 
@@ -56,6 +61,8 @@ const THROTTLE_MIN_MS: f64 = 50.0;
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Throttle {
     until: f64,
+    /// Something changes near the viewport (see [`THROTTLE_NEAR_MS`]).
+    near: bool,
     layouts: u64,
     scroll: (f32, f32),
     element_scroll: u64,
@@ -184,7 +191,7 @@ impl Engine {
             // Running effects whose values stay (or of elements the
             // timeline does not sample): nothing to do before the next
             // keyframe.
-            self.throttle_animations(now);
+            self.throttle_animations(now, false);
             return Tick::Idle;
         }
         if update.inherited {
@@ -196,19 +203,23 @@ impl Engine {
         // painted tree change nothing on screen: no repaint.
         let patched = self.patch_animated(dom, &update.changing);
         span.arg("patched_fragments", patched);
-        let visible = patched > 0 && self.may_show(dom, document, &update.changing);
-        if visible {
-            self.anim_throttle = None;
+        let keys = &update.changing;
+        if patched > 0 && self.may_show(dom, document, keys, THROTTLE_MARGIN) {
+            if self.may_show(dom, document, keys, 0.0) {
+                self.anim_throttle = None;
+            } else {
+                self.throttle_animations(now, true);
+            }
             return Tick::Repaint;
         }
-        self.throttle_animations(now);
+        self.throttle_animations(now, false);
         span.arg("throttled", self.anim_throttle.is_some());
         Tick::Idle
     }
 
-    /// Whether anything of the boxes of `keys` may show in or near the
-    /// viewport (see the module docs).
-    fn may_show(&mut self, dom: &Dom, document: NodeId, keys: &[AnimKey]) -> bool {
+    /// Whether anything of the boxes of `keys` may show in the viewport or
+    /// within `margin` of its size around it (see the module docs).
+    fn may_show(&mut self, dom: &Dom, document: NodeId, keys: &[AnimKey], margin: f32) -> bool {
         let mut boxes = HashMap::new();
         {
             let tl = self.timeline.borrow();
@@ -223,23 +234,30 @@ impl Engine {
         let (w, h) = (self.viewport.width, self.viewport.height);
         let (x, y) = self.scroll;
         let area = rustomium_layout::Rect::new(
-            x - w * THROTTLE_MARGIN,
-            y - h * THROTTLE_MARGIN,
-            w * (1.0 + 2.0 * THROTTLE_MARGIN),
-            h * (1.0 + 2.0 * THROTTLE_MARGIN),
+            x - w * margin,
+            y - h * margin,
+            w * (1.0 + 2.0 * margin),
+            h * (1.0 + 2.0 * margin),
         );
         self.ensure_layout(dom, document)
             .paints_within(dom, &boxes, area, THROTTLE_INK)
     }
 
     /// Makes the next tick wait for the next keyframe (or iteration, or
-    /// end) of any animation, unless that is due within a few frames.
-    fn throttle_animations(&mut self, now: f64) {
-        let until = self.timeline.borrow().next_keyframe_time();
+    /// end) of any animation, unless that is due within a few frames; no
+    /// longer than [`THROTTLE_NEAR_MS`] when something changes `near` the
+    /// viewport.
+    fn throttle_animations(&mut self, now: f64, near: bool) {
+        let mut until = self.timeline.borrow().next_keyframe_time();
+        if near {
+            let soon = now + THROTTLE_NEAR_MS;
+            until = Some(until.map_or(soon, |t| t.min(soon)));
+        }
         self.anim_throttle = match until {
             Some(t) if t <= now + THROTTLE_MIN_MS => None,
             until => Some(Throttle {
                 until: until.unwrap_or(f64::INFINITY),
+                near,
                 layouts: self.layout_count,
                 scroll: self.scroll,
                 element_scroll: self.element_scroll_epoch(),
@@ -259,9 +277,10 @@ impl Engine {
     }
 
     /// Ticks throttled animations at the next frame (something they
-    /// depend on may have changed: a frame is being drawn anyway).
+    /// depend on may have changed: a frame is being drawn anyway). Those
+    /// near the viewport tick soon by themselves, and draw frames.
     pub(crate) fn wake_animations(&mut self) {
-        self.anim_throttle = None;
+        self.anim_throttle = self.anim_throttle.filter(|t| t.near);
         for child in self.children.values_mut() {
             child.engine.wake_animations();
         }
@@ -556,6 +575,7 @@ mod tests {
     /// the same as with everything filtered.
     #[test]
     fn a_blurred_overlay_filters_only_what_changed_under_it() {
+        let _lock = crate::svg::lock_filter_results();
         fn images(list: &DisplayList, out: &mut Vec<u32>) {
             for item in list.items() {
                 match item {
@@ -614,10 +634,81 @@ mod tests {
         }
     }
 
+    /// An animation in a large filtered element filters only around what
+    /// moves, also when a box in it comes or goes, with the pixels of
+    /// filtering all of it.
+    #[test]
+    fn animations_in_a_filtered_element_filter_only_around_them() {
+        let _lock = crate::svg::lock_filter_results();
+        fn images(list: &DisplayList, out: &mut Vec<u32>) {
+            for item in list.items() {
+                match item {
+                    DisplayItem::Image { image, .. } => out.push(image.width() * image.height()),
+                    DisplayItem::List(l) => images(l, out),
+                    _ => {}
+                }
+            }
+        }
+        for filter in [
+            "drop-shadow(3px -4px 5px rgba(0, 0, 0, .4))",
+            "blur(3px)",
+            "sepia(1) drop-shadow(0 0 2px red)",
+        ] {
+            for scale in [1.0, 1.5] {
+                let mut p = Page::new(&format!(
+                    "{STYLE}<style>body {{ margin: 0 }}
+                     .o {{ margin: 20.3px; filter: {filter} }}</style>
+                     <div class=o><p>Some text in it, some text in it</p>
+                     <div style='margin: 40.3px 0 0 60.7px'><div class=a></div></div>
+                     <p id=more style='display: none; width: 9em; color: green'>More</p>
+                     <div style='margin: 300px 0 0 640px'><div class=a></div></div>
+                     <p style='position: absolute; left: 0; top: 540px'>The last</p></div>"
+                ));
+                p.engine.viewport.scale = scale;
+                p.engine.tick_animations(&p.dom, p.document, 0.0);
+                p.engine.paint(&p.dom, p.document);
+                let more = p.id("more");
+                for (now, position) in [(100.0, "none"), (350.0, "absolute"), (900.0, "none")] {
+                    let what = format!("{filter} at {scale}, {now} ms");
+                    let style = match position {
+                        "none" => "display: none".into(),
+                        p => format!("position: {p}; left: 300px; top: 200px; color: green"),
+                    };
+                    p.engine.tick_animations(&p.dom, p.document, now);
+                    p.dom.set_attribute(more, "style", &style);
+                    let part = p.engine.paint(&p.dom, p.document);
+                    let mut sizes = Vec::new();
+                    images(&part.list, &mut sizes);
+                    assert!(sizes.len() >= 2, "{what}: the old result and parts");
+                    assert!(
+                        sizes[1..].iter().sum::<u32>() * 3 < sizes[0],
+                        "{what}: {sizes:?}"
+                    );
+                    crate::svg::forget_filter_results();
+                    p.engine.paint_cache.clear();
+                    let whole = p.engine.paint(&p.dom, p.document);
+                    let mut sizes = Vec::new();
+                    images(&whole.list, &mut sizes);
+                    assert_eq!(sizes.len(), 1, "{what}: filtered as a whole");
+                    let draw = |list: &DisplayList| {
+                        let (w, h) = ((800.0 * scale) as u32, (600.0 * scale) as u32);
+                        CpuRenderer::new()
+                            .render(list, w, h, scale, Color::WHITE)
+                            .data
+                    };
+                    let (a, b) = (draw(&part.list), draw(&whole.list));
+                    let worst = a.iter().zip(&b).map(|(a, b)| a.abs_diff(*b)).max();
+                    assert!(worst <= Some(1), "{what}: off by {worst:?}");
+                }
+            }
+        }
+    }
+
     /// A filtered backdrop is kept while what is under the box is the same,
     /// and made again when that, or the box, changes.
     #[test]
     fn an_unchanged_backdrop_is_not_filtered_again() {
+        let _lock = crate::svg::lock_filter_results();
         fn images(list: &DisplayList, out: &mut Vec<u64>) {
             for item in list.items() {
                 match item {
@@ -713,10 +804,6 @@ mod tests {
         for (what, body) in [
             ("visible", "<div class=a></div>"),
             (
-                "near the viewport",
-                "<div style='height: 1000px'></div><div class=a></div>",
-            ),
-            (
                 "fading in from transparent",
                 "<div class=a style='animation-name: fade'></div>",
             ),
@@ -730,6 +817,27 @@ mod tests {
             assert!(p.engine.anim_throttle.is_none(), "{what}");
             assert_eq!(p.engine.animation_deadline(), Some(16.0), "{what}");
         }
+    }
+
+    #[test]
+    fn animations_near_the_viewport_tick_a_few_times_a_second() {
+        let (mut p, tick) = running("<div style='height: 1000px'></div><div class=a></div>");
+        assert_eq!(tick, Tick::Repaint);
+        assert_eq!(p.engine.animation_deadline(), Some(116.0));
+        // Drawing that does not wake them.
+        p.engine.wake_animations();
+        assert_eq!(p.engine.animation_deadline(), Some(116.0));
+        let tick = p.engine.tick_animations(&p.dom, p.document, 116.0);
+        assert_eq!(tick, Tick::Repaint);
+        assert_eq!(p.engine.animation_deadline(), Some(216.0));
+        // At the end of an iteration at the latest.
+        p.engine.tick_animations(&p.dom, p.document, 930.0);
+        assert_eq!(p.engine.animation_deadline(), Some(1000.0));
+        // Scrolled to: at every frame.
+        p.engine.scroll = (0.0, 600.0);
+        assert_eq!(p.engine.animation_deadline(), Some(930.0));
+        p.engine.tick_animations(&p.dom, p.document, 946.0);
+        assert_eq!(p.engine.animation_deadline(), Some(946.0));
     }
 
     #[test]

@@ -461,9 +461,9 @@ fn paint_inner(
     }
     p.stacking_context(&tree.root, Point::ZERO, Clip::default(), 0);
     let used = std::mem::take(&mut p.used);
-    // A blend under a clip at the top makes the encoder draw what is under
-    // the clip again: the page is then a group of its own, over the white
-    // the browser draws pages on (Compositing and Blending 1 §3.3).
+    // With a blend under a clip at the top the page is a group of its own,
+    // over the white the browser draws pages on (Compositing and Blending 1
+    // §3.3).
     let start = backdrop_start.0;
     if compositing::blends_at_top(&list.items()[start..]) == Some(true) {
         list.wrap_since(
