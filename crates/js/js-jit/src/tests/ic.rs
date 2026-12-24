@@ -733,6 +733,57 @@ for (var n = 0; n < 3; n++) eq("arguments getter", at(u, 0), "getter");
 }
 
 #[test]
+fn in_operator_by_plain_lookups() {
+    ok(r#"
+function has(k, o) { return k in o; }
+function P() {} P.prototype.inherited = 1; P.prototype[7] = "seven";
+var o = new P(); o.own = undefined; o[3] = 0;
+var a = [1, , 3]; a.named = 1;
+var d = dict(5), sp = []; sp[90000] = 1;
+for (var n = 0; n < 60; n++) {
+  eq("own", has("own", o), true); eq("inherited", has("inherited", o), true); eq("absent", has("nope", o), false);
+  eq("index", has(3, o), true); eq("index string", has("3", o), true); eq("inherited index", has(7, o), true);
+  eq("absent index", has(4, o), false); eq("from Object.prototype", has("toString", o), true);
+  eq("array element", has(0, a), true); eq("array hole", has(1, a), false); eq("array past", has(3, a), false);
+  eq("array named", has("named", a), true); eq("array length", has("length", a), true); eq("array method", has("push", a), true);
+  eq("dictionary", has("k2", d), true); eq("dictionary deleted", has("gone", d), false);
+  eq("sparse", has(90000, sp), true); eq("sparse hole", has(5, sp), false);
+  eq("negative zero", has(-0, a), true); eq("fraction", has(0.5, a), false); eq("negative", has(-1, a), false);
+  eq("function own", has("prototype", P), true); eq("function name", has("name", P), true);
+  eq("string object", has(1, new String("ab")), true); eq("typed array", has(1, new Uint8Array(2)), true);
+  eq("typed array past", has(2, new Uint8Array(2)), false); eq("map", has("size", new Map()), true);
+}
+// The answers follow every change.
+delete o.own; delete P.prototype.inherited; o.nope = 1; delete o[3]; a[1] = 0; a.length = 2; delete d.k2; d.gone = 1;
+for (var n = 0; n < 3; n++) {
+  eq("own deleted", has("own", o), false); eq("inherited deleted", has("inherited", o), false); eq("added", has("nope", o), true);
+  eq("index deleted", has(3, o), false); eq("hole filled", has(1, a), true); eq("truncated", has(2, a), false);
+  eq("dictionary delete", has("k2", d), false); eq("dictionary add", has("gone", d), true);
+}
+Object.prototype.late = 1; Object.prototype[4] = 1;
+for (var n = 0; n < 3; n++) { eq("late on Object.prototype", has("late", o), true); eq("late index", has(4, a), true); }
+delete Object.prototype.late; delete Object.prototype[4];
+Object.freeze(o);
+for (var n = 0; n < 3; n++) eq("frozen", has("nope", o), true);
+// A proxy on the way answers for itself; a getter is not called.
+var asked = [];
+Object.setPrototypeOf(P.prototype, new Proxy({}, { has(t, k) { asked.push(String(k)); return k === "viaTrap"; } }));
+for (var n = 0; n < 3; n++) { eq("trap true", has("viaTrap", o), true); eq("trap false", has("other", o), false); eq("own before the trap", has("nope", o), true); }
+eq("trap calls", asked.join(), "viaTrap,other,viaTrap,other,viaTrap,other");
+var got = 0, g = {}; Object.defineProperty(g, "x", { get() { got++; return 1; } });
+for (var n = 0; n < 3; n++) eq("accessor", has("x", g), true);
+eq("getter not called", got, 0);
+// Errors stay the VM's.
+eq("primitive on the right", thrown(function () { return has("a", "abc"); }), "TypeError");
+eq("null on the right", thrown(function () { return has("a", null); }), "TypeError");
+var order = [];
+eq("key converted once", has({ toString() { order.push("key"); return "nope"; } }, o), true);
+eq("conversions", order.join(), "key");
+eq("symbol", has(Symbol.iterator, a), true);
+"#);
+}
+
+#[test]
 fn keyed_access_with_string_keys() {
     ok(r#"
 function get(o, k) { return o[k]; }

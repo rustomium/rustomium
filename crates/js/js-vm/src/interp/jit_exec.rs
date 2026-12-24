@@ -18,7 +18,7 @@ use crate::jit::{
     RETURN_BIT,
 };
 use crate::object::{NativeSpecial, ObjectKind, PureNative};
-use crate::value::{RawValue, Value};
+use crate::value::{PropertyKey, RawValue, Value};
 use crate::vm::{JsResult, Vm};
 
 /// Native stack (bytes above the VM's base) that direct calls between
@@ -2232,6 +2232,16 @@ impl Vm {
             self.acc = RawValue::Bool(b);
             return true;
         }
+        if op == BinOp::In {
+            // A string or index key in an ordinary object or Array whose
+            // prototypes are ordinary too: lookups only.
+            let (k, o) = (*l, r.as_object());
+            let Some(b) = o.and_then(|o| self.has_property_plain(k, o)) else {
+                return false;
+            };
+            self.acc = RawValue::Bool(b);
+            return true;
+        }
         let complex =
             |v: &RawValue| matches!(v.unpack(), Raw::Object(_) | Raw::Symbol(_) | Raw::Empty);
         if complex(l) || complex(r) || matches!(op, BinOp::In | BinOp::InstanceOf) {
@@ -2250,6 +2260,50 @@ impl Vm {
             }
             Err(_) => false,
         }
+    }
+
+    /// `key in o` for a string or an index `key` when `o` and every object
+    /// of its prototype chain down to the holder are ordinary objects or
+    /// Arrays: `[[HasProperty]]` by plain lookups. `None` when anything on
+    /// the way answers for itself (proxies, typed arrays, host objects,
+    /// functions with properties made on demand, an Array's `length`) or
+    /// the key needs converting.
+    fn has_property_plain(&self, key: RawValue, o: crate::value::ObjRef) -> Option<bool> {
+        let key = match key.unpack() {
+            Raw::String(p) => {
+                let s = self.shapes.prims.str(p);
+                match s.as_array_index() {
+                    Some(i) => PropertyKey::Index(i),
+                    None => PropertyKey::String(s.clone()),
+                }
+            }
+            _ => {
+                let n = key.as_number()?;
+                let i = n as u32;
+                if f64::from(i) != n || i == u32::MAX {
+                    return None;
+                }
+                PropertyKey::Index(i)
+            }
+        };
+        let length = matches!(&key, PropertyKey::String(s) if s.eq_str("length"));
+        let mut cur = o;
+        for _ in 0..64 {
+            let ob = self.obj(cur);
+            match ob.kind {
+                ObjectKind::Ordinary => {}
+                ObjectKind::Array { .. } if !length => {}
+                _ => return None,
+            }
+            if ob.props.contains(&self.shapes, &key) {
+                return Some(true);
+            }
+            match ob.proto {
+                Some(p) => cur = p,
+                None => return Some(false),
+            }
+        }
+        None
     }
 
     /// `GetNamed` on a primitive receiver through a hit of its site only
