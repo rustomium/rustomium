@@ -642,8 +642,17 @@ pub enum ToRenderer {
     /// The tab goes to another site: the document goes, as with a
     /// navigation in a tab with this history, or is kept for Back and
     /// Forward with those kept before. Answered with
-    /// [`FromRenderer::Parked`]; a navigation ends it.
+    /// [`FromRenderer::Kept`]; a navigation ends it.
     Park(SessionHistory),
+    /// Forget the kept document with this number in the session history (a
+    /// frame of it in another process cannot be kept).
+    ForgetKept(u64),
+    /// The page this renderer has a frame of is kept for Back and Forward:
+    /// so is the frame's document, if it can be. Answered with
+    /// [`FromRenderer::Kept`], which names document 0 then.
+    Freeze,
+    /// The page is back: so is the frame's document.
+    Thaw,
     /// Unload the page and exit.
     Shutdown,
     /// Embedder settings (see [`EmbedderSettings`]).
@@ -1385,6 +1394,8 @@ pub enum FromRenderer {
         /// Whether it is a document the tab left before, kept since (going
         /// back or forward to one of its entries).
         restored: bool,
+        /// The document shown before is kept for Back and Forward.
+        keeps: bool,
     },
     /// The document title changed.
     Title(String),
@@ -1595,11 +1606,14 @@ pub enum FromRenderer {
     MayAskToStay(bool),
     /// The answer to [`ToRenderer::BeforeUnload`]: whether the page asks.
     BeforeUnloadDone(bool),
-    /// After [`ToRenderer::Park`], and whenever it changes until the next
-    /// navigation: how many documents are kept.
-    Parked {
-        /// Their number.
-        documents: u32,
+    /// The documents kept for Back and Forward changed, or the document
+    /// shown so far was left.
+    Kept {
+        /// Their numbers in the session history.
+        documents: Vec<u64>,
+        /// No document is shown (after [`ToRenderer::Park`] or
+        /// [`ToRenderer::Freeze`]).
+        parked: bool,
     },
     /// Page `index` of `count` of print job `job` (see
     /// [`ToRenderer::PrintLayout`]); a page may come in several parts.
@@ -1999,6 +2013,12 @@ pub const MAX_TASK_FRAMES: usize = 64;
 impl Validate for FromRenderer {
     fn validate(&self) -> Result<(), ValidationError> {
         match self {
+            FromRenderer::Kept { documents, .. } => {
+                if documents.len() > 64 {
+                    return Err(ValidationError::new("too many kept documents"));
+                }
+                Ok(())
+            }
             FromRenderer::PrintPage {
                 index, count, page, ..
             } => {
@@ -2332,6 +2352,9 @@ impl ToRenderer {
             ToRenderer::BeforeUnload => "BeforeUnload",
             ToRenderer::DropKept => "DropKept",
             ToRenderer::Park(_) => "Park",
+            ToRenderer::ForgetKept(_) => "ForgetKept",
+            ToRenderer::Freeze => "Freeze",
+            ToRenderer::Thaw => "Thaw",
             ToRenderer::Shutdown => "Shutdown",
             ToRenderer::Embedder { .. } => "Embedder",
             ToRenderer::LoadHtml { .. } => "LoadHtml",
@@ -2606,7 +2629,8 @@ b"
                 url: "https://example.com/".into(),
                 error: false,
                 same_document: false,
-                restored: false
+                restored: false,
+                keeps: false
             }
             .validate()
             .is_ok()

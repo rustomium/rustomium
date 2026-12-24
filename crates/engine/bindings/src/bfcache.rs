@@ -4,6 +4,9 @@
 //! A kept page runs nothing: messages for it wait. So a page is not kept
 //! while others wait for it (locks, database connections, channels, workers)
 //! or something of it goes on outside the page (sockets, audio, capture).
+//!
+//! Its frames in other processes are asked there: the browser drops the page
+//! if one of them cannot be kept.
 
 use oxide_js::vm::{Value, Vm};
 
@@ -13,10 +16,8 @@ use crate::state::env;
 /// Why the page cannot be kept, if it cannot.
 pub fn blocker(vm: &mut Vm) -> Option<&'static str> {
     let env = env(vm);
-    let windows = env.windows.borrow().clone();
-    if windows.iter().any(|w| w.remote.get() != 0) {
-        return Some("a frame in another process");
-    }
+    let mut windows = env.windows.borrow().clone();
+    windows.retain(|w| w.remote.get() == 0);
     if windows
         .iter()
         .any(|w| events::window_listens(vm, w.global, &["unload"]))
@@ -32,7 +33,6 @@ pub fn blocker(vm: &mut Vm) -> Option<&'static str> {
             (!st.media_jobs.is_empty(), "a recording"),
             (st.pushed_sources > 0, "a capture"),
             (st.gamepads_watched, "gamepads"),
-            (!st.oopif.proxies.is_empty(), "a window in another process"),
         ];
         if let Some((_, why)) = held.iter().find(|(held, _)| *held) {
             return Some(why);

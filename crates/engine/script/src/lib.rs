@@ -1685,16 +1685,18 @@ impl Page {
     }
 
     /// The page is back after `away` ms, in a tab whose session history is
-    /// now `session`: fires `visibilitychange` (unless `hidden`) and
+    /// now `session` (`None`: a frame's page): fires `visibilitychange` (unless `hidden`) and
     /// `pageshow`.
-    pub fn show(&mut self, away: f64, hidden: bool, session: &str) {
+    pub fn show(&mut self, away: f64, hidden: bool, session: Option<&str>) {
         self.env.state.borrow_mut().timer_alignment = if hidden {
             HIDDEN_TIMER_ALIGNMENT_MS
         } else {
             0.0
         };
         self.guard(|vm, s| {
-            rustomium_bindings::navigation::restore(vm, session);
+            if let Some(session) = session {
+                rustomium_bindings::navigation::restore(vm, session);
+            }
             rustomium_bindings::unload::show(vm, away, hidden);
             loader::microtask_checkpoint(vm, s)
         });

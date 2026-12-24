@@ -718,7 +718,7 @@ impl WebView {
             // Nor does it ask before it leaves a page.
             FromRenderer::MayAskToStay(_)
             | FromRenderer::BeforeUnloadDone(_)
-            | FromRenderer::Parked { .. } => {}
+            | FromRenderer::Kept { .. } => {}
             FromRenderer::UrlChanged { url, replace } => {
                 if !same_origin(&self.url, &url) {
                     return;

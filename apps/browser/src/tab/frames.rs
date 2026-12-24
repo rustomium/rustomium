@@ -95,6 +95,18 @@ impl ChildFrame {
     fn renderer_id(&self) -> Option<u64> {
         self.renderer.as_ref().map(RendererHandle::id)
     }
+
+    /// Ends the frame's process.
+    pub(super) fn stop(&mut self) {
+        if let Some(r) = self.renderer.take() {
+            FRAME_PROCESSES.fetch_sub(1, Ordering::Relaxed);
+            retire(r);
+        }
+    }
+
+    pub(super) fn end(mut self) {
+        self.stop();
+    }
 }
 
 /// The ASCII origin of `url` (`null` if opaque).
@@ -320,6 +332,10 @@ impl Tab {
             }
             d
         };
+        // (Those of kept pages give way.)
+        while FRAME_PROCESSES.load(Ordering::Relaxed) >= frame_process_limit()
+            && self.drop_oldest_frames()
+        {}
         let full = FRAME_PROCESSES.load(Ordering::Relaxed) >= frame_process_limit()
             || depth >= MAX_FRAME_DEPTH;
         if full {
@@ -523,6 +539,52 @@ impl Tab {
         for w in roots {
             self.retire_frames(w, false);
         }
+    }
+
+    /// The tab's frames, which are not shown any more.
+    pub(super) fn take_frames(&mut self) -> Vec<ChildFrame> {
+        self.focused_frame = None;
+        self.hovered_frame = None;
+        self.captured_frame = None;
+        self.placements.clear();
+        let frames = std::mem::take(&mut self.frames);
+        if !frames.is_empty() {
+            self.send_tree();
+        }
+        frames
+    }
+
+    /// Shows the frames of a kept page again; their processes are gone if
+    /// they are `stopped`.
+    pub(super) fn show_frames(&mut self, frames: Vec<ChildFrame>, stopped: bool) {
+        self.frames = frames;
+        if stopped {
+            // The page's own frames load again, and those in them with them.
+            let main = self.main_id();
+            self.frames.retain(|f| Some(f.node.embedder) == main);
+            let again: Vec<_> = (self.frames.iter())
+                .map(|f| (f.node.window, f.lock.clone(), f.url.clone()))
+                .collect();
+            for (window, lock, url) in again {
+                if !self.start_frame(window, lock, &url)
+                    && let Some(f) = self.frame_mut(window)
+                {
+                    f.crashed = true;
+                }
+            }
+        } else {
+            let screen = self.screen_info();
+            for r in self.frames.iter().filter_map(|f| f.renderer.as_ref()) {
+                r.send(ToRenderer::Screen(screen));
+                r.send(ToRenderer::SetHidden(self.hidden));
+                r.send(ToRenderer::Accessibility(
+                    rustomium_accessibility::AxRequest::Enable(self.ax_enabled),
+                ));
+                r.send(ToRenderer::Thaw);
+            }
+        }
+        self.send_tree();
+        self.compose_pending = true;
     }
 
     /// Ends every frame process (the tab closes or its renderer is gone).

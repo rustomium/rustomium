@@ -56,6 +56,29 @@ const CHILD: &str = r#"<!doctype html><title>child</title>
   document.addEventListener('click', () => parent.postMessage('clicked', '*'));
 </script>"#;
 
+/// A page and its cross-site frame that count what happens to them.
+const KEEP_TOP: &str = r#"<!doctype html><title>-</title>
+<iframe id=f src="http://localhost:PORT/kid.html"></iframe>
+<script>
+  let loads = 0, shows = 0, kid = '';
+  const tell = () => { document.title = `loads ${loads} shows ${shows} kid ${kid}`; };
+  document.getElementById('f').addEventListener('load', () => { loads++; tell(); });
+  addEventListener('message', (e) => { kid = e.data; tell(); });
+  addEventListener('pageshow', () => {
+    shows++; tell();
+    setTimeout(() => document.getElementById('f').contentWindow.postMessage('count', '*'), 30);
+  });
+</script>"#;
+
+const KEEP_KID: &str = r#"<!doctype html>
+<script>
+  let asked = 0; const events = [];
+  if (location.search) globalThis.held = new BroadcastChannel('x');
+  addEventListener('pagehide', (e) => events.push('hide:' + e.persisted));
+  addEventListener('pageshow', (e) => { if (e.persisted) events.push('show'); });
+  addEventListener('message', () => { asked++; parent.postMessage([asked, ...events].join(','), '*'); });
+</script>"#;
+
 fn respond(stream: &mut TcpStream, ct: &str, body: &str) {
     let out = format!(
         "HTTP/1.1 200 OK\r\nContent-Type: {ct}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -95,6 +118,20 @@ fn serve(listener: TcpListener, port: u16, log: Log) {
             match path.as_str() {
                 "/top.html" => respond(&mut stream, "text/html", &TOP.replace("PORT", &p)),
                 "/child.html" => respond(&mut stream, "text/html", CHILD),
+                "/keep.html" => respond(&mut stream, "text/html", &KEEP_TOP.replace("PORT", &p)),
+                "/holds.html" => respond(
+                    &mut stream,
+                    "text/html",
+                    &KEEP_TOP
+                        .replace("PORT", &p)
+                        .replace("kid.html", "kid.html?holds"),
+                ),
+                "/kid.html" | "/kid.html?holds" => respond(&mut stream, "text/html", KEEP_KID),
+                "/plain.html" => respond(
+                    &mut stream,
+                    "text/html",
+                    "<!doctype html><title>plain</title>",
+                ),
                 "/data" => respond(&mut stream, "text/plain", "same-origin-ok"),
                 _ => respond(&mut stream, "text/plain", ""),
             }
@@ -910,4 +947,123 @@ fn policies_reach_the_frames_process() {
         assert!(!paths.iter().any(|p| p == never), "{never} in {paths:?}");
     }
     tab.close();
+}
+
+fn hits(log: &Log, path: &str) -> usize {
+    log.lock().unwrap().iter().filter(|l| l.1 == path).count()
+}
+
+/// Goes to `url` and waits until `title` shows and it is loaded.
+fn open_page(tab: &mut Tab, url: &str, title: &str) {
+    tab.navigate(url, NavAction::Push, 0.0);
+    let got = pump_until(tab, 20, |_, tab| tab.title == title && !tab.loading);
+    assert_eq!(tab.title, title, "{got}");
+}
+
+/// A kept page's frames in other processes come back as they were, whether
+/// the tab went to a page of the same site or of another one.
+#[test]
+fn frames_of_a_kept_page_come_back() {
+    let (port, log) = server();
+    for next in ["127.0.0.1", "s1.localhost"] {
+        let before = hits(&log, "/kid.html");
+        let mut tab = tab();
+        let page = format!("http://127.0.0.1:{port}/keep.html");
+        open_page(&mut tab, &page, "loads 1 shows 1 kid 1");
+        let frame = tab.frame_renderers().next().expect("a frame").0.id();
+        for back in 1..=2 {
+            let plain = format!("http://{next}:{port}/plain.html");
+            if back == 1 {
+                open_page(&mut tab, &plain, "plain");
+            } else {
+                tab.forward(0.0);
+                pump_until(&mut tab, 20, |_, tab| tab.title == "plain" && !tab.loading);
+            }
+            assert_eq!(tab.frame_count(), 0);
+            pump_until(&mut tab, 1, |_, _| false);
+            assert_eq!(tab.kept_frame_renderers().count(), 1, "{next}");
+            tab.back(0.0);
+            let events = ",hide:true,show".repeat(back);
+            // (The frame did not load again.)
+            let title = format!("loads 1 shows {} kid {}{events}", back + 1, back + 1);
+            pump_until(&mut tab, 20, |_, tab| tab.title == title && !tab.loading);
+            assert_eq!(tab.title, title, "{next}");
+            assert_eq!(tab.frame_renderers().next().expect("a frame").0.id(), frame);
+            assert_eq!(tab.kept_frame_renderers().count(), 0);
+        }
+        assert_eq!(hits(&log, "/kid.html"), before + 1);
+    }
+}
+
+/// A page is not kept if a frame of it cannot be; going back before that is
+/// known shows the page with its frame loaded again.
+#[test]
+fn a_frame_that_cannot_be_kept_stops_its_page() {
+    let (port, log) = server();
+    for next in ["127.0.0.1", "s1.localhost"] {
+        let before = hits(&log, "/holds.html");
+        let mut tab = tab();
+        let page = format!("http://127.0.0.1:{port}/holds.html");
+        open_page(&mut tab, &page, "loads 1 shows 1 kid 1");
+        open_page(
+            &mut tab,
+            &format!("http://{next}:{port}/plain.html"),
+            "plain",
+        );
+        pump_until(&mut tab, 1, |_, _| false);
+        assert_eq!(tab.kept_frame_renderers().count(), 0, "{next}");
+        assert_eq!(tab.parked_renderers().count(), 0, "{next}");
+        tab.back(0.0);
+        pump_until(&mut tab, 20, |_, tab| {
+            tab.title == "loads 1 shows 1 kid 1" && !tab.loading
+        });
+        assert_eq!(tab.title, "loads 1 shows 1 kid 1", "{next}");
+        assert_eq!(hits(&log, "/holds.html"), before + 2);
+        assert_eq!(tab.frame_count(), 1);
+        // At once.
+        open_page(
+            &mut tab,
+            &format!("http://{next}:{port}/plain.html"),
+            "plain",
+        );
+        tab.back(0.0);
+        pump_until(&mut tab, 20, |_, tab| {
+            tab.title.contains("kid 1") && tab.frame_count() == 1 && !tab.loading
+        });
+        assert!(tab.title.contains("kid 1"), "{next}: {}", tab.title);
+        assert_eq!(tab.frame_count(), 1);
+    }
+}
+
+/// The frames of a kept page go with it, and give way to others.
+#[test]
+fn kept_frames_end_with_their_page() {
+    let (port, log) = server();
+    let mut tab = tab();
+    let page = format!("http://127.0.0.1:{port}/keep.html");
+    let plain = format!("http://127.0.0.1:{port}/plain.html");
+    open_page(&mut tab, &page, "loads 1 shows 1 kid 1");
+    open_page(&mut tab, &plain, "plain");
+    pump_until(&mut tab, 1, |_, _| false);
+    assert_eq!(tab.kept_frame_renderers().count(), 1);
+    // Room is needed: the page is forgotten.
+    assert!(tab.drop_oldest_frames());
+    assert!(!tab.drop_oldest_frames());
+    pump_until(&mut tab, 1, |_, _| false);
+    tab.back(0.0);
+    pump_until(&mut tab, 20, |_, tab| {
+        tab.title == "loads 1 shows 1 kid 1" && !tab.loading
+    });
+    assert_eq!(tab.title, "loads 1 shows 1 kid 1");
+    assert_eq!(hits(&log, "/keep.html"), 2);
+    // Its entry leaves the history.
+    open_page(&mut tab, &plain, "plain");
+    pump_until(&mut tab, 1, |_, _| false);
+    assert_eq!(tab.kept_frame_renderers().count(), 1);
+    tab.navigate(&plain, NavAction::Replace, 0.0);
+    pump_until(&mut tab, 1, |_, _| false);
+    assert_eq!(tab.kept_frame_renderers().count(), 1);
+    tab.send_existing(rustomium_renderer::ToRenderer::DropKept);
+    pump_until(&mut tab, 1, |_, _| false);
+    assert_eq!(tab.kept_frame_renderers().count(), 0);
 }

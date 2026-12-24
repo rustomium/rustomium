@@ -239,6 +239,8 @@ pub(crate) struct Tab {
     renderer: Option<RendererHandle>,
     /// Those of the sites the tab left (see `tab/kept.rs`).
     parked: Vec<kept::Parked>,
+    /// The frames of kept pages.
+    frame_sets: Vec<kept::FrameSet>,
     net: NetClient,
     waker: Option<Waker>,
     options: RendererOptions,
@@ -396,6 +398,7 @@ impl Tab {
             id,
             renderer: None,
             parked: Vec::new(),
+            frame_sets: Vec::new(),
             net,
             waker,
             options,
@@ -1216,6 +1219,7 @@ impl Tab {
                 error,
                 same_document: same_doc,
                 restored,
+                keeps,
             } => {
                 let Some((pid, action, _)) = self.pending.clone() else {
                     return;
@@ -1242,6 +1246,12 @@ impl Tab {
                     return;
                 }
                 self.traversing = None;
+                if !same_doc && keeps {
+                    // (While the history is still at the page left.)
+                    if let Some(id) = self.renderer.as_ref().map(RendererHandle::id) {
+                        self.set_frames_aside(id);
+                    }
+                }
                 match (action, self.history.index()) {
                     _ if same_doc => {
                         // (The same URL again adds no entry.)
@@ -1289,6 +1299,9 @@ impl Tab {
                     }
                 }
                 self.url = url.clone();
+                if restored && let Some(document) = self.history.current().map(|e| e.document) {
+                    self.bring_frames_back(document);
+                }
                 out.push(TabUpdate::Url(url));
                 out.push(TabUpdate::TakesKeys(false));
                 out.push(TabUpdate::FocusScroller(None));
@@ -1630,8 +1643,7 @@ impl Tab {
                 out.push(TabUpdate::AsksBeforeClosing(may_ask));
             }
             FromRenderer::BeforeUnloadDone(ask) => self.page_answered(ask, out),
-            // (Said before it was used again.)
-            FromRenderer::Parked { .. } => {}
+            FromRenderer::Kept { documents, .. } => self.renderer_keeps(&documents),
             FromRenderer::DevTools(message) => {
                 self.devtools_event(match message {
                     DevToolsOut::Reply { request, result } => {
@@ -1844,6 +1856,7 @@ impl Tab {
     pub(crate) fn discard(mut self) {
         self.retire_all_frames();
         self.drop_all_parked();
+        self.drop_all_frame_sets();
         if let Some(r) = self.renderer.take() {
             retire(r);
         }
@@ -1864,6 +1877,7 @@ impl Tab {
         crate::partition::tab_closed(self.id);
         self.retire_all_frames();
         self.drop_all_parked();
+        self.drop_all_frame_sets();
         if let Some(r) = self.renderer.take() {
             // The network service stays until the page sent its last
             // requests (a private session ends with its last window).

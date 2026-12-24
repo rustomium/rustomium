@@ -175,7 +175,9 @@ impl App {
                     tab.end_renderer();
                     return format!("Ended renderer process {pid} (tab \u{201c}{title}\u{201d})");
                 }
-                if let Some(r) = tab.parked_renderers().find(|r| r.pid() == Some(pid)) {
+                let kept = (tab.parked_renderers().chain(tab.kept_frame_renderers()))
+                    .find(|r| r.pid() == Some(pid));
+                if let Some(r) = kept {
                     r.terminate();
                     return format!("Ended renderer process {pid} (kept for Back and Forward)");
                 }
@@ -248,7 +250,7 @@ impl App {
                 p.can_end = r.pid().is_some();
                 out.push(p);
                 // Those of the sites it left (`tab/kept.rs`).
-                for r in tab.parked_renderers() {
+                for r in tab.parked_renderers().chain(tab.kept_frame_renderers()) {
                     let site = r.site_lock().map_or_else(String::new, ToString::to_string);
                     let info = TaskTab {
                         id: tab.id,

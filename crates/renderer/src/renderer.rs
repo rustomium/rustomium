@@ -1040,6 +1040,9 @@ impl Renderer {
             ToRenderer::BeforeUnload => self.before_unload(),
             ToRenderer::DropKept => self.drop_kept(0),
             ToRenderer::Park(h) => self.park(&h),
+            ToRenderer::ForgetKept(document) => self.forget_document(document),
+            ToRenderer::Freeze => self.freeze(),
+            ToRenderer::Thaw => self.thaw(),
             ToRenderer::SessionHistory(h) => self.session = Some(h),
             ToRenderer::Traverse { index, url } => self.traverse(index, url),
             ToRenderer::NavigatePost {
@@ -2281,6 +2284,7 @@ impl Renderer {
                 error: false,
                 same_document: true,
                 restored: false,
+                keeps: false,
             });
             if let Some(y) = offset {
                 self.send(FromRenderer::ScrollTo { x: 0.0, y });
@@ -2415,6 +2419,7 @@ impl Renderer {
             error,
             same_document: false,
             restored: false,
+            keeps: self.keeps(),
         });
         self.new_document_state();
         self.keep();
@@ -2551,6 +2556,8 @@ impl Renderer {
             .headers
             .get_combined("cache-control")
             .is_some_and(|v| v.to_ascii_lowercase().contains("no-store"));
+        // (As in Chrome, only that of the tab's document counts.)
+        let no_store = no_store && !self.is_frame();
         doc.cacheable = html && !p.post && head.status == 200 && !no_store;
         self.commit(doc, false);
     }
@@ -2829,7 +2836,7 @@ impl Renderer {
         self.accessibility_update();
         self.maybe_trim_memory();
         self.expire_kept();
-        self.report_parked();
+        self.report_kept();
     }
 
     /// Runs the memory trim when due, and schedules the next one: after

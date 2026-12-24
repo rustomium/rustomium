@@ -64,9 +64,11 @@ pub(super) struct Cache {
     pub(super) screen: u64,
     /// The document being left, as [`Renderer::leave`] decided to keep it.
     leaving: Option<Entry>,
-    /// While only kept documents are here ([`ToRenderer::Park`]): how many
-    /// the browser knows of.
-    parked: Option<Option<usize>>,
+    /// The documents the browser knows are kept (`None`: it waits to hear).
+    told: Option<Vec<u64>>,
+    /// No document is shown until the next navigation, or until the frame
+    /// is back.
+    parked: bool,
 }
 
 impl Renderer {
@@ -74,9 +76,6 @@ impl Renderer {
     fn cache_blocker(&mut self) -> Option<&'static str> {
         if !enabled() {
             return Some("turned off");
-        }
-        if self.is_frame() {
-            return Some("a frame of another page");
         }
         if self.devtools.attached() {
             return Some("DevTools");
@@ -106,13 +105,18 @@ impl Renderer {
             .filter(|h| matches!(h.step, HistoryStep::Push | HistoryStep::Traverse(_)))
             .and_then(|h| entry(h, h.active as usize))
             .filter(|e| e.1 == url.href());
+        self.leave_as(entry, &url);
+    }
+
+    /// The document at `url` goes; it is kept as that of `entry`.
+    fn leave_as(&mut self, entry: Option<Entry>, url: &Url) {
         let blocker = if entry.is_none() {
             Some("no history entry")
         } else {
             self.cache_blocker()
         };
         if let Some(why) = blocker {
-            trace("not kept", &url, why);
+            trace("not kept", url, why);
             self.unload();
             return;
         }
@@ -120,13 +124,19 @@ impl Renderer {
         self.leaving_state = Default::default();
         // (Its last events may have started something.)
         match self.cache_blocker() {
-            Some(why) => trace("not kept", &url, why),
+            Some(why) => trace("not kept", url, why),
             None => self.cache.leaving = entry,
         }
     }
 
+    /// Whether the document being left is kept.
+    pub(super) fn keeps(&self) -> bool {
+        self.cache.leaving.is_some()
+    }
+
     /// The document left goes, or is kept (see [`Renderer::leave`]).
     pub(super) fn keep(&mut self) {
+        self.cache.told = None;
         let entry = self.cache.leaving.take();
         let mut doc = self.doc.take();
         if entry.is_none()
@@ -162,34 +172,78 @@ impl Renderer {
         self.leave(Some(h));
         self.new_document_state();
         self.keep();
-        self.retired = None;
         self.forget_kept(h);
+        self.stand_still();
+    }
+
+    /// Only kept documents are here now.
+    fn stand_still(&mut self) {
+        self.retired = None;
         for k in &mut self.cache.kept {
             if !std::mem::replace(&mut k.trimmed, true) {
                 k.doc.trim_memory(true, true);
             }
         }
         rustomium_alloc::trim();
-        self.cache.parked = Some(None);
+        self.cache.parked = true;
     }
 
-    /// Tells the browser how many documents are kept, while no other is
-    /// shown.
-    pub(super) fn report_parked(&mut self) {
-        let Some(told) = self.cache.parked else {
+    /// The page this is a frame of is kept ([`ToRenderer::Freeze`]).
+    ///
+    /// [`ToRenderer::Freeze`]: crate::protocol::ToRenderer::Freeze
+    pub(super) fn freeze(&mut self) {
+        if !self.is_frame() || self.cache.parked {
             return;
-        };
+        }
+        // (A document on its way would replace this one.)
+        let entry = self.pending.is_none().then(|| (0, String::new(), None));
+        self.navigation_starts();
+        self.pending = None;
+        self.new_generation();
+        self.cache.leaving = None;
+        if let Some(url) = self.doc.as_ref().map(|d| d.url.clone()) {
+            self.leave_as(entry, &url);
+        }
+        self.new_document_state();
+        self.keep();
+        self.stand_still();
+    }
+
+    /// The page is back ([`ToRenderer::Thaw`]).
+    ///
+    /// [`ToRenderer::Thaw`]: crate::protocol::ToRenderer::Thaw
+    pub(super) fn thaw(&mut self) {
+        if !self.is_frame() || self.doc.is_some() {
+            return;
+        }
+        if let Some(kept) = self.cache.kept.pop() {
+            let generation = self.new_generation();
+            self.bring_back(kept, generation, None);
+            self.apply_frame_visibility();
+            self.update();
+        }
+    }
+
+    /// Forgets the kept document `document`.
+    pub(super) fn forget_document(&mut self, document: u64) {
+        self.retain_kept(|k| k.entry.0 != document);
+    }
+
+    /// Tells the browser which documents are kept.
+    pub(super) fn report_kept(&mut self) {
         if self.doc.is_some() || self.pending.is_some() {
-            self.cache.parked = None;
+            self.cache.parked = false;
+        }
+        let kept = self.cache.kept.iter().map(|k| k.entry.0);
+        if (self.cache.told.as_ref()).is_some_and(|t| t.iter().copied().eq(kept.clone())) {
             return;
         }
-        let now = self.cache.kept.len();
-        if told != Some(now) {
-            self.cache.parked = Some(Some(now));
-            self.send(FromRenderer::Parked {
-                documents: now as u32,
-            });
-        }
+        let documents: Vec<u64> = kept.collect();
+        self.cache.told = Some(documents.clone());
+        self.send(FromRenderer::Kept {
+            documents,
+            parked: self.cache.parked,
+        });
     }
 
     /// Goes back or forward to a kept document, if the navigation `id` to
@@ -216,30 +270,48 @@ impl Renderer {
         self.navigation_starts();
         self.pending = None;
         let generation = self.new_generation();
+        let kept = self.cache.kept.remove(at);
+        self.leave(Some(&h));
+        self.send(FromRenderer::Committed {
+            id,
+            url: kept.doc.url.href(),
+            error: false,
+            same_document: false,
+            restored: true,
+            keeps: self.keeps(),
+        });
+        self.new_document_state();
+        self.keep();
+        self.bring_back(kept, generation, Some((id, &h)));
+        self.forget_kept(&h);
+        self.update();
+        true
+    }
+
+    /// Shows the document `kept` again; `tab`: the navigation to it, in
+    /// that history (`None`: a frame's).
+    fn bring_back(
+        &mut self,
+        kept: Kept,
+        generation: u64,
+        tab: Option<(NavigationId, &SessionHistory)>,
+    ) {
         let Kept {
             mut doc,
             fonts,
             since,
             ..
-        } = self.cache.kept.remove(at);
-        self.leave(Some(&h));
-        self.send(FromRenderer::Committed {
-            id,
-            url: doc.url.href(),
-            error: false,
-            same_document: false,
-            restored: true,
-        });
-        self.new_document_state();
-        self.keep();
+        } = kept;
         self.fonts.borrow_mut().restore_web_fonts(fonts);
-        doc.navigation = id;
         doc.loads = generation;
         doc.next_render_at = Instant::now();
         doc.dirty = true;
-        // The load is reported again, once the first frame is out.
-        doc.interactive_sent = false;
-        doc.complete_sent = false;
+        if let Some((id, _)) = tab {
+            doc.navigation = id;
+            // The load is reported again, once the first frame is out.
+            doc.interactive_sent = false;
+            doc.complete_sent = false;
+        }
         doc.settled_sent = false;
         {
             let mut engine = doc.engine.borrow_mut();
@@ -254,21 +326,18 @@ impl Renderer {
         }
         doc.screen_seen = self.cache.screen;
         let (away, hidden) = (since.elapsed().as_secs_f64() * 1000.0, self.hidden);
-        let seed = h.seed(&doc.url);
+        let seed = tab.map(|(_, h)| h.seed(&doc.url));
         trace("restored", &doc.url, "");
         self.doc = Some(doc);
         if let Some(doc) = self.doc.as_mut() {
             let url = doc.url.href();
             doc.with_page(|p| {
                 crate::workers::page_restored(p, generation, &url);
-                p.show(away, hidden, &seed);
+                p.show(away, hidden, seed.as_deref());
             });
             doc.after_script();
         }
         self.update_element_state();
-        self.forget_kept(&h);
-        self.update();
-        true
     }
 
     /// The tab's history was `h` and its last step is done: documents of
