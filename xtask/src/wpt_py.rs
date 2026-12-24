@@ -159,6 +159,11 @@ pub(crate) fn handle(root: &Path, client_origin: &str, request: &NetRequest) -> 
     let credentials = request.credentials == "include";
     match path {
         "/eventsource/resources/message.py" => Some(message(url, &p)),
+        _ if path.starts_with("/resource-timing/resources/")
+            || path == "/navigation-timing/resources/redirect-tao.py" =>
+        {
+            timing_handler(root, client_origin, request, &p)
+        }
         "/eventsource/resources/message2.py" => Some(served(
             url,
             200,
@@ -380,6 +385,9 @@ pub(crate) fn handle(root: &Path, client_origin: &str, request: &NetRequest) -> 
             Some(served(url, 200, headers, body.into_bytes()))
         }
         "/common/redirect.py" | "/common/redirect-opt-in.py" => {
+            if path.ends_with("opt-in.py") {
+                crate::wpt_timing::allow_next(Some("*".into()));
+            }
             redirect(root, client_origin, request, &p, "location", "status")
         }
         "/service-workers/service-worker/resources/redirect.py" => {
@@ -724,6 +732,7 @@ pub(crate) fn follow(
         static FIRST: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
     }
     let target = join(&request.url, location)?;
+    crate::wpt_timing::redirected(&request.url, &target);
     // As the network service: a refused redirect is not followed.
     if DEPTH.get() == 0 {
         FIRST.set(request.url.clone());
@@ -856,4 +865,131 @@ fn event_stream_file(root: &Path, url: &str, name: &str, request: &NetRequest) -
         vec![("Content-Type", SSE.into())],
         format!("data: {}\n\n", value.unwrap_or_default()).into_bytes(),
     )
+}
+
+/// The handlers of the resource-timing and navigation-timing tests (those
+/// that take their time are not emulated).
+fn timing_handler(
+    root: &Path,
+    client_origin: &str,
+    request: &NetRequest,
+    p: &Params,
+) -> Option<Served> {
+    let url = request.url.as_str();
+    let go = |location: &str| follow(root, client_origin, request, location, 302);
+    let origin = header(request, "origin")
+        .unwrap_or(client_origin)
+        .to_owned();
+    let status = || p.text("status").and_then(|s| s.parse().ok()).unwrap_or(200);
+    let mut headers = Vec::new();
+    for (name, param) in [
+        ("access-control-allow-origin", "allow_origin"),
+        ("timing-allow-origin", "tao_value"),
+        ("content-type", "content_type"),
+        ("content-encoding", "content_encoding"),
+    ] {
+        headers.extend(p.text(param).map(|v| (name, v)));
+    }
+    let file = |name: &str| std::fs::read(root.join("resource-timing/resources").join(name));
+    let name = path_of(url).rsplit('/').next().unwrap_or("");
+    match name {
+        "TAOResponse.py" => {
+            headers.push(("access-control-allow-origin", origin.clone()));
+            let host = origin.rsplit_once(':').map_or("", |(h, _)| h);
+            let allow = match p.text("tao").as_deref()? {
+                "wildcard" => "*".to_owned(),
+                "null" => "null".into(),
+                "Null" => "Null".into(),
+                "origin" => origin,
+                "space" => format!("{origin} *"),
+                "multi" => format!("{origin}, *"),
+                "multi_wildcard" => "*, *".into(),
+                "match_origin" => format!("{origin}, fake"),
+                "match_wildcard" => "fake, *".into(),
+                "uppercase" => origin.to_uppercase(),
+                t => match t.strip_prefix("origin_port_") {
+                    Some(port) => format!("{host}:{port}"),
+                    None => String::new(),
+                },
+            };
+            if !allow.is_empty() {
+                headers.push(("timing-allow-origin", allow));
+            }
+            if p.has("img") {
+                headers.push(("content-type", "image/png".into()));
+                return Some(served(url, 200, headers, file("blue.png").ok()?));
+            }
+            headers.push(("content-type", "text/plain".into()));
+            Some(served(url, 200, headers, b"TEST".to_vec()))
+        }
+        "status-code.py" | "content-type.py" => Some(served(url, status(), headers, Vec::new())),
+        "empty.py" => Some(served(
+            url,
+            200,
+            vec![("content-type", "text/plain".into())],
+            Vec::new(),
+        )),
+        "content-encoding-headers.py" => {
+            headers.push(("content-type", "text/javascript".into()));
+            Some(served(url, 200, headers, file("dummy.js").ok()?))
+        }
+        "cors-ahem.py" => {
+            let headers = vec![
+                ("content-type", "font/truetype".into()),
+                ("access-control-allow-origin", "*".into()),
+                ("timing-allow-origin", "*".into()),
+            ];
+            let font = std::fs::read(root.join("fonts/Ahem.ttf")).ok()?;
+            Some(served(url, 200, headers, font))
+        }
+        "resource-timing-content-length.py" => {
+            let headers = vec![("content-type", "text/plain;charset=UTF-8".into())];
+            let content = p.first("content")?;
+            // (The server ends the connection before what it promised.)
+            let promised = p.text("length").and_then(|l| l.parse::<usize>().ok());
+            if promised.is_some_and(|n| n > content.len()) {
+                return None;
+            }
+            let content = &content[..promised.unwrap_or(content.len())];
+            Some(served(url, 200, headers, content.to_vec()))
+        }
+        "redirect-cors.py" => {
+            crate::wpt_timing::allow_next(p.text("timing_allow_origin"));
+            go(&p.text("location")?)
+        }
+        "redirect-tao.py" => {
+            crate::wpt_timing::allow_next(p.text("tao"));
+            go(&p.text("location")?)
+        }
+        "multi_redirect.py" => {
+            let get = |name: &str| p.text(name);
+            let page = get("page_origin")?;
+            let cross = get("cross_origin")?;
+            let last = get("final_resource")?;
+            let allow = get("tao_value").unwrap_or_else(|| "*".into());
+            let steps: i32 = get("tao_steps").and_then(|s| s.parse().ok()).unwrap_or(0);
+            let step: u32 = get("step").and_then(|s| s.parse().ok()).unwrap_or(1);
+            let escaped = last
+                .replace('%', "%25")
+                .replace('&', "%26")
+                .replace('?', "%3F")
+                .replace('=', "%3D");
+            let next = format!(
+                "/resource-timing/resources/multi_redirect.py?page_origin={page}\
+                 &cross_origin={cross}&final_resource={escaped}&tao_value={allow}\
+                 &tao_steps={}&step={}",
+                steps - 1,
+                step + 1
+            );
+            if steps > 0 {
+                crate::wpt_timing::allow_next(Some(allow));
+            }
+            go(&match step {
+                1 => format!("{cross}{next}"),
+                2 => format!("{page}{next}"),
+                _ => format!("{page}{last}"),
+            })
+        }
+        _ => None,
+    }
 }

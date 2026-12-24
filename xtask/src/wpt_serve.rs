@@ -20,6 +20,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use rustomium_bindings::csp::{self, Effective};
+use rustomium_bindings::loadtiming;
 use rustomium_bindings::{NetRequest, NetResponse};
 use rustomium_dom::{Dom, Namespace, NodeData, NodeId};
 use rustomium_net::cookies::{CookieJar, CookieSource};
@@ -27,6 +28,7 @@ use rustomium_script::{Page, ViewHost};
 use rustomium_text::{FontContext, WebFontFace};
 
 use crate::wpt_sub::{Escape, substitute};
+use crate::wpt_timing;
 
 /// A WebGL transport (`cargo xtask webgl-cts`).
 struct GlLink(Rc<dyn rustomium_webgl::context::Transport>);
@@ -449,6 +451,12 @@ fn store_cookies(served: &Served) {
 /// with the request and come with the response as its credentials mode has
 /// it (none given: as elements and navigations do, always).
 pub(crate) fn ask(root: &Path, client_origin: &str, request: &NetRequest) -> Option<Served> {
+    wpt_timing::answered(client_origin, &request.url, || {
+        answer(root, client_origin, request)
+    })
+}
+
+fn answer(root: &Path, client_origin: &str, request: &NetRequest) -> Option<Served> {
     if !request.url.starts_with("http") {
         return serve(root, &request.url);
     }
@@ -655,6 +663,12 @@ const SAFELISTED: &[&str] = &[
 /// ones need CORS (`cors` mode), are opaque (`no-cors`) or fail
 /// (`same-origin`).
 pub(crate) fn respond(root: &Path, client_url: &str, request: &NetRequest) -> NetResponse {
+    let mut r = respond_untimed(root, client_url, request);
+    r.timing = wpt_timing::take_shared(r.kind == "cors");
+    r
+}
+
+fn respond_untimed(root: &Path, client_url: &str, request: &NetRequest) -> NetResponse {
     let not_found = || NetResponse {
         status: 404,
         status_text: "Not Found".into(),
@@ -839,6 +853,8 @@ pub(crate) struct WptView {
     frame_docs: RefCell<Vec<NodeId>>,
     /// CSS images already loaded (or failed), by computed URL.
     css_images: RefCell<std::collections::HashSet<Arc<str>>>,
+    /// The style sheet being loaded, with its imports, blocks rendering.
+    sheet_blocks: std::cell::Cell<bool>,
     images: RefCell<HashMap<NodeId, ImageState>>,
     /// The URL (and crossorigin attribute) each `<img>` was last loaded
     /// for.
@@ -951,6 +967,7 @@ impl WptView {
             fonts,
             images: RefCell::default(),
             css_images: RefCell::default(),
+            sheet_blocks: std::cell::Cell::new(false),
             seen: RefCell::default(),
             net: RefCell::default(),
             held: RefCell::default(),
@@ -1562,7 +1579,6 @@ impl WptView {
                 self.raw.borrow_mut().insert(node, raw);
                 continue;
             }
-            rustomium_bindings::timeline::load_started(page.env(), node);
             self.seen.borrow_mut().insert(node, key);
             self.raw.borrow_mut().insert(node, raw);
             let state = self.load_image(document, Some(node), &url, cors.as_deref());
@@ -1698,11 +1714,6 @@ impl WptView {
                             sheets.late.remove(&n);
                         }
                         _ => {
-                            if let Some(env) = self.env.borrow().upgrade()
-                                && env.state.try_borrow_mut().is_ok()
-                            {
-                                rustomium_bindings::timeline::load_started(&env, n);
-                            }
                             let delay = trickle_delay(&wanted);
                             if !delay.is_zero() {
                                 let due = std::time::Instant::now() + delay;
@@ -1750,6 +1761,10 @@ impl WptView {
                         continue;
                     }
                     sheets.styles.insert(text.clone());
+                    let media = e.attribute("media").unwrap_or("").trim();
+                    let blocks = matches!(media, "" | "all" | "screen");
+                    self.sheet_blocks
+                        .set(blocks && loadtiming::blocks_rendering(dom, n, true));
                     if let Some(sheet) = self.load_sheet(document, &base, Some(&text), 0, faces) {
                         self.layout.set_style_element_sheet(&text, Arc::new(sheet));
                     }
@@ -1798,8 +1813,14 @@ impl WptView {
             integrity,
             guard.as_deref(),
             "text/css,*/*;q=0.1",
-        )?;
-        Some(sheet_text(&served))
+        );
+        let shared = served.is_some() && cors != CorsSetting::NoCors;
+        let media = dom.get_attribute(link, "media").unwrap_or("").trim();
+        let blocks = matches!(media.to_ascii_lowercase().as_str(), "" | "all" | "screen");
+        let blocks = blocks && loadtiming::blocks_rendering(dom, link, true);
+        self.sheet_blocks.set(blocks);
+        self.timed_as(document, "link", true, blocks, shared);
+        Some(sheet_text(&served?))
     }
 
     /// The Content Security Policy's checks of a request `document` makes
@@ -1839,7 +1860,39 @@ impl WptView {
     fn serve_allowed(&self, document: NodeId, effective: Effective, url: &str) -> Option<Served> {
         let mut url = url.to_owned();
         let guard = self.check_policy(document, None, effective, "", &mut url)?;
-        serve_page(&self.root, &self.url, &url, guard.as_deref()).filter(|s| !s.refused)
+        let served = serve_page(&self.root, &self.url, &url, guard.as_deref());
+        let sheet = matches!(effective, Effective::StyleSrcElem);
+        let blocks = sheet && self.sheet_blocks.get();
+        self.timed_as(document, "css", sheet, blocks, false);
+        served.filter(|s| !s.refused)
+    }
+
+    /// The last request was one for `document`: its Resource Timing entry.
+    fn timed(&self, document: NodeId, initiator: &'static str, shared: bool) {
+        self.timed_as(document, initiator, false, false, shared);
+    }
+
+    fn timed_as(
+        &self,
+        document: NodeId,
+        initiator: &'static str,
+        sheet: bool,
+        blocks: bool,
+        shared: bool,
+    ) {
+        let timing = wpt_timing::take_shared(shared);
+        // (A layout query may come while the state is in use.)
+        if let Some(t) = timing
+            && let Some(env) = self.env.borrow().upgrade()
+            && env.state.try_borrow_mut().is_ok()
+            && env.windows.try_borrow().is_ok()
+            && let Some(realm) = loadtiming::realm_of(&env, Some(document))
+        {
+            if sheet {
+                loadtiming::sheet_timed(&env, realm, &t);
+            }
+            loadtiming::queue_resource(&env, realm, initiator, blocks, *t, None);
+        }
     }
 
     /// Registers `@font-face` faces found in the sheets of `document`.
@@ -1949,9 +2002,20 @@ impl WptView {
             Some(env) => rustomium_bindings::frames::document_origin(&env, document),
             None => origin_of(&self.url).unwrap_or_default(),
         };
-        let Some(served) = serve_page(&self.root, &self.url, url, guard.as_deref())
-            .filter(|s| (200..300).contains(&s.status))
-        else {
+        let served = serve_page(&self.root, &self.url, url, guard.as_deref());
+        let shared = cors.is_some_and(|mode| {
+            let credentials = mode.eq_ignore_ascii_case("use-credentials");
+            served
+                .as_ref()
+                .is_some_and(|s| cors_ok(s, &origin, credentials))
+        });
+        let env = self.env.borrow().upgrade();
+        let initiator = match (env, element) {
+            (Some(env), Some(e)) => loadtiming::initiator_of(&env, e),
+            _ => "css",
+        };
+        self.timed(document, initiator, shared);
+        let Some(served) = served.filter(|s| (200..300).contains(&s.status)) else {
             return ImageState::Broken;
         };
         let same_origin = url.starts_with("data:")

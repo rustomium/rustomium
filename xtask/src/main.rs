@@ -31,6 +31,7 @@ mod wpt_security;
 mod wpt_serve;
 mod wpt_socket;
 mod wpt_sub;
+mod wpt_timing;
 
 use std::process::{Command, ExitCode};
 

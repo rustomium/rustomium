@@ -590,6 +590,7 @@ impl Host for WptHost {
         if path == format!("{ORIGIN}/resources/testharnessreport.js")
             || path == format!("{HTTPS_ORIGIN}/resources/testharnessreport.js")
         {
+            crate::wpt_timing::replaced(url, REPORTER.len());
             return FetchResponse::Ready(REPORTER.to_owned());
         }
         // The runner's own testdriver vendor file (see `wpt_serve::serve`).
@@ -616,6 +617,7 @@ impl Host for WptHost {
         id: FetchId,
         options: ScriptOptions<'_>,
     ) -> FetchResponse {
+        crate::wpt_timing::take();
         let path = url.split(['?', '#']).next().unwrap_or(url);
         // (What the runner replaces is no resource of the server.)
         if path.ends_with("/resources/testharnessreport.js") {
@@ -628,7 +630,7 @@ impl Host for WptHost {
             Some(FromWorker::Text(text)) => return FetchResponse::Ready(text.clone()),
             Some(FromWorker::Opaque(url)) => url,
         };
-        match crate::wpt_serve::subresource(
+        let served = crate::wpt_serve::subresource(
             &self.root,
             options.origin,
             url,
@@ -640,7 +642,11 @@ impl Host for WptHost {
             } else {
                 "*/*"
             },
-        ) {
+        );
+        if served.is_some() && options.cors != CorsSetting::NoCors {
+            crate::wpt_timing::shared();
+        }
+        match served {
             // "Should response to request be blocked due to its MIME type?"
             Some(s)
                 if match options.kind {
@@ -655,6 +661,10 @@ impl Host for WptHost {
             }
             _ => FetchResponse::Failed,
         }
+    }
+
+    fn take_timing(&mut self) -> Option<Box<rustomium_base::load_timing::LoadTiming>> {
+        crate::wpt_timing::take()
     }
 
     fn fetch_frame(&mut self, url: &str, id: FetchId) -> FetchResponse {
@@ -673,10 +683,36 @@ impl Host for WptHost {
         }
         let guard = options.csp.as_deref();
         let Some(served) = crate::wpt_serve::serve_page(&self.root, &self.url, url, guard) else {
-            return self.fetch(url, id);
+            // A file that is not there has a page that says so.
+            let target = crate::wpt_timing::target(url);
+            let response = if target == url {
+                self.fetch(url, id)
+            } else {
+                FetchResponse::Failed
+            };
+            let path = target.split(['?', '#']).next().unwrap_or("");
+            if matches!(response, FetchResponse::Failed)
+                && !path.ends_with(".py")
+                && target.starts_with("http")
+                && crate::wpt_serve::listens(&target)
+            {
+                let text = r#"{"error": {"code": 404, "message": ""}}"#;
+                return FetchResponse::Document(Box::new(rustomium_script::FrameDocument {
+                    content_type: Some("text/html".into()),
+                    ..rustomium_script::FrameDocument::new(target, text)
+                }));
+            }
+            return response;
         };
         if served.refused {
             return FetchResponse::Failed;
+        }
+        if served
+            .content_type()
+            .starts_with("application/octet-stream")
+        {
+            // (A download: the frame gets no document.)
+            crate::wpt_timing::take();
         }
         let policies = policies_of(&served);
         // (`frame-ancestors` replaces it: the page checks that.)
@@ -1413,6 +1449,17 @@ fn run_test(root: &Path, job: &Job) -> Vec<(String, Outcome)> {
     view.set_env(page.env());
     crate::wpt_serve::reset_cookies();
     let served = crate::wpt_serve::page_headers(root, &page_url);
+    crate::wpt_timing::replaced(&page_url, job.html.len());
+    if let Some(mut timing) = crate::wpt_timing::take() {
+        timing.content_type = "text/html".into();
+        // (The navigation started before the request.)
+        timing.start /= 2;
+        page.set_navigation(&rustomium_bindings::loadtiming::Navigation {
+            timing: (*timing).clone(),
+            ..Default::default()
+        });
+        page.navigation_ended(&timing);
+    }
     if !served.headers.is_empty() {
         let document = page.with_dom(|_, d| d);
         rustomium_bindings::policies::set_policies(
