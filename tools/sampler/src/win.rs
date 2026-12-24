@@ -4,6 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use std::fmt::Write as _;
 use std::process::{Child, Command, ExitCode};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, HMODULE, INVALID_HANDLE_VALUE};
@@ -625,7 +626,22 @@ pub(crate) fn main() -> ExitCode {
     // A thread that ran at least ~10% of a tick at 1 GHz counts as busy.
     let min_cycles = (period.as_secs_f64() * 1e8) as u64;
     let started = Instant::now();
-    let mut last_threads = Instant::now() - Duration::from_secs(1);
+    // Snapshots of the system's processes and threads take up to hundreds of
+    // milliseconds on a busy machine: another thread takes them.
+    type Found = (Vec<u32>, Vec<(u32, u32)>);
+    let found: Arc<Mutex<Option<Found>>> = Arc::default();
+    let (finder, tree) = (Arc::downgrade(&found), opts.tree);
+    std::thread::spawn(move || {
+        while let Some(found) = finder.upgrade() {
+            let pids = if tree { descendants(root) } else { vec![root] };
+            let tids = threads_of(&pids.iter().copied().collect());
+            *found
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((pids, tids));
+            drop(found);
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    });
     let mut last_modules = Instant::now();
     let mut stack: Vec<u64> = Vec::with_capacity(MAX_FRAMES);
     let mut sampling_time = Duration::ZERO;
@@ -638,13 +654,11 @@ pub(crate) fn main() -> ExitCode {
         {
             break;
         }
-        if now - last_threads > Duration::from_millis(1000) {
-            last_threads = now;
-            let pids: Vec<u32> = if opts.tree {
-                descendants(root)
-            } else {
-                vec![root]
-            };
+        if let Some((pids, all_tids)) = found
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+        {
             for &pid in &pids {
                 if !procs.contains_key(&pid) && !refused.contains(&pid) {
                     match Proc::open(pid) {
@@ -665,7 +679,10 @@ pub(crate) fn main() -> ExitCode {
             if live.is_empty() {
                 break;
             }
-            let tids = threads_of(&live);
+            let tids: Vec<(u32, u32)> = all_tids
+                .into_iter()
+                .filter(|(p, _)| live.contains(p))
+                .collect();
             let present: HashSet<u32> = tids.iter().map(|&(_, t)| t).collect();
             for p in procs.values_mut() {
                 p.threads.retain(|tid, t| {
@@ -718,7 +735,7 @@ pub(crate) fn main() -> ExitCode {
         }
         // Often while the process starts (its modules load then, and a
         // short-lived one may exit before a slower refresh).
-        let every = if now - started < Duration::from_secs(3) {
+        let every = if opts.pid.is_none() && now - started < Duration::from_secs(3) {
             50
         } else {
             1000
