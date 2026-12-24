@@ -72,6 +72,7 @@ pub mod streams;
 pub mod text_tracks;
 pub mod timeline;
 pub mod trusted_types;
+mod typedom;
 pub mod unload;
 mod urlpattern;
 pub mod view;

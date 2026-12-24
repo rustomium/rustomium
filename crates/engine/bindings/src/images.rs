@@ -64,6 +64,7 @@ mod tests {
             crate::webcodecs::WEBCODECS_PRELUDE,
             crate::share::SHARE_PRELUDE,
             crate::animations::ANIMATIONS_PRELUDE,
+            crate::typedom::TYPEDOM_PRELUDE,
         ];
         assert_eq!(IMAGES.len(), sources.len());
         let mut lens: Vec<usize> = IMAGES.iter().map(|(n, _)| *n).collect();

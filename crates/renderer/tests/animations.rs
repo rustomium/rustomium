@@ -222,3 +222,32 @@ fn container_queries_resolve_after_layout() {
     assert_ne!(img.pixel(470, 145), WHITE);
     let _ = r.shutdown();
 }
+
+#[test]
+fn animations_follow_scrolling_and_scripts_play_those_of_style_sheets() {
+    let r = renderer();
+    let url = file_url(&pages().join("scroll-animation.html"));
+    let mut out = load_blocking(&r, NavigationId(1), &url, VIEWPORT, Duration::from_secs(60));
+    assert!(out.complete);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !out.title.ends_with("done") && Instant::now() < deadline {
+        if let Ok(Some(FromRenderer::Title(t))) = r.recv_timeout(Duration::from_millis(100)) {
+            out.title = t;
+        }
+    }
+    let want = [
+        "css:0.25",
+        "timeline:ScrollTimeline",
+        "script:50px",
+        "time:25%",
+        "seek:25px",
+        "state:paused",
+        "cancelled:0px",
+        "beyond:150",
+        "typed:15px/16px",
+        "flex:row 0px",
+        "done",
+    ];
+    assert_eq!(out.title.split(',').collect::<Vec<_>>(), want);
+    let _ = r.shutdown();
+}

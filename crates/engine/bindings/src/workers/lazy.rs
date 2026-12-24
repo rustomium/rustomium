@@ -65,6 +65,8 @@ pub enum Lazy {
     SvgAnimated,
     /// `animations.js` (window realms).
     Animations,
+    /// `typedom.js` (window realms).
+    TypedOm,
 }
 
 impl Lazy {
@@ -89,6 +91,7 @@ impl Lazy {
             Lazy::WorkerFs => "workerfs",
             Lazy::Credentials => "credentials",
             Lazy::Animations => "animations",
+            Lazy::TypedOm => "typedom",
         }
     }
 
@@ -123,6 +126,7 @@ impl Lazy {
             "workerfs" => Lazy::WorkerFs,
             "credentials" => Lazy::Credentials,
             "animations" => Lazy::Animations,
+            "typedom" => Lazy::TypedOm,
             _ => return None,
         })
     }
@@ -158,6 +162,7 @@ impl Lazy {
             Lazy::WorkerFs => crate::fs::WORKER_GLOBALS,
             Lazy::Credentials => crate::credentials::GLOBALS,
             Lazy::Animations => crate::animations::GLOBALS,
+            Lazy::TypedOm => crate::typedom::GLOBALS,
         }
     }
 
@@ -182,6 +187,7 @@ impl Lazy {
             Lazy::WorkerFs => &[],
             Lazy::Credentials => CREDENTIALS_MEMBERS,
             Lazy::Animations => ANIMATIONS_MEMBERS,
+            Lazy::TypedOm => TYPED_OM_MEMBERS,
         }
     }
 
@@ -222,6 +228,7 @@ impl Lazy {
             Lazy::Fs | Lazy::WorkerFs => crate::fs::install_fs_prelude(vm),
             Lazy::Credentials => crate::credentials::install_credentials_prelude(vm),
             Lazy::Animations => crate::animations::install_animations_prelude(vm),
+            Lazy::TypedOm => crate::typedom::install_typedom_prelude(vm),
             Lazy::WebCodecs => crate::webcodecs::install_webcodecs_prelude(vm),
             Lazy::SvgAnimated => crate::view::run_prelude_module(
                 vm,
@@ -289,6 +296,78 @@ const ANIMATIONS_MEMBERS: &[Member] = &[
     member("Document", "getAnimations", On::Prototype, false),
     member("Document", "timeline", On::Prototype, false),
     member("ShadowRoot", "getAnimations", On::Prototype, false),
+];
+
+/// The style maps, and `CSS.px()` and the like.
+const TYPED_OM_MEMBERS: &[Member] = &[
+    member("HTMLElement", "attributeStyleMap", On::Prototype, false),
+    member("SVGElement", "attributeStyleMap", On::Prototype, false),
+    member("MathMLElement", "attributeStyleMap", On::Prototype, false),
+    member("Element", "computedStyleMap", On::Prototype, false),
+    member("CSSStyleRule", "styleMap", On::Prototype, false),
+    member("CSS", "number", On::Interface, false),
+    member("CSS", "percent", On::Interface, false),
+    member("CSS", "em", On::Interface, false),
+    member("CSS", "rem", On::Interface, false),
+    member("CSS", "ex", On::Interface, false),
+    member("CSS", "rex", On::Interface, false),
+    member("CSS", "cap", On::Interface, false),
+    member("CSS", "rcap", On::Interface, false),
+    member("CSS", "ch", On::Interface, false),
+    member("CSS", "rch", On::Interface, false),
+    member("CSS", "ic", On::Interface, false),
+    member("CSS", "ric", On::Interface, false),
+    member("CSS", "lh", On::Interface, false),
+    member("CSS", "rlh", On::Interface, false),
+    member("CSS", "vw", On::Interface, false),
+    member("CSS", "vh", On::Interface, false),
+    member("CSS", "vi", On::Interface, false),
+    member("CSS", "vb", On::Interface, false),
+    member("CSS", "vmin", On::Interface, false),
+    member("CSS", "vmax", On::Interface, false),
+    member("CSS", "svw", On::Interface, false),
+    member("CSS", "svh", On::Interface, false),
+    member("CSS", "svi", On::Interface, false),
+    member("CSS", "svb", On::Interface, false),
+    member("CSS", "svmin", On::Interface, false),
+    member("CSS", "svmax", On::Interface, false),
+    member("CSS", "lvw", On::Interface, false),
+    member("CSS", "lvh", On::Interface, false),
+    member("CSS", "lvi", On::Interface, false),
+    member("CSS", "lvb", On::Interface, false),
+    member("CSS", "lvmin", On::Interface, false),
+    member("CSS", "lvmax", On::Interface, false),
+    member("CSS", "dvw", On::Interface, false),
+    member("CSS", "dvh", On::Interface, false),
+    member("CSS", "dvi", On::Interface, false),
+    member("CSS", "dvb", On::Interface, false),
+    member("CSS", "dvmin", On::Interface, false),
+    member("CSS", "dvmax", On::Interface, false),
+    member("CSS", "cqw", On::Interface, false),
+    member("CSS", "cqh", On::Interface, false),
+    member("CSS", "cqi", On::Interface, false),
+    member("CSS", "cqb", On::Interface, false),
+    member("CSS", "cqmin", On::Interface, false),
+    member("CSS", "cqmax", On::Interface, false),
+    member("CSS", "cm", On::Interface, false),
+    member("CSS", "mm", On::Interface, false),
+    member("CSS", "Q", On::Interface, false),
+    member("CSS", "in", On::Interface, false),
+    member("CSS", "pt", On::Interface, false),
+    member("CSS", "pc", On::Interface, false),
+    member("CSS", "px", On::Interface, false),
+    member("CSS", "deg", On::Interface, false),
+    member("CSS", "grad", On::Interface, false),
+    member("CSS", "rad", On::Interface, false),
+    member("CSS", "turn", On::Interface, false),
+    member("CSS", "s", On::Interface, false),
+    member("CSS", "ms", On::Interface, false),
+    member("CSS", "Hz", On::Interface, false),
+    member("CSS", "kHz", On::Interface, false),
+    member("CSS", "dpi", On::Interface, false),
+    member("CSS", "dpcm", On::Interface, false),
+    member("CSS", "dppx", On::Interface, false),
+    member("CSS", "fr", On::Interface, false),
 ];
 
 const STORAGE_MEMBERS: &[Member] = &[member("Navigator", "storage", On::Prototype, false)];

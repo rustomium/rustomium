@@ -1,0 +1,48 @@
+<!doctype html>
+<style>
+  @keyframes fade { from { opacity: 0 } to { opacity: 1 } }
+  @keyframes move { from { margin-left: 0 } to { margin-left: 100px } }
+  body { margin: 0; height: 2600px }
+  #s { width: 200px; height: 100px; overflow: auto }
+  #s div { height: 300px }
+  #a { animation: fade linear; animation-timeline: scroll(root) }
+  #c { animation: move 100s linear }
+</style>
+<div id=s><div></div></div><p id=a>a</p><p id=b>b</p><p id=c>c</p>
+<script>
+  // Results as "name:value" in the title.
+  const out = [];
+  const say = (n, v) => { out.push(`${n}:${v}`); };
+  const css = (e, n) => getComputedStyle(e)[n];
+  const frame = () => new Promise((r) => requestAnimationFrame(() => setTimeout(r)));
+  onload = async () => {
+    try {
+      // CSS: along the root scroller (2000 px of scrolling).
+      scrollTo(0, 500); await frame(); await frame();
+      say('css', css(a, 'opacity'));
+      say('timeline', a.getAnimations()[0].timeline.constructor.name);
+      // A script's: along a box (200 px).
+      const own = b.animate({ marginLeft: ['0px', '200px'] }, { timeline: new ScrollTimeline({ source: s }), fill: 'both' });
+      s.scrollTop = 50; await own.ready; await frame();
+      say('script', css(b, 'marginLeft'));
+      say('time', own.currentTime);
+      // One of the style sheet, played by a script.
+      const [m] = c.getAnimations();
+      m.pause(); m.currentTime = 25000;
+      say('seek', css(c, 'marginLeft'));
+      c.style.animationPlayState = 'running'; css(c, 'marginLeft');
+      say('state', m.playState);
+      m.cancel();
+      say('cancelled', css(c, 'marginLeft'));
+      // Beyond the last keyframe.
+      const far = b.animate({ width: ['0px', '100px'] }, { duration: 1000, easing: 'cubic-bezier(0, 1.8333, 1, 1.8333)' });
+      far.pause(); far.currentTime = 500;
+      say('beyond', Math.round(parseFloat(css(b, 'width'))));
+      // Typed OM.
+      b.attributeStyleMap.set('height', CSS.px(10).add(CSS.px(5)));
+      say('typed', b.style.height + '/' + b.computedStyleMap().get('margin-top'));
+      say('flex', css(b, 'flexDirection') + ' ' + css(b, 'borderRadius'));
+    } catch (e) { say('error', e); }
+    document.title = out.join(',') + ',done';
+  };
+</script>

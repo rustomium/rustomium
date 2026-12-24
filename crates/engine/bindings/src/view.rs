@@ -2741,6 +2741,10 @@ pub fn call_hook(vm: &mut Vm, name: &str, args: &[Value]) -> JsResult<Option<Val
     }
 }
 
+/// The natives of `getComputedStyle()` (for `typedom.js`).
+pub(crate) const STYLE_NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] =
+    &[("style", 2, n_style), ("styleProp", 4, n_style_prop)];
+
 const NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
     ("viewport", 0, n_viewport),
     ("screen", 0, n_screen),
@@ -2852,6 +2856,7 @@ pub(crate) fn install_prelude(vm: &mut Vm) {
     crate::workers::lazy::install(vm, crate::workers::lazy::Lazy::Capture);
     crate::workers::lazy::install(vm, crate::workers::lazy::Lazy::WebCodecs);
     crate::workers::lazy::install(vm, crate::workers::lazy::Lazy::Animations);
+    crate::workers::lazy::install(vm, crate::workers::lazy::Lazy::TypedOm);
 }
 
 /// Runs [`PRELUDE`] alone in the current realm (worker realms run it with
