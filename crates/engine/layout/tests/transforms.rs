@@ -180,6 +180,21 @@ fn aspect_ratio_on_blocks() {
     );
 }
 
+/// A percentage height without a definite height to refer to behaves as
+/// `auto`, so the ratio gives the height (Webflow's background videos).
+#[test]
+fn aspect_ratio_with_an_indefinite_percentage_height() {
+    let d = run(
+        "<div style='width: 200px'><div id=a style='height: 100%; aspect-ratio: 2; overflow: hidden'></div></div>\
+         <div style='width: 200px; height: 30px'><div id=b style='height: 100%; aspect-ratio: 2; overflow: hidden'></div></div>\
+         <div style='display: flex; width: 200px'><div style='width: 100%'><div id=c style='height: 100%; aspect-ratio: 4; overflow: hidden'></div></div></div>",
+        "",
+    );
+    assert_rect(&d, "a", 0.0, 0.0, 200.0, 100.0);
+    assert_rect(&d, "b", 0.0, 100.0, 200.0, 30.0);
+    assert_rect(&d, "c", 0.0, 130.0, 200.0, 50.0);
+}
+
 #[test]
 fn aspect_ratio_never_shrinks_below_content() {
     let d = run(

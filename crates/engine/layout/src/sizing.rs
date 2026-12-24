@@ -381,7 +381,8 @@ pub(crate) fn box_ratio(style: &ComputedValues) -> Option<f32> {
 /// The content height a box of content width `content_w` gets from its
 /// preferred aspect ratio (which applies to the `box-sizing` box), clamped
 /// by `min-height` / `max-height`. `None` without a ratio or when `height`
-/// is not `auto`.
+/// is not `auto` (which a percentage of an indefinite height behaves as,
+/// CSS 2 §10.5).
 pub(crate) fn ratio_height(
     style: &ComputedValues,
     content_w: f32,
@@ -390,7 +391,12 @@ pub(crate) fn ratio_height(
     cb_height: Option<f32>,
 ) -> Option<f32> {
     let r = box_ratio(style)?;
-    if !matches!(style.height, Size::Auto) {
+    let auto = match style.height {
+        Size::Auto => true,
+        Size::LengthPercentage(l) => l.has_percentage() && cb_height.is_none(),
+        _ => false,
+    };
+    if !auto {
         return None;
     }
     let h = match style.box_sizing {
