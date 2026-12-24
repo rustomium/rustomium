@@ -1186,9 +1186,9 @@ fn interpolate_smooth(
             true
         }
         L::Zoom => {
-            // (`zoom: 0` is `zoom: 1`.)
+            // (`zoom: 0` is `zoom: 1`; the progress may be off by a rounding.)
             let v = lerp(a.zoom, b.zoom, p);
-            out.zoom = if v > 0.0 { v } else { 1.0 };
+            out.zoom = if v > 1e-5 { v } else { 1.0 };
             true
         }
         L::FlexShrink => {
