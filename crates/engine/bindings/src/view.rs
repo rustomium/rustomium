@@ -1721,10 +1721,22 @@ fn n_style(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
         }
         _ => Vec::new(),
     };
-    let mut flat = Vec::with_capacity(pairs.len() * 2);
+    // (The shorthands come after a `null`.)
+    let (pairs, shorthands): (Vec<_>, Vec<_>) = pairs.into_iter().partition(|(k, _)| {
+        matches!(c.arg(2), Value::Null)
+            || rustomium_style::properties::ShorthandId::from_name(k).is_none()
+    });
+    let mut flat = Vec::with_capacity((pairs.len() + shorthands.len()) * 2 + 1);
     for (k, v) in pairs {
         flat.push(Value::str(&k));
         flat.push(Value::str(&v));
+    }
+    if !shorthands.is_empty() {
+        flat.push(Value::Null);
+        for (k, v) in shorthands {
+            flat.push(Value::str(&k));
+            flat.push(Value::str(&v));
+        }
     }
     Ok(Value::Object(vm.new_array(flat)))
 }
@@ -1760,6 +1772,7 @@ fn n_style_prop(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     };
     let layout = !matches!(c.arg(2), Value::Bool(false));
     let name = string(vm, &c.arg(3))?;
+    let name = rustomium_style::properties::alias(&name).to_owned();
     let _forced = rustomium_base::trace::forced_by(|| format!("getComputedStyle: {name}").into());
     let value = match (host(vm), document(vm)) {
         (Some(h), Some(doc)) => {

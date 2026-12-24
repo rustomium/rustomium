@@ -1380,7 +1380,7 @@ impl ShorthandId {
 macro_rules! aliases {
     ($($($from:literal)|+ => $to:literal,)*) => {
         /// Legacy aliases and widely used prefixed names.
-        pub(crate) fn alias(name: &str) -> &str {
+        pub fn alias(name: &str) -> &str {
             match name {
                 $($($from)|+ => $to,)*
                 other => other,

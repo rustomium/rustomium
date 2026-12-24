@@ -548,7 +548,7 @@
   // styles (no layout): scripts that alternate style writes and reads
   // (animation libraries converting units) would otherwise lay out the
   // whole document on every read.
-  const LAYOUT_DEPENDENT = new Set(['width', 'height', 'inline-size', 'block-size', 'grid-template-rows', 'grid-template-columns']);
+  const LAYOUT_DEPENDENT = new Set(['width', 'height', 'inline-size', 'block-size', 'grid-template-rows', 'grid-template-columns', 'transform-origin', '-webkit-transform-origin']);
   // (A class: scripts call getComputedStyle for a property or two of many
   // elements, and closures for each would cost more than the values.)
   class ComputedBackend {
@@ -566,8 +566,12 @@
       if (!this.snapshot || this.snapshot[0] !== v) {
         const flat = N.style(this.target, this.pseudo, true);
         const entries = [];
-        for (let i = 0; i + 1 < flat.length; i += 2) entries.push([flat[i], flat[i + 1], '']);
-        this.snapshot = [v, entries, null];
+        let i = 0;
+        for (; i < flat.length && flat[i] !== null; i += 2) entries.push([flat[i], flat[i + 1], '']);
+        // (The shorthands have values, and are not listed.)
+        const names = new Map(entries);
+        for (i += 1; i < flat.length; i += 2) names.set(flat[i], flat[i + 1]);
+        this.snapshot = [v, entries, names];
       }
       return this.snapshot[1];
     }
@@ -577,9 +581,9 @@
       const all = this.snapshot;
       if (all && all[0] === N.version()) {
         // A snapshot of every value is current: read it.
-        if (!all[2]) all[2] = new Map(all[1]);
         const value = all[2].get(name);
-        return value === undefined ? '' : value;
+        if (value !== undefined || name.startsWith('--')) return value === undefined ? '' : value;
+        // (It may be another name of a property.)
       }
       // Otherwise ask for this one value (scripts reading a property or
       // two of many elements would serialize every property each time).
