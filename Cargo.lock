@@ -5205,6 +5205,7 @@ dependencies = [
  "serde",
  "softbuffer",
  "vello",
+ "vello_common 0.4.0",
  "vello_cpu 0.4.0",
  "wgpu",
 ]
@@ -6649,6 +6650,7 @@ dependencies = [
  "guillotiere",
  "log",
  "peniko",
+ "png",
  "smallvec",
  "thiserror 2.0.21",
 ]

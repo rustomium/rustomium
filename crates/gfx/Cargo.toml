@@ -35,3 +35,4 @@ window = ["gpu", "dep:raw-window-handle", "dep:softbuffer"]
 [dev-dependencies]
 postcard.workspace = true
 rustomium-ipc.workspace = true
+vello_common.workspace = true

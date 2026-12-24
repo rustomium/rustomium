@@ -81,6 +81,7 @@ pollster = "1.0.3"
 skrifa = { version = "0.50.0", default-features = false, features = ["std"] }
 unicode-bidi = { version = "0.3.18", default-features = false, features = ["std", "hardcoded-data"] }
 vello = { version = "0.12.0", default-features = false }
+vello_common = "0.4.0"
 vello_cpu = { version = "0.4.0", default-features = false, features = ["std", "text", "u8_pipeline"] }
 # PDF viewer (FEA-010, docs/design-pdf.md): parsing and interpretation of PDF pages, in the
 # renderer process only (drawn through our display list). Pure Rust, MIT OR Apache-2.0.

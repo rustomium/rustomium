@@ -1,6 +1,8 @@
 //! Lowers a [`DisplayList`] to a small set of raster operations shared by the
 //! GPU (Vello) and CPU (Vello CPU) backends, so both paths draw the same thing.
 
+use std::cmp::Ordering;
+
 use vello::kurbo::{self, BezPath, Cap, Join, Shape as _, Stroke};
 use vello::peniko::{self, Color as PColor, ColorStop, Extend, Fill, Gradient, Mix};
 
@@ -87,8 +89,10 @@ enum Frame<'a> {
     /// A scroll offset, sticky, fixed or scroller group: the transform
     /// and sticky context to restore.
     Sticky(kurbo::Affine, StickyCx<'a>),
-    /// A layer, with the visible and drawn areas to restore.
-    Layer(Views),
+    /// An isolating layer, with the visible and drawn areas to restore.
+    Layer(Views, Scope),
+    /// A clip (see [`Layers`]).
+    Clip(Views),
     /// A group that needs no layer (an opaque group, a clip covering the
     /// visible area).
     Plain(Views),
@@ -112,6 +116,122 @@ impl Views {
             view: narrow(self.view, clip, transform),
             cull: narrow(self.cull, clip, transform),
         }
+    }
+}
+
+/// A clip around the items being encoded.
+struct OpenClip {
+    path: BezPath,
+    rule: Fill,
+    transform: kurbo::Affine,
+    /// The clip's shape, if a rectangle.
+    rect: Option<kurbo::Rect>,
+}
+
+/// What an isolating layer restores when it ends (see [`Layers`]).
+struct Scope {
+    base: usize,
+    open: usize,
+    /// Layers of clips inside the layer itself.
+    clips: usize,
+}
+
+/// The backend and the layers open in it. A clip is drawn in a layer of
+/// its own, but does not isolate (Compositing and Blending 1 §3.2): a blend
+/// group inside clips is drawn next to their layers, not in them, clipped
+/// by them inside its own layer. The layers of the clips end before it and
+/// start again when something else is drawn in them, so the cost is that of
+/// the items plus the clips around each blend group.
+struct Layers<'b, B: Backend> {
+    backend: &'b mut B,
+    /// The clips around the current item, innermost last.
+    clips: Vec<OpenClip>,
+    /// The first of `clips` inside the innermost isolating layer.
+    base: usize,
+    /// `clips[..open]` have their layer (those before `base` as the
+    /// isolating layers around left them).
+    open: usize,
+}
+
+impl<'b, B: Backend> Layers<'b, B> {
+    fn new(backend: &'b mut B) -> Self {
+        Layers {
+            backend,
+            clips: Vec::new(),
+            base: 0,
+            open: 0,
+        }
+    }
+
+    /// The backend, to draw inside all the clips.
+    fn draw(&mut self) -> &mut B {
+        for c in &self.clips[self.open..] {
+            self.backend.push_layer(&c.path, c.rule, 1.0, c.transform);
+        }
+        self.open = self.clips.len();
+        self.backend
+    }
+
+    fn pop_clip(&mut self) {
+        if self.open == self.clips.len() {
+            self.backend.pop_layer();
+            self.open -= 1;
+        }
+        self.clips.pop();
+    }
+
+    /// Whether clips have layers that a blend group would end.
+    fn clipping(&self) -> bool {
+        self.open > self.base
+    }
+
+    /// Ends the layers of the clips a blend group here does not blend in.
+    fn leave_clips(&mut self) {
+        while self.clipping() {
+            self.backend.pop_layer();
+            self.open -= 1;
+        }
+    }
+
+    fn enter(&mut self, clips: usize) -> Scope {
+        let scope = Scope {
+            base: self.base,
+            open: self.open,
+            clips,
+        };
+        self.base = self.clips.len();
+        self.open = self.base;
+        scope
+    }
+
+    /// Starts an isolating layer inside the clips.
+    fn isolate(&mut self, push: impl FnOnce(&mut B)) -> Scope {
+        push(self.draw());
+        self.enter(0)
+    }
+
+    /// Starts a blend group drawing in `bounds` (device space).
+    fn blend(&mut self, bounds: kurbo::Rect, mode: peniko::BlendMode) -> Scope {
+        self.leave_clips();
+        self.backend
+            .push_blend_layer(&bounds.to_path(0.1), mode, kurbo::Affine::IDENTITY);
+        let mut clips = 0;
+        for c in &self.clips[self.base..] {
+            if !c.rect.is_some_and(|r| covers(r, c.transform, bounds)) {
+                self.backend.push_layer(&c.path, c.rule, 1.0, c.transform);
+                clips += 1;
+            }
+        }
+        self.enter(clips)
+    }
+
+    /// Ends an isolating layer or blend group.
+    fn end(&mut self, scope: &Scope) {
+        for _ in 0..=scope.clips {
+            self.backend.pop_layer();
+        }
+        self.base = scope.base;
+        self.open = scope.open;
     }
 }
 
@@ -376,7 +496,8 @@ pub(crate) fn encode_with_videos(
     let (w, h) = (f64::from(device_size.0), f64::from(device_size.1));
     let view = kurbo::Rect::new(-1.0, -1.0, w + 1.0, h + 1.0);
     let views = Views { view, cull: view };
-    encode_list(list, root, views, backend, videos, 0, StickyCx::default());
+    let layers = &mut Layers::new(backend);
+    encode_list(list, root, views, layers, videos, 0, StickyCx::default());
 }
 
 /// [`encode_with_videos`] for the part `region` (device pixels, in the
@@ -401,7 +522,7 @@ pub(crate) fn encode_region(
         list,
         root,
         Views { view, cull },
-        backend,
+        &mut Layers::new(backend),
         videos,
         0,
         StickyCx::default(),
@@ -771,6 +892,78 @@ fn group_end(items: &[DisplayItem], start: usize) -> Option<usize> {
     None
 }
 
+/// Most items or groups in a row that one of two lists has and the other
+/// does not, for [`differing`] to find where they go on alike.
+const MAX_INSERTED: usize = 32;
+
+/// The end of the item or group at `start` (`None`: the end of the list or
+/// of the group around, or a mask, which changes what is around it).
+fn unit_end(items: &[DisplayItem], start: usize) -> Option<usize> {
+    match items.get(start)? {
+        DisplayItem::Pop | DisplayItem::PushMask(_) => None,
+        i if i.is_push() => group_end(items, start).map(|e| e + 1),
+        _ => Some(start + 1),
+    }
+}
+
+/// How alike two items are for [`differing`].
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Alike {
+    No,
+    /// Groups of one kind with as many items.
+    Similar,
+    /// The same item, the end of both lists, or groups of the same items
+    /// under another transform, clip or opacity.
+    Same,
+}
+
+fn alike(a: &[DisplayItem], i: usize, b: &[DisplayItem], j: usize) -> Alike {
+    use DisplayItem as I;
+    let (x, y) = (a.get(i), b.get(j));
+    if x == y {
+        return Alike::Same;
+    }
+    let (
+        (Some(I::PushTransform(_)), Some(I::PushTransform(_)))
+        | (Some(I::PushClip(..)), Some(I::PushClip(..)))
+        | (Some(I::PushOpacity(_)), Some(I::PushOpacity(_))),
+        Some(p),
+        Some(q),
+    ) = ((x, y), unit_end(a, i), unit_end(b, j))
+    else {
+        return Alike::No;
+    };
+    if p - i != q - j {
+        Alike::No
+    } else if a[i + 1..p] == b[j + 1..q] {
+        Alike::Same
+    } else {
+        Alike::Similar
+    }
+}
+
+/// Where the items and groups end that `long` has from `i` on before it
+/// goes on like `short` does from `j` on. (`i` itself if the groups there
+/// changed only inside, and nothing later is the same.)
+fn inserted(long: &[DisplayItem], i: usize, short: &[DisplayItem], j: usize) -> Option<usize> {
+    let mut best = (alike(long, i, short, j), i);
+    let mut end = i;
+    for _ in 0..MAX_INSERTED {
+        let Some(e) = unit_end(long, end) else {
+            break;
+        };
+        end = e;
+        let found = alike(long, end, short, j);
+        if found > best.0 {
+            best = (found, end);
+        }
+        if found == Alike::Same {
+            break;
+        }
+    }
+    (best.0 != Alike::No).then_some(best.1)
+}
+
 /// Adds where `a` and `b` draw differently to `found`; false when they
 /// are built differently.
 fn differing(
@@ -781,25 +974,24 @@ fn differing(
     nesting: usize,
     found: &mut Vec<kurbo::Rect>,
 ) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
     let (mut transform, mut view) = (root, view);
     let mut stack = Vec::new();
-    let mut i = 0;
-    while i < a.len() {
-        let (x, y) = (&a[i], &b[i]);
-        i += 1;
-        if let (DisplayItem::List(p), DisplayItem::List(q)) = (x, y) {
+    let (mut i, mut j) = (0, 0);
+    while i < a.len() || j < b.len() {
+        let (x, y) = (a.get(i), b.get(j));
+        if let (Some(DisplayItem::List(p)), Some(DisplayItem::List(q))) = (x, y)
+            && a.len() - i == b.len() - j
+        {
             if !std::sync::Arc::ptr_eq(p, q)
                 && !(nesting < MAX_LIST_NESTING
                     && differing(p.items(), q.items(), transform, view, nesting + 1, found))
             {
                 return false;
             }
+            (i, j) = (i + 1, j + 1);
             continue;
         }
-        if x == y {
+        if let (Some(x), true) = (x, x == y) {
             if *x == DisplayItem::Pop {
                 (transform, view) = stack.pop().unwrap_or((root, view));
             } else if x.is_push() {
@@ -812,30 +1004,24 @@ fn differing(
                     _ => {}
                 }
             }
+            (i, j) = (i + 1, j + 1);
             continue;
         }
-        // A group drawn otherwise: where it draws in either list. (A mask
-        // changes what is around it.)
-        let same_group = match (x, y) {
-            (DisplayItem::PushTransform(_), DisplayItem::PushTransform(_))
-            | (DisplayItem::PushClip(..), DisplayItem::PushClip(..))
-            | (DisplayItem::PushOpacity(_), DisplayItem::PushOpacity(_)) => true,
-            _ if x.is_push() || y.is_push() || *x == DisplayItem::Pop || *y == DisplayItem::Pop => {
-                return false;
-            }
-            _ => false,
-        };
-        let end = if same_group {
-            match (group_end(a, i - 1), group_end(b, i - 1)) {
-                (Some(p), Some(q)) if p == q => p + 1,
-                _ => return false,
-            }
-        } else {
-            i
+        // Items or groups that only the longer list has, or an item or
+        // group drawn otherwise: where they draw in either list.
+        let more = match (a.len() - i).cmp(&(b.len() - j)) {
+            Ordering::Greater => inserted(a, i, b, j).map(|end| (end, j)),
+            Ordering::Less => inserted(b, j, a, i).map(|end| (i, end)),
+            Ordering::Equal => None,
+        }
+        .filter(|&end| end != (i, j));
+        let changed = || unit_end(a, i).zip(unit_end(b, j));
+        let Some((p, q)) = more.or_else(changed) else {
+            return false;
         };
         let mut bounds = None;
-        if !(add_drawn(&a[i - 1..end], transform, view, nesting, &mut bounds)
-            && add_drawn(&b[i - 1..end], transform, view, nesting, &mut bounds))
+        if !(add_drawn(&a[i..p], transform, view, nesting, &mut bounds)
+            && add_drawn(&b[j..q], transform, view, nesting, &mut bounds))
         {
             return false;
         }
@@ -845,7 +1031,7 @@ fn differing(
         {
             found.push(all);
         }
-        i = end;
+        (i, j) = (p, q);
     }
     true
 }
@@ -957,126 +1143,102 @@ fn group_kind(item: &DisplayItem) -> Option<GroupKind> {
     })
 }
 
-/// The `PushClip` items between a `PushBlend` that is not normal and the
-/// group it blends in (the innermost opacity or blend group around it, or
-/// the list's root): a clip is drawn in a layer of its own, so such a clip
-/// draws the backdrop of its group again inside its layer (see
-/// [`encode_list`]), and the blend sees it (Compositing and Blending 1
-/// §3.2: clips do not isolate).
-fn clips_replaying_backdrops(items: &[DisplayItem]) -> Vec<usize> {
+/// The indices of the `PushClip` items whose group directly contains a
+/// `PushMask`: they isolate what the mask applies to.
+fn clips_hosting_masks(items: &[DisplayItem]) -> Vec<usize> {
     let mut out = Vec::new();
     let mut stack: Vec<(usize, GroupKind)> = Vec::new();
     for (i, item) in items.iter().enumerate() {
         if *item == DisplayItem::Pop {
             stack.pop();
-            continue;
-        }
-        let Some(kind) = group_kind(item) else {
-            continue;
-        };
-        if matches!(item, DisplayItem::PushBlend(m) if *m != BlendMode::Normal) {
-            for &(host, k) in stack.iter().rev() {
-                match k {
-                    GroupKind::Moving => {}
-                    GroupKind::Clip => out.push(host),
-                    GroupKind::Isolating | GroupKind::Mask => break,
-                }
+        } else if let Some(kind) = group_kind(item) {
+            if kind == GroupKind::Mask
+                && let Some(&(host, GroupKind::Clip)) = stack.last()
+            {
+                out.push(host);
             }
+            stack.push((i, kind));
         }
-        stack.push((i, kind));
     }
     out.sort_unstable();
     out.dedup();
     out
 }
 
-/// The indices of the `PushClip`, `PushOpacity` and `PushBlend` items
-/// whose group directly contains a `PushMask`, or a `PushBlend` that is not
-/// normal (with only transforms in between, or clips: those and the group
-/// around them): they isolate what the mask applies to, or what the blend
-/// group blends with, so they need a layer even when they clip or fade
-/// nothing (and the picture does not depend on whether a clip happens to
-/// cover the view).
-fn clips_hosting_masks(items: &[DisplayItem]) -> Vec<usize> {
-    use GroupKind as Kind;
+/// The indices of the `PushOpacity` and `PushBlend` items whose group
+/// directly contains a `PushMask`, or a `PushBlend` that is not normal
+/// (with only clips, transforms and embedded lists in between): they
+/// isolate what the mask applies to, or what the blend group blends with,
+/// so they need a layer even when they fade nothing.
+fn groups_needing_layers(items: &[DisplayItem]) -> Vec<usize> {
     let mut out = Vec::new();
-    let mut stack: Vec<(usize, Kind)> = Vec::new();
+    let mut stack: Vec<(usize, GroupKind)> = Vec::new();
     for (i, item) in items.iter().enumerate() {
         match item {
             DisplayItem::PushMask(_) => {
-                if let Some(&(host, Kind::Isolating | Kind::Clip)) = stack.last() {
+                if let Some(&(host, GroupKind::Isolating)) = stack.last() {
                     out.push(host);
                 }
-                stack.push((i, Kind::Mask));
             }
-            DisplayItem::PushBlend(mode) => {
-                if *mode != BlendMode::Normal {
-                    blend_hosts(&stack, &mut out);
-                }
-                stack.push((i, Kind::Isolating));
+            DisplayItem::PushBlend(mode) if *mode != BlendMode::Normal => {
+                out.extend(blend_host(&stack));
             }
             // An embedded list draws in the group around it: one that
             // blends there needs that group to be a layer as well.
-            DisplayItem::List(sub) if list_blends(sub, 1) => blend_hosts(&stack, &mut out),
-            DisplayItem::PushClip(..) => stack.push((i, Kind::Clip)),
-            DisplayItem::PushOpacity(_) => {
-                stack.push((i, Kind::Isolating));
+            DisplayItem::List(sub) => {
+                if let Some(host) = blend_host(&stack)
+                    && items_blend(sub.items(), 1)
+                {
+                    out.push(host);
+                }
             }
-            DisplayItem::PushTransform(_)
-            | DisplayItem::PushScrollOffset(_)
-            | DisplayItem::PushSticky(_)
-            | DisplayItem::PushFixed(_)
-            | DisplayItem::PushScroller(_)
-            | DisplayItem::PushScrollerOffsets(_) => stack.push((i, Kind::Moving)),
             DisplayItem::Pop => {
                 stack.pop();
             }
             _ => {}
         }
+        if let Some(kind) = group_kind(item) {
+            stack.push((i, kind));
+        }
     }
     out.sort_unstable();
     out.dedup();
     out
 }
 
-/// The groups of `stack` (innermost last) that a blend group that is not
-/// normal, opened inside them, blends in (see [`clips_hosting_masks`]).
-fn blend_hosts(stack: &[(usize, GroupKind)], out: &mut Vec<usize>) {
-    for &(host, k) in stack.iter().rev() {
-        match k {
-            GroupKind::Moving => {}
-            GroupKind::Clip => out.push(host),
-            GroupKind::Isolating => {
-                out.push(host);
-                break;
-            }
-            GroupKind::Mask => break,
-        }
-    }
+/// The opacity or blend group of `stack` (innermost last) that a blend
+/// group opened inside them blends in.
+fn blend_host(stack: &[(usize, GroupKind)]) -> Option<usize> {
+    let (host, kind) = stack
+        .iter()
+        .rev()
+        .find(|(_, k)| matches!(k, GroupKind::Isolating | GroupKind::Mask))?;
+    (*kind == GroupKind::Isolating).then_some(*host)
 }
 
-/// Whether `list` has a blend group that is not normal outside the
-/// opacity, blend and mask groups it opens (in lists it embeds too): it
-/// then blends with what is drawn before the list.
-fn list_blends(list: &DisplayList, nesting: usize) -> bool {
+/// Whether `items` (up to a `Pop` of a group opened before them) have a
+/// blend group that is not normal outside the opacity, blend and mask
+/// groups they open (in lists they embed too): it then blends with what is
+/// drawn before them.
+fn items_blend(items: &[DisplayItem], nesting: usize) -> bool {
     // Open groups that isolate what they contain.
     let mut isolating = 0usize;
     let mut stack: Vec<bool> = Vec::new();
-    for item in list.items() {
+    for item in items {
         match item {
             DisplayItem::PushBlend(m) if *m != BlendMode::Normal && isolating == 0 => return true,
             DisplayItem::List(sub)
                 if isolating == 0
                     && nesting < MAX_LIST_NESTING
-                    && list_blends(sub, nesting + 1) =>
+                    && items_blend(sub.items(), nesting + 1) =>
             {
                 return true;
             }
-            DisplayItem::Pop => {
-                if stack.pop() == Some(true) {
-                    isolating -= 1;
-                }
-            }
+            DisplayItem::Pop => match stack.pop() {
+                Some(true) => isolating -= 1,
+                Some(false) => {}
+                None => return false,
+            },
             i if i.is_push() => {
                 let isolates =
                     matches!(group_kind(i), Some(GroupKind::Isolating | GroupKind::Mask));
@@ -1089,42 +1251,26 @@ fn list_blends(list: &DisplayList, nesting: usize) -> bool {
     false
 }
 
+/// Encodes `list` into `layers` (groups left open at the end are closed).
 fn encode_list<'a>(
     list: &'a DisplayList,
     root: kurbo::Affine,
-    views: Views,
-    backend: &mut impl Backend,
-    videos: &mut VideoResolver<'_>,
-    nesting: usize,
-    sticky: StickyCx<'a>,
-) {
-    encode_items(list.items(), root, views, backend, videos, nesting, sticky);
-}
-
-/// [`encode_list`] for `items` (groups left open at the end are closed).
-fn encode_items<'a>(
-    items: &'a [DisplayItem],
-    root: kurbo::Affine,
     mut views: Views,
-    backend: &mut impl Backend,
+    layers: &mut Layers<'_, impl Backend>,
     videos: &mut VideoResolver<'_>,
     nesting: usize,
     mut sticky: StickyCx<'a>,
 ) {
+    let items = list.items();
     let mut transform = root;
     let mut stack: Vec<Frame<'a>> = Vec::new();
     // While > 0: inside a clipped group entirely outside the view, skipped
     // up to its `Pop` (counts the group's open pushes).
     let mut skip_depth = 0usize;
-    // Clips isolating a mask (computed when first needed).
-    let mut mask_hosts: Option<Vec<usize>> = None;
-    // Clips drawing the backdrop of their group again (computed when
-    // first needed).
-    let mut replays: Option<Vec<usize>> = None;
-    // The opacity and blend groups drawn in layers (what blend groups
-    // inside blend with), innermost last: the stack depth they started
-    // at, their first item and the transform and sticky context there.
-    let mut groups: Vec<(usize, usize, kurbo::Affine, StickyCx<'a>)> = vec![(0, 0, root, sticky)];
+    // Clips isolating a mask, and opacity and blend groups that need a
+    // layer (computed when first needed).
+    let mut mask_clips: Option<Vec<usize>> = None;
+    let mut layer_groups: Option<Vec<usize>> = None;
     for (index, item) in items.iter().enumerate() {
         if skip_depth > 0 {
             match item {
@@ -1151,6 +1297,15 @@ fn encode_items<'a>(
         if let DisplayItem::PushClip(shape, _) | DisplayItem::PushMask(shape) = item
             && !may_show(shape_bez(shape).bounding_box(), transform, views.cull)
         {
+            // A blend group ends the layers of the clips around it whether
+            // or not it shows in the region drawn: its pixels then match
+            // those of a whole frame at the edges of the clips too.
+            if matches!(item, DisplayItem::PushClip(..))
+                && layers.clipping()
+                && items_blend(&items[index + 1..], nesting)
+            {
+                layers.leave_clips();
+            }
             skip_depth = 1;
             continue;
         }
@@ -1171,22 +1326,23 @@ fn encode_items<'a>(
                 }
                 Some(_)
                     if *opacity >= 1.0
-                        && mask_hosts
-                            .get_or_insert_with(|| clips_hosting_masks(items))
+                        && layer_groups
+                            .get_or_insert_with(|| groups_needing_layers(items))
                             .binary_search(&index)
                             .is_err() =>
                 {
                     stack.push(Frame::Plain(views));
                 }
                 Some(b) => {
-                    backend.push_layer(
-                        &b.to_path(0.1),
-                        Fill::NonZero,
-                        opacity.clamp(0.0, 1.0),
-                        kurbo::Affine::IDENTITY,
-                    );
-                    groups.push((stack.len(), index + 1, transform, sticky));
-                    stack.push(Frame::Layer(views));
+                    let scope = layers.isolate(|backend| {
+                        backend.push_layer(
+                            &b.to_path(0.1),
+                            Fill::NonZero,
+                            opacity.clamp(0.0, 1.0),
+                            kurbo::Affine::IDENTITY,
+                        );
+                    });
+                    stack.push(Frame::Layer(views, scope));
                 }
             }
             continue;
@@ -1195,34 +1351,43 @@ fn encode_items<'a>(
         // what it draws (none for normal blending: an isolated group in
         // source-over draws the same as its items).
         if let DisplayItem::PushBlend(mode) = item {
+            if *mode != BlendMode::Normal {
+                layers.leave_clips();
+            }
             match group_bounds(&items[index + 1..], transform, views.view, nesting)
                 .filter(|b| b.overlaps(views.cull))
             {
                 None => skip_depth = 1,
                 Some(_)
                     if *mode == BlendMode::Normal
-                        && mask_hosts
-                            .get_or_insert_with(|| clips_hosting_masks(items))
+                        && layer_groups
+                            .get_or_insert_with(|| groups_needing_layers(items))
                             .binary_search(&index)
                             .is_err() =>
                 {
                     stack.push(Frame::Plain(views));
                 }
                 Some(b) => {
-                    backend.push_blend_layer(
-                        &b.to_path(0.1),
-                        blend_mode(*mode),
-                        kurbo::Affine::IDENTITY,
-                    );
-                    groups.push((stack.len(), index + 1, transform, sticky));
-                    stack.push(Frame::Layer(views));
+                    // (A normal group stays inside the clips around it.)
+                    let scope = if *mode == BlendMode::Normal {
+                        layers.isolate(|backend| {
+                            backend.push_blend_layer(
+                                &b.to_path(0.1),
+                                blend_mode(*mode),
+                                kurbo::Affine::IDENTITY,
+                            );
+                        })
+                    } else {
+                        layers.blend(b, blend_mode(*mode))
+                    };
+                    stack.push(Frame::Layer(views, scope));
                 }
             }
             continue;
         }
         if let DisplayItem::PushClip(Shape::Rect(r), _) = item
             && covers(kr(*r), transform, views.view)
-            && mask_hosts
+            && mask_clips
                 .get_or_insert_with(|| clips_hosting_masks(items))
                 .binary_search(&index)
                 .is_err()
@@ -1235,14 +1400,16 @@ fn encode_items<'a>(
                 shape,
                 brush,
                 rule: r,
-            } => backend.fill(&shape_bez(shape), rule(*r), &to_brush(brush), transform),
+            } => layers
+                .draw()
+                .fill(&shape_bez(shape), rule(*r), &to_brush(brush), transform),
             DisplayItem::Stroke {
                 shape,
                 brush,
                 style,
             } => {
                 if style.width > 0.0 {
-                    backend.stroke(
+                    layers.draw().stroke(
                         &shape_bez(shape),
                         &to_stroke(style),
                         &to_brush(brush),
@@ -1250,12 +1417,12 @@ fn encode_items<'a>(
                     );
                 }
             }
-            DisplayItem::Border(border) => encode_border(border, transform, backend),
-            DisplayItem::BoxShadow(shadow) => encode_shadow(shadow, transform, backend),
+            DisplayItem::Border(border) => encode_border(border, transform, layers.draw()),
+            DisplayItem::BoxShadow(shadow) => encode_shadow(shadow, transform, layers.draw()),
             DisplayItem::Glyphs(run) => {
                 let t = transform
                     * kurbo::Affine::translate((f64::from(run.origin.x), f64::from(run.origin.y)));
-                backend.glyphs(run, &to_brush(&run.brush), t);
+                layers.draw().glyphs(run, &to_brush(&run.brush), t);
             }
             DisplayItem::Image { image, dest } => {
                 if image.width() == 0 || image.height() == 0 || dest.is_empty() {
@@ -1267,7 +1434,7 @@ fn encode_items<'a>(
                         f64::from(dest.width()) / f64::from(image.width()),
                         f64::from(dest.height()) / f64::from(image.height()),
                     );
-                backend.image(image, t);
+                layers.draw().image(image, t);
             }
             DisplayItem::TiledImage {
                 image,
@@ -1294,7 +1461,7 @@ fn encode_items<'a>(
                     area.x0 < tile.x0 - EPS || area.x1 > tile.x1 + EPS,
                     area.y0 < tile.y0 - EPS || area.y1 > tile.y1 + EPS,
                 );
-                backend.image_pattern(
+                layers.draw().image_pattern(
                     image,
                     &shape_bez(&Shape::Rect(*area)),
                     brush,
@@ -1323,7 +1490,7 @@ fn encode_items<'a>(
                 let Some(brush) = video_brush(&image, *dest, *src, *natural) else {
                     continue;
                 };
-                backend.video(
+                layers.draw().video(
                     &image,
                     &shape_bez(&Shape::Rect(*dest)),
                     brush,
@@ -1333,37 +1500,33 @@ fn encode_items<'a>(
             }
             DisplayItem::PushClip(shape, r) => {
                 let path = shape_bez(shape);
-                let replay = replays
-                    .get_or_insert_with(|| clips_replaying_backdrops(items))
+                let clipped = views.narrow(path.bounding_box(), transform);
+                let isolates = mask_clips
+                    .get_or_insert_with(|| clips_hosting_masks(items))
                     .binary_search(&index)
                     .is_ok();
-                if replay {
-                    // The clip's area of the group is drawn again inside
-                    // the clip's layer: cleared here first.
-                    backend.push_blend_layer(
-                        &path,
-                        peniko::BlendMode::new(Mix::Normal, peniko::Compose::DestOut),
+                if isolates {
+                    let scope = layers
+                        .isolate(|backend| backend.push_layer(&path, rule(*r), 1.0, transform));
+                    stack.push(Frame::Layer(views, scope));
+                } else {
+                    layers.clips.push(OpenClip {
+                        path,
+                        rule: rule(*r),
                         transform,
-                    );
-                    backend.fill(
-                        &path,
-                        rule(*r),
-                        &peniko::Brush::Solid(PColor::from_rgba8(0, 0, 0, 255)),
-                        transform,
-                    );
-                    backend.pop_layer();
+                        rect: match shape {
+                            Shape::Rect(r) => Some(kr(*r)),
+                            _ => None,
+                        },
+                    });
+                    stack.push(Frame::Clip(views));
                 }
-                backend.push_layer(&path, rule(*r), 1.0, transform);
-                stack.push(Frame::Layer(views));
-                views = views.narrow(path.bounding_box(), transform);
-                if replay && let Some(&(_, start, t, cx)) = groups.last() {
-                    encode_items(&items[start..index], t, views, backend, videos, nesting, cx);
-                }
+                views = clipped;
             }
             DisplayItem::PushMask(shape) => {
                 let path = shape_bez(shape);
-                backend.push_mask_layer(&path, transform);
-                stack.push(Frame::Layer(views));
+                let scope = layers.isolate(|backend| backend.push_mask_layer(&path, transform));
+                stack.push(Frame::Layer(views, scope));
                 views = views.narrow(path.bounding_box(), transform);
             }
             DisplayItem::PushOpacity(_) | DisplayItem::PushBlend(_) => {
@@ -1402,33 +1565,34 @@ fn encode_items<'a>(
             }
             DisplayItem::List(sub) => {
                 if nesting < MAX_LIST_NESTING {
-                    encode_list(sub, transform, views, backend, videos, nesting + 1, sticky);
+                    encode_list(sub, transform, views, layers, videos, nesting + 1, sticky);
                 }
             }
-            DisplayItem::Pop => {
-                match stack.pop() {
-                    Some(Frame::Transform(prev)) => transform = prev,
-                    Some(Frame::Sticky(prev, cx)) => {
-                        transform = prev;
-                        sticky = cx;
-                    }
-                    Some(Frame::Layer(v)) => {
-                        backend.pop_layer();
-                        views = v;
-                    }
-                    Some(Frame::Plain(v)) => views = v,
-                    None => {}
+            DisplayItem::Pop => match stack.pop() {
+                Some(Frame::Transform(prev)) => transform = prev,
+                Some(Frame::Sticky(prev, cx)) => {
+                    transform = prev;
+                    sticky = cx;
                 }
-                if groups.len() > 1 && groups.last().is_some_and(|g| g.0 >= stack.len()) {
-                    groups.pop();
+                Some(Frame::Layer(v, scope)) => {
+                    layers.end(&scope);
+                    views = v;
                 }
-            }
+                Some(Frame::Clip(v)) => {
+                    layers.pop_clip();
+                    views = v;
+                }
+                Some(Frame::Plain(v)) => views = v,
+                None => {}
+            },
         }
     }
     // Close anything left open so backends always see balanced layers.
     while let Some(frame) = stack.pop() {
-        if let Frame::Layer(_) = frame {
-            backend.pop_layer();
+        match frame {
+            Frame::Layer(_, scope) => layers.end(&scope),
+            Frame::Clip(_) => layers.pop_clip(),
+            _ => {}
         }
     }
 }
@@ -2267,9 +2431,12 @@ mod tests {
             within(&page(2.0, Color::WHITE, false)),
             [20.0, 30.0, 40.0, 50.0]
         );
+        // An item more, or less, at the end of a list.
+        let more = page(1.0, Color::WHITE, true);
+        assert_eq!(within(&more), [0.0, 0.0, 1.0, 1.0]);
         assert_eq!(
-            difference(&base, &page(1.0, Color::WHITE, true), area),
-            Difference::Anywhere
+            difference(&base, &more, area),
+            difference(&more, &base, area)
         );
         // Outside the area.
         assert_eq!(
@@ -2299,6 +2466,57 @@ mod tests {
                 d => panic!("{d:?}"),
             }
         }
+    }
+
+    /// Items and groups that one of two lists has more are found, next to
+    /// others that changed.
+    #[test]
+    fn differences_of_lists_with_inserted_items() {
+        let area = Rect::new(0.0, 0.0, 200.0, 100.0);
+        let square = |x: f32| Rect::new(x, 10.0, x + 10.0, 20.0);
+        let page = |inserted: usize, opacity: f32, mask: bool| {
+            let mut l = DisplayList::new();
+            l.fill_rect(area, Color::WHITE);
+            l.push_clip(Shape::Rect(Rect::new(0.0, 0.0, 190.0, 90.0)));
+            for i in 0..inserted {
+                l.push_clip(Shape::Rect(square(20.0)));
+                l.push_opacity(0.1 * i as f32);
+                l.fill_rect(area, Color::BLACK);
+                l.pop();
+                l.pop();
+                l.fill_rect(square(40.0), Color::BLACK);
+            }
+            if mask {
+                l.push_mask(Shape::Rect(area));
+                l.pop();
+            }
+            for i in 0..3 {
+                l.push_opacity(opacity);
+                l.fill_rect(square(100.0 + 20.0 * i as f32), Color::BLACK);
+                l.pop();
+            }
+            l.pop();
+            l
+        };
+        let base = page(0, 0.5, false);
+        for (other, want) in [
+            (page(2, 0.5, false), vec![20.0]),
+            (page(1, 0.7, false), vec![20.0, 100.0, 120.0, 140.0]),
+        ] {
+            for (a, b) in [(&base, &other), (&other, &base)] {
+                let Difference::Within(r) = difference(a, b, area) else {
+                    panic!("anywhere");
+                };
+                let left: Vec<f32> = r.iter().map(|r| r.x0.round()).collect();
+                assert_eq!(left, want);
+                assert_eq!((r[0].x1.round(), r[0].y1.round()), (50.0, 20.0));
+            }
+        }
+        // A mask changes what is around it.
+        assert_eq!(
+            difference(&base, &page(0, 0.5, true), area),
+            Difference::Anywhere
+        );
     }
 
     /// Counts what reaches the backend.

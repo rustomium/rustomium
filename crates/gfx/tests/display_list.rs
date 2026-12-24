@@ -477,3 +477,92 @@ fn runs_draw_as_their_items() {
     // (Runs are not told apart from other lists when compared.)
     assert_ne!(runs, flat);
 }
+
+/// `n` clips side by side or in each other, each with a multiplied box.
+fn clipped_blends(n: usize, nested: bool) -> DisplayList {
+    let mut dl = DisplayList::new();
+    dl.fill_rect(Rect::new(0.0, 0.0, 40.0, 40.0), Color::rgb(255, 255, 0));
+    for _ in 0..n {
+        dl.push_clip(Shape::Rect(Rect::new(4.5, 4.5, 35.5, 35.5)));
+        dl.push_blend(BlendMode::Multiply);
+        dl.fill_rect(Rect::new(0.0, 0.0, 40.0, 40.0), Color::rgb(250, 255, 255));
+        dl.pop();
+        if !nested {
+            dl.pop();
+        }
+    }
+    if nested {
+        for _ in 0..n {
+            dl.pop();
+        }
+    }
+    dl
+}
+
+/// What a scene costs grows with its items, not with the clips around
+/// blend groups before them (pages of product images multiplied in
+/// clipped boxes: each clip used to draw everything before it again).
+#[test]
+fn clipped_blend_groups_cost_what_they_draw() {
+    for nested in [false, true] {
+        let stats = |n| rustomium_gfx::scene_stats(&clipped_blends(n, nested), 1.0, (40, 40));
+        assert_eq!(stats(12).paths, 13);
+        assert!(stats(12).layers <= 12 * 13, "{:?}", stats(12));
+        let img = render(&clipped_blends(12, nested), 40, 40);
+        assert_px(&img, 1, 1, Color::rgb(255, 255, 0));
+        // 255 × (250 / 255)^12
+        assert_px(&img, 20, 20, Color::rgb(201, 255, 0));
+    }
+}
+
+/// Blend groups in clips see what is drawn before them inside and outside
+/// the clips, and keep their place in the painting order.
+#[test]
+fn clipped_blend_groups_keep_order_and_clips() {
+    let circle = || Shape::RoundedRect(Rect::new(0.0, 0.0, 20.0, 20.0), CornerRadii::uniform(10.0));
+    let all = Rect::new(0.0, 0.0, 30.0, 30.0);
+    let mut inner = DisplayList::new();
+    inner.push_clip(Shape::Rect(Rect::new(0.0, 0.0, 15.0, 30.0)));
+    inner.push_blend(BlendMode::Difference);
+    inner.fill_rect(all, Color::rgb(255, 0, 255));
+    inner.pop();
+    inner.pop();
+    let mut dl = DisplayList::new();
+    dl.fill_rect(all, Color::WHITE);
+    dl.push_clip(circle());
+    dl.fill_rect(Rect::new(0.0, 10.0, 30.0, 30.0), RED);
+    // Also from an embedded list.
+    dl.push_list(std::sync::Arc::new(inner));
+    dl.fill_rect(Rect::new(8.0, 0.0, 12.0, 30.0), BLUE);
+    dl.pop();
+    let img = render(&dl, 30, 30);
+    assert_px(&img, 5, 6, GREEN);
+    assert_px(&img, 5, 14, BLUE);
+    assert_px(&img, 17, 6, Color::WHITE);
+    assert_px(&img, 17, 12, RED);
+    assert_px(&img, 10, 6, BLUE);
+    // Outside the circle, and outside the box around it.
+    assert_px(&img, 0, 0, Color::WHITE);
+    assert_px(&img, 1, 19, Color::WHITE);
+    assert_px(&img, 25, 25, Color::WHITE);
+}
+
+/// A clip with a mask is a group of its own: a blend group in it does not
+/// see what is under it, and the mask leaves that alone.
+#[test]
+fn masked_clips_isolate_blend_groups() {
+    let all = Rect::new(0.0, 0.0, 20.0, 10.0);
+    let mut dl = DisplayList::new();
+    dl.fill_rect(all, Color::WHITE);
+    dl.push_clip(Shape::Rect(all));
+    dl.push_blend(BlendMode::Difference);
+    dl.fill_rect(all, RED);
+    dl.pop();
+    dl.push_mask(Shape::Rect(all));
+    dl.fill_rect(Rect::new(0.0, 0.0, 10.0, 10.0), Color::BLACK);
+    dl.pop();
+    dl.pop();
+    let img = render(&dl, 20, 10);
+    assert_px(&img, 5, 5, RED);
+    assert_px(&img, 15, 5, Color::WHITE);
+}

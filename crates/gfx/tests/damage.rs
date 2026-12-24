@@ -6,8 +6,8 @@ use std::sync::Arc;
 use rustomium_gfx::damage::{DamageTracker, MAX_RECTS};
 use rustomium_gfx::{
     Affine, BlendMode, BoxShadow, Brush, Color, CornerRadii, CpuRenderer, Damage, DamageRect,
-    DisplayList, Gradient, GradientKind, GradientStop, Image, Point, Rect, RgbaImage,
-    ScrollerOffsets, Shape, StrokeStyle, Vec2,
+    Difference, DisplayList, Gradient, GradientKind, GradientStop, Image, Point, Rect, RgbaImage,
+    ScrollerOffsets, Shape, StrokeStyle, Vec2, difference,
 };
 
 #[cfg(feature = "gpu")]
@@ -377,7 +377,7 @@ impl Thing {
         let x = rng.float(-20.0, W as f32);
         let y = rng.float(-20.0, H as f32);
         Thing {
-            kind: rng.below(10),
+            kind: rng.below(11),
             rect: Rect::new(x, y, x + rng.float(4.0, 90.0), y + rng.float(4.0, 70.0)),
             color: rng.color(),
             other: rng.color(),
@@ -472,6 +472,25 @@ impl Thing {
                 l.pop();
                 l.pop();
             }
+            9 => {
+                // Blend groups between other things in clips.
+                l.push_clip(Shape::RoundedRect(r, CornerRadii::uniform(9.0)));
+                l.fill_rect(r, self.color);
+                l.push_blend(BlendMode::Multiply);
+                l.fill(
+                    Shape::Ellipse(r.translate(Vec2::new(self.offset, 0.0))),
+                    self.other,
+                );
+                l.pop();
+                l.fill_rect(r.translate(Vec2::new(self.offset, 9.0)), self.color);
+                l.push_clip(Shape::Ellipse(r.translate(Vec2::new(0.0, self.offset))));
+                l.push_blend(BlendMode::Screen);
+                l.fill_rect(r, self.color);
+                l.pop();
+                l.pop();
+                l.fill_rect(r.translate(Vec2::new(-self.offset, -9.0)), self.other);
+                l.pop();
+            }
             _ => l.fill(
                 Shape::Rect(r),
                 Brush::Gradient(Box::new(Gradient {
@@ -560,6 +579,44 @@ fn first_difference(a: &RgbaImage, b: &RgbaImage) -> Option<(u32, u32, [u8; 4], 
             let (p, q) = (a.pixel(x, y), b.pixel(x, y));
             (p != q).then_some((x, y, p, q))
         })
+}
+
+/// Frames with items changed, moved, added and removed look the same
+/// outside what [`difference`] says.
+#[test]
+fn frames_differ_only_where_said() {
+    let area = Rect::new(0.0, 0.0, W as f32, H as f32);
+    let mut cpu = CpuRenderer::deterministic();
+    let mut found = 0;
+    for seed in 1..=6u64 {
+        let frames = fuzz_frames(seed * 104_729, 25);
+        let drawn: Vec<RgbaImage> = frames
+            .iter()
+            .map(|f| cpu.render(f, W, H, 1.0, Color::WHITE))
+            .collect();
+        for i in 1..frames.len() {
+            let Difference::Within(rects) = difference(&frames[i - 1], &frames[i], area) else {
+                continue;
+            };
+            found += 1;
+            let (a, b) = (&drawn[i - 1], &drawn[i]);
+            for y in 0..H {
+                for x in 0..W {
+                    // (A pixel of margin for antialiasing.)
+                    let (l, t) = (x as f32 - 1.0, y as f32 - 1.0);
+                    let inside =
+                        |r: &Rect| r.x0 < l + 3.0 && r.x1 > l && r.y0 < t + 3.0 && r.y1 > t;
+                    if a.pixel(x, y) != b.pixel(x, y) {
+                        assert!(
+                            rects.iter().any(inside),
+                            "seed {seed}, frame {i}: ({x}, {y}) not in {rects:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+    assert!(found > 60, "{found} frames compared");
 }
 
 /// Damage-limited drawing on the CPU gives exactly the pixels of whole
