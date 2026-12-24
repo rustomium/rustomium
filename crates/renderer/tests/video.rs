@@ -236,6 +236,23 @@ const CAPS: &str = "WEBVTT\n\n00:00:02.000 --> 00:00:03.000\n[music]\n";
 fn pages() -> Vec<(&'static str, &'static str, Vec<u8>)> {
     let page = |body: &str| format!("<!doctype html><title>start</title>{body}").into_bytes();
     vec![
+        (
+            "/pip",
+            "text/html",
+            "<!doctype html><title>start</title><style>body{margin:0}\
+video{display:block;width:320px;height:180px} div{height:3000px}</style>\
+<video id=v src=/clip.webm autoplay muted loop></video><div></div>\
+<script>\
+v.addEventListener('playing', () => { document.title = 'ready'; }, { once: true });\
+v.onclick = () => v.requestPictureInPicture().then(() => {\
+  document.title = 'shown'; scrollTo(0, 2000);\
+  setTimeout(() => { document.title = 'away|' + v.paused;\
+    v.onpause = () => { document.title = 'closed|' + v.paused; };\
+    document.exitPictureInPicture(); }, 400);\
+}, (e) => { document.title = 'shown: ' + e; });\
+</script>"
+                .into(),
+        ),
         ("/clip.webm", "video/webm", vec![0x1a, 0x45, 0xdf, 0xa3]),
         ("/metaonly.webm", "video/webm", vec![0x1a, 0x45, 0xdf, 0xa3]),
         ("/subs.vtt", "text/vtt", SUBS.as_bytes().to_vec()),
@@ -1036,5 +1053,39 @@ fn text_tracks_load_follow_time_and_paint() {
     t.click(100.0, 20.0);
     let title = t.title("played|");
     assert_eq!(title, "played|false|true|exit:one change:", "{title}");
+    t.host.shutdown();
+}
+
+/// A video in Picture-in-Picture goes on when its box leaves the screen,
+/// where one with `autoplay` would pause; it does once the window closed.
+#[test]
+fn a_video_in_picture_in_picture_plays_off_screen() {
+    use rustomium_renderer::protocol::{EmbedderSettings, PipEvent};
+    let _serial = serial();
+    let base = server();
+    let t = tab();
+    t.r.send(ToRenderer::Embedder(EmbedderSettings {
+        video_windows: true,
+        ..EmbedderSettings::default()
+    }));
+    t.load(1, &format!("{base}/pip"));
+    t.title("ready");
+    t.click(100.0, 50.0);
+    let mut id = 0;
+    t.wait_for("the request", |_| {
+        let reqs = t.requests.borrow();
+        let found = reqs
+            .iter()
+            .find(|(_, r)| matches!(r, PageRequest::PictureInPicture(_)));
+        id = found.map_or(0, |r| r.0);
+        found.is_some()
+    });
+    t.r.send(ToRenderer::PageReply {
+        id,
+        reply: PageReply::PictureInPicture(PipEvent::Opened(320, 180)),
+    });
+    assert_eq!(t.title("shown"), "shown");
+    assert_eq!(t.title("away|"), "away|false");
+    assert_eq!(t.title("closed|"), "closed|true");
     t.host.shutdown();
 }

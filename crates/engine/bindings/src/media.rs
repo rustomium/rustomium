@@ -1681,7 +1681,10 @@ pub fn videos_to_watch(env: &crate::Env) -> Vec<NodeId> {
 /// Which of [`videos_to_watch`] are on screen now.
 pub fn videos_visible(vm: &mut Vm, videos: &[(NodeId, bool)]) {
     let t = now(vm);
+    let pip = crate::pip::element(vm);
     for &(el, visible) in videos {
+        // (One in Picture-in-Picture is seen wherever its box is.)
+        let visible = visible || pip == Some(el);
         let allowed_unmuted = autoplay_allowed(vm, false) || plays_stream(vm, el);
         let actions = with_state(vm, el, |s| {
             s.set_visible(visible, t, &|muted| muted || allowed_unmuted)

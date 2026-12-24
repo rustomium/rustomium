@@ -116,6 +116,11 @@ fn show(vm: &mut Vm, pip: Option<Pip>) {
     });
 }
 
+/// The video in Picture-in-Picture.
+pub(crate) fn element(vm: &Vm) -> Option<NodeId> {
+    env(vm).state.borrow().pip.map(|p| p.element)
+}
+
 /// `el`'s player, size or state may have changed.
 pub(crate) fn changed(vm: &mut Vm, el: NodeId) {
     let Some(pip) = env(vm).state.borrow().pip.filter(|p| p.element == el) else {
