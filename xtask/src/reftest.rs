@@ -1707,6 +1707,7 @@ impl ImageProvider for Images<'_> {
             border_box,
             transform,
             Some(viewport),
+            true,
             None,
             &options,
         )
