@@ -67,6 +67,8 @@ pub enum Lazy {
     Animations,
     /// `typedom.js` (window realms).
     TypedOm,
+    /// `speech.js` (window realms, where the embedder can speak).
+    Speech,
 }
 
 impl Lazy {
@@ -92,6 +94,7 @@ impl Lazy {
             Lazy::Credentials => "credentials",
             Lazy::Animations => "animations",
             Lazy::TypedOm => "typedom",
+            Lazy::Speech => "speech",
         }
     }
 
@@ -127,6 +130,7 @@ impl Lazy {
             "credentials" => Lazy::Credentials,
             "animations" => Lazy::Animations,
             "typedom" => Lazy::TypedOm,
+            "speech" => Lazy::Speech,
             _ => return None,
         })
     }
@@ -163,6 +167,7 @@ impl Lazy {
             Lazy::Credentials => crate::credentials::GLOBALS,
             Lazy::Animations => crate::animations::GLOBALS,
             Lazy::TypedOm => crate::typedom::GLOBALS,
+            Lazy::Speech => crate::speech::GLOBALS,
         }
     }
 
@@ -188,6 +193,7 @@ impl Lazy {
             Lazy::Credentials => CREDENTIALS_MEMBERS,
             Lazy::Animations => ANIMATIONS_MEMBERS,
             Lazy::TypedOm => TYPED_OM_MEMBERS,
+            Lazy::Speech => &[],
         }
     }
 
@@ -229,6 +235,7 @@ impl Lazy {
             Lazy::Credentials => crate::credentials::install_credentials_prelude(vm),
             Lazy::Animations => crate::animations::install_animations_prelude(vm),
             Lazy::TypedOm => crate::typedom::install_typedom_prelude(vm),
+            Lazy::Speech => crate::speech::install_speech_prelude(vm),
             Lazy::WebCodecs => crate::webcodecs::install_webcodecs_prelude(vm),
             Lazy::SvgAnimated => crate::view::run_prelude_module(
                 vm,

@@ -186,6 +186,7 @@ impl Headless {
                             | PageRequest::Gamepads { .. }
                             | PageRequest::Geolocation { .. }
                             | PageRequest::PictureInPictureState(_)
+                            | PageRequest::Speech(_)
                             | PageRequest::GamepadEffect(_)
                             | PageRequest::WebAuthnCancel => continue,
                         };

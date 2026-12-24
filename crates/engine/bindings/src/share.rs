@@ -8,7 +8,7 @@ use oxide_js::vm::{CallCtx, JsResult, Value, Vm};
 pub const SHARE_PRELUDE: &str = include_str!("share.js");
 
 /// `N.sticky()`: whether the page has sticky user activation.
-fn n_sticky(vm: &mut Vm, _c: &CallCtx<'_>) -> JsResult<Value> {
+pub(crate) fn n_sticky(vm: &mut Vm, _c: &CallCtx<'_>) -> JsResult<Value> {
     Ok(Value::Bool(
         crate::view::host_of(vm).is_some_and(|h| h.has_sticky_activation()),
     ))

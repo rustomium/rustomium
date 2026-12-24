@@ -296,6 +296,7 @@ pub(super) fn navigated(state: &mut WindowState, tab: u64) {
     crate::gamepad::tab_gone(tab);
     crate::geolocation::navigated(tab);
     super::pip::gone(tab);
+    crate::speech::gone(tab);
     crate::wake_lock::set(tab, false);
     let leave = with(|s| {
         s.location_dismissed.remove(&tab);
@@ -318,6 +319,7 @@ pub(super) fn tab_closed(tab: u64) {
     crate::gamepad::tab_gone(tab);
     crate::geolocation::tab_gone(tab);
     super::pip::gone(tab);
+    crate::speech::gone(tab);
     crate::wake_lock::set(tab, false);
     with(|s| {
         s.location_dismissed.remove(&tab);
@@ -585,6 +587,11 @@ pub(super) fn request(
                     state,
                     PageReply::PictureInPicture(rustomium_bindings::pip::PipEvent::Refused),
                 ),
+            }
+        }
+        PageRequest::Speech(s) => {
+            if let Some(renderer) = tab_of(state, tab_id).and_then(|t| t.main_id()) {
+                crate::speech::request(tab_id, renderer, s, waker);
             }
         }
         PageRequest::PictureInPictureState(video) => {
@@ -1380,6 +1387,17 @@ impl App {
                 .find(|t| t.id == tab)
         {
             t.page_reply(0, rustomium_renderer::protocol::PageReply::Gamepads(pads));
+        }
+        // How the pages' speech goes.
+        for (tab, renderer, event) in crate::speech::poll() {
+            if let Some(t) = self
+                .windows
+                .iter_mut()
+                .flat_map(|w| w.tabs.iter_mut())
+                .find(|t| t.id == tab)
+            {
+                t.reply_to_renderer(renderer, 0, PageReply::Speech(event));
+            }
         }
         // Positions, to the pages that wait and still have the permission.
         for (tab, renderer, reading) in crate::geolocation::poll() {

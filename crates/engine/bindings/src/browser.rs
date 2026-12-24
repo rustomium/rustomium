@@ -148,6 +148,9 @@ pub enum BrowserRequest {
     /// The video in Picture-in-Picture now (not answered); `None`: the
     /// page has none any more.
     PictureInPictureState(Option<crate::pip::PipVideo>),
+    /// Speech synthesis (not answered; [`BrowserReply::Speech`] says how it
+    /// goes).
+    Speech(crate::speech::SpeechRequest),
     /// `GamepadHapticActuator.playEffect()` / `reset()` (not answered;
     /// the browser plays it only for the focused page).
     GamepadEffect(crate::gamepad::GamepadEffect),
@@ -247,6 +250,8 @@ pub enum BrowserReply {
     /// The answer to [`BrowserRequest::PictureInPicture`], and (request id
     /// 0) what happens to the window.
     PictureInPicture(crate::pip::PipEvent),
+    /// (Request id 0.) What happens to the page's speech.
+    Speech(crate::speech::SpeechEvent),
     /// The picked entries, or the error (a `DOMException` name and
     /// message: `AbortError` when the user canceled).
     Entries(Result<Vec<rustomium_storage::protocol::PickedEntry>, (String, String)>),
@@ -524,6 +529,10 @@ pub fn deliver_browser_reply(vm: &mut Vm, id: u64, reply: BrowserReply) {
                 crate::pip::deliver(vm, e);
                 Ok(None)
             }
+            BrowserReply::Speech(e) => {
+                crate::speech::deliver(vm, &e);
+                Ok(None)
+            }
             _ => Ok(None),
         };
         if let Err(t) = r {
@@ -623,6 +632,7 @@ pub fn deliver_browser_reply(vm: &mut Vm, id: u64, reply: BrowserReply) {
         | BrowserReply::DevicesChanged
         | BrowserReply::MediaSessionAction(_)
         | BrowserReply::Gamepads(_)
+        | BrowserReply::Speech(_)
         | BrowserReply::Geolocation(_) => Value::Undefined,
     };
     if let Err(t) = vm.call(&cb, Value::Undefined, &[arg]) {

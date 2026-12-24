@@ -75,6 +75,7 @@ fn to_protocol(request: BrowserRequest) -> Option<PageRequest> {
         },
         BrowserRequest::PictureInPicture(v) => PageRequest::PictureInPicture(v),
         BrowserRequest::PictureInPictureState(v) => PageRequest::PictureInPictureState(v),
+        BrowserRequest::Speech(s) => PageRequest::Speech(s),
         BrowserRequest::GamepadEffect(e) => PageRequest::GamepadEffect(e),
         BrowserRequest::Share { title, text, url } => PageRequest::Share { title, text, url },
         BrowserRequest::PickEntries(r) => PageRequest::PickEntries(r),
@@ -186,6 +187,7 @@ impl Renderer {
                     }
                     PageReply::Geolocation(p) => BrowserReply::Geolocation(p),
                     PageReply::PictureInPicture(e) => BrowserReply::PictureInPicture(e),
+                    PageReply::Speech(e) => BrowserReply::Speech(e),
                     PageReply::Entries(r) => BrowserReply::Entries(r),
                     PageReply::WebAuthn(r) => BrowserReply::WebAuthn(r),
                     PageReply::MediaSessionAction {

@@ -104,6 +104,11 @@ pub(crate) fn toggle_mute(tab: u64) -> TabAudio {
     tab_audio(tab)
 }
 
+/// Whether the user muted tab `tab`.
+pub(crate) fn tab_muted(tab: u64) -> bool {
+    with_indicators(|i| i.muted.contains(&tab))
+}
+
 /// Tab `tab`'s indicator now.
 pub(crate) fn tab_audio(tab: u64) -> TabAudio {
     let peak = audio_if_started().map_or(0.0, |a| a.group_peak(tab));

@@ -522,6 +522,9 @@ impl Document {
                 page.install_host_bridge(global);
             }
             page.allow_video_windows(ctx.embedder.video_windows);
+            if ctx.embedder.speech {
+                page.allow_speech();
+            }
             if ctx.hidden {
                 page.start_hidden();
             }

@@ -1586,6 +1586,14 @@ impl Page {
         self.env().state.borrow_mut().video_windows = allow;
     }
 
+    /// The embedder can speak: offers speech synthesis.
+    pub fn allow_speech(&mut self) {
+        self.guard(|vm, _| {
+            rustomium_bindings::speech::allow(vm);
+            Ok(())
+        });
+    }
+
     /// Installs the host bridge (`rustomium_bindings::host_bridge`) under
     /// the global `global` (e.g. `"rustomium"`) in the main window realm.
     /// Call it before feeding markup, so page scripts see it from the

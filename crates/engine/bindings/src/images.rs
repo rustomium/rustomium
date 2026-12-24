@@ -65,6 +65,7 @@ mod tests {
             crate::share::SHARE_PRELUDE,
             crate::animations::ANIMATIONS_PRELUDE,
             crate::typedom::TYPEDOM_PRELUDE,
+            crate::speech::SPEECH_PRELUDE,
         ];
         assert_eq!(IMAGES.len(), sources.len());
         let mut lens: Vec<usize> = IMAGES.iter().map(|(n, _)| *n).collect();

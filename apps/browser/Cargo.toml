@@ -93,6 +93,7 @@ clipboard-win.workspace = true
 # The share sheet for Web Share (src/share.rs).
 # Gamepads that are not XInput devices (src/gamepad/windows.rs).
 # The position for the Geolocation API (src/geolocation.rs).
+# The voices for speech synthesis (src/speech.rs).
 # Screen capture through Windows.Graphics.Capture on Direct3D 11
 # (src/screen_capture/windows.rs; d3d11.dll and dxgi.dll are in every Windows).
 windows = { workspace = true, features = [
@@ -106,7 +107,10 @@ windows = { workspace = true, features = [
     "Graphics_DirectX",
     "Graphics_DirectX_Direct3D11",
     "Media",
+    "Media_Core",
     "Media_Playback",
+    "Media_SpeechSynthesis",
+    "Storage_Streams",
     "Win32_Graphics_Direct3D",
     "Win32_Graphics_Direct3D11",
     "Win32_Graphics_Dxgi",

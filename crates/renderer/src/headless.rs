@@ -119,6 +119,7 @@ pub fn refuse_page_request(request: &PageRequest) -> Option<PageReply> {
         | PageRequest::Gamepads { .. }
         | PageRequest::Geolocation { .. }
         | PageRequest::PictureInPictureState(_)
+        | PageRequest::Speech(_)
         | PageRequest::GamepadEffect(_)
         | PageRequest::WebAuthnCancel => return None,
     })

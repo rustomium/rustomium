@@ -477,6 +477,7 @@ impl WebView {
                         forward_console: self.options.forward_console,
                         host_bridge: self.options.bridge_global.clone(),
                         video_windows: false,
+                        speech: false,
                     }));
                     r.send(ToRenderer::Resize(self.viewport));
                     if let Some(screen) = self.screen {
@@ -864,6 +865,7 @@ impl WebView {
                     | PageRequest::Gamepads { .. }
                     | PageRequest::Geolocation { .. }
                     | PageRequest::PictureInPictureState(_)
+                    | PageRequest::Speech(_)
                     | PageRequest::GamepadEffect(_)
                     | PageRequest::WebAuthnCancel => None,
                 };

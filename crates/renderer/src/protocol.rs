@@ -11,6 +11,7 @@
 //! top-left corner of the document (scroll offset not applied).
 
 pub use rustomium_bindings::pip::PipEvent;
+pub use rustomium_bindings::speech::{SpeechEvent, SpeechRequest, Spoken, Voice};
 use rustomium_ipc::{Validate, ValidationError};
 use serde::{Deserialize, Serialize};
 
@@ -199,6 +200,8 @@ pub struct EmbedderSettings {
     pub host_bridge: Option<String>,
     /// Videos can have a window of their own (Picture-in-Picture).
     pub video_windows: bool,
+    /// Pages can have text spoken (speech synthesis).
+    pub speech: bool,
 }
 
 /// A mouse button, for clicks on content.
@@ -1083,6 +1086,9 @@ pub enum PageRequest {
     PictureInPicture(rustomium_bindings::pip::PipVideo),
     /// The video shown there now (`None`: none any more; not answered).
     PictureInPictureState(Option<rustomium_bindings::pip::PipVideo>),
+    /// Speech synthesis (not answered; [`PageReply::Speech`] says how it
+    /// goes).
+    Speech(rustomium_bindings::speech::SpeechRequest),
     /// A gamepad haptic effect (not answered; played only for the
     /// focused page).
     GamepadEffect(rustomium_bindings::gamepad::GamepadEffect),
@@ -1192,6 +1198,8 @@ pub enum PageReply {
     /// Whether the video has its window, and (request id 0) what happens
     /// to it.
     PictureInPicture(rustomium_bindings::pip::PipEvent),
+    /// (Request id 0.) What happens to the page's speech.
+    Speech(rustomium_bindings::speech::SpeechEvent),
     /// (Request id 0.) The position, or why there is none (for a page that
     /// waits for one: [`PageRequest::Geolocation`]).
     Geolocation(
@@ -2288,6 +2296,7 @@ impl Validate for FromRenderer {
                     | PageRequest::PictureInPictureState(_)
                     | PageRequest::Geolocation { .. } => true,
                     PageRequest::GamepadEffect(e) => e.valid(),
+                    PageRequest::Speech(s) => s.valid(),
                     PageRequest::Share { title, text, url } => {
                         title.len() <= 4096
                             && text.len() <= 256 * 1024

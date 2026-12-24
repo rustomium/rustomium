@@ -34,6 +34,7 @@ mod process;
 mod profile;
 mod screen_capture;
 mod share;
+mod speech;
 mod tab;
 mod taskmgr;
 mod tracing;

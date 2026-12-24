@@ -67,6 +67,7 @@ pub mod reporting;
 pub mod rt;
 pub mod scheduler;
 pub mod share;
+pub mod speech;
 pub mod state;
 pub mod storage;
 pub mod streams;

@@ -401,6 +401,8 @@ pub struct LoopState {
     pub geolocation: std::collections::HashMap<oxide_js::vm::RealmId, bool>,
     /// The video in Picture-in-Picture (see `pip.rs`).
     pub pip: Option<crate::pip::Pip>,
+    /// Speech synthesis (see `speech.rs`).
+    pub speech: crate::speech::SpeechState,
     /// The embedder shows windows for them.
     pub video_windows: bool,
     /// Whether the browser was asked for gamepad snapshots (see

@@ -115,6 +115,24 @@ setTimeout(async () => {\
 });\
 </script>";
 
+const SPEECH: &str = "<!doctype html><title>speech</title>\
+<style>body{margin:0} button{position:absolute;left:20px;top:20px;width:200px;height:30px}</style><button id=b>say</button>\
+<script>\
+const log = [];\
+const say = (text) => {\
+  const u = new SpeechSynthesisUtterance(text);\
+  u.lang = 'en-GB'; u.rate = 20;\
+  for (const t of ['start', 'boundary', 'pause', 'resume', 'end', 'error']) u['on' + t] = (e) => {\
+    log.push(`${t} ${e.utterance.text} ${e.error || e.charIndex + '+' + e.charLength}`);\
+    if (speechSynthesis.pending === false && !speechSynthesis.speaking) document.title = 'said:' + log.join();\
+  };\
+  speechSynthesis.speak(u);\
+};\
+if (!('speechSynthesis' in window)) document.title = 'none';\
+else speechSynthesis.onvoiceschanged = () => { document.title = 'voices:' + speechSynthesis.getVoices().map((v) => v.name + v.lang + v.default); };\
+b.onclick = () => { say('one two'); say('three'); };\
+</script>";
+
 const LOCATION: &str = "<!doctype html><title>location</title>\
 <iframe id=own srcdoc='<p>'></iframe>\
 <iframe id=off allow=\"geolocation 'none'\" srcdoc='<p>'></iframe>\
@@ -257,6 +275,7 @@ fn server() -> (String, Hits) {
                     "/scripted" => ("200 OK", "text/html", "", SCRIPTED.as_bytes().to_vec()),
                     "/perms" => ("200 OK", "text/html", "", PERMS.as_bytes().to_vec()),
                     "/location" => ("200 OK", "text/html", "", LOCATION.as_bytes().to_vec()),
+                    "/speech" => ("200 OK", "text/html", "", SPEECH.as_bytes().to_vec()),
                     "/pip" => ("200 OK", "text/html", "", PIP.as_bytes().to_vec()),
                     "/clipboard" => ("200 OK", "text/html", "", CLIPBOARD.as_bytes().to_vec()),
                     "/popup" => ("200 OK", "text/html", "", POPUP.as_bytes().to_vec()),
@@ -957,4 +976,82 @@ fn videos_have_windows_only_where_the_browser_shows_them() {
         assert_eq!(title_after(&r, &seen, "pip:"), want);
         let _ = r.shutdown();
     }
+}
+
+#[test]
+fn pages_speak_where_the_browser_does() {
+    use rustomium_renderer::protocol::{
+        EmbedderSettings, SpeechEvent, SpeechRequest, Spoken, Voice,
+    };
+    let (base, _) = server();
+    let r = renderer(net());
+    let seen = load(&r, 1, &format!("{base}/speech"));
+    assert_eq!(title_after(&r, &seen, "none"), "none");
+    r.send(ToRenderer::Embedder(EmbedderSettings {
+        speech: true,
+        ..EmbedderSettings::default()
+    }));
+    let next = |r: &RendererHandle| {
+        let msgs = wait_for(
+            r,
+            |m| matches!(m, FromRenderer::PageRequest { request, .. } if matches!(request, PageRequest::Speech(_))),
+        );
+        match msgs.last() {
+            Some(FromRenderer::PageRequest {
+                request: PageRequest::Speech(s),
+                ..
+            }) => s.clone(),
+            _ => unreachable!(),
+        }
+    };
+    let tell = |r: &RendererHandle, e: SpeechEvent| {
+        r.send(ToRenderer::PageReply {
+            id: 0,
+            reply: PageReply::Speech(e),
+        });
+    };
+    let seen = load(&r, 2, &format!("{base}/speech"));
+    assert!(seen.iter().any(|m| matches!(
+        m,
+        FromRenderer::PageRequest {
+            request: PageRequest::Speech(SpeechRequest::Voices),
+            ..
+        }
+    )));
+    let voice = Voice {
+        uri: "v".into(),
+        name: "Voice".into(),
+        lang: "en-GB".into(),
+        default: true,
+    };
+    tell(&r, SpeechEvent::Voices(vec![voice]));
+    assert_eq!(title_starting(&r, "voices:"), "voices:Voiceen-GBtrue");
+    click(&r, 100.0, 35.0);
+    let SpeechRequest::Speak(id, u) = next(&r) else {
+        panic!("nothing said")
+    };
+    assert_eq!(
+        (u.text.as_str(), u.lang.as_str(), u.rate),
+        ("one two", "en-GB", 10.0)
+    );
+    let at = |id, index| Spoken {
+        id,
+        elapsed: 0.5,
+        index,
+    };
+    tell(&r, SpeechEvent::Started(at(id, 0)));
+    tell(&r, SpeechEvent::Boundary(at(id, 4), 3));
+    tell(&r, SpeechEvent::Ended(at(id, 4)));
+    // One at a time.
+    let SpeechRequest::Speak(id, u) = next(&r) else {
+        panic!("nothing said")
+    };
+    assert_eq!(u.text, "three");
+    tell(&r, SpeechEvent::Started(at(id, 0)));
+    tell(&r, SpeechEvent::Ended(at(id, 0)));
+    assert_eq!(
+        title_starting(&r, "said:"),
+        "said:start one two 0+0,boundary one two 4+3,end one two 7+0,start three 0+0,end three 5+0"
+    );
+    let _ = r.shutdown();
 }

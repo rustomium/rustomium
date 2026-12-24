@@ -122,6 +122,8 @@ fn origin_of(url: &str) -> String {
 fn browser_settings() -> rustomium_renderer::protocol::EmbedderSettings {
     rustomium_renderer::protocol::EmbedderSettings {
         video_windows: crate::window::pip::available(),
+        // (Neither has a headless browser.)
+        speech: crate::window::pip::available() && crate::speech::available(),
         ..Default::default()
     }
 }
@@ -1248,6 +1250,12 @@ impl Tab {
                     let allowed = self.frame_may_locate(window);
                     if let Some(waker) = self.waker.clone() {
                         self.watch_position_in(sender, active, allowed, high_accuracy, &waker);
+                    }
+                    return;
+                }
+                if let R::Speech(s) = request {
+                    if let Some(waker) = &self.waker {
+                        crate::speech::request(self.id, sender, s, waker);
                     }
                     return;
                 }

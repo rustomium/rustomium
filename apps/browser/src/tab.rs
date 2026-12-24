@@ -549,6 +549,7 @@ impl Tab {
                             forward_console: false,
                             host_bridge: Some(DEVTOOLS_BRIDGE.to_owned()),
                             video_windows: false,
+                            speech: false,
                         }));
                     }
                     // Cross-process messaging with the site's other

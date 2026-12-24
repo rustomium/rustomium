@@ -971,6 +971,7 @@ fn discard_window(vm: &mut Vm, w: &WindowInfo, detached: bool) {
     crate::wakelock::discard_realm(vm, w.realm);
     crate::geolocation::discard_realm(vm, w.realm);
     crate::pip::discard_realm(vm, w.realm);
+    crate::speech::discard_realm(vm, w.realm);
     // Its recordings end.
     crate::mediajobs::discard_realm(vm, w.realm);
     let env = env(vm);
