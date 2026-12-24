@@ -507,7 +507,9 @@ impl Tab {
             // Frames of the previous renderer's document go with it.
             self.retire_all_frames();
             self.main_frame = None;
-            if let Some(r) = self.unpark(&lock) {
+            let parked = self.unpark(&lock);
+            self.limit_parked();
+            if let Some(r) = parked {
                 self.show_renderer(r);
                 return self.renderer.as_ref();
             }

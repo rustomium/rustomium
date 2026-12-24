@@ -91,9 +91,13 @@ impl Tab {
             since: Instant::now(),
             answered: false,
         });
-        if self.parked.len() > MAX_PARKED {
-            let first = self.parked.remove(0);
-            drop_parked(first);
+    }
+
+    /// Ends the renderers parked first, above the limit (once the one the
+    /// tab goes to is taken).
+    pub(super) fn limit_parked(&mut self) {
+        while self.parked.len() > MAX_PARKED {
+            drop_parked(self.parked.remove(0));
         }
     }
 

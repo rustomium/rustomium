@@ -684,3 +684,35 @@ fn a_kept_page_whose_renderer_is_gone_is_loaded() {
     drive(&mut tab, |t, tab| t == "keep" && !tab.loading);
     assert_eq!(requests(&log, "/keep"), 2);
 }
+
+/// The renderers parked first give way, but never the one gone back to.
+#[test]
+fn few_renderers_are_parked() {
+    let (base, log) = server();
+    let mut tab = tab();
+    let port = base.rsplit(':').next().expect("a port").to_owned();
+    // Sites of their own at the same server.
+    let site = |i: usize| match i {
+        0 => base.clone(),
+        i => format!("http://s{i}.localhost:{port}"),
+    };
+    for i in 0..6 {
+        load(
+            &mut tab,
+            &format!("{}/keep/plain?{i}", site(i)),
+            "kept plain",
+        );
+    }
+    assert_eq!(tab.parked_renderers().count(), 4);
+    assert_eq!(requests(&log, "/keep/plain"), 6);
+    for i in (1..5).rev() {
+        tab.back(0.0);
+        let url = format!("{}/keep/plain?{i}", site(i));
+        drive(&mut tab, |_, tab| tab.url == url && !tab.loading);
+        assert_eq!(requests(&log, "/keep/plain"), 6, "site {i}");
+        assert_eq!(tab.parked_renderers().count(), 4);
+    }
+    tab.back(0.0);
+    drive(&mut tab, |_, tab| tab.url.ends_with("?0") && !tab.loading);
+    assert_eq!(requests(&log, "/keep/plain"), 7);
+}
