@@ -21,6 +21,7 @@ use crate::config::NetConfig;
 use crate::error::NetError;
 use crate::headers::{Headers, is_valid_header_name, is_valid_header_value};
 pub use crate::http_cache::{CacheMode, CachedResponse};
+use crate::metadata::{Initiator, Purpose};
 use crate::site_lock::SiteLock;
 
 /// Longest URL accepted (the same 2 MiB limit Chromium uses).
@@ -195,6 +196,12 @@ pub struct FetchRequest {
     /// Content Security Policy).
     #[serde(default)]
     pub csp: Option<Box<rustomium_csp::Guard>>,
+    /// Who started it, for navigations (others have [`FetchRequest::origin`]).
+    #[serde(default)]
+    pub initiator: Initiator,
+    /// What it is for, where the destination does not say.
+    #[serde(default)]
+    pub purpose: Option<Purpose>,
 }
 
 impl FetchRequest {
@@ -218,10 +225,12 @@ impl FetchRequest {
             long_lived: false,
             signed_by: Vec::new(),
             csp: None,
+            initiator: Initiator::default(),
+            purpose: None,
         }
     }
 
-    /// A navigation request for `url`.
+    /// A navigation request for `url`, started by the user.
     pub fn navigate(url: impl Into<String>) -> FetchRequest {
         FetchRequest {
             destination: Destination::Document,
@@ -1061,6 +1070,7 @@ impl Validate for FetchRequest {
             check(c <= MAX_CREDIT, "credit too large")?;
         }
         check(self.signed_by.len() <= MAX_KEYS, "too many public keys")?;
+        self.initiator.validate()?;
         // https://fetch.spec.whatwg.org/#dom-request (step 30).
         check(
             self.cache != CacheMode::OnlyIfCached || self.mode == RequestMode::SameOrigin,

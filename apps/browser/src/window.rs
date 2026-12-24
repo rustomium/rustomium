@@ -1209,8 +1209,11 @@ impl App {
                     // A page-opened tab starts with a copy of the opener's
                     // session storage.
                     crate::profile::clone_session(from, id);
+                    let opener = state.tabs.iter_mut().find(|t| t.id == from);
+                    let by = opener.and_then(|t| t.take_started_by(&url));
                     let mut tab = Tab::new(id, net, waker.clone(), renderer_options, viewport);
                     tab.set_partition(partition);
+                    tab.set_started_by(&url, by);
                     tab.set_hidden(!activate);
                     tab.navigate(&url, NavAction::Push, 0.0);
                     state.tabs.push(tab);

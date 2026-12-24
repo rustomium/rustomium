@@ -483,6 +483,8 @@ struct Renderer {
     /// What the redirects of the next navigation are checked against, if it
     /// is to this URL.
     navigation_guard: Option<(String, Box<rustomium_csp::Guard>)>,
+    /// Who started the next navigation, if the browser said.
+    initiator: Option<rustomium_net::Initiator>,
     /// The tab's history before the navigation under way (`history.rs`).
     session: Option<crate::protocol::SessionHistory>,
     /// See `unload.rs`.
@@ -618,6 +620,7 @@ impl Renderer {
         Renderer {
             internal_html: None,
             navigation_guard: None,
+            initiator: None,
             session: None,
             leaving_state: unload::Leaving::default(),
             out,
@@ -1037,6 +1040,7 @@ impl Renderer {
             ToRenderer::NavigationGuard { url, csp } => {
                 self.navigation_guard = Some((url, csp));
             }
+            ToRenderer::NavigationInitiator(i) => self.initiator = Some(i),
             ToRenderer::BeforeUnload => self.before_unload(),
             ToRenderer::DropKept => self.drop_kept(0),
             ToRenderer::Park(h) => self.park(&h),
@@ -2251,6 +2255,7 @@ impl Renderer {
     /// content type (POST request).
     fn navigate_with(&mut self, id: NavigationId, url: &str, post: Option<(Vec<u8>, String)>) {
         let submission = self.navigation_guard.take().filter(|(u, _)| u == url);
+        let initiator = self.initiator.take();
         let Ok(url) = Url::parse(url) else {
             return;
         };
@@ -2340,11 +2345,20 @@ impl Renderer {
             let mut request = FetchRequest::navigate(url.href())
                 .with_cache(self.features.next_cache.unwrap_or_default())
                 .with_csp(guard.or(submission.map(|(_, csp)| csp)));
-            // A frame's navigations: the embedding page is the referrer.
-            if let Some(c) = &self.oopif.context
-                && !c.referrer.is_empty()
-            {
-                request.referrer = Some(c.referrer.clone());
+            // A frame's navigations: the embedding page is the referrer, and
+            // started them unless the browser said otherwise.
+            if let Some(c) = &self.oopif.context {
+                if !c.referrer.is_empty() {
+                    request.referrer = Some(c.referrer.clone());
+                }
+                request.purpose = Some(rustomium_net::Purpose::Iframe);
+                request.initiator = rustomium_net::Initiator {
+                    origin: Some(c.ancestors.first().map_or("null", String::as_str).into()),
+                    user: false,
+                };
+            }
+            if let Some(i) = initiator {
+                request.initiator = i;
             }
             match post {
                 Some((body, content_type)) => request

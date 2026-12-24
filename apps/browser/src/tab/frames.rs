@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use rustomium_gfx::{Point, Rect};
-use rustomium_net::SiteLock;
+use rustomium_net::{Initiator, SiteLock};
 use rustomium_renderer::protocol::{CrossMessage, FrameContext, PageReply, ReplicatedFrame};
 use rustomium_renderer::{
     ClickModifiers, Disposition, Frame, FromRenderer, LoadState, MouseButton, NavigationId,
@@ -380,7 +380,7 @@ impl Tab {
             activated_at: None,
             ever_activated: false,
         });
-        if !self.start_frame(frame, lock, &url) {
+        if !self.start_frame(frame, lock, &url, None) {
             // No process: the embedder keeps the frame after all.
             self.frames.retain(|f| f.node.window != frame);
             self.send_to(sender, ToRenderer::RemoteFrameRefused { frame });
@@ -391,7 +391,14 @@ impl Tab {
 
     /// Starts (or restarts) the process of frame `window` for `lock` and
     /// navigates it to `url`. Returns whether a process runs.
-    fn start_frame(&mut self, window: u64, lock: SiteLock, url: &str) -> bool {
+    /// `by`: who started that, if not the page the frame is in.
+    fn start_frame(
+        &mut self,
+        window: u64,
+        lock: SiteLock,
+        url: &str,
+        by: Option<Initiator>,
+    ) -> bool {
         let top_lock = self
             .renderer
             .as_ref()
@@ -485,6 +492,9 @@ impl Tab {
         r.send(ToRenderer::Permissions(Vec::new()));
         let id = NavigationId(f.next_nav);
         f.next_nav += 1;
+        if let Some(by) = by {
+            r.send(ToRenderer::NavigationInitiator(by));
+        }
         r.send(ToRenderer::Navigate {
             id,
             url: url.to_owned(),
@@ -568,7 +578,7 @@ impl Tab {
                 .map(|f| (f.node.window, f.lock.clone(), f.url.clone()))
                 .collect();
             for (window, lock, url) in again {
-                if !self.start_frame(window, lock, &url)
+                if !self.start_frame(window, lock, &url, None)
                     && let Some(f) = self.frame_mut(window)
                 {
                     f.crashed = true;
@@ -601,7 +611,8 @@ impl Tab {
     /// Navigates frame `window` to `url` (its embedder changed its `src`,
     /// or the frame navigated itself): in its process if the site stays,
     /// back in its embedder for the embedder's site, else in a new process.
-    fn navigate_frame(&mut self, window: u64, url: &str) {
+    /// `by`: who started that, if not the page the frame is in.
+    fn navigate_frame(&mut self, window: u64, url: &str, by: Option<Initiator>) {
         if tracing() {
             eprintln!("rustomium oopif: frame {window:#x} navigates to {url}");
         }
@@ -657,6 +668,9 @@ impl Tab {
                 f.next_nav += 1;
                 f.url = url.to_owned();
                 if let Some(r) = &f.renderer {
+                    if let Some(by) = by {
+                        r.send(ToRenderer::NavigationInitiator(by));
+                    }
                     r.send(ToRenderer::Navigate {
                         id,
                         url: url.to_owned(),
@@ -686,7 +700,7 @@ impl Tab {
             FRAME_PROCESSES.fetch_sub(1, Ordering::Relaxed);
             retire(r);
         }
-        if !self.start_frame(window, lock, url)
+        if !self.start_frame(window, lock, url, by)
             && let Some(f) = self.frame_mut(window)
         {
             f.crashed = true;
@@ -755,6 +769,15 @@ impl Tab {
         Ok(())
     }
 
+    /// Frame `window` as the one who starts a navigation.
+    fn frame_starts(&self, window: u64) -> Option<Initiator> {
+        let f = self.frames.iter().find(|f| f.node.window == window)?;
+        let user = f
+            .activated_at
+            .is_some_and(|t| t.elapsed() < super::USER_ACTIVATION);
+        Some(Initiator::document(&f.url, user))
+    }
+
     /// `NavigateWindow` from renderer `sender`. `Err`: it lied.
     fn navigate_window(
         &mut self,
@@ -796,11 +819,16 @@ impl Tab {
                 }
             }
             if allowed_page_navigation(&self.url, &url) {
+                let frame = self.frames.iter().find(|f| f.renderer_id() == Some(sender));
+                let by = frame
+                    .map(|f| f.node.window)
+                    .and_then(|w| self.frame_starts(w));
+                self.set_started_by(&url, by);
                 out.push(TabUpdate::Navigate(url, replace));
             }
             return Ok(());
         }
-        self.navigate_frame(target, &url);
+        self.navigate_frame(target, &url, None);
         Ok(())
     }
 
@@ -983,7 +1011,9 @@ impl Tab {
                     f.url = url.clone();
                     f.node.origin = origin_of(&url);
                     if moved {
-                        self.navigate_frame(window, &url);
+                        // (A redirect to another site.)
+                        let by = Initiator::document("", false);
+                        self.navigate_frame(window, &url, Some(by));
                         return;
                     }
                 }
@@ -1045,12 +1075,18 @@ impl Tab {
             }
             // The frame navigates itself.
             FromRenderer::Navigate { url, .. } | FromRenderer::NavigatePost { url, .. } => {
-                self.navigate_frame(window, &url);
+                let by = self.frame_starts(window);
+                self.navigate_frame(window, &url, by);
             }
             FromRenderer::OpenUrl { url, disposition } => match disposition {
-                Disposition::CurrentTab => self.navigate_frame(window, &url),
+                Disposition::CurrentTab => {
+                    let by = self.frame_starts(window);
+                    self.navigate_frame(window, &url, by);
+                }
                 _ => {
                     if allowed_page_navigation(&self.url, &url) {
+                        let by = self.frame_starts(window);
+                        self.set_started_by(&url, by);
                         out.push(TabUpdate::Open(url, disposition));
                     }
                 }

@@ -42,6 +42,17 @@ fn handle(req: &Request<hyper::body::Incoming>, port: u16, counters: &Counters) 
     let body = |s: String| Full::new(Bytes::from(s));
     match req.uri().path() {
         "/plain" => b.body(body(format!("plain origin={origin}"))).unwrap(),
+        "/metadata" => b
+            .header("access-control-allow-origin", "*")
+            .header("access-control-allow-headers", "X-Token")
+            .body(body(metadata(req)))
+            .unwrap(),
+        "/to-metadata" => Response::builder()
+            .status(302)
+            .header("access-control-allow-origin", "*")
+            .header("location", format!("http://localhost:{port}/metadata"))
+            .body(Full::new(Bytes::new()))
+            .unwrap(),
         "/star" => b
             .header("access-control-allow-origin", "*")
             .header("access-control-expose-headers", "X-Exposed")
@@ -146,6 +157,16 @@ fn handle(req: &Request<hyper::body::Incoming>, port: u16, counters: &Counters) 
     }
 }
 
+/// The request's `Sec-Fetch-*` headers.
+fn metadata(req: &Request<hyper::body::Incoming>) -> String {
+    ["site", "mode", "user", "dest"]
+        .map(|k| {
+            let v = req.headers().get(format!("sec-fetch-{k}"));
+            v.map_or("-", |v| v.to_str().unwrap_or("?")).to_owned()
+        })
+        .join(" ")
+}
+
 fn server() -> (SocketAddr, Arc<Counters>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
@@ -225,6 +246,32 @@ fn simple_requests_are_checked_and_filtered() {
         .expect("allowed");
     assert_eq!(r.text(), "compressed cors body");
     assert_eq!(r.headers.get("content-encoding"), None);
+}
+
+/// `Sec-Fetch-*` on the way through redirects; a page's own are refused.
+#[test]
+fn requests_say_where_they_come_from() {
+    let (addr, _) = server();
+    let c = client();
+    let (here, hop) = (
+        format!("http://{addr}/metadata"),
+        format!("http://{addr}/to-metadata"),
+    );
+    let text = |r: FetchRequest| c.fetch(r).expect("allowed").text();
+    assert_eq!(
+        text(FetchRequest::navigate(&*hop)),
+        "none navigate ?1 document"
+    );
+    assert_eq!(text(cors(here.clone())), "cross-site cors - empty");
+    let own = |url: &str| cors(url.to_owned()).with_origin(format!("http://{addr}"));
+    assert_eq!(text(own(&here)), "same-origin cors - empty");
+    assert_eq!(text(own(&hop)), "cross-site cors - empty");
+    let script = own(&here)
+        .with_mode(RequestMode::NoCors)
+        .with_destination(Destination::Script);
+    assert_eq!(text(script), "same-origin no-cors - script");
+    let forged = own(&here).with_header("Sec-Fetch-Site", "none");
+    assert!(c.fetch(forged).is_err());
 }
 
 #[test]

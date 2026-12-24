@@ -55,6 +55,7 @@ mod http;
 pub mod http_cache;
 #[cfg(feature = "http")]
 mod loopback;
+pub mod metadata;
 pub mod mime;
 #[cfg(feature = "http")]
 mod orb;
@@ -81,6 +82,7 @@ pub use error::NetError;
 pub use fetch::{IMAGE_ACCEPT, MAX_REDIRECTS};
 pub use headers::Headers;
 pub use http_cache::{CacheMode, CachedResponse};
+pub use metadata::{Initiator, Purpose};
 pub use mime::MimeType;
 pub use protocol::{
     ConnectionId, ConnectionTraffic, CredentialsMode, Destination, FetchRequest, FromNetwork,

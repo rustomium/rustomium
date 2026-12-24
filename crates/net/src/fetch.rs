@@ -40,6 +40,8 @@ use crate::http::{classify, request_uri};
 #[cfg(feature = "http")]
 use crate::http_cache::{self, CacheMode};
 #[cfg(feature = "http")]
+use crate::metadata;
+#[cfg(feature = "http")]
 use crate::orb;
 #[cfg(feature = "http")]
 use crate::protocol::{CredentialsMode, RedirectMode};
@@ -307,6 +309,7 @@ fn build_request(
     cors_origin: Option<&str>,
     lock: Option<&BoundLock>,
     authorization: Option<&str>,
+    fetch_metadata: &[(&str, &str)],
 ) -> Result<http::Request<Full<Bytes>>, NetError> {
     let invalid = |e: &dyn std::fmt::Display| NetError::InvalidRequest(e.to_string());
     let method = http::Method::from_bytes(request.method.as_bytes()).map_err(|e| invalid(&e))?;
@@ -347,6 +350,9 @@ fn build_request(
     }
     if let Some(wanted) = signature::accept_signature(&request.signed_by) {
         set_default("accept-signature", &wanted);
+    }
+    for (name, value) in fetch_metadata {
+        headers.set(name, value.as_bytes());
     }
     headers.set("accept-encoding", ACCEPT_ENCODING);
     if let Some(referrer) = &request.referrer {
@@ -403,6 +409,7 @@ async fn preflight(
     ctx: &FetchContext,
     client: &HttpClient,
     request: &FetchRequest,
+    urls: &[Url],
     url: &Url,
     origin: &str,
     deadline: tokio::time::Instant,
@@ -426,7 +433,15 @@ async fn preflight(
         return Ok(());
     }
     let pre = cors::preflight_request(request, url, origin);
-    let http_request = build_request(ctx, &pre, url, Some(origin), None, None)?;
+    let http_request = build_request(
+        ctx,
+        &pre,
+        url,
+        Some(origin),
+        None,
+        None,
+        &metadata::headers(request, urls),
+    )?;
     let response = tokio::time::timeout_at(deadline, client.request(http_request))
         .await
         .map_err(|_| NetError::Timeout)?
@@ -457,6 +472,7 @@ async fn preflight(
 fn effective_request_header(
     ctx: &FetchContext,
     request: &FetchRequest,
+    urls: &[Url],
     name: &str,
 ) -> Option<String> {
     if let Some(v) = request.headers.get_combined(name) {
@@ -468,6 +484,10 @@ fn effective_request_header(
         "accept-language" => Some(ctx.config.accept_language.clone()),
         "accept-encoding" => Some(ACCEPT_ENCODING.to_owned()),
         "accept-signature" => signature::accept_signature(&request.signed_by),
+        n if n.starts_with("sec-fetch-") => metadata::headers(request, urls)
+            .into_iter()
+            .find(|(k, _)| *k == n)
+            .map(|(_, v)| v.to_owned()),
         _ => None,
     }
 }
@@ -563,7 +583,9 @@ async fn http_fetch(
     {
         stored = ctx.http_cache.lookup(key).await.filter(|e| {
             e.url == url.without_fragment().href()
-                && http_cache::vary_matches(e, &|n| effective_request_header(ctx, &request, n))
+                && http_cache::vary_matches(e, &|n| {
+                    effective_request_header(ctx, &request, std::slice::from_ref(&url), n)
+                })
         });
     }
     let now = http_cache::now_ms();
@@ -641,7 +663,7 @@ async fn http_fetch(
         if let Some(origin) = &cors_origin
             && cors::needs_preflight(&request)
         {
-            preflight(ctx, client, &request, &current, origin, deadline).await?;
+            preflight(ctx, client, &request, &url_list, &current, origin, deadline).await?;
         }
         let auth_applies = credentials_apply(&request, &current, lock)
             && !request.headers.contains("authorization")
@@ -669,6 +691,7 @@ async fn http_fetch(
             cors_origin.as_deref(),
             lock,
             authorization.as_deref(),
+            &metadata::headers(&request, &url_list),
         )?;
         {
             let mut sent = Headers::new();
@@ -890,7 +913,7 @@ async fn http_fetch(
             vary: http_cache::vary_names(&headers)
                 .into_iter()
                 .map(|n| {
-                    let v = effective_request_header(ctx, &request, &n);
+                    let v = effective_request_header(ctx, &request, &url_list, &n);
                     (n, v)
                 })
                 .collect(),

@@ -884,6 +884,9 @@ mod connection {
         }
         headers.append("user-agent", ctx.config.user_agent.as_bytes());
         headers.append("accept-language", ctx.config.accept_language.as_bytes());
+        for (name, value) in crate::metadata::websocket_headers(request.origin.as_deref(), &url) {
+            headers.append(name, value.as_bytes());
+        }
         headers.append("pragma", b"no-cache");
         headers.append("cache-control", b"no-cache");
         // Credentials mode "include", within the lock's first-party rule.

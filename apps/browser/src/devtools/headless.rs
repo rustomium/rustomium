@@ -61,7 +61,7 @@ struct Headless {
 }
 
 impl Headless {
-    fn new_tab(&mut self, url: &str) -> Option<u64> {
+    fn new_tab(&mut self, url: &str, by: Option<rustomium_net::Initiator>) -> Option<u64> {
         let net = self.net()?;
         self.next_id += 1;
         let id = self.next_id;
@@ -72,6 +72,7 @@ impl Headless {
             self.renderer,
             self.viewport,
         );
+        tab.set_started_by(url, by);
         tab.navigate(url, NavAction::Push, 0.0);
         self.tabs.push(tab);
         if self.auto_devtools {
@@ -118,7 +119,10 @@ impl Headless {
                         let scroll = tab.scroll().1;
                         tab.navigate(&url, NavAction::Replace, scroll);
                     }
-                    TabUpdate::Open(url, _) => opens.push(url),
+                    TabUpdate::Open(url, _) => {
+                        let by = tab.take_started_by(&url);
+                        opens.push((url, by));
+                    }
                     TabUpdate::Reload => {
                         let scroll = tab.scroll().1;
                         tab.reload(scroll);
@@ -175,8 +179,8 @@ impl Headless {
                 }
             }
         }
-        for url in opens {
-            self.new_tab(&url);
+        for (url, by) in opens {
+            self.new_tab(&url, by);
         }
     }
 }
@@ -195,7 +199,7 @@ impl Browser for Headless {
     }
 
     fn create_tab(&mut self, url: &str, _background: bool) -> Option<u64> {
-        self.new_tab(url)
+        self.new_tab(url, None)
     }
 
     fn close_tab(&mut self, id: u64) -> bool {
@@ -303,7 +307,7 @@ pub(crate) fn run(options: HeadlessOptions) -> ExitCode {
         devtools_inbox: Vec::new(),
     };
     let url = options.url.as_deref().unwrap_or("about:blank");
-    if browser.new_tab(url).is_none() {
+    if browser.new_tab(url, None).is_none() {
         return ExitCode::FAILURE;
     }
     // The first target is listed before clients are told where to connect.

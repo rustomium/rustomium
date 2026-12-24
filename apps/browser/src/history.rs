@@ -24,6 +24,8 @@ pub(crate) struct Entry {
     /// What that document said of it (its state and so on), for the
     /// documents loaded later. Not saved with the session.
     pub(crate) data: Option<String>,
+    /// Who started the navigation to it: loading it again says the same.
+    pub(crate) initiator: rustomium_net::Initiator,
 }
 
 impl Entry {

@@ -25,7 +25,7 @@ use rustomium_dom::{Dom, DomChange, Namespace, NodeData, NodeId, OwnedDomSink};
 use rustomium_gfx::Image;
 use rustomium_html_parser::{HtmlParser, TreeBuilderOptions};
 use rustomium_layout::Size;
-use rustomium_net::{Destination, FetchRequest, NetClient};
+use rustomium_net::{Destination, FetchRequest, Initiator, NetClient, Purpose};
 use rustomium_script::{FetchId, Page, PageOptions};
 use rustomium_style::computed::{ColorScheme, Device};
 use rustomium_style::media::{MediaContext, MediaQueryList};
@@ -1415,6 +1415,8 @@ impl Document {
                 Some(format!("{}/", doc_origin.ascii_serialization()))
             };
         }
+        request.initiator = Initiator::document(&self.url.href(), false);
+        request.purpose = Some(Purpose::Iframe);
         Some(request.with_csp(csp))
     }
 

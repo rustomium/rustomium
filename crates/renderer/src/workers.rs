@@ -37,7 +37,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use rustomium_bindings::workers::{
     Cluster, ScriptDestination, ScriptRequest, ScriptResponse, WorkerEnvironment,
 };
-use rustomium_net::{CredentialsMode, Destination, FetchRequest, NetClient, RequestMode};
+use rustomium_net::{CredentialsMode, Destination, FetchRequest, NetClient, Purpose, RequestMode};
 use rustomium_script::{NetRequest, NetResponse, Page};
 use rustomium_storage::protocol::Call;
 use rustomium_storage::{StorageBackend, StorageClient};
@@ -160,6 +160,13 @@ impl WorkerEnvironment for RendererWorkerEnvironment {
                     | ScriptDestination::Text
                     | ScriptDestination::AudioWorklet => RequestMode::Cors,
                     _ => RequestMode::SameOrigin,
+                };
+                r.purpose = match request.destination {
+                    ScriptDestination::Worker => Some(Purpose::Worker),
+                    ScriptDestination::SharedWorker => Some(Purpose::SharedWorker),
+                    ScriptDestination::ServiceWorker => Some(Purpose::ServiceWorker),
+                    ScriptDestination::AudioWorklet => Some(Purpose::AudioWorklet),
+                    _ => None,
                 };
                 r.credentials = match request.credentials.as_str() {
                     "omit" => CredentialsMode::Omit,

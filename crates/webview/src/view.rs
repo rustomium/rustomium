@@ -11,7 +11,7 @@ use rustomium_gfx::{
     WheelOutcome,
 };
 use rustomium_ipc::ThreadLauncher;
-use rustomium_net::SiteLock;
+use rustomium_net::{Initiator, SiteLock};
 use rustomium_renderer::protocol::EditCommand;
 use rustomium_renderer::{
     Disposition, EmbedderSettings, Frame, FromRenderer, LoadState as RLoadState, NavigationId,
@@ -128,6 +128,8 @@ pub struct WebView {
     /// What the redirects of the next navigation are checked against, if
     /// it is to this URL (a page's policy on its form submissions).
     navigation_guard: Option<(String, Box<rustomium_csp::Guard>)>,
+    /// The page starts the navigation that comes next.
+    initiator: Option<Initiator>,
     redirect_swaps: u8,
     cpu: Option<CpuRenderer>,
     #[cfg(feature = "gpu")]
@@ -251,6 +253,7 @@ impl WebView {
             replies_rx,
             post: None,
             navigation_guard: None,
+            initiator: None,
             redirect_swaps: 0,
             cpu: None,
             #[cfg(feature = "gpu")]
@@ -420,7 +423,9 @@ impl WebView {
             },
         };
         let guard = self.navigation_guard.take().filter(|(u, _)| *u == url);
+        let initiator = self.initiator.take().unwrap_or_default();
         if let Some(r) = self.renderer_for(&url) {
+            r.send(ToRenderer::NavigationInitiator(initiator));
             if let Some((url, csp)) = guard {
                 r.send(ToRenderer::NavigationGuard { url, csp });
             }
@@ -664,6 +669,7 @@ impl WebView {
                 Disposition::CurrentTab => {
                     if self.page_navigation(&url, NavigationKind::Link) {
                         let scroll = self.scroll.1;
+                        self.initiator = Some(Initiator::document(&self.url, true));
                         self.navigate(url, None, NavAction::Push, scroll);
                     }
                 }
@@ -687,6 +693,7 @@ impl WebView {
                         NavAction::Push
                     };
                     let scroll = self.scroll.1;
+                    self.initiator = Some(Initiator::document(&self.url, false));
                     self.navigate(url, None, action, scroll);
                 }
             }
@@ -697,6 +704,7 @@ impl WebView {
             } => {
                 if self.page_navigation(&url, NavigationKind::FormSubmission) {
                     self.post = Some((body, content_type));
+                    self.initiator = Some(Initiator::document(&self.url, false));
                     let scroll = self.scroll.1;
                     self.navigate(url, None, NavAction::Push, scroll);
                 }

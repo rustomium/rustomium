@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use rustomium_net::{NetClient, SiteLock};
+use rustomium_net::{Initiator, NetClient, SiteLock};
 use rustomium_renderer::{
     ClickModifiers, Disposition, Frame, FromRenderer, LoadState, MouseButton, NavigationId,
     PageCursor, RendererHandle, RendererOptions, ScreenInfo, ToRenderer, Viewport, Waker,
@@ -24,6 +24,8 @@ pub(crate) use frames::tracing as oopif_tracing;
 pub(crate) use printing::{PrintPage, Printed};
 #[cfg(test)]
 mod lifecycle_tests;
+#[cfg(test)]
+mod metadata_tests;
 #[cfg(test)]
 mod oopif_tests;
 
@@ -276,6 +278,11 @@ pub(crate) struct Tab {
     /// What the redirects of the next navigation are checked against, if
     /// it is to this URL (a page's policy on its form submissions).
     navigation_guard: Option<(String, Box<rustomium_csp::Guard>)>,
+    /// Who starts the navigation to this URL that comes next, if not the
+    /// user.
+    started_by: Option<(String, Initiator)>,
+    /// Who started the last navigation.
+    initiator: Initiator,
     /// Renderer swaps after cross-site redirects in the current navigation
     /// (bounded, so sites redirecting to each other cannot loop forever).
     redirect_swaps: u8,
@@ -420,6 +427,8 @@ impl Tab {
             last_scroll: (0.0, 0.0),
             post: None,
             navigation_guard: None,
+            started_by: None,
+            initiator: Initiator::default(),
             redirect_swaps: 0,
             renderer_starts: 0,
             bypass_reload: false,
@@ -695,15 +704,49 @@ impl Tab {
             NavAction::Reload => HistoryStep::Reload,
             NavAction::GoTo(i) => HistoryStep::Traverse(i as u32),
         };
+        let again = match action {
+            NavAction::GoTo(i) => self.history.get(i),
+            NavAction::Reload => self.history.current(),
+            NavAction::Push | NavAction::Replace => None,
+        };
+        let again = again.map(|e| e.initiator.clone());
+        self.initiator = (self.take_started_by(url)).or(again).unwrap_or_default();
+        let initiator = self.initiator.clone();
         let history = self.history.for_navigation(url, step);
         let guard = self.navigation_guard.take().filter(|(u, _)| *u == url);
         if let Some(r) = self.renderer_for(url, step) {
             r.send(ToRenderer::SessionHistory(history));
+            r.send(ToRenderer::NavigationInitiator(initiator));
             if let Some((url, csp)) = guard {
                 r.send(ToRenderer::NavigationGuard { url, csp });
             }
             r.send(msg);
         }
+    }
+
+    /// The document at `from` starts a navigation to `url`, in this tab or
+    /// (see [`Tab::take_started_by`]) in another. The browser's own pages
+    /// are its interface: there it is the user.
+    fn page_starts(&mut self, from: &str, url: &str, user: bool) {
+        self.started_by = (!from.starts_with("rustomium:"))
+            .then(|| (url.to_owned(), Initiator::document(from, user)));
+    }
+
+    /// The tab's page starts a navigation to `url`.
+    fn main_page_starts(&mut self, url: &str) {
+        let from = self.url.clone();
+        self.page_starts(&from, url, self.user_activation());
+    }
+
+    /// Who starts the navigation to `url` that comes next, if a page.
+    pub(crate) fn take_started_by(&mut self, url: &str) -> Option<Initiator> {
+        let (to, by) = self.started_by.take()?;
+        (to == url).then_some(by)
+    }
+
+    /// The next navigation, to `url`, is started `by` a page of another tab.
+    pub(crate) fn set_started_by(&mut self, url: &str, by: Option<Initiator>) {
+        self.started_by = by.map(|by| (url.to_owned(), by));
     }
 
     /// Has the renderer forget the documents it keeps for Back and Forward
@@ -1241,6 +1284,7 @@ impl Tab {
                     self.pending = None;
                     let scroll = self.last_scroll.1;
                     let swaps = self.redirect_swaps + 1;
+                    self.started_by = Some((url.clone(), self.initiator.clone().redirected()));
                     self.navigate(&url, action, scroll);
                     self.redirect_swaps = swaps;
                     return;
@@ -1278,6 +1322,9 @@ impl Tab {
                     }
                 });
                 if !same_doc {
+                    if let Some(e) = self.history.current_mut() {
+                        e.initiator = self.initiator.clone();
+                    }
                     self.forget_parked_sites();
                     if std::mem::take(&mut self.leaving.may_ask) {
                         out.push(TabUpdate::AsksBeforeClosing(false));
@@ -1414,6 +1461,7 @@ impl Tab {
             FromRenderer::FocusScroller(id) => out.push(TabUpdate::FocusScroller(id)),
             FromRenderer::OpenUrl { url, disposition } => {
                 if !self.frontend && allowed_page_navigation(&self.url, &url) {
+                    self.main_page_starts(&url);
                     out.push(TabUpdate::Open(url, disposition));
                 }
             }
@@ -1422,6 +1470,7 @@ impl Tab {
             }
             FromRenderer::Navigate { url, replace } => {
                 if !self.frontend && allowed_page_navigation(&self.url, &url) {
+                    self.main_page_starts(&url);
                     out.push(TabUpdate::Navigate(url, replace));
                 }
             }
@@ -1432,6 +1481,7 @@ impl Tab {
             } => {
                 if !self.frontend && allowed_page_navigation(&self.url, &url) {
                     self.post = Some((body, content_type));
+                    self.main_page_starts(&url);
                     out.push(TabUpdate::Navigate(url, false));
                 }
             }

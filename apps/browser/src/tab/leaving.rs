@@ -23,6 +23,7 @@ enum Then {
         scroll_y: f32,
         post: Option<(Vec<u8>, String)>,
         guard: Option<(String, Box<rustomium_csp::Guard>)>,
+        started_by: Option<(String, rustomium_net::Initiator)>,
         bypass_reload: bool,
     },
     /// The tab, or its window, closes.
@@ -84,6 +85,7 @@ impl Tab {
             scroll_y,
             post: self.post.take(),
             guard: self.navigation_guard.take(),
+            started_by: self.started_by.take(),
             bypass_reload: self.bypass_reload,
         };
         self.ask_page(then);
@@ -132,10 +134,12 @@ impl Tab {
                 scroll_y,
                 post,
                 guard,
+                started_by,
                 bypass_reload,
             }) => {
                 self.post = post;
                 self.navigation_guard = guard;
+                self.started_by = started_by;
                 self.bypass_reload = bypass_reload;
                 self.leaving.confirmed = true;
                 self.navigate(&url, action, scroll_y);

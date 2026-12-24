@@ -471,6 +471,9 @@ pub enum ToRenderer {
         /// The checks.
         csp: Box<rustomium_csp::Guard>,
     },
+    /// Who started the next navigation (not said: the user, or for a frame
+    /// the page it is in).
+    NavigationInitiator(rustomium_net::Initiator),
     /// Load `url` with a POST request (a form submission the renderer asked
     /// for with [`FromRenderer::NavigatePost`]).
     NavigatePost {
@@ -2326,6 +2329,7 @@ impl ToRenderer {
             ToRenderer::FrameAck { .. } => "FrameAck",
             ToRenderer::Navigate { .. } => "Navigate",
             ToRenderer::NavigationGuard { .. } => "NavigationGuard",
+            ToRenderer::NavigationInitiator(_) => "NavigationInitiator",
             ToRenderer::SessionHistory(_) => "SessionHistory",
             ToRenderer::Traverse { .. } => "Traverse",
             ToRenderer::NavigateHtml { .. } => "NavigateHtml",
@@ -2396,6 +2400,7 @@ impl Validate for ToRenderer {
             ToRenderer::Navigate { url, .. }
             | ToRenderer::NavigationGuard { url, .. }
             | ToRenderer::Traverse { url, .. } => check_url(url),
+            ToRenderer::NavigationInitiator(i) => i.validate(),
             ToRenderer::SessionHistory(h) | ToRenderer::Park(h) => h.check(),
             ToRenderer::NavigateHtml { url, html, .. } => {
                 check_url(url)?;
