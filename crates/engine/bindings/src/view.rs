@@ -1722,10 +1722,9 @@ fn n_style(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
         _ => Vec::new(),
     };
     // (The shorthands come after a `null`.)
-    let (pairs, shorthands): (Vec<_>, Vec<_>) = pairs.into_iter().partition(|(k, _)| {
-        matches!(c.arg(2), Value::Null)
-            || rustomium_style::properties::ShorthandId::from_name(k).is_none()
-    });
+    let (pairs, shorthands): (Vec<_>, Vec<_>) = pairs
+        .into_iter()
+        .partition(|(k, _)| rustomium_style::properties::ShorthandId::from_name(k).is_none());
     let mut flat = Vec::with_capacity((pairs.len() + shorthands.len()) * 2 + 1);
     for (k, v) in pairs {
         flat.push(Value::str(&k));

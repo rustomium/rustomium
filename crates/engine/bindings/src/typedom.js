@@ -1072,15 +1072,19 @@
   const inline = kept((e) => declared(() => e.style));
   const rules = kept((r) => declared(() => r.style));
   const computed = kept((e) => {
-    const all = () => {
+    const read = (all) => {
       const flat = N.style(e, 'computed', null);
       const out = new Map();
-      for (let i = 0; i < flat.length; i += 2) if (flat[i + 1] !== '') out.set(flat[i], flat[i + 1]);
+      // (The shorthands come after a `null`: they have values, and are not listed.)
+      let i = flat.indexOf(null);
+      const listed = i < 0 ? flat.length : i;
+      for (i = 0; i < listed; i += 2) if (flat[i + 1] !== '') out.set(flat[i], flat[i + 1]);
+      if (all) for (i += 1; i < flat.length; i += 2) if (flat[i + 1] !== '') out.set(flat[i], flat[i + 1]);
       return out;
     };
     return new StylePropertyMapReadOnly(MAKE, {
-      get: (p) => all().get(p) || '',
-      names: () => Array.from(all().keys()),
+      get: (p) => read(true).get(p) || '',
+      names: () => Array.from(read(false).keys()),
     });
   });
   for (const C of [G.HTMLElement, G.SVGElement, G.MathMLElement]) {
