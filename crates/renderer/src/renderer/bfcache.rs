@@ -64,8 +64,10 @@ pub(super) struct Cache {
     pub(super) screen: u64,
     /// The document being left, as [`Renderer::leave`] decided to keep it.
     leaving: Option<Entry>,
-    /// The documents the browser knows are kept (`None`: it waits to hear).
-    told: Option<Vec<u64>>,
+    /// The documents the browser knows are kept.
+    told: Vec<u64>,
+    /// It waits to hear which are, even if they are the same.
+    tell: bool,
     /// No document is shown until the next navigation, or until the frame
     /// is back.
     parked: bool,
@@ -136,8 +138,8 @@ impl Renderer {
 
     /// The document left goes, or is kept (see [`Renderer::leave`]).
     pub(super) fn keep(&mut self) {
-        self.cache.told = None;
         let entry = self.cache.leaving.take();
+        self.cache.tell |= entry.is_some();
         let mut doc = self.doc.take();
         if entry.is_none()
             && let Some(old) = doc.take()
@@ -186,6 +188,7 @@ impl Renderer {
         }
         rustomium_alloc::trim();
         self.cache.parked = true;
+        self.cache.tell = true;
     }
 
     /// The page this is a frame of is kept ([`ToRenderer::Freeze`]).
@@ -235,11 +238,12 @@ impl Renderer {
             self.cache.parked = false;
         }
         let kept = self.cache.kept.iter().map(|k| k.entry.0);
-        if (self.cache.told.as_ref()).is_some_and(|t| t.iter().copied().eq(kept.clone())) {
+        if !self.cache.tell && self.cache.told.iter().copied().eq(kept.clone()) {
             return;
         }
         let documents: Vec<u64> = kept.collect();
-        self.cache.told = Some(documents.clone());
+        self.cache.told.clone_from(&documents);
+        self.cache.tell = false;
         self.send(FromRenderer::Kept {
             documents,
             parked: self.cache.parked,

@@ -333,9 +333,11 @@ impl Tab {
             d
         };
         // (Those of kept pages give way.)
-        while FRAME_PROCESSES.load(Ordering::Relaxed) >= frame_process_limit()
-            && self.drop_oldest_frames()
-        {}
+        while FRAME_PROCESSES.load(Ordering::Relaxed) >= frame_process_limit() {
+            if !self.drop_oldest_frames() {
+                break;
+            }
+        }
         let full = FRAME_PROCESSES.load(Ordering::Relaxed) >= frame_process_limit()
             || depth >= MAX_FRAME_DEPTH;
         if full {
