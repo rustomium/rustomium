@@ -51,10 +51,9 @@ fn decode_utf8(mut bytes: &[u8], fatal: bool) -> Option<Vec<u16>> {
 
 /// UTF-16 `bytes` in either byte order; `None` when `fatal` and not valid.
 fn decode_utf16(bytes: &[u8], little: bool, fatal: bool) -> Option<Vec<u16>> {
-    let pairs = bytes.chunks_exact(2);
-    let odd = !pairs.remainder().is_empty();
-    let units = pairs.map(|p| {
-        let p = [p[0], p[1]];
+    let (pairs, rest) = bytes.as_chunks::<2>();
+    let odd = !rest.is_empty();
+    let units = pairs.iter().map(|&p| {
         if little {
             u16::from_le_bytes(p)
         } else {
@@ -85,17 +84,21 @@ fn n_decode_text(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     let (offset, len) = (number(&c.arg(1)), number(&c.arg(2)));
     let encoding = number(&c.arg(3));
     let flags = number(&c.arg(4)) as u32;
-    let bytes = match &c.arg(0) {
+    let (bytes, shared) = match &c.arg(0) {
         Value::Object(o) => match &vm.obj_for_kind(*o).kind {
-            ObjectKind::ArrayBuffer(b) => b.bytes.get(),
-            _ => None,
+            ObjectKind::ArrayBuffer(b) => (b.bytes.get(), b.shared),
+            _ => (None, false),
         },
-        _ => None,
+        _ => (None, false),
     };
     // (A detached buffer has no bytes.)
     let bytes = bytes
         .and_then(|b| b.get(offset..offset.checked_add(len)?))
         .unwrap_or_default();
+    // Another thread may write shared memory meanwhile: a copy is what was
+    // checked.
+    let copy = shared.then(|| bytes.to_vec());
+    let bytes = copy.as_deref().unwrap_or(bytes);
     let mark: &[u8] = match encoding {
         0 => b"\xef\xbb\xbf",
         1 => b"\xff\xfe",

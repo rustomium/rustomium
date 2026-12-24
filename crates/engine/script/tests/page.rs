@@ -703,6 +703,9 @@ fn text_decoder_streams_and_encode_into() {
         fatal.decode(new Uint8Array([0xe2, 0x82]), { stream: true });
         try { fatal.decode(); } catch (e) { console.log(e.name, fatal.decode(new Uint8Array([0x41]))); }
         console.log(new TextDecoder().decode(new DataView(new Uint8Array([0x41, 0x42, 0x43]).buffer, 1)) + new TextDecoder().decode());
+        const shared = new Uint8Array(new SharedArrayBuffer(3));
+        shared.set([0x64, 0xc3, 0xa9]);
+        console.log(new TextDecoder().decode(shared.subarray(1)) === '\u00e9');
         const into = (s, n) => { const d = new Uint8Array(n), r = new TextEncoder().encodeInto(s, d); return `${r.read}/${r.written}:${[...d]}`; };
         console.log(into('ab', 4), into('a\u20acb', 3), into('\u{1F600}x', 5), into('\u{1F600}', 3), into('\ud800', 3), into('x', 0));
         </script>"#,
@@ -714,6 +717,7 @@ fn text_decoder_streams_and_encode_into() {
             "true",
             "TypeError A",
             "BC",
+            "true",
             "2/2:97,98,0,0 1/1:97,0,0 3/5:240,159,152,128,120 0/0:0,0,0 1/3:239,191,189 0/0:",
         ]
     );
