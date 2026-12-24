@@ -548,6 +548,7 @@ impl Tab {
                         r.send(ToRenderer::Embedder(EmbedderSettings {
                             forward_console: false,
                             host_bridge: Some(DEVTOOLS_BRIDGE.to_owned()),
+                            video_windows: false,
                         }));
                     }
                     // Cross-process messaging with the site's other

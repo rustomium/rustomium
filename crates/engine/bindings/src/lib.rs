@@ -61,6 +61,7 @@ pub mod navigation;
 pub mod netstream;
 pub mod observers;
 pub mod oopif;
+pub mod pip;
 pub mod policies;
 pub mod reporting;
 pub mod rt;

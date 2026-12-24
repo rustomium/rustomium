@@ -95,6 +95,9 @@ pub fn refuse_page_request(request: &PageRequest) -> Option<PageReply> {
         PageRequest::ChooseFiles { .. } => PageReply::Files(Vec::new()),
         PageRequest::Permission { .. } => PageReply::Permission("denied".into()),
         PageRequest::Fullscreen { .. } => PageReply::Fullscreen(false),
+        PageRequest::PictureInPicture(_) => {
+            PageReply::PictureInPicture(rustomium_bindings::pip::PipEvent::Refused)
+        }
         PageRequest::PointerLock { .. } => PageReply::PointerLock(false),
         PageRequest::Print | PageRequest::Notification { .. } => PageReply::Done,
         PageRequest::KeyboardLayout => {
@@ -115,6 +118,7 @@ pub fn refuse_page_request(request: &PageRequest) -> Option<PageReply> {
         | PageRequest::WakeLock { .. }
         | PageRequest::Gamepads { .. }
         | PageRequest::Geolocation { .. }
+        | PageRequest::PictureInPictureState(_)
         | PageRequest::GamepadEffect(_)
         | PageRequest::WebAuthnCancel => return None,
     })

@@ -970,6 +970,7 @@ fn discard_window(vm: &mut Vm, w: &WindowInfo, detached: bool) {
     // Its screen wake locks too.
     crate::wakelock::discard_realm(vm, w.realm);
     crate::geolocation::discard_realm(vm, w.realm);
+    crate::pip::discard_realm(vm, w.realm);
     // Its recordings end.
     crate::mediajobs::discard_realm(vm, w.realm);
     let env = env(vm);

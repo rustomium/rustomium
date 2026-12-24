@@ -142,6 +142,12 @@ pub enum BrowserRequest {
         /// Whether one asked for high accuracy.
         high_accuracy: bool,
     },
+    /// `requestPictureInPicture()`: answered with
+    /// [`BrowserReply::PictureInPicture`].
+    PictureInPicture(crate::pip::PipVideo),
+    /// The video in Picture-in-Picture now (not answered); `None`: the
+    /// page has none any more.
+    PictureInPictureState(Option<crate::pip::PipVideo>),
     /// `GamepadHapticActuator.playEffect()` / `reset()` (not answered;
     /// the browser plays it only for the focused page).
     GamepadEffect(crate::gamepad::GamepadEffect),
@@ -238,6 +244,9 @@ pub enum BrowserReply {
     /// (Request id 0.) The position, or why there is none (see
     /// [`BrowserRequest::Geolocation`]).
     Geolocation(Result<crate::geolocation::GeoPosition, crate::geolocation::GeoError>),
+    /// The answer to [`BrowserRequest::PictureInPicture`], and (request id
+    /// 0) what happens to the window.
+    PictureInPicture(crate::pip::PipEvent),
     /// The picked entries, or the error (a `DOMException` name and
     /// message: `AbortError` when the user canceled).
     Entries(Result<Vec<rustomium_storage::protocol::PickedEntry>, (String, String)>),
@@ -511,6 +520,10 @@ pub fn deliver_browser_reply(vm: &mut Vm, id: u64, reply: BrowserReply) {
                 crate::geolocation::deliver(vm, &p);
                 Ok(None)
             }
+            BrowserReply::PictureInPicture(e) => {
+                crate::pip::deliver(vm, e);
+                Ok(None)
+            }
             _ => Ok(None),
         };
         if let Err(t) = r {
@@ -568,6 +581,11 @@ pub fn deliver_browser_reply(vm: &mut Vm, id: u64, reply: BrowserReply) {
             Value::Object(vm.new_array(entries))
         }
         BrowserReply::KeyboardLayout(_) => Value::Null,
+        BrowserReply::PictureInPicture(crate::pip::PipEvent::Opened(w, h)) => {
+            let size = [w, h].map(|v| Value::Number(f64::from(v)));
+            Value::Object(vm.new_array(size.to_vec()))
+        }
+        BrowserReply::PictureInPicture(_) => Value::Null,
         BrowserReply::Battery(b) => {
             let time = |t: Option<u32>| Value::Number(t.map_or(-1.0, f64::from));
             Value::Object(vm.new_array(vec![
@@ -995,7 +1013,7 @@ pub fn allow_delegates(allow: Option<&str>, feature: &str, own: &str) -> bool {
 
 /// Permissions policy features whose default allowlist is `*` (the
 /// others handled here default to `'self'`).
-const DEFAULT_ALL: &[&str] = &["gamepad"];
+const DEFAULT_ALL: &[&str] = &["gamepad", "picture-in-picture"];
 
 /// Whether permissions policy `feature` allows `doc`: the top-level
 /// document, or a frame document whose frame allows it (`allow="feature
@@ -1179,6 +1197,10 @@ const NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
     ("request", 3, n_request),
     ("notify", 2, n_notify),
     ("setFullscreen", 1, n_set_fullscreen),
+    ("pipSupported", 0, crate::pip::n_supported),
+    ("pipOpen", 2, crate::pip::n_open),
+    ("pipShown", 1, crate::pip::n_shown),
+    ("registerHook", 2, crate::frames::n_register_realm_hook),
     ("fullscreenElement", 0, n_fullscreen_element),
     ("setPointerLock", 1, n_set_pointer_lock),
     ("pointerLockElement", 1, n_pointer_lock_element),

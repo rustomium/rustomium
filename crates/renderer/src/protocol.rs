@@ -10,6 +10,7 @@
 //! Coordinates are CSS px. Document coordinates have their origin at the
 //! top-left corner of the document (scroll offset not applied).
 
+pub use rustomium_bindings::pip::PipEvent;
 use rustomium_ipc::{Validate, ValidationError};
 use serde::{Deserialize, Serialize};
 
@@ -185,8 +186,7 @@ impl Default for RendererOptions {
 }
 
 /// Settings of an embedding application (`rustomium-webview`), sent once
-/// with [`ToRenderer::Embedder`] right after [`ToRenderer::Init`]. The
-/// browser never sends it.
+/// with [`ToRenderer::Embedder`] right after [`ToRenderer::Init`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EmbedderSettings {
     /// Report `console.*` output and script errors with
@@ -197,6 +197,8 @@ pub struct EmbedderSettings {
     /// [`ToRenderer::EvaluateJs`], [`ToRenderer::HostReply`] and
     /// [`ToRenderer::PostMessage`].
     pub host_bridge: Option<String>,
+    /// Videos can have a window of their own (Picture-in-Picture).
+    pub video_windows: bool,
 }
 
 /// A mouse button, for clicks on content.
@@ -1076,6 +1078,11 @@ pub enum PageRequest {
         /// Whether it asked for high accuracy.
         high_accuracy: bool,
     },
+    /// Shows a video in a small window that stays on top (answered with
+    /// [`PageReply::PictureInPicture`]).
+    PictureInPicture(rustomium_bindings::pip::PipVideo),
+    /// The video shown there now (`None`: none any more; not answered).
+    PictureInPictureState(Option<rustomium_bindings::pip::PipVideo>),
     /// A gamepad haptic effect (not answered; played only for the
     /// focused page).
     GamepadEffect(rustomium_bindings::gamepad::GamepadEffect),
@@ -1182,6 +1189,9 @@ pub enum PageReply {
     },
     /// (Request id 0.) The gamepads now (for the focused page).
     Gamepads(Vec<rustomium_bindings::gamepad::GamepadSnapshot>),
+    /// Whether the video has its window, and (request id 0) what happens
+    /// to it.
+    PictureInPicture(rustomium_bindings::pip::PipEvent),
     /// (Request id 0.) The position, or why there is none (for a page that
     /// waits for one: [`PageRequest::Geolocation`]).
     Geolocation(
@@ -2274,6 +2284,8 @@ impl Validate for FromRenderer {
                     PageRequest::MediaSession(m) => m.valid(),
                     PageRequest::WakeLock { .. }
                     | PageRequest::Gamepads { .. }
+                    | PageRequest::PictureInPicture(_)
+                    | PageRequest::PictureInPictureState(_)
                     | PageRequest::Geolocation { .. } => true,
                     PageRequest::GamepadEffect(e) => e.valid(),
                     PageRequest::Share { title, text, url } => {

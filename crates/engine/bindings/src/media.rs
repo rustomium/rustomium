@@ -676,6 +676,18 @@ fn sync_ui(vm: &mut Vm, el: NodeId) {
     if !same {
         dom.control_state_mut(el).media = Some(ui);
     }
+    drop(dom);
+    if video {
+        crate::pip::changed(vm, el);
+    }
+}
+
+/// The player, size and paused state of a `<video>`.
+pub(crate) fn shown_video(env: &crate::Env, el: NodeId) -> Option<(u64, (u32, u32), bool)> {
+    let reg = env.media.borrow();
+    let e = reg.elements.get(&el)?;
+    let (w, h) = e.state.video_size();
+    Some((e.player, (w, h), e.state.paused()))
 }
 
 /// `MediaUi` equality with NaN durations equal.

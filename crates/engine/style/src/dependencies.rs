@@ -653,6 +653,7 @@ pub(crate) fn is_state(c: &Component) -> bool {
             | Component::Modal
             | Component::PopoverOpen
             | Component::Fullscreen
+            | Component::PictureInPicture
             | Component::Open
     )
 }

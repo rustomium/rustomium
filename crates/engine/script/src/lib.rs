@@ -1580,6 +1580,12 @@ impl Page {
         result
     }
 
+    /// Whether the embedder shows videos in windows of their own
+    /// (Picture-in-Picture).
+    pub fn allow_video_windows(&mut self, allow: bool) {
+        self.env().state.borrow_mut().video_windows = allow;
+    }
+
     /// Installs the host bridge (`rustomium_bindings::host_bridge`) under
     /// the global `global` (e.g. `"rustomium"`) in the main window realm.
     /// Call it before feeding markup, so page scripts see it from the

@@ -107,6 +107,14 @@ document.getElementById('b').onclick = () => {\
 window.reportAgain = report;\
 </script>";
 
+const PIP: &str = "<!doctype html><title>video</title><video id=v></video>\
+<script>\
+setTimeout(async () => {\
+  const why = await v.requestPictureInPicture().catch((e) => e.name);\
+  document.title = `pip:${document.pictureInPictureEnabled}:${why}`;\
+});\
+</script>";
+
 const LOCATION: &str = "<!doctype html><title>location</title>\
 <iframe id=own srcdoc='<p>'></iframe>\
 <iframe id=off allow=\"geolocation 'none'\" srcdoc='<p>'></iframe>\
@@ -249,6 +257,7 @@ fn server() -> (String, Hits) {
                     "/scripted" => ("200 OK", "text/html", "", SCRIPTED.as_bytes().to_vec()),
                     "/perms" => ("200 OK", "text/html", "", PERMS.as_bytes().to_vec()),
                     "/location" => ("200 OK", "text/html", "", LOCATION.as_bytes().to_vec()),
+                    "/pip" => ("200 OK", "text/html", "", PIP.as_bytes().to_vec()),
                     "/clipboard" => ("200 OK", "text/html", "", CLIPBOARD.as_bytes().to_vec()),
                     "/popup" => ("200 OK", "text/html", "", POPUP.as_bytes().to_vec()),
                     "/fullscreen" => ("200 OK", "text/html", "", FULLSCREEN.as_bytes().to_vec()),
@@ -929,4 +938,23 @@ fn keyboard_layout_and_battery_come_from_the_browser() {
     assert_eq!(layouts, 3);
     assert_eq!(batteries, 4);
     r.shutdown();
+}
+
+#[test]
+fn videos_have_windows_only_where_the_browser_shows_them() {
+    use rustomium_renderer::protocol::EmbedderSettings;
+    for (windows, want) in [
+        (false, "pip:false:NotSupportedError"),
+        (true, "pip:true:InvalidStateError"),
+    ] {
+        let (base, _) = server();
+        let r = renderer(net());
+        r.send(ToRenderer::Embedder(EmbedderSettings {
+            video_windows: windows,
+            ..EmbedderSettings::default()
+        }));
+        let seen = load(&r, 1, &format!("{base}/pip"));
+        assert_eq!(title_after(&r, &seen, "pip:"), want);
+        let _ = r.shutdown();
+    }
 }

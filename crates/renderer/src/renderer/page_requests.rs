@@ -73,6 +73,8 @@ fn to_protocol(request: BrowserRequest) -> Option<PageRequest> {
             active,
             high_accuracy,
         },
+        BrowserRequest::PictureInPicture(v) => PageRequest::PictureInPicture(v),
+        BrowserRequest::PictureInPictureState(v) => PageRequest::PictureInPictureState(v),
         BrowserRequest::GamepadEffect(e) => PageRequest::GamepadEffect(e),
         BrowserRequest::Share { title, text, url } => PageRequest::Share { title, text, url },
         BrowserRequest::PickEntries(r) => PageRequest::PickEntries(r),
@@ -138,6 +140,9 @@ impl Renderer {
                 });
                 continue;
             }
+            if let BrowserRequest::PictureInPictureState(v) = &request {
+                self.media_in_window(v.map(|v| v.player));
+            }
             if let Some(request) = to_protocol(request) {
                 self.send(FromRenderer::PageRequest {
                     id,
@@ -180,6 +185,7 @@ impl Renderer {
                         BrowserReply::Gamepads(pads)
                     }
                     PageReply::Geolocation(p) => BrowserReply::Geolocation(p),
+                    PageReply::PictureInPicture(e) => BrowserReply::PictureInPicture(e),
                     PageReply::Entries(r) => BrowserReply::Entries(r),
                     PageReply::WebAuthn(r) => BrowserReply::WebAuthn(r),
                     PageReply::MediaSessionAction {

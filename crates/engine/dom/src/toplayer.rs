@@ -28,6 +28,9 @@ pub(crate) struct TopLayerState {
     /// The fullscreen element (<https://fullscreen.spec.whatwg.org/>; one
     /// at a time, in the top-level document).
     fullscreen: Option<NodeId>,
+    /// The video in Picture-in-Picture
+    /// (<https://w3c.github.io/picture-in-picture/>; one per page).
+    picture_in_picture: Option<NodeId>,
     /// The pointer lock target (<https://w3c.github.io/pointerlock/>; one
     /// at a time): mouse events go to it while the pointer is locked.
     pointer_lock: Option<NodeId>,
@@ -142,6 +145,19 @@ impl Dom {
     /// Whether `el` is the fullscreen element (`:fullscreen`).
     pub fn is_fullscreen(&self, el: NodeId) -> bool {
         self.top_layer.fullscreen == Some(el) && self.fullscreen_element().is_some()
+    }
+
+    /// Sets the video in Picture-in-Picture (`:picture-in-picture`).
+    pub fn set_picture_in_picture_element(&mut self, el: Option<NodeId>) {
+        if self.top_layer.picture_in_picture != el {
+            self.top_layer.picture_in_picture = el;
+            self.bump_version();
+        }
+    }
+
+    /// Whether `el` is the video in Picture-in-Picture.
+    pub fn is_picture_in_picture(&self, el: NodeId) -> bool {
+        self.top_layer.picture_in_picture == Some(el)
     }
 
     /// Sets the pointer lock target; `None` unlocks.

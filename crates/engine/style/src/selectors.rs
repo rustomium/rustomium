@@ -295,6 +295,8 @@ pub enum Component {
     PopoverOpen,
     /// `:fullscreen` (the fullscreen element)
     Fullscreen,
+    /// `:picture-in-picture` (the video shown in a window of its own)
+    PictureInPicture,
     /// `:open` (`details`/`dialog` with `open`)
     Open,
     /// A pseudo-class we recognize but that never matches (`:visited`,
@@ -1159,7 +1161,6 @@ impl Parser<'_> {
                     | "target-within"
                     | "autofill"
                     | "-webkit-autofill"
-                    | "picture-in-picture"
                     | "playing"
                     | "paused"
                     | "seeking"
@@ -1183,6 +1184,7 @@ impl Parser<'_> {
                     "modal" => Component::Modal,
                     "popover-open" => Component::PopoverOpen,
                     "fullscreen" => Component::Fullscreen,
+                    "picture-in-picture" => Component::PictureInPicture,
                     "open" => Component::Open,
                     "valid" => Component::Valid,
                     "invalid" => Component::Invalid,

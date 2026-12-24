@@ -425,6 +425,9 @@ pub(super) struct MediaState {
     sends: Vec<RendererToMedia>,
     /// The player key each element's page knows (absent: none).
     keys: HashMap<u64, u64>,
+    /// The player shown in a window of its own: also while the page is
+    /// hidden.
+    in_window: Option<u64>,
 }
 
 impl MediaState {
@@ -551,7 +554,7 @@ impl Renderer {
                         key: PlayerKey(key),
                     }));
                 }
-                if self.hidden {
+                if self.hidden && self.media_state.in_window != Some(key) {
                     self.media.send_raw(RendererToMedia::SetVisible {
                         key: rustomium_media::protocol::PlayerKey(key),
                         visible: false,
@@ -576,14 +579,25 @@ impl Renderer {
         for &key in self.media_state.keys.values() {
             self.media.send_raw(RendererToMedia::SetVisible {
                 key: rustomium_media::protocol::PlayerKey(key),
-                visible,
+                visible: visible || self.media_state.in_window == Some(key),
             });
+        }
+    }
+
+    /// The player shown in a window of its own (Picture-in-Picture) now.
+    pub(super) fn media_in_window(&mut self, player: Option<u64>) {
+        if self.media_state.in_window != player {
+            self.media_state.in_window = player;
+            if self.hidden {
+                self.media_visibility(false);
+            }
         }
     }
 
     /// The previous document's players end with it.
     pub(super) fn media_new_document(&mut self) {
         self.media_state.keys.clear();
+        self.media_state.in_window = None;
         with_broker(|b| b.lock().keys.clear());
         for element in std::mem::take(&mut self.media_state.elements) {
             if let Some(r) = self.media.destroy(element) {

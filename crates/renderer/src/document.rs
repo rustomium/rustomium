@@ -521,6 +521,7 @@ impl Document {
             if let Some(global) = &ctx.embedder.host_bridge {
                 page.install_host_bridge(global);
             }
+            page.allow_video_windows(ctx.embedder.video_windows);
             if ctx.hidden {
                 page.start_hidden();
             }

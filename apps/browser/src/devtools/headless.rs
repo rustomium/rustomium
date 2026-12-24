@@ -155,6 +155,9 @@ impl Headless {
                                 PageReply::Permission("denied".into())
                             }
                             PageRequest::Fullscreen { .. } => PageReply::Fullscreen(false),
+                            PageRequest::PictureInPicture(_) => PageReply::PictureInPicture(
+                                rustomium_renderer::protocol::PipEvent::Refused,
+                            ),
                             PageRequest::PointerLock { .. } => PageReply::PointerLock(false),
                             PageRequest::Print | PageRequest::Notification { .. } => {
                                 PageReply::Done
@@ -182,6 +185,7 @@ impl Headless {
                             | PageRequest::WakeLock { .. }
                             | PageRequest::Gamepads { .. }
                             | PageRequest::Geolocation { .. }
+                            | PageRequest::PictureInPictureState(_)
                             | PageRequest::GamepadEffect(_)
                             | PageRequest::WebAuthnCancel => continue,
                         };

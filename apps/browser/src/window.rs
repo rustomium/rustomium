@@ -39,6 +39,7 @@ mod features;
 mod leaving;
 mod manager;
 mod page;
+pub(crate) mod pip;
 pub(crate) use page::secure_origin;
 mod pointer_lock;
 mod print;
@@ -165,6 +166,8 @@ struct App {
     gpu_host: Option<crate::gpu::GpuHost>,
     /// The GPU process woke the event loop (see [`WakeUp::Gpu`]).
     gpu_wake_pending: Arc<AtomicBool>,
+    /// The Picture-in-Picture window.
+    pip: Option<pip::PipWindow>,
     /// The open windows (UI-004: tabs move between them).
     windows: Vec<WindowState>,
     /// Index of the window being handled (events, commands); out of range
@@ -275,11 +278,13 @@ pub(crate) fn run(options: WindowOptions) -> ExitCode {
         trace(&options, "GPU device preparing");
         gpu
     };
+    pip::set_available();
     let mut app = App {
         gpu,
         gpu_host,
         gpu_wake_pending,
         options,
+        pip: None,
         windows: Vec::new(),
         current: 0,
         tab_move: None,
@@ -1805,6 +1810,9 @@ impl ApplicationHandler<WakeUp> for App {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        if self.pip_event(id, &event) {
+            return;
+        }
         // A tab dragged between windows takes the pointer.
         if self.tab_move_event(event_loop, id, &event) {
             return;
@@ -2082,6 +2090,9 @@ impl ApplicationHandler<WakeUp> for App {
                 continue;
             }
             let at = Instant::now() + VIDEO_POLL;
+            wake = Some(wake.map_or(at, |w| w.min(at)));
+        }
+        if let Some(at) = self.run_pip(event_loop) {
             wake = Some(wake.map_or(at, |w| w.min(at)));
         }
         for state in &mut self.windows {

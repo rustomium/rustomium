@@ -1542,8 +1542,4 @@
       return N.activation()[2] ? 'allowed' : 'allowed-muted';
     });
   }
-  // Picture-in-picture is not offered (the API's feature check).
-  if (G.Document && !('pictureInPictureEnabled' in G.Document.prototype)) {
-    getter(G.Document.prototype, 'pictureInPictureEnabled', function () { return false; });
-  }
 })

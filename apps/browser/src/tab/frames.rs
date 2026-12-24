@@ -118,9 +118,17 @@ fn origin_of(url: &str) -> String {
         .unwrap_or_else(|_| "null".into())
 }
 
+/// What renderers of web pages are told of the browser.
+fn browser_settings() -> rustomium_renderer::protocol::EmbedderSettings {
+    rustomium_renderer::protocol::EmbedderSettings {
+        video_windows: crate::window::pip::available(),
+        ..Default::default()
+    }
+}
+
 impl Tab {
     /// The main renderer's id.
-    fn main_id(&self) -> Option<u64> {
+    pub(crate) fn main_id(&self) -> Option<u64> {
         self.renderer.as_ref().map(RendererHandle::id)
     }
 
@@ -177,6 +185,9 @@ impl Tab {
 
     /// Prepares a new main renderer for out-of-process iframes.
     pub(super) fn setup_main_renderer(&self, r: &RendererHandle) {
+        if !self.frontend {
+            r.send(ToRenderer::Embedder(browser_settings()));
+        }
         if !enabled() || self.frontend {
             return;
         }
@@ -332,6 +343,11 @@ impl Tab {
             Err(rustomium_bindings::geolocation::GeoError::Denied)
         };
         self.reply_to_renderer(renderer, 0, PageReply::Geolocation(reading));
+    }
+
+    /// Whether `renderer` is one of this tab's.
+    pub(crate) fn owns_renderer(&self, renderer: u64) -> bool {
+        self.main_id() == Some(renderer) || self.renderer_by_id(renderer).is_some()
     }
 
     /// Sends `reply` to the renderer `renderer` of this tab (its main one
@@ -508,6 +524,7 @@ impl Tab {
             }
         };
         FRAME_PROCESSES.fetch_add(1, Ordering::Relaxed);
+        r.send(ToRenderer::Embedder(browser_settings()));
         let Some(f) = self.frame_mut(window) else {
             retire(r);
             FRAME_PROCESSES.fetch_sub(1, Ordering::Relaxed);
@@ -1234,7 +1251,21 @@ impl Tab {
                     }
                     return;
                 }
+                if let R::PictureInPictureState(video) = request {
+                    crate::window::pip::state(sender, video);
+                    return;
+                }
+                // (The permissions policy allows every frame by default.)
+                if let R::PictureInPicture(video) = request
+                    && self.user_activation()
+                {
+                    crate::window::pip::open(self.id, sender, id, video);
+                    return;
+                }
                 let reply = match request {
+                    R::PictureInPicture(_) => Some(PageReply::PictureInPicture(
+                        rustomium_bindings::pip::PipEvent::Refused,
+                    )),
                     R::ChooseFiles { .. } => Some(PageReply::Files(Vec::new())),
                     // (Only what the user allowed the page already.)
                     R::Permission { name, .. }

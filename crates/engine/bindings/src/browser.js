@@ -624,6 +624,143 @@
     });
   }
 
+  // ------------------------------------------------------------ Picture-in-Picture
+  // https://w3c.github.io/picture-in-picture/ — one video per page, in a
+  // window of the browser (pip.rs).
+  if (G.HTMLVideoElement && G.Document) {
+    const VP = HTMLVideoElement.prototype;
+    const DP = Document.prototype;
+    const FAILED = "Failed to execute 'requestPictureInPicture' on 'HTMLVideoElement': ";
+    const sizes = new WeakMap();
+    const sizeOf = (w) => {
+      const s = sizes.get(w);
+      if (!s) throw new TypeError('Illegal invocation');
+      return s;
+    };
+    class PictureInPictureWindow extends EventTarget {
+      constructor(token, size) {
+        if (token !== TOKEN) illegal();
+        super();
+        sizes.set(this, size);
+      }
+    }
+    getter(PictureInPictureWindow.prototype, 'width', function () { return sizeOf(this)[0]; });
+    getter(PictureInPictureWindow.prototype, 'height', function () { return sizeOf(this)[1]; });
+    handler(PictureInPictureWindow.prototype, 'resize');
+    tag(PictureInPictureWindow, 'PictureInPictureWindow');
+    global('PictureInPictureWindow', PictureInPictureWindow);
+    const windowOf = new WeakMap();
+    class PictureInPictureEvent extends Event {
+      constructor(type, init) {
+        if (arguments.length < 2) throw new TypeError(`Failed to construct 'PictureInPictureEvent': 2 arguments required, but only ${arguments.length} present.`);
+        const w = init === null || init === undefined ? undefined : init.pictureInPictureWindow;
+        if (!sizes.has(w)) throw new TypeError("Failed to construct 'PictureInPictureEvent': Failed to read the 'pictureInPictureWindow' property from 'PictureInPictureEventInit': Failed to convert value to 'PictureInPictureWindow'.");
+        super(type, init);
+        windowOf.set(this, w);
+      }
+    }
+    getter(PictureInPictureEvent.prototype, 'pictureInPictureWindow', function () { return windowOf.get(this) || null; });
+    tag(PictureInPictureEvent, 'PictureInPictureEvent');
+    global('PictureInPictureEvent', PictureInPictureEvent);
+
+    let current = null; // { video, window }
+    let pending = null;
+    let watcher = null;
+    const fire = (video, type, w) => video.dispatchEvent(new PictureInPictureEvent(type, { bubbles: true, pictureInPictureWindow: w }));
+    const allowed = () => N.policyAllowed(G.document, 'picture-in-picture');
+    // "Exit Picture-in-Picture" (the window is closed, or closes now).
+    const leave = () => {
+      if (!current) return;
+      const { video, window } = current;
+      current = null;
+      if (watcher) watcher.disconnect();
+      watcher = null;
+      sizes.set(window, [0, 0]);
+      fire(video, 'leavepictureinpicture', window);
+    };
+    const exit = () => { N.pipShown(null); leave(); };
+    // A video removed from its document leaves.
+    const watch = (video) => {
+      if (watcher) watcher.disconnect();
+      watcher = new MutationObserver(() => {
+        if (current && !(current.video.isConnected && current.video.ownerDocument === G.document)) exit();
+      });
+      for (let root = video.getRootNode(); root; root = root.host ? root.host.getRootNode() : null) {
+        watcher.observe(root, { childList: true, subtree: true });
+      }
+    };
+    method(VP, 'requestPictureInPicture', function requestPictureInPicture() {
+      const video = this;
+      return new Promise((resolve, reject) => {
+        if (!(video instanceof HTMLVideoElement)) throw new TypeError('Illegal invocation');
+        const fail = (name, why) => reject(new DOMException(FAILED + why, name));
+        if (!N.pipSupported()) return fail('NotSupportedError', 'Picture-in-Picture is not available.');
+        if (video.ownerDocument !== G.document) return fail('InvalidStateError', 'The video is in another document.');
+        if (!allowed()) return fail('SecurityError', 'Access to the feature "picture-in-picture" is disallowed by permissions policy.');
+        if (video.readyState === 0) return fail('InvalidStateError', 'Metadata for the video element are not loaded yet.');
+        if (video.videoWidth === 0) return fail('InvalidStateError', 'The video element has no video track.');
+        if (video.hasAttribute('disablepictureinpicture')) return fail('InvalidStateError', '"disablePictureInPicture" attribute is present.');
+        if (current && current.video === video) { resolve(current.window); return; }
+        if (!current && !N.activation(true)) return fail('NotAllowedError', 'Must be handling a user gesture if there isn\'t already an element in Picture-in-Picture.');
+        if (pending) return fail('NotAllowedError', 'Another request is being handled.');
+        pending = video;
+        const sent = N.pipOpen(video, (size) => {
+          pending = null;
+          if (!size) return fail('NotAllowedError', 'The window could not be shown.');
+          if (video.ownerDocument !== G.document) {
+            N.pipShown(null);
+            return fail('InvalidStateError', 'The video is in another document.');
+          }
+          leave();
+          current = { video, window: new PictureInPictureWindow(TOKEN, size) };
+          const { window } = current;
+          N.pipShown(video);
+          if (video.isConnected) watch(video);
+          fire(video, 'enterpictureinpicture', window);
+          resolve(window);
+        });
+        if (!sent) { pending = null; fail('InvalidStateError', 'The video cannot be shown.'); }
+      });
+    });
+    method(DP, 'exitPictureInPicture', function exitPictureInPicture() {
+      const doc = this;
+      return new Promise((resolve, reject) => {
+        if (doc !== G.document || !current) {
+          reject(new DOMException("Failed to execute 'exitPictureInPicture' on 'Document': There is no Picture-in-Picture element in this document.", 'InvalidStateError'));
+          return;
+        }
+        exit();
+        resolve();
+      });
+    });
+    getter(DP, 'pictureInPictureEnabled', function () {
+      return this === G.document && N.pipSupported() && allowed();
+    });
+    // (In a shadow tree: its host, as seen from the outer one.)
+    const elementIn = (root) => {
+      let el = current ? current.video : null;
+      while (el && el.getRootNode() !== root) {
+        const r = el.getRootNode();
+        el = r instanceof ShadowRoot ? r.host : null;
+      }
+      return el;
+    };
+    getter(DP, 'pictureInPictureElement', function () { return elementIn(this); });
+    if (G.ShadowRoot) getter(ShadowRoot.prototype, 'pictureInPictureElement', function () { return elementIn(this); });
+    getter(VP, 'disablePictureInPicture', function () { return this.hasAttribute('disablepictureinpicture'); }, function (v) {
+      this.toggleAttribute('disablepictureinpicture', Boolean(v));
+      if (v && current && current.video === this) exit();
+    });
+    for (const t of ['enterpictureinpicture', 'leavepictureinpicture']) handler(VP, t);
+    N.registerHook('pip', (what, width, height) => {
+      if (what === 'closed') leave();
+      else if (current) {
+        sizes.set(current.window, [width, height]);
+        current.window.dispatchEvent(new Event('resize'));
+      }
+    });
+  }
+
   // ------------------------------------------------------------ Pointer Lock
   // https://w3c.github.io/pointerlock/ — one lock target per page; while
   // locked the browser hides and holds the cursor, mouse events go to the

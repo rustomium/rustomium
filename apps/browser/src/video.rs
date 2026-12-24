@@ -109,6 +109,16 @@ pub(crate) fn check_list(renderer: u64, list: &DisplayList) -> Result<Vec<u64>, 
     })
 }
 
+/// Whether `renderer` was given the video player `key`.
+pub(crate) fn owned(renderer: u64, key: u64) -> bool {
+    with_store(|s| s.keys.get(&renderer).is_some_and(|k| k.contains(&key)))
+}
+
+/// The number of the frame that player `key` shows.
+pub(crate) fn frame_number(key: u64) -> Option<u64> {
+    with_store(|s| s.players.get(&key)?.number)
+}
+
 /// Picks up the newest frames of `players` from their rings; returns
 /// whether any changed (the window then draws again).
 pub(crate) fn poll(players: &[u64]) -> bool {

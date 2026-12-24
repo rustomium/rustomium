@@ -399,6 +399,10 @@ pub struct LoopState {
     /// The realms (documents) waiting for a position, and whether each
     /// asked for high accuracy (see `geolocation.rs`).
     pub geolocation: std::collections::HashMap<oxide_js::vm::RealmId, bool>,
+    /// The video in Picture-in-Picture (see `pip.rs`).
+    pub pip: Option<crate::pip::Pip>,
+    /// The embedder shows windows for them.
+    pub video_windows: bool,
     /// Whether the browser was asked for gamepad snapshots (see
     /// `gamepad.rs`).
     pub gamepads_watched: bool,

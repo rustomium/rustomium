@@ -295,6 +295,7 @@ pub(super) fn navigated(state: &mut WindowState, tab: u64) {
     crate::media_session::tab_gone(tab);
     crate::gamepad::tab_gone(tab);
     crate::geolocation::navigated(tab);
+    super::pip::gone(tab);
     crate::wake_lock::set(tab, false);
     let leave = with(|s| {
         s.location_dismissed.remove(&tab);
@@ -316,6 +317,7 @@ pub(super) fn tab_closed(tab: u64) {
     crate::media_session::tab_gone(tab);
     crate::gamepad::tab_gone(tab);
     crate::geolocation::tab_gone(tab);
+    super::pip::gone(tab);
     crate::wake_lock::set(tab, false);
     with(|s| {
         s.location_dismissed.remove(&tab);
@@ -574,6 +576,20 @@ pub(super) fn request(
         } => {
             if let Some(t) = tab_of(state, tab_id) {
                 t.watch_position(active, high_accuracy, waker);
+            }
+        }
+        PageRequest::PictureInPicture(video) => {
+            match tab_of(state, tab_id).and_then(|t| t.main_id()) {
+                Some(renderer) if activation => super::pip::open(tab_id, renderer, id, video),
+                _ => reply(
+                    state,
+                    PageReply::PictureInPicture(rustomium_bindings::pip::PipEvent::Refused),
+                ),
+            }
+        }
+        PageRequest::PictureInPictureState(video) => {
+            if let Some(renderer) = tab_of(state, tab_id).and_then(|t| t.main_id()) {
+                super::pip::state(renderer, video);
             }
         }
         // Only the focused page's pads rumble.

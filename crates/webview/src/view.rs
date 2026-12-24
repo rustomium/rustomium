@@ -476,6 +476,7 @@ impl WebView {
                     r.send(ToRenderer::Embedder(EmbedderSettings {
                         forward_console: self.options.forward_console,
                         host_bridge: self.options.bridge_global.clone(),
+                        video_windows: false,
                     }));
                     r.send(ToRenderer::Resize(self.viewport));
                     if let Some(screen) = self.screen {
@@ -824,11 +825,14 @@ impl WebView {
             // are browser UI: a web view refuses them (file inputs stay
             // empty, permissions are denied).
             FromRenderer::PageRequest { id, request, .. } => {
-                use rustomium_renderer::protocol::{PageReply, PageRequest};
+                use rustomium_renderer::protocol::{PageReply, PageRequest, PipEvent};
                 let reply = match request {
                     PageRequest::ChooseFiles { .. } => Some(PageReply::Files(Vec::new())),
                     PageRequest::Permission { .. } => Some(PageReply::Permission("denied".into())),
                     PageRequest::Fullscreen { .. } => Some(PageReply::Fullscreen(false)),
+                    PageRequest::PictureInPicture(_) => Some(PageReply::PictureInPicture(
+                        PipEvent::Refused,
+                    )),
                     PageRequest::PointerLock { .. } => Some(PageReply::PointerLock(false)),
                     PageRequest::Print => Some(PageReply::Done),
                     PageRequest::Notification { .. } => None,
@@ -859,6 +863,7 @@ impl WebView {
                     | PageRequest::WakeLock { .. }
                     | PageRequest::Gamepads { .. }
                     | PageRequest::Geolocation { .. }
+                    | PageRequest::PictureInPictureState(_)
                     | PageRequest::GamepadEffect(_)
                     | PageRequest::WebAuthnCancel => None,
                 };
