@@ -29,7 +29,7 @@
 //! Script interface (main prelude and the event source prelude):
 //!
 //! - `N.netStream(method, url, headers, body, mode, credentials, cache,
-//!   callback, kind, lastEventId, integrity)` starts a stream; returns its id. `kind`
+//!   callback, kind, lastEventId, integrity, keepalive, initiator)` starts a stream; returns its id. `kind`
 //!   is `'body'` (raw chunks; the page is busy until the stream ends) or
 //!   `'events'` (a long-lived `text/event-stream`: chunks are parsed into
 //!   events here; the page may go idle while it is open).
@@ -74,6 +74,8 @@ pub enum StreamEvent {
     Head(NetResponse),
     /// A chunk of the body.
     Chunk(Vec<u8>),
+    /// When the steps of the fetch happened, before the end.
+    Timing(Box<rustomium_base::load_timing::LoadTiming>),
     /// The body is complete (terminal).
     End,
     /// A network error (terminal).
@@ -136,9 +138,13 @@ impl StreamHandle for Finished {
 pub fn send_whole(sink: &StreamSink, mut response: NetResponse) {
     let body = std::mem::take(&mut response.body);
     let opaque = matches!(response.kind.as_str(), "opaque" | "opaqueredirect");
+    let timing = response.timing.take();
     sink(StreamEvent::Head(response));
     if !body.is_empty() && !opaque {
         sink(StreamEvent::Chunk(body));
+    }
+    if let Some(t) = timing {
+        sink(StreamEvent::Timing(t));
     }
     sink(StreamEvent::End);
 }
@@ -158,6 +164,8 @@ struct Entry {
     unacked: u64,
     /// `text/event-stream` parsing (an event source).
     parser: Option<EventStreamParser>,
+    /// For its Resource Timing entry.
+    begun: Option<crate::loadtiming::Started>,
 }
 
 impl std::fmt::Debug for Entry {
@@ -239,6 +247,12 @@ pub(crate) fn n_net_stream(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
         return Ok(Value::Number(0.0));
     };
     let refused = crate::csp::connect(vm, &mut request.url, &mut request.csp);
+    let initiator = match c.arg(12) {
+        _ if events => "other",
+        Value::String(s) if s.to_rust_string() == "beacon" => "beacon",
+        _ => "fetch",
+    };
+    let begun = (!refused).then(|| crate::loadtiming::Started::now(vm, &request.url, initiator));
     let mut fallback = None;
     let handle = match crate::view::host_of(vm) {
         _ if refused => Err(crate::csp::CONNECTION_REFUSED.into()),
@@ -287,6 +301,7 @@ pub(crate) fn n_net_stream(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
             busy: !events,
             unacked: 0,
             parser: events.then(|| EventStreamParser::new(&last_event_id)),
+            begun,
         },
     );
     Ok(Value::Number(id as f64))
@@ -307,10 +322,12 @@ pub(crate) fn deliver_fallback(
         Some(Ok(mut r)) => {
             let body = std::mem::take(&mut r.body);
             let opaque = matches!(r.kind.as_str(), "opaque" | "opaqueredirect");
+            let timing = r.timing.take();
             let mut v = vec![StreamEvent::Head(r)];
             if !body.is_empty() && !opaque {
                 v.push(StreamEvent::Chunk(body));
             }
+            v.extend(timing.map(StreamEvent::Timing));
             v.push(StreamEvent::End);
             v
         }
@@ -361,7 +378,7 @@ pub(crate) fn n_net_stream_abort(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value
 
 /// The natives of the event source prelude.
 pub(crate) const NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
-    ("netStream", 12, n_net_stream),
+    ("netStream", 13, n_net_stream),
     ("netStreamAck", 2, n_net_stream_ack),
     ("netStreamAbort", 1, n_net_stream_abort),
     ("trusted", 1, crate::view::n_trusted),
@@ -430,6 +447,33 @@ fn items_array(vm: &mut Vm, items: Vec<StreamItem>) -> Value {
 /// stream's realm.
 pub(crate) fn deliver(vm: &mut Vm, id: u64, event: StreamEvent) {
     let env = env(vm);
+    let event = match event {
+        StreamEvent::Timing(t) => {
+            let begun = env
+                .net_streams
+                .borrow_mut()
+                .map
+                .get_mut(&id)
+                .and_then(|e| e.begun.take());
+            if let Some(b) = begun {
+                b.ended(&env, Some(*t));
+            }
+            return;
+        }
+        other => other,
+    };
+    if let StreamEvent::Error { .. } = &event {
+        // (One that failed before the network measured it.)
+        let begun = env
+            .net_streams
+            .borrow_mut()
+            .map
+            .get_mut(&id)
+            .and_then(|e| e.begun.take());
+        if let Some(b) = begun {
+            b.ended(&env, None);
+        }
+    }
     // Take what is needed out of the entry (no borrow is held while
     // creating objects, which may collect garbage).
     let (realm, callback, mut parser, handle_ack) = {
@@ -493,6 +537,7 @@ pub(crate) fn deliver(vm: &mut Vm, id: u64, event: StreamEvent) {
                 }
             }
         }
+        StreamEvent::Timing(_) => None,
         StreamEvent::End => Some(vec![Value::str("end")]),
         StreamEvent::Error { message, fatal } => Some(vec![
             Value::str("error"),

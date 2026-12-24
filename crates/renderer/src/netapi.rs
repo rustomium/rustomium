@@ -237,6 +237,7 @@ pub(crate) fn data_response(p: &Prepared) -> Option<Result<NetResponse, String>>
             headers: vec![("content-type".into(), d.mime_type.to_string())],
             body: d.body,
             source: String::new(),
+            timing: None,
         }),
     })
 }
@@ -249,8 +250,10 @@ pub(crate) fn finish(p: &Prepared, r: Response) -> Result<NetResponse, String> {
         headers: r.headers,
         http_version: r.http_version,
         response_type: r.response_type,
+        timing: Box::default(),
     };
     let mut out = finish_head(p, &head);
+    out.timing = r.timing;
     if out.kind != "opaque" && out.kind != "opaqueredirect" {
         out.body = r.body;
     }
@@ -289,6 +292,7 @@ pub(crate) fn finish_head(
         kind: kind.into(),
         body: Vec::new(),
         source: String::new(),
+        timing: None,
     }
 }
 
@@ -330,6 +334,7 @@ mod tests {
             http_version: "HTTP/1.1".into(),
             response_type: ty,
             body: b"hi".to_vec(),
+            timing: None,
         }
     }
 

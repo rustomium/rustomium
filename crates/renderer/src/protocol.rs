@@ -474,6 +474,10 @@ pub enum ToRenderer {
     /// Who started the next navigation (not said: the user, or for a frame
     /// the page it is in).
     NavigationInitiator(rustomium_net::Initiator),
+    /// When the navigation that comes next started (Unix time in µs):
+    /// `performance.timeOrigin` of its document. A renderer may have been
+    /// started for it since.
+    NavigationStart(u64),
     /// Load `url` with a POST request (a form submission the renderer asked
     /// for with [`FromRenderer::NavigatePost`]).
     NavigatePost {
@@ -2330,6 +2334,7 @@ impl ToRenderer {
             ToRenderer::Navigate { .. } => "Navigate",
             ToRenderer::NavigationGuard { .. } => "NavigationGuard",
             ToRenderer::NavigationInitiator(_) => "NavigationInitiator",
+            ToRenderer::NavigationStart(_) => "NavigationStart",
             ToRenderer::SessionHistory(_) => "SessionHistory",
             ToRenderer::Traverse { .. } => "Traverse",
             ToRenderer::NavigateHtml { .. } => "NavigateHtml",

@@ -11,6 +11,7 @@ use std::sync::Arc;
 use std::sync::mpsc;
 
 use encoding_rs::Encoding;
+use rustomium_base::load_timing::{LoadTiming, unix_us};
 use rustomium_gfx::Image;
 use rustomium_net::{FetchEvent, FetchRequest, NetClient, NetError, ResponseHead};
 use tokio::sync::{Semaphore, watch};
@@ -33,6 +34,7 @@ const IMAGE_TURN: std::time::Duration = std::time::Duration::from_millis(1500);
 pub(crate) enum DocEvent {
     Head(Box<ResponseHead>),
     Body(Vec<u8>),
+    Timing(Box<LoadTiming>),
     Done,
     Failed(NetError),
 }
@@ -71,6 +73,17 @@ pub(crate) enum Payload {
     Refused(String),
 }
 
+/// A load with a result of its own event.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Load {
+    /// [`Event::Resource`].
+    Resource(u64),
+    /// [`Event::Script`].
+    Script(rustomium_script::FetchId),
+    /// [`Event::Frame`].
+    Frame(rustomium_script::FetchId),
+}
+
 /// Everything the renderer's main loop reacts to.
 #[derive(Debug)]
 pub(crate) enum Event {
@@ -93,6 +106,12 @@ pub(crate) enum Event {
         generation: u64,
         key: u64,
         payload: Payload,
+    },
+    /// When the steps of a load happened, right before its result.
+    Timed {
+        generation: u64,
+        load: Load,
+        timing: Box<LoadTiming>,
     },
     /// The page icon at `url` arrived, decoded (`None`: failed).
     Favicon {
@@ -176,6 +195,27 @@ pub(crate) fn is_json(response: &rustomium_net::Response) -> bool {
 }
 
 type Fetched = Result<rustomium_net::Response, NetError>;
+
+/// The timing of the request for `url`, asked for at `started`, with the
+/// result `fetched`.
+pub(crate) fn timing_of(url: &str, started: u64, fetched: &mut Fetched) -> Box<LoadTiming> {
+    use rustomium_bindings::loadtiming;
+    match fetched {
+        Ok(r) => match r.timing.take() {
+            Some(t) => Box::new(t.asked_at(started)),
+            // (No fetch of the network service: the page's service worker.)
+            None => Box::new(loadtiming::answered_by_worker(
+                url,
+                started,
+                r.status,
+                r.headers.get_combined("content-type").unwrap_or_default(),
+                r.body.len() as u64,
+                r.response_type == rustomium_net::ResponseType::Opaque,
+            )),
+        },
+        Err(_) => Box::new(loadtiming::failed(url, started)),
+    }
+}
 
 /// A speculative fetch: its request and (once done) its result.
 #[derive(Debug)]
@@ -328,6 +368,7 @@ impl Loader {
                 let (event, last) = match event {
                     FetchEvent::Head(h) => (DocEvent::Head(Box::new(h)), false),
                     FetchEvent::Body(b) => (DocEvent::Body(b), false),
+                    FetchEvent::Timing(t) => (DocEvent::Timing(t), false),
                     FetchEvent::Done => (DocEvent::Done, true),
                     FetchEvent::Failed(e) => (DocEvent::Failed(e), true),
                 };
@@ -357,14 +398,20 @@ impl Loader {
         let sw = crate::workers::interception();
         let pre = self.take_preload(&request);
         let json = request.destination == rustomium_net::Destination::Json;
+        let (url, started) = (request.url.clone(), unix_us());
         self.runtime.spawn(async move {
             // The script, or why it was refused (`None`: another failure).
             let work = async {
-                let response = match pre {
+                let mut fetched = match pre {
                     Some(rx) => preloaded(rx).await,
                     None => crate::workers::fetch(&net, sw.as_deref(), generation, request).await,
-                }
-                .map_err(|_| None)?;
+                };
+                let _ = events.send(Event::Timed {
+                    generation,
+                    load: Load::Script(id),
+                    timing: timing_of(&url, started, &mut fetched),
+                });
+                let response = fetched.map_err(|_| None)?;
                 if !response.ok() {
                     return Err(None);
                 }
@@ -417,11 +464,17 @@ impl Loader {
         // A frame navigation goes through the service worker controlling
         // its URL, if any.
         let sw = crate::workers::interception();
+        let (url, started) = (request.url.clone(), unix_us());
         self.runtime.spawn(async move {
             let work = async {
-                let response = crate::workers::fetch_navigation(&net, sw.as_deref(), request)
-                    .await
-                    .ok()?;
+                let mut fetched =
+                    crate::workers::fetch_navigation(&net, sw.as_deref(), request).await;
+                let _ = events.send(Event::Timed {
+                    generation,
+                    load: Load::Frame(id),
+                    timing: timing_of(&url, started, &mut fetched),
+                });
+                let response = fetched.ok()?;
                 if !response.ok() {
                     return None;
                 }
@@ -493,6 +546,7 @@ impl Loader {
                         content_type: (!essence.is_empty()).then_some(essence),
                         decode_error,
                         encoding: (used != encoding_rs::UTF_8).then(|| used.name()),
+                        timing: None,
                     },
                 )))
             };
@@ -533,6 +587,7 @@ impl Loader {
             let trace = std::env::var_os("RUSTOMIUM_TRACE_RENDERER").is_some();
             let work = async {
                 let started = std::time::Instant::now();
+                let asked = unix_us();
                 let request = &prepared.request;
                 if trace {
                     eprintln!(
@@ -540,10 +595,14 @@ impl Loader {
                         request.method, request.url, request.mode, request.credentials
                     );
                 }
-                let fetched =
+                let mut fetched =
                     crate::workers::fetch(&net, sw.as_deref(), generation, request.clone()).await;
+                let timing = timing_of(&request.url, asked, &mut fetched);
                 let result = match fetched {
-                    Ok(r) => crate::netapi::finish(&prepared, r),
+                    Ok(r) => crate::netapi::finish(&prepared, r).map(|mut r| {
+                        r.timing = Some(timing);
+                        r
+                    }),
                     Err(e) => Err(e.to_string()),
                 };
                 if trace {
@@ -592,6 +651,7 @@ impl Loader {
             ResourceKind::Stylesheet(_) => self.take_preload(&request),
             ResourceKind::Image | ResourceKind::Font => None,
         };
+        let (url, started) = (request.url.clone(), unix_us());
         self.runtime.spawn(async move {
             let work = async {
                 // Images take turns; stylesheets and fonts (render-blocking,
@@ -608,10 +668,15 @@ impl Loader {
                         }
                     }
                 };
-                let fetched = match permit {
+                let mut fetched = match permit {
                     Some(permit) => with_turn(permit, IMAGE_TURN, fetch).await,
                     None => fetch.await,
                 };
+                let _ = events.send(Event::Timed {
+                    generation,
+                    load: Load::Resource(key),
+                    timing: timing_of(&url, started, &mut fetched),
+                });
                 let response = match fetched {
                     Ok(r) => r,
                     Err(e) => return Payload::Failed(e.to_string()),

@@ -256,6 +256,8 @@ pub(crate) struct ScriptHost {
     pub(crate) outbox: SharedOutbox,
     pub(crate) document: Url,
     pub(crate) net: NetClient,
+    /// See [`Host::take_timing`].
+    pub(crate) timing: Option<Box<rustomium_base::load_timing::LoadTiming>>,
 }
 
 impl Host for ScriptHost {
@@ -341,7 +343,10 @@ impl Host for ScriptHost {
                     .with_csp(options.csp.map(|g| Box::new(g.clone())))
             }
         };
-        let response = crate::workers::fetch_sync(&self.net, options.client, request).ok()?;
+        let (url, started) = (request.url.clone(), rustomium_base::load_timing::unix_us());
+        let mut fetched = crate::workers::fetch_sync(&self.net, options.client, request);
+        self.timing = Some(crate::loader::timing_of(&url, started, &mut fetched));
+        let response = fetched.ok()?;
         crate::loader::check_integrity(&response, integrity).ok()?;
         if options.kind == rustomium_script::ModuleType::Json && !crate::loader::is_json(&response)
         {
@@ -349,6 +354,10 @@ impl Host for ScriptHost {
         }
         // Module scripts are always UTF-8.
         response.ok().then(|| response.text())
+    }
+
+    fn take_timing(&mut self) -> Option<Box<rustomium_base::load_timing::LoadTiming>> {
+        self.timing.take()
     }
 
     fn fetch_frame(&mut self, url: &str, id: FetchId) -> FetchResponse {

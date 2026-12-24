@@ -582,6 +582,8 @@ pub struct NetResponse {
     /// The URL an opaque response was requested from, for the embedder: a
     /// service worker may answer a page with it. Scripts never see it.
     pub source: String,
+    /// When the steps of the fetch happened (`None`: it was no fetch).
+    pub timing: Option<Box<rustomium_base::load_timing::LoadTiming>>,
 }
 
 /// Services of the embedder (see the module docs). Every method has a
@@ -2176,6 +2178,7 @@ fn n_net(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
         st.net_callbacks.push((id, callback));
         id
     };
+    let begun = crate::loadtiming::Started::now(vm, &request.url, "xmlhttprequest");
     if refused {
         env.state
             .borrow_mut()
@@ -2184,7 +2187,9 @@ fn n_net(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
         return Ok(Value::Number(id as f64));
     }
     let started = host(vm).is_some_and(|h| h.net_request(id, request));
-    if !started {
+    if started {
+        env.state.borrow_mut().net_starts.insert(id, begun);
+    } else {
         // Fail asynchronously, like a network error.
         env.state
             .borrow_mut()
@@ -2201,10 +2206,19 @@ fn n_net_sync(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     if crate::csp::connect(vm, &mut request.url, &mut request.csp) {
         return Ok(Value::str(crate::csp::CONNECTION_REFUSED));
     }
-    let result = match host(vm) {
+    let begun = crate::loadtiming::Started::now(vm, &request.url, "xmlhttprequest");
+    let mut result = match host(vm) {
         Some(h) => h.net_request_sync(request),
         None => Err("network requests are not available".into()),
     };
+    match &mut result {
+        Ok(r) => {
+            if let Some(t) = r.timing.take() {
+                begun.ended(&env(vm), Some(*t));
+            }
+        }
+        Err(_) => begun.ended(&env(vm), None),
+    }
     match result {
         Ok(r) => Ok(response_object(vm, r)),
         Err(e) => Ok(Value::str(&e)),
@@ -2218,6 +2232,10 @@ fn n_net_abort(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
         .borrow_mut()
         .net_callbacks
         .retain(|(i, _)| *i != id);
+    let begun = env.state.borrow_mut().net_starts.remove(&id);
+    if let Some(begun) = begun {
+        begun.ended(&env, None);
+    }
     if let Some(h) = host(vm) {
         h.net_abort(id);
     }
@@ -2279,10 +2297,22 @@ pub fn deliver_net_response(
         let i = st.net_callbacks.iter().position(|(i, _)| *i == id);
         i.map(|i| st.net_callbacks.remove(i).1)
     };
+    let begun = env.state.borrow_mut().net_starts.remove(&id);
     let Some(cb) = cb else {
         return Ok(());
     };
     vm.root(&cb);
+    let mut result = result;
+    if let Some(begun) = begun {
+        match &mut result {
+            Ok(r) => {
+                if let Some(t) = r.timing.take() {
+                    begun.ended(&env, Some(*t));
+                }
+            }
+            Err(_) => begun.ended(&env, None),
+        }
+    }
     let args = match result {
         Ok(r) => vec![Value::Null, response_object(vm, r)],
         Err(e) => vec![Value::str(&e), Value::Undefined],
@@ -2689,7 +2719,8 @@ const NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
     ("netSync", 6, n_net_sync),
     ("netAbort", 1, n_net_abort),
     ("integrityError", 3, crate::integrity::n_integrity_error),
-    ("netStream", 10, crate::netstream::n_net_stream),
+    ("netStream", 13, crate::netstream::n_net_stream),
+    ("isBeacon", 0, crate::loadtiming::n_is_beacon),
     ("netStreamAck", 2, crate::netstream::n_net_stream_ack),
     ("netStreamAbort", 1, crate::netstream::n_net_stream_abort),
     ("navigate", 2, n_navigate),

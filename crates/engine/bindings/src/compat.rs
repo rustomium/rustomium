@@ -293,6 +293,7 @@ fn n_ua_data(_vm: &mut Vm, _c: &CallCtx<'_>) -> JsResult<Value> {
 const NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
     ("objectUrl", 2, n_object_url),
     ("uaData", 0, n_ua_data),
+    ("beacon", 0, crate::loadtiming::n_beacon),
     ("stepMark", 1, n_step_mark),
     ("imageStatus", 1, n_image_status),
     ("setCssom", 3, n_set_cssom),

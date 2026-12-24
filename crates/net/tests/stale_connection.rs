@@ -206,6 +206,7 @@ fn streamed_long_lived_get_is_retried() {
         match e {
             FetchEvent::Head(h) => assert_eq!(h.status, 200),
             FetchEvent::Body(b) => body.extend_from_slice(&b),
+            FetchEvent::Timing(_) => {}
             FetchEvent::Done => break,
             e => panic!("{e:?}"),
         }

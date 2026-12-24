@@ -74,6 +74,7 @@ async fn drain(h: &mut FetchHandle, quiet: Duration) -> (usize, bool) {
         match tokio::time::timeout(quiet, h.next_event()).await {
             Ok(Some(FetchEvent::Body(chunk))) => bytes += chunk.len(),
             Ok(Some(FetchEvent::Head(head))) => assert_eq!(head.status, 200),
+            Ok(Some(FetchEvent::Timing(_))) => {}
             Ok(Some(FetchEvent::Done)) => return (bytes, true),
             Ok(Some(FetchEvent::Failed(e))) => panic!("fetch failed: {e}"),
             Ok(None) => return (bytes, true),

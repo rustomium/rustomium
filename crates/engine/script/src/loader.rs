@@ -8,11 +8,13 @@ use std::rc::{Rc, Weak};
 
 use oxide_js::vm::eval::ScriptError;
 use oxide_js::vm::{ErrorType, JsResult, Throw, Value, Vm};
+use rustomium_base::load_timing::LoadTiming;
 use rustomium_base::trace::{self, Category};
 use rustomium_bindings::Env;
 use rustomium_bindings::csp::{self, Effective, Metadata};
 use rustomium_bindings::dom::events;
 use rustomium_bindings::integrity;
+use rustomium_bindings::loadtiming;
 use rustomium_dom::{Dom, DomHolder, GenericDomSink, NodeId};
 use rustomium_html_parser::tokenizer::RunOutcome;
 use rustomium_html_parser::{HtmlParser, TreeBuilderOptions};
@@ -77,6 +79,16 @@ enum Task {
     Net(u64, Result<rustomium_bindings::NetResponse, String>),
 }
 
+/// A frame's document was asked for.
+#[derive(Debug, Clone, Copy, Default)]
+struct FrameBegun {
+    /// When ([`loadtiming::start_clock`]).
+    at: u64,
+    /// The document around it gets a Resource Timing entry.
+    resource: bool,
+    kind: loadtiming::NavigationType,
+}
+
 #[derive(Debug)]
 struct LoaderState {
     ready_state: &'static str,
@@ -96,6 +108,15 @@ struct LoaderState {
     module_fetches: Vec<(FetchId, String)>,
     /// Frame documents in flight: fetch id → (frame element, URL).
     frame_fetches: Vec<(FetchId, NodeId, String)>,
+    /// When each of them started, and whether the document around the
+    /// frame gets a Resource Timing entry of it.
+    frame_begun: std::collections::HashMap<FetchId, FrameBegun>,
+    /// The timing of those whose document follows.
+    frame_timings: std::collections::HashMap<FetchId, Box<LoadTiming>>,
+    /// The documents that asked for the scripts that are being fetched.
+    script_owners: std::collections::HashMap<FetchId, (integrity::Owner, bool)>,
+    /// The script element being fetched blocks rendering.
+    script_blocks: bool,
     /// When frame documents' `load` events may fire (`None`: right after
     /// their `DOMContentLoaded`, for hosts that load no subresources).
     frame_gate: Option<FrameLoadGate>,
@@ -203,6 +224,10 @@ impl Shared {
                 load_delayed: false,
                 module_fetches: Vec::new(),
                 frame_fetches: Vec::new(),
+                frame_begun: std::collections::HashMap::new(),
+                frame_timings: std::collections::HashMap::new(),
+                script_owners: std::collections::HashMap::new(),
+                script_blocks: false,
                 frame_gate: None,
             }),
             host: RefCell::new(options.host),
@@ -342,11 +367,21 @@ impl Shared {
             integrity,
             csp: guard,
         };
-        match self.host.borrow_mut().fetch_script(url, id, options) {
+        let started = loadtiming::start_clock(&self.env);
+        let response = self.host.borrow_mut().fetch_script(url, id, options);
+        if !matches!(response, FetchResponse::Pending(_)) {
+            self.script_timed(owner, started);
+        }
+        match response {
             FetchResponse::Ready(s) => (Some(s), false, None),
             FetchResponse::Document(d) => (Some(d.source), false, None),
             FetchResponse::Failed => (None, true, None),
-            FetchResponse::Pending(id) => (None, false, Some(id)),
+            FetchResponse::Pending(id) => {
+                let mut st = self.state.borrow_mut();
+                let blocks = st.script_blocks;
+                st.script_owners.insert(id, (owner, blocks));
+                (None, false, Some(id))
+            }
         }
     }
 
@@ -368,7 +403,69 @@ impl Shared {
             integrity,
             csp: guard,
         };
-        self.host.borrow_mut().fetch_script_sync(url, options)
+        let started = loadtiming::start_clock(&self.env);
+        let source = self.host.borrow_mut().fetch_script_sync(url, options);
+        self.script_timed(owner, started);
+        source
+    }
+
+    /// Queues the Resource Timing entry of a script of `owner` that was
+    /// fetched at once, since `started`.
+    fn script_timed(&self, owner: integrity::Owner, started: u64) {
+        let timing = self.host.borrow_mut().take_timing();
+        if let Some(t) = timing
+            && let Some(realm) = loadtiming::realm_of(&self.env, owner)
+        {
+            let blocks = self.state.borrow().script_blocks;
+            loadtiming::queue_resource(&self.env, realm, "script", blocks, *t, Some(started));
+        }
+    }
+
+    /// When the steps of a pending fetch happened (its result follows).
+    pub(crate) fn fetch_timed(&self, id: FetchId, timing: Box<LoadTiming>) {
+        let mut st = self.state.borrow_mut();
+        if let Some((owner, blocks)) = st.script_owners.remove(&id) {
+            drop(st);
+            if let Some(realm) = loadtiming::realm_of(&self.env, owner) {
+                loadtiming::queue_resource(&self.env, realm, "script", blocks, *timing, None);
+            }
+        } else if st.frame_begun.contains_key(&id) {
+            st.frame_timings.insert(id, timing);
+        }
+    }
+
+    /// The document of `frame` arrived, or its load failed (`doc`:
+    /// `None`): the document around it and its own get their entries.
+    fn frame_timed(
+        &self,
+        frame: NodeId,
+        doc: Option<NodeId>,
+        timing: Option<Box<LoadTiming>>,
+        begun: FrameBegun,
+    ) {
+        let Some(timing) = timing else { return };
+        let started = begun.at;
+        if begun.resource {
+            let around = self.env.dom.borrow().node_document(frame);
+            if let Some(realm) = loadtiming::realm_of(&self.env, Some(around)) {
+                loadtiming::queue_resource(
+                    &self.env,
+                    realm,
+                    loadtiming::initiator_of(&self.env, frame),
+                    false,
+                    (*timing).clone(),
+                    Some(started),
+                );
+            }
+        }
+        if let Some(doc) = doc {
+            let navigation = loadtiming::Navigation {
+                timing: *timing,
+                kind: begun.kind,
+                ..loadtiming::Navigation::default()
+            };
+            loadtiming::note_navigation(&self.env, doc, navigation, Some(started));
+        }
     }
 
     /// The client of [`crate::ScriptOptions`] for a script of `owner`.
@@ -468,16 +565,29 @@ impl Shared {
         let Ok(guard) = self.check_element(el, url, cors, metadata, parser_inserted) else {
             return (None, true, None);
         };
-        let owner = Some(self.env.dom.borrow().node_document(el));
-        rustomium_bindings::timeline::load_started(&self.env, el);
-        self.start_fetch_with(
+        let (owner, blocks) = {
+            let dom = self.env.dom.borrow();
+            let has = |name| dom.get_attribute(el, name).is_some();
+            let implicit = parser_inserted
+                && !has("async")
+                && !has("defer")
+                && script_kind(&dom, el) == Some(false);
+            (
+                Some(dom.node_document(el)),
+                loadtiming::blocks_rendering(&dom, el, implicit),
+            )
+        };
+        self.state.borrow_mut().script_blocks = blocks;
+        let response = self.start_fetch_with(
             owner,
             url,
             ModuleType::Script,
             cors,
             metadata,
             guard.as_deref(),
-        )
+        );
+        self.state.borrow_mut().script_blocks = false;
+        response
     }
 
     /// Whether an inline script must not run: the Content Security Policy
@@ -1005,7 +1115,11 @@ impl rustomium_bindings::ScriptHooks for PageHooks {
             // A new navigation of the frame cancels the one still loading
             // (its document is never installed), and the `load` event of a
             // provisional document.
+            let st = &mut *st;
             st.frame_fetches.retain(|(_, f, _)| *f != frame);
+            let fetches = &st.frame_fetches;
+            st.frame_begun
+                .retain(|id, _| fetches.iter().any(|(i, _, _)| i == id));
             if provisional {
                 st.tasks.retain(|t| {
                     !matches!(t, Task::FrameLoad(f) | Task::FrameDocLoad(f, _, _) if *f == frame)
@@ -1018,9 +1132,30 @@ impl rustomium_bindings::ScriptHooks for PageHooks {
             csp: csp::frame_guard(&s.env, frame),
             ancestors: csp::ancestor_origins(&s.env, frame),
         };
-        let response = match s.host.borrow_mut().fetch_frame_with(&url, id, options) {
+        let at = loadtiming::start_clock(&s.env);
+        let begun = {
+            let st = s.env.state.borrow();
+            FrameBegun {
+                at,
+                resource: st.frame_attributes,
+                kind: st.frame_navigation,
+            }
+        };
+        let response = s.host.borrow_mut().fetch_frame_with(&url, id, options);
+        let timing = s.host.borrow_mut().take_timing();
+        let response = match response {
+            FetchResponse::Document(mut doc) => {
+                doc.timing = doc.timing.or(timing);
+                FetchResponse::Document(doc)
+            }
             FetchResponse::Ready(src) => {
-                FetchResponse::Document(Box::new(crate::FrameDocument::new(url.clone(), src)))
+                let mut doc = crate::FrameDocument::new(url.clone(), src);
+                doc.timing = timing;
+                FetchResponse::Document(Box::new(doc))
+            }
+            FetchResponse::Failed => {
+                s.frame_timed(frame, None, timing, begun);
+                FetchResponse::Failed
             }
             other => other,
         };
@@ -1031,20 +1166,22 @@ impl rustomium_bindings::ScriptHooks for PageHooks {
             // Window keeps its identity); later navigations complete in a
             // later task.
             FetchResponse::Document(doc) if framing_refused(&s, frame, &doc) => FrameLoad::Refused,
-            FetchResponse::Document(doc) if initial => {
-                FrameLoad::Document(parse_frame_document(&s, &doc))
+            FetchResponse::Document(mut doc) if initial => {
+                let node = parse_frame_document(&s, &doc);
+                s.frame_timed(frame, Some(node), doc.timing.take(), begun);
+                FrameLoad::Document(node)
             }
             FetchResponse::Document(doc) => {
                 let mut st = s.state.borrow_mut();
+                st.frame_begun.insert(id, begun);
                 st.frame_fetches.push((id, frame, url));
                 st.tasks.push_back(Task::FrameCommit(id, doc));
                 FrameLoad::Pending
             }
             FetchResponse::Pending(id) => {
-                s.state
-                    .borrow_mut()
-                    .frame_fetches
-                    .push((id, frame, url.clone()));
+                let mut st = s.state.borrow_mut();
+                st.frame_begun.insert(id, begun);
+                st.frame_fetches.push((id, frame, url.clone()));
                 FrameLoad::Pending
             }
             // (`Ready` was turned into a `Document` above.)
@@ -1262,17 +1399,14 @@ fn run_frame_script(
             };
             let fetched = match s.check_element(el, &mut url, cors, &integrity, true) {
                 Err(()) => None,
-                Ok(guard) => {
-                    rustomium_bindings::timeline::load_started(&s.env, el);
-                    s.fetch_now(
-                        Some(owner),
-                        &url,
-                        ModuleType::Script,
-                        cors,
-                        &integrity,
-                        guard.as_deref(),
-                    )
-                }
+                Ok(guard) => s.fetch_now(
+                    Some(owner),
+                    &url,
+                    ModuleType::Script,
+                    cors,
+                    &integrity,
+                    guard.as_deref(),
+                ),
             };
             match fetched {
                 Some(body) => (body, url),
@@ -2154,18 +2288,27 @@ pub(crate) fn frame_complete(
         let i = st.frame_fetches.iter().position(|(f, _, _)| *f == id);
         i.map(|i| st.frame_fetches.remove(i))
     };
-    let Some((_, frame, _)) = frame else {
+    let (begun, timing) = {
+        let mut st = s.state.borrow_mut();
+        (st.frame_begun.remove(&id), st.frame_timings.remove(&id))
+    };
+    let Some((_, frame, url)) = frame else {
         return Ok(());
     };
+    let begun = begun.unwrap_or_default();
     match result {
         Some(frame_doc) if framing_refused(s, frame, &frame_doc) => {
             rustomium_bindings::frames::refuse_frame(vm, frame, &frame_doc.url);
         }
-        Some(frame_doc) => {
+        Some(mut frame_doc) => {
             let doc = parse_frame_document(s, &frame_doc);
+            let timing = frame_doc.timing.take().or(timing);
+            s.frame_timed(frame, Some(doc), timing, begun);
             rustomium_bindings::frames::navigate_frame(vm, frame, doc, &frame_doc.url);
         }
         None => {
+            let timing = timing.unwrap_or_else(|| Box::new(loadtiming::failed(&url, begun.at)));
+            s.frame_timed(frame, None, Some(timing), begun);
             if !rustomium_bindings::frames::object_load_failed(vm, frame) {
                 s.state.borrow_mut().tasks.push_back(Task::FrameLoad(frame));
             }
@@ -2180,6 +2323,7 @@ pub(crate) fn fetch_complete(
     id: FetchId,
     body: Option<String>,
 ) -> JsResult<()> {
+    s.state.borrow_mut().script_owners.remove(&id);
     // A frame document.
     let frame = {
         let mut st = s.state.borrow_mut();

@@ -539,6 +539,7 @@ fn head_of(r: &NetResponse) -> rustomium_net::protocol::ResponseHead {
             "opaque" => rustomium_net::ResponseType::Opaque,
             _ => rustomium_net::ResponseType::Basic,
         },
+        timing: Box::default(),
     }
 }
 
@@ -606,6 +607,7 @@ fn response_of(r: NetResponse) -> rustomium_net::Response {
         http_version: head.http_version,
         response_type: head.response_type,
         body: r.body,
+        timing: r.timing,
     }
 }
 
@@ -749,8 +751,10 @@ fn send_response(
     let send = |event| {
         let _ = events.send(Event::Doc { generation, event });
     };
+    let timing = head.timing.clone();
     send(crate::loader::DocEvent::Head(Box::new(head)));
     send(crate::loader::DocEvent::Body(body));
+    send(crate::loader::DocEvent::Timing(timing));
     send(crate::loader::DocEvent::Done);
 }
 
@@ -798,6 +802,7 @@ fn preload_response(r: &rustomium_net::Response) -> NetResponse {
             .collect(),
         body: r.body.clone(),
         source: String::new(),
+        timing: None,
     }
 }
 
@@ -916,28 +921,33 @@ pub(crate) fn intercept_navigation(generation: u64, request: &FetchRequest) -> b
     };
     let events = lock(&workers.events).clone();
     let net = workers.environment.net.clone();
+    let (url, started) = (request.url.clone(), rustomium_base::load_timing::unix_us());
     navigate_through(
         &registry,
         &net,
         version,
         request,
-        Box::new(move |result| match result {
-            Ok(r) => {
-                let head = rustomium_net::protocol::ResponseHead {
-                    url_list: r.url_list.clone(),
-                    status: r.status,
-                    status_text: r.status_text.clone(),
-                    headers: r.headers.clone(),
-                    http_version: r.http_version.clone(),
-                    response_type: r.response_type,
-                };
-                send_response(&events, generation, head, r.body);
-            }
-            Err(e) => {
-                let _ = events.send(Event::Doc {
-                    generation,
-                    event: crate::loader::DocEvent::Failed(e),
-                });
+        Box::new(move |mut result| {
+            let timing = crate::loader::timing_of(&url, started, &mut result);
+            match result {
+                Ok(r) => {
+                    let head = rustomium_net::protocol::ResponseHead {
+                        url_list: r.url_list.clone(),
+                        status: r.status,
+                        status_text: r.status_text.clone(),
+                        headers: r.headers.clone(),
+                        http_version: r.http_version.clone(),
+                        response_type: r.response_type,
+                        timing,
+                    };
+                    send_response(&events, generation, head, r.body);
+                }
+                Err(e) => {
+                    let _ = events.send(Event::Doc {
+                        generation,
+                        event: crate::loader::DocEvent::Failed(e),
+                    });
+                }
             }
         }),
     );

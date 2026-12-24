@@ -432,7 +432,7 @@ pub fn update_rendering(vm: &mut Vm) -> JsResult<()> {
 }
 
 /// Calls the `timeline` hook of `realm` with `batch`.
-fn deliver(vm: &mut Vm, realm: RealmId, batch: Vec<Value>) -> JsResult<()> {
+pub(crate) fn deliver(vm: &mut Vm, realm: RealmId, batch: Vec<Value>) -> JsResult<()> {
     let Some(f) = crate::frames::realm_hook(vm, realm, "timeline") else {
         return Ok(());
     };
@@ -953,6 +953,7 @@ pub fn begin_task(vm: &Vm) -> Option<f64> {
 pub fn end_task(vm: &mut Vm, start: Option<f64>, ran: bool) -> JsResult<()> {
     let Some(start) = start else { return Ok(()) };
     env(vm).state.borrow_mut().timeline.timing = false;
+    crate::loadtiming::flush(vm)?;
     if !ran {
         return Ok(());
     }
@@ -1023,34 +1024,6 @@ fn n_input(vm: &mut Vm, _c: &CallCtx<'_>) -> JsResult<Value> {
     Ok(Value::Undefined)
 }
 
-/// Notes that the resource of `element` is requested now (its resource
-/// timing entry starts here).
-pub fn load_started(env: &crate::state::Env, element: rustomium_dom::NodeId) {
-    let now = crate::dom::events::env_clock(env);
-    let mut st = env.state.borrow_mut();
-    // (Of elements that are gone before their resource arrives.)
-    if st.load_starts.len() >= 4096 {
-        let dom = env.dom.borrow();
-        st.load_starts.retain(|&n, _| dom.contains(n));
-    }
-    st.load_starts.insert(element, now);
-}
-
-/// `N.loadStart(element)`: when its resource was requested, on the clock of
-/// `performance.now()` (`undefined`: not noted); forgets it.
-fn n_load_start(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
-    let Some(node) = crate::view::node_arg(vm, &c.arg(0)) else {
-        return Ok(Value::Undefined);
-    };
-    let env = env(vm);
-    let mut st = env.state.borrow_mut();
-    let origin = st.time_origins.get(&vm.realm).copied().unwrap_or(0.0);
-    Ok(match st.load_starts.remove(&node) {
-        Some(t) => Value::Number((((t - origin) * 10.0).floor() / 10.0).max(0.0)),
-        None => Value::Undefined,
-    })
-}
-
 fn n_is_window(_vm: &mut Vm, _c: &CallCtx<'_>) -> JsResult<Value> {
     Ok(Value::Bool(true))
 }
@@ -1066,7 +1039,7 @@ const WINDOW_NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
     ("registerHook", 2, crate::frames::n_register_realm_hook),
     ("input", 0, n_input),
     ("node", 2, n_node),
-    ("loadStart", 1, n_load_start),
+    ("flushLoads", 0, crate::loadtiming::n_flush_loads),
 ];
 
 const WORKER_NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
@@ -1075,6 +1048,7 @@ const WORKER_NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
     ("isWindow", 0, n_is_worker),
     ("registerHook", 2, crate::frames::n_register_realm_hook),
     ("input", 0, n_input),
+    ("flushLoads", 0, crate::loadtiming::n_flush_loads),
 ];
 
 /// Runs [`PERFORMANCE_PRELUDE`] in the current realm (a window's, or a

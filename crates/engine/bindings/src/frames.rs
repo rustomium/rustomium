@@ -643,10 +643,12 @@ pub fn process_frame_attributes(vm: &mut Vm, frame: NodeId, initial: bool) {
                     *w.origin.borrow_mut() = creator.clone();
                 }
             });
+            env.state.borrow_mut().frame_attributes = true;
             let result = match env.hooks() {
                 Some(h) => h.load_frame(vm, frame, &u),
                 None => crate::state::FrameLoad::Failed,
             };
+            env.state.borrow_mut().frame_attributes = false;
             match result {
                 crate::state::FrameLoad::Document(doc) => {
                     navigate_frame(vm, frame, doc, &u);
@@ -713,6 +715,7 @@ fn set_frame_document(
     if let Some(h) = vm.host_data_mut(w.global) {
         h.external = Some(doc.to_bits());
     }
+    crate::loadtiming::document_set(vm, w.realm, doc);
     crate::crypto::apply_secure_context(vm, w.realm);
     connect_frames_in(vm, doc);
     crate::media::connect_media_in(vm, doc);
@@ -723,7 +726,16 @@ fn set_frame_document(
 /// synchronous one): installs it (its origin from `url`, or opaque when
 /// sandboxed), then runs its scripts and load events through the hooks.
 pub fn navigate_frame(vm: &mut Vm, frame: NodeId, doc: NodeId, url: &str) {
-    navigate_frame_as(vm, frame, doc, url, None);
+    // (Where the redirects led, which `url` may not know.)
+    let led = {
+        let env = env(vm);
+        let dom = env.dom.borrow();
+        dom.document_data(doc)
+            .and_then(|d| d.url.as_deref())
+            .filter(|u| u.starts_with("http") && url.starts_with("http"))
+            .map(str::to_owned)
+    };
+    navigate_frame_as(vm, frame, doc, led.as_deref().unwrap_or(url), None);
 }
 
 /// A policy forbids showing `url` in the frame: it shows an error page (an
@@ -761,6 +773,10 @@ fn navigate_frame_as(
     // (realm, global object, listeners), or the previous document's
     // `load` listeners and globals would see the new one.
     let initial = w.provisional.get() || frame_shows_initial_document(vm, &w);
+    let left = (!initial).then(|| {
+        let since = crate::loadtiming::start_clock(&env);
+        (since, w.origin.borrow().clone())
+    });
     if !initial {
         w = new_window_for(vm, &w);
     }
@@ -798,6 +814,9 @@ fn navigate_frame_as(
         }
     });
     update_window(&env, w.global, |w| w.fallback.set(false));
+    if let Some((since, last)) = left {
+        crate::loadtiming::unloaded(&env, doc, since, last == origin);
+    }
     set_frame_document(vm, frame, doc, &origin, sandbox);
     update_window(&env, w.global, |w| w.provisional.set(initial));
     if initial {
@@ -971,6 +990,7 @@ fn discard_window(vm: &mut Vm, w: &WindowInfo, detached: bool) {
         crate::webrtc::discard_realm(&env, realm);
         crate::webaudio::discard_realm(&env, realm);
         st.time_origins.remove(&realm);
+        st.opaque_sheets.remove(&realm);
         if let (Some(f), Some(d)) = (st.focused, doc) {
             let dom = env.dom.borrow();
             if !dom.contains(f) || dom.node_document(f) == d {
@@ -1329,10 +1349,13 @@ pub fn navigate_frame_with(
         process_frame_attributes(vm, frame, false);
         return;
     }
+    env.state.borrow_mut().frame_navigation =
+        crate::loadtiming::NavigationType::of(params.handling);
     let result = match env.hooks() {
         Some(h) => h.load_frame(vm, frame, &href),
         None => crate::state::FrameLoad::Failed,
     };
+    env.state.borrow_mut().frame_navigation = Default::default();
     match result {
         crate::state::FrameLoad::Document(doc) => navigate_frame(vm, frame, doc, &href),
         crate::state::FrameLoad::Pending => {}

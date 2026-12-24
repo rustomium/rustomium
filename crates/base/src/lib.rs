@@ -4,6 +4,7 @@
 
 pub mod bulk;
 pub mod client_hints;
+pub mod load_timing;
 pub mod stats;
 pub mod steps;
 pub mod trace;

@@ -33,6 +33,7 @@ temporal = ["oxide-js/temporal"]
 
 [dependencies]
 oxide-js.workspace = true
+rustomium-base.workspace = true
 rustomium-gfx.workspace = true
 rustomium-ipc.workspace = true
 rustomium-csp.workspace = true

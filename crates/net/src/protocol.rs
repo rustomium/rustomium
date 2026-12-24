@@ -13,6 +13,7 @@
 //!
 //! [`ProcessKind::Network`]: rustomium_ipc::ProcessKind::Network
 
+use rustomium_base::load_timing::LoadTiming;
 use rustomium_integrity::{Metadata, PublicKey};
 use rustomium_ipc::{Validate, ValidationError};
 use serde::{Deserialize, Serialize};
@@ -347,6 +348,10 @@ pub struct ResponseHead {
     /// How the response may be exposed (set by the CORS layer).
     #[serde(default)]
     pub response_type: ResponseType,
+    /// When it came to be (the end and the sizes follow the body, see
+    /// [`FromNetwork::Timing`]).
+    #[serde(default)]
+    pub timing: Box<LoadTiming>,
 }
 
 impl ResponseHead {
@@ -778,6 +783,14 @@ pub enum FromNetwork {
         /// The policies.
         policies: Vec<u32>,
     },
+    /// When the steps of the fetch happened, right before its end
+    /// ([`FromNetwork::Done`] or [`FromNetwork::Failed`]).
+    Timing {
+        /// Request id.
+        id: RequestId,
+        /// The steps.
+        timing: Box<LoadTiming>,
+    },
     /// The body is complete.
     Done {
         /// Request id.
@@ -908,6 +921,7 @@ impl FromNetwork {
         match self {
             FromNetwork::Head { id, .. }
             | FromNetwork::Body { id, .. }
+            | FromNetwork::Timing { id, .. }
             | FromNetwork::Done { id }
             | FromNetwork::Failed { id, .. } => Some(*id),
             FromNetwork::ConnectionClosed { .. }
@@ -1233,6 +1247,9 @@ impl Validate for FromNetwork {
                 "violation report too long",
             ),
             FromNetwork::Done { .. } | FromNetwork::Failed { .. } => Ok(()),
+            FromNetwork::Timing { timing, .. } => {
+                check(timing.url.len() <= MAX_URL_LENGTH, "URL too long")
+            }
             FromNetwork::CspViolation { policies, .. } => {
                 check(policies.len() <= 4096, "too many violations")
             }

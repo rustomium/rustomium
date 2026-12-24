@@ -567,6 +567,7 @@ impl Connection {
                                 traffic.add(&counters, chunk.len() as u64, 0);
                                 FromNetwork::Body { id, chunk }
                             }
+                            Event::Timing(timing) => FromNetwork::Timing { id, timing },
                             Event::CspViolation(policies) => {
                                 FromNetwork::CspViolation { id, policies }
                             }
@@ -1005,7 +1006,7 @@ impl RequestObserver {
                 });
             }
             Event::Remote(addr) => self.remote = Some(addr.clone()),
-            Event::CspViolation(_) => {}
+            Event::CspViolation(_) | Event::Timing(_) => {}
             Event::Raw {
                 headers,
                 from_cache,
@@ -1064,6 +1065,7 @@ impl RequestObserver {
                         headers: headers.clone(),
                         http_version: "HTTP/1.1".into(),
                         response_type: crate::protocol::ResponseType::Basic,
+                        timing: Box::default(),
                     }),
                     remote: None,
                     from_cache: false,

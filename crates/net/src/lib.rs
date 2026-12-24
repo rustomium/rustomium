@@ -69,6 +69,8 @@ pub mod rtc_protocol;
 mod scheme;
 mod service;
 pub mod site_lock;
+#[cfg(feature = "http")]
+mod timing;
 pub mod websocket;
 
 pub use client::{

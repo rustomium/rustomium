@@ -659,6 +659,7 @@ impl Manager {
                     return Ok(());
                 }
                 match event {
+                    FetchEvent::Timing(_) => {}
                     FetchEvent::Head(head) => {
                         if !(200..300).contains(&head.status) {
                             return Err(format!("server error {}", head.status));

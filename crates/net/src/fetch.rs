@@ -21,6 +21,9 @@ use std::time::{Duration, SystemTime};
 use bytes::Bytes;
 #[cfg(feature = "http")]
 use http_body_util::{BodyExt, Full};
+use rustomium_base::load_timing::LoadTiming;
+#[cfg(feature = "http")]
+use rustomium_base::load_timing::{CacheState, unix_us};
 #[cfg(feature = "http")]
 use rustomium_integrity::signature;
 use rustomium_url::Url;
@@ -49,6 +52,8 @@ use crate::protocol::{
     Destination, FetchRequest, MAX_CHUNK, RequestMode, ResponseHead, ResponseType,
 };
 use crate::site_lock::BoundLock;
+#[cfg(feature = "http")]
+use crate::timing::Timer;
 use crate::{data_url, file};
 
 /// Maximum number of redirects. <https://fetch.spec.whatwg.org/#http-redirect-fetch> step 9.
@@ -109,6 +114,8 @@ pub(crate) enum Event {
     },
     /// A redirect violates these of the requester's policies.
     CspViolation(Vec<u32>),
+    /// When its steps happened (HTTP only), before the end.
+    Timing(Box<LoadTiming>),
 }
 
 /// Receives fetch events; returns `false` if the consumer is gone.
@@ -145,6 +152,7 @@ pub(crate) fn emit_basic(
         headers,
         http_version: String::new(),
         response_type: ResponseType::Basic,
+        timing: Box::default(),
     };
     if !emit(Event::Head(head)) {
         return Err(NetError::Cancelled);
@@ -555,12 +563,33 @@ struct StorePlan {
 }
 
 #[cfg(feature = "http")]
-/// HTTP(S) fetch with redirects and the HTTP cache.
+/// HTTP(S) fetch, measured.
 async fn http_fetch(
+    ctx: &FetchContext,
+    request: FetchRequest,
+    url: Url,
+    lock: Option<&BoundLock>,
+    emit: &mut Emit<'_>,
+) -> Result<(), NetError> {
+    let mut timer = Timer::new(&request);
+    let result = http_fetch_timed(ctx, request, url, lock, &mut timer, emit).await;
+    timer.timing.response_end = unix_us();
+    let timing = match result {
+        Ok(()) => timer.shown(),
+        Err(_) => timer.shown().failed(),
+    };
+    let _ = emit(Event::Timing(Box::new(timing)));
+    result
+}
+
+#[cfg(feature = "http")]
+/// HTTP(S) fetch with redirects and the HTTP cache.
+async fn http_fetch_timed(
     ctx: &FetchContext,
     mut request: FetchRequest,
     url: Url,
     lock: Option<&BoundLock>,
+    timer: &mut Timer,
     emit: &mut Emit<'_>,
 ) -> Result<(), NetError> {
     let client = ctx.client.as_ref().map_err(Clone::clone)?;
@@ -606,6 +635,8 @@ async fn http_fetch(
             cors::cors_check(&e.headers, origin, cors::include_credentials(&request))
                 .map_err(NetError::Cors)?;
         }
+        timer.timing.cache = CacheState::Local;
+        timer.response(&url, None, 0, first_taint, &e.headers);
         let response = FinalResponse {
             url_list: vec![url],
             status: e.status,
@@ -615,7 +646,7 @@ async fn http_fetch(
             taint: first_taint,
             body: BodySource::Cached(e.body),
         };
-        return deliver(ctx, &request, response, None, emit).await;
+        return deliver(ctx, &request, response, None, timer, emit).await;
     }
     // A stale (or no-cache) stored response with a validator: ask the
     // server whether it changed. Not for CORS requests (a 304 may lack the
@@ -646,6 +677,7 @@ async fn http_fetch(
     let (response, taint) = loop {
         let current = url_list.last().cloned().ok_or(NetError::Cancelled)?;
         let taint = cors::tainting(&request, &current, origin_tainted);
+        timer.hop();
         if request.mode == RequestMode::SameOrigin && taint != Tainting::Basic {
             return Err(NetError::Cors(format!(
                 "request mode 'same-origin' does not allow the cross-origin URL '{}'",
@@ -704,10 +736,23 @@ async fn http_fetch(
                 headers: sent,
             });
         }
+        let sent = unix_us();
         let response = tokio::time::timeout_at(deadline, client.request(http_request))
             .await
             .map_err(|_| NetError::Timeout)?
             .map_err(|e| classify(&e))?;
+        let mut hop_headers = Headers::new();
+        for value in response.headers().get_all("timing-allow-origin") {
+            hop_headers.append("timing-allow-origin", value.as_bytes());
+        }
+        let connection = response.extensions().get().copied();
+        timer.response(
+            &current,
+            Some(connection.unwrap_or_default()),
+            sent,
+            taint,
+            &hop_headers,
+        );
         if let Some(info) = response
             .extensions()
             .get::<hyper_util::client::legacy::connect::HttpInfo>()
@@ -852,6 +897,7 @@ async fn http_fetch(
                 ));
             }
         }
+        timer.redirected(&current, &hop_headers);
         url_list.push(location_url);
     };
 
@@ -879,6 +925,7 @@ async fn http_fetch(
         if let Some(key) = cache_key.as_deref() {
             ctx.http_cache.store(key, e.clone());
         }
+        timer.timing.cache = CacheState::Validated;
         let response = FinalResponse {
             url_list,
             status: e.status,
@@ -888,7 +935,7 @@ async fn http_fetch(
             taint,
             body: BodySource::Cached(e.body),
         };
-        return deliver(ctx, &request, response, None, emit).await;
+        return deliver(ctx, &request, response, None, timer, emit).await;
     }
 
     // Unsafe methods invalidate stored responses for the URL.
@@ -930,7 +977,7 @@ async fn http_fetch(
         taint,
         body: BodySource::Network(response.into_body()),
     };
-    deliver(ctx, &request, final_response, store, emit).await
+    deliver(ctx, &request, final_response, store, timer, emit).await
 }
 
 #[cfg(feature = "http")]
@@ -941,6 +988,7 @@ async fn deliver(
     request: &FetchRequest,
     response: FinalResponse,
     store: Option<StorePlan>,
+    timer: &mut Timer,
     emit: &mut Emit<'_>,
 ) -> Result<(), NetError> {
     let FinalResponse {
@@ -991,6 +1039,9 @@ async fn deliver(
         response_type = ResponseType::OpaqueRedirect;
         withhold = true;
     }
+    if let Some(url) = url_list.last() {
+        timer.head(url, status, &http_version, &raw_headers, withhold);
+    }
     let head = if withhold {
         ResponseHead {
             url_list: url_list.iter().map(Url::href).collect(),
@@ -999,6 +1050,7 @@ async fn deliver(
             headers: Headers::new(),
             http_version: http_version.clone(),
             response_type,
+            timing: Box::new(timer.shown()),
         }
     } else {
         ResponseHead {
@@ -1008,6 +1060,7 @@ async fn deliver(
             headers,
             http_version: http_version.clone(),
             response_type,
+            timing: Box::new(timer.shown()),
         }
     };
     // Downloads (browser connection only) are not limited.
@@ -1062,10 +1115,14 @@ async fn deliver(
     let mut keep: Option<Vec<u8>> = store.as_ref().filter(|_| !withhold).map(|_| Vec::new());
     if has_body || (unchecked.is_some() && !bodiless) {
         match body {
-            BodySource::Cached(bytes) => match unchecked.as_mut() {
-                Some(all) => *all = bytes,
-                None => gated_body(emit, &mut gate, bytes)?,
-            },
+            BodySource::Cached(bytes) => {
+                timer.timing.encoded_size = bytes.len() as u64;
+                timer.timing.decoded_size = bytes.len() as u64;
+                match unchecked.as_mut() {
+                    Some(all) => *all = bytes,
+                    None => gated_body(emit, &mut gate, bytes)?,
+                }
+            }
             BodySource::Network(mut body) => {
                 let idle = Duration::from_millis(ctx.config.body_idle_timeout_ms);
                 let mut received: u64 = 0;
@@ -1088,6 +1145,7 @@ async fn deliver(
                         continue; // trailers
                     };
                     received += data.len() as u64;
+                    timer.timing.encoded_size = received;
                     if received > max {
                         return Err(NetError::BodyTooLarge);
                     }
@@ -1095,6 +1153,7 @@ async fn deliver(
                         Some(d) => d.push(&data)?,
                         None => data.to_vec(),
                     };
+                    timer.timing.decoded_size += out.len() as u64;
                     keep_bytes(&mut keep, &out);
                     if let Some(all) = unchecked.as_mut() {
                         all.extend_from_slice(&out);
@@ -1105,6 +1164,7 @@ async fn deliver(
                 }
                 if let Some(d) = decoder.as_mut() {
                     let out = d.finish()?;
+                    timer.timing.decoded_size += out.len() as u64;
                     keep_bytes(&mut keep, &out);
                     match unchecked.as_mut() {
                         Some(all) => all.extend_from_slice(&out),

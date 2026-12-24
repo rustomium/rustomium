@@ -278,6 +278,8 @@ fn heap_and_roots_stay_bounded() {
     page.set_step_limit(Some(500_000_000));
     page.load(
         "<body><script>
+        // (The entries of the requests are kept, up to a limit.)
+        performance.setResourceTimingBufferSize(0);
         let ticks = 0;
         const tick = () => {
           ticks++;

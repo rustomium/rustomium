@@ -1344,6 +1344,7 @@
       try {
         const init = { method: 'POST', keepalive: true, credentials: 'include', mode: 'no-cors' };
         if (data !== undefined && data !== null) init.body = data;
+        N.beacon();
         G.fetch(String(url), init).catch(() => {});
         return true;
       } catch (e) {

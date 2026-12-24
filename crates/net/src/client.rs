@@ -19,6 +19,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+use rustomium_base::load_timing::LoadTiming;
 use rustomium_ipc::os::{LinkEnd, Transferer};
 use rustomium_ipc::{
     ChildExit, ChildProcess, Endpoint, LaunchError, ProcessKind, ProcessLauncher, Receiver,
@@ -44,6 +45,8 @@ pub enum FetchEvent {
     Head(ResponseHead),
     /// A chunk of the decoded body.
     Body(Vec<u8>),
+    /// When its steps happened (HTTP only); the end follows.
+    Timing(Box<LoadTiming>),
     /// The body is complete. Terminal.
     Done,
     /// The fetch failed. Terminal.
@@ -75,6 +78,8 @@ pub struct Response {
     pub response_type: crate::protocol::ResponseType,
     /// The decoded body.
     pub body: Vec<u8>,
+    /// When the steps of the fetch happened (HTTP only).
+    pub timing: Option<Box<LoadTiming>>,
 }
 
 impl Response {
@@ -525,6 +530,7 @@ fn dispatch(
             Ok(()) => match msg {
                 FromNetwork::Head { head, .. } => FetchEvent::Head(*head),
                 FromNetwork::Body { chunk, .. } => FetchEvent::Body(chunk),
+                FromNetwork::Timing { timing, .. } => FetchEvent::Timing(timing),
                 FromNetwork::Done { .. } => FetchEvent::Done,
                 FromNetwork::Failed { error, .. } => FetchEvent::Failed(error),
                 FromNetwork::ConnectionClosed { .. }
@@ -1339,6 +1345,7 @@ pub struct FetchHandle {
 struct Collector {
     head: Option<ResponseHead>,
     body: Vec<u8>,
+    timing: Option<Box<LoadTiming>>,
 }
 
 impl Collector {
@@ -1347,6 +1354,7 @@ impl Collector {
         match event {
             FetchEvent::Head(head) => self.head = Some(head),
             FetchEvent::Body(chunk) => self.body.extend_from_slice(&chunk),
+            FetchEvent::Timing(t) => self.timing = Some(t),
             FetchEvent::Failed(e) => return Some(Err(e)),
             FetchEvent::Done => {
                 let Some(head) = self.head.take() else {
@@ -1363,6 +1371,7 @@ impl Collector {
                     http_version: head.http_version,
                     response_type: head.response_type,
                     body: std::mem::take(&mut self.body),
+                    timing: self.timing.take(),
                 }));
             }
         }

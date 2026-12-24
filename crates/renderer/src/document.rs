@@ -20,6 +20,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use encoding_rs::{Encoding, UTF_8};
+use rustomium_base::load_timing::LoadTiming;
 use rustomium_bindings::csp::{self, Effective, PolicyList};
 use rustomium_dom::{Dom, DomChange, Namespace, NodeData, NodeId, OwnedDomSink};
 use rustomium_gfx::Image;
@@ -294,6 +295,11 @@ pub(crate) struct Document {
     /// documents.
     discovered_docs: Vec<NodeId>,
     pending: HashSet<u64>,
+    /// The Resource Timing entries that loads will make: whose document,
+    /// the initiator type, and whether they hold up rendering.
+    timed: HashMap<u64, (NodeId, &'static str, bool)>,
+    /// The navigation that made it, until it is committed.
+    pub(crate) made_by: Option<Box<rustomium_bindings::loadtiming::Navigation>>,
     blocking: HashSet<u64>,
     /// The render-blocking stylesheets of frame documents that were not
     /// rendered yet (by document, with when the first was found): a frame
@@ -490,6 +496,7 @@ impl Document {
                     outbox: outbox.clone(),
                     document: url.clone(),
                     net: ctx.net.clone(),
+                    timing: None,
                 }),
                 console_to_stderr: false,
                 view: Some(Rc::new(view)),
@@ -563,6 +570,8 @@ impl Document {
             image_counts: HashMap::new(),
             discovered_docs: Vec::new(),
             pending: HashSet::new(),
+            timed: HashMap::new(),
+            made_by: None,
             blocking: HashSet::new(),
             frame_blocking: HashMap::new(),
             frames_rendered: HashSet::new(),
@@ -1454,7 +1463,7 @@ impl Document {
         let outbox = self.outbox.clone();
         crate::stats::script(|| {
             self.with_page(|p| {
-                p.set_time(t);
+                p.set_time_at(t, now);
                 // Bounded: a page that keeps queueing tasks must not starve
                 // rendering, input and the browser's liveness probes (the loop
                 // comes back at once while tasks are ready). User input
@@ -1570,6 +1579,13 @@ impl Document {
     }
 
     /// The page clock: ms since the document was committed.
+    /// The document is committed: its clock runs.
+    pub(crate) fn start_clock(&mut self) {
+        let now = Instant::now();
+        let t = self.page_time(now);
+        self.with_page(|p| p.start_clock(t, now));
+    }
+
     fn page_time(&self, now: Instant) -> f64 {
         now.saturating_duration_since(self.committed_at)
             .as_secs_f64()
@@ -2264,10 +2280,8 @@ impl Document {
                         image_events.push((node, "error"));
                         continue;
                     };
-                    let origin = self.with_page(|p| {
-                        rustomium_bindings::timeline::load_started(p.env(), node);
-                        rustomium_bindings::frames::document_origin(p.env(), doc)
-                    });
+                    let origin = self
+                        .with_page(|p| rustomium_bindings::frames::document_origin(p.env(), doc));
                     let request = match origin {
                         Some(origin) => from_origin(request, &origin, cors),
                         None => with_cors(request, cors),
@@ -2275,6 +2289,12 @@ impl Document {
                     .with_integrity(&integrity)
                     .with_csp(guard);
                     let key = self.key();
+                    let in_head = self.with_page(|p| {
+                        let dom = p.env().dom.borrow();
+                        rustomium_bindings::loadtiming::blocks_rendering(&dom, node, true)
+                    });
+                    let blocks = blocking && in_head == Some(true);
+                    self.timed.insert(key, (doc, "link", blocks));
                     *self.sheet_counts.entry(doc).or_default() += 1;
                     self.resources.insert(
                         key,
@@ -2371,10 +2391,12 @@ impl Document {
                         continue;
                     };
                     let request = with_cors(request, cors).with_csp(guard);
-                    self.with_page(|p| {
-                        rustomium_bindings::timeline::load_started(p.env(), node);
-                    });
                     let key = self.key();
+                    let initiator = self
+                        .with_page(|p| rustomium_bindings::loadtiming::initiator_of(p.env(), node));
+                    if let Some(initiator) = initiator {
+                        self.timed.insert(key, (doc, initiator, false));
+                    }
                     *self.image_counts.entry(doc).or_default() += 1;
                     self.image_keys.insert(href, key);
                     self.resources.insert(
@@ -2511,6 +2533,7 @@ impl Document {
         let mut css = std::mem::take(&mut self.css);
         let mut count = css.len();
         let mut requests = Vec::new();
+        let document = self.dom().map(|(_, d)| d);
         let found = css.wanted(&wanted, &base, |url| {
             if count >= MAX_IMAGES {
                 return None;
@@ -2522,6 +2545,9 @@ impl Document {
             count += 1;
             let key = self.key();
             self.pending.insert(key);
+            if let Some(d) = document {
+                self.timed.insert(key, (d, "css", false));
+            }
             requests.push(ResourceRequest {
                 key,
                 request,
@@ -2576,6 +2602,31 @@ impl Document {
             }
         }
         Some(request)
+    }
+
+    /// When the steps of a load happened (its result follows).
+    pub(crate) fn load_timed(&mut self, load: crate::loader::Load, timing: Box<LoadTiming>) {
+        use crate::loader::Load;
+        match load {
+            Load::Script(id) | Load::Frame(id) => {
+                self.with_page(|p| p.fetch_timed(id, timing));
+            }
+            Load::Resource(key) => {
+                if let Some((doc, initiator, blocking)) = self.timed.remove(&key) {
+                    if matches!(self.resources.get(&key), Some(Resource::Sheet(_))) {
+                        self.with_page(|p| p.sheet_timed(doc, &timing));
+                    }
+                    self.with_page(|p| {
+                        p.resource_timed(Some(doc), initiator, blocking, *timing);
+                    });
+                }
+            }
+        }
+    }
+
+    /// The navigation that made this document is over, with this timing.
+    pub(crate) fn navigation_timed(&mut self, timing: &LoadTiming) {
+        self.with_page(|p| p.navigation_ended(timing));
     }
 
     /// Handles a finished subresource; may return `@import` fetches.
@@ -2689,6 +2740,8 @@ impl Document {
                             }),
                         );
                         self.pending.insert(child);
+                        let blocking = self.blocking.contains(&root);
+                        self.timed.insert(child, (doc, "css", blocking));
                         if self.blocking.contains(&root) || (!self.first_paint_done && depth == 0) {
                             self.blocking.insert(child);
                         }
@@ -3135,6 +3188,7 @@ impl Document {
         let key = self.key();
         self.webfonts.started(r.face, key);
         self.pending.insert(key);
+        self.timed.insert(key, (document, "css", false));
         Some(ResourceRequest {
             key,
             request,

@@ -22,6 +22,8 @@ use hyper_util::rt::TokioIo;
 use tokio::net::TcpStream;
 use tower_service::Service as _;
 
+use crate::timing::Resolver;
+
 /// See the module documentation (only on Windows: elsewhere the refusal
 /// arrives at once).
 const REFUSED_AFTER: Duration = Duration::from_millis(400);
@@ -34,7 +36,7 @@ type Connecting = Pin<Box<dyn Future<Output = Result<TokioIo<TcpStream>, BoxErro
 /// An [`HttpConnector`] that connects to this machine as the module
 /// documentation says.
 #[derive(Clone)]
-pub(crate) struct Connector(pub(crate) HttpConnector);
+pub(crate) struct Connector(pub(crate) HttpConnector<Resolver>);
 
 impl tower_service::Service<http::Uri> for Connector {
     type Response = TokioIo<TcpStream>;
@@ -76,7 +78,11 @@ impl tower_service::Service<http::Uri> for Connector {
 impl Connector {
     fn plain(&mut self, uri: http::Uri) -> Connecting {
         let connecting = self.0.call(uri);
-        Box::pin(async move { connecting.await.map_err(Into::into) })
+        Box::pin(async move {
+            let connected = connecting.await?;
+            crate::timing::transport_connected();
+            Ok(connected)
+        })
     }
 
     /// Connects to a loopback address.
@@ -145,7 +151,7 @@ mod tests {
     use std::time::Instant;
 
     fn connector() -> Connector {
-        let mut http = HttpConnector::new();
+        let mut http = HttpConnector::new_with_resolver(Resolver::new());
         http.enforce_http(false);
         Connector(http)
     }

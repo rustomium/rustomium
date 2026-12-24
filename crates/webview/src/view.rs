@@ -6,6 +6,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
+use rustomium_base::load_timing::unix_us;
 use rustomium_gfx::{
     Affine, Color, CompositorScrollers, CpuRenderer, DisplayList, Rect, RgbaImage, ScrollerOffsets,
     WheelOutcome,
@@ -131,6 +132,11 @@ pub struct WebView {
     /// The page starts the navigation that comes next.
     initiator: Option<Initiator>,
     redirect_swaps: u8,
+    /// When the last navigation started (Unix time in µs).
+    nav_started: u64,
+    /// The next one goes on with one that started then, in another
+    /// renderer.
+    redirect_start: Option<u64>,
     cpu: Option<CpuRenderer>,
     #[cfg(feature = "gpu")]
     gpu: Option<rustomium_gfx::TextureRenderer>,
@@ -255,6 +261,8 @@ impl WebView {
             navigation_guard: None,
             initiator: None,
             redirect_swaps: 0,
+            nav_started: 0,
+            redirect_start: None,
             cpu: None,
             #[cfg(feature = "gpu")]
             gpu: None,
@@ -388,6 +396,8 @@ impl WebView {
 
     fn navigate(&mut self, url: String, html: Option<Arc<str>>, action: NavAction, scroll_y: f32) {
         self.redirect_swaps = 0;
+        let started = self.redirect_start.take().unwrap_or_else(unix_us);
+        self.nav_started = started;
         if let Some(e) = self.history.current_mut() {
             e.scroll_y = scroll_y;
         }
@@ -426,6 +436,7 @@ impl WebView {
         let initiator = self.initiator.take().unwrap_or_default();
         if let Some(r) = self.renderer_for(&url) {
             r.send(ToRenderer::NavigationInitiator(initiator));
+            r.send(ToRenderer::NavigationStart(started));
             if let Some((url, csp)) = guard {
                 r.send(ToRenderer::NavigationGuard { url, csp });
             }
@@ -929,6 +940,7 @@ impl WebView {
             self.pending = None;
             let swaps = self.redirect_swaps + 1;
             let scroll = self.scroll.1;
+            self.redirect_start = Some(self.nav_started);
             self.navigate(url, None, p.action, scroll);
             self.redirect_swaps = swaps;
             return;

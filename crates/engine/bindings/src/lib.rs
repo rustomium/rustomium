@@ -50,6 +50,7 @@ mod images;
 pub mod inspector;
 pub mod integrity;
 mod javascript_url;
+pub mod loadtiming;
 pub mod locks;
 pub mod media;
 pub mod mediajobs;

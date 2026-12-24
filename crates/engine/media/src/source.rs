@@ -676,6 +676,7 @@ fn fetch_thread(
                 break;
             }
             match event {
+                Some(FetchEvent::Timing(_)) => {}
                 Some(FetchEvent::Head(head)) => {
                     let opaque = head.response_type == ResponseType::Opaque;
                     if *st.opaque.get_or_insert(opaque) != opaque {

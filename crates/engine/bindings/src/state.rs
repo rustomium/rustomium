@@ -226,9 +226,25 @@ pub struct LoopState {
     /// by container element: the container's `name` attribute when it was
     /// set, and the name. A later change of the attribute takes over.
     pub frame_names: std::collections::HashMap<NodeId, (Option<String>, String)>,
-    /// When the resource each element is loading was requested, on the
-    /// high-resolution clock (resource timing).
-    pub load_starts: std::collections::HashMap<NodeId, f64>,
+    /// Resource Timing entries on their way to the script side (see
+    /// [`crate::loadtiming`]).
+    pub load_entries: Vec<crate::loadtiming::Entry>,
+    /// The windows with a style sheet whose response their scripts may not
+    /// read: what it loads is a secret.
+    pub opaque_sheets: std::collections::HashSet<oxide_js::vm::RealmId>,
+    /// A frame is being navigated by the attributes of its element: the
+    /// document around it gets a Resource Timing entry.
+    pub frame_attributes: bool,
+    /// What the navigation of a frame that is starting is.
+    pub frame_navigation: crate::loadtiming::NavigationType,
+    /// The next `fetch()` is `sendBeacon`'s.
+    pub beacon_next: bool,
+    /// The navigations that made documents whose window does not show them
+    /// yet.
+    pub navigations: std::collections::HashMap<NodeId, Box<crate::loadtiming::Navigation>>,
+    /// Requests of `XMLHttpRequest` objects under way: the URL, when each
+    /// started, and the realm that asked.
+    pub net_starts: std::collections::HashMap<u64, crate::loadtiming::Started>,
     /// Current host time in ms (set by the event loop).
     pub now: f64,
     /// The last value of the high-resolution clock (`performance.now()`,
@@ -246,9 +262,10 @@ pub struct LoopState {
     /// fixed at its first reading (`performance.timeOrigin` is this plus
     /// the realm's time origin; see `events::time_origin`).
     pub clock_unix_zero: Option<f64>,
-    /// The time origin of each nested browsing context's realm, on the
-    /// high-resolution clock (a frame's `performance.now()` counts from
-    /// its creation; the top-level realm's origin is 0).
+    /// The time origin of each realm on the high-resolution clock
+    /// (`performance.now()` counts from the start of the navigation that
+    /// made the window: before 0 for the top-level one, see
+    /// [`crate::loadtiming::navigated`]).
     pub time_origins: std::collections::HashMap<oxide_js::vm::RealmId, f64>,
     /// Pending timers.
     pub timers: Vec<Timer>,

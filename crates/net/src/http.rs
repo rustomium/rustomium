@@ -20,6 +20,7 @@ use hyper_util::client::legacy::connect::{
 };
 use hyper_util::rt::TokioExecutor;
 use rustls::pki_types::CertificateDer;
+use rustomium_base::load_timing::ConnectionTiming;
 
 use crate::config::NetConfig;
 use crate::error::NetError;
@@ -210,11 +211,14 @@ where
     }
 
     fn call(&mut self, uri: http::Uri) -> Self::Future {
+        let secure = uri.scheme() == Some(&http::uri::Scheme::HTTPS);
         let connecting = self.0.call(uri);
         Box::pin(async move {
+            let (io, timing) = crate::timing::connection(secure, connecting).await?;
             Ok(Counted {
-                io: connecting.await?,
+                io,
                 uses: ConnUses::default(),
+                timing,
             })
         })
     }
@@ -224,11 +228,16 @@ where
 pub(crate) struct Counted<T> {
     io: T,
     uses: ConnUses,
+    /// When it was made (an extension of its responses).
+    timing: ConnectionTiming,
 }
 
 impl<T: Connection> Connection for Counted<T> {
     fn connected(&self) -> Connected {
-        self.io.connected().extra(self.uses.clone())
+        self.io
+            .connected()
+            .extra(self.uses.clone())
+            .extra(self.timing)
     }
 }
 
@@ -317,7 +326,7 @@ pub(crate) fn tls_config(config: &NetConfig) -> Result<rustls::ClientConfig, Net
 /// Builds the pooled client. Must be called within a Tokio runtime context.
 pub(crate) fn build_client(config: &NetConfig) -> Result<HttpClient, NetError> {
     let tls = tls_config(config)?;
-    let mut http = HttpConnector::new();
+    let mut http = HttpConnector::new_with_resolver(crate::timing::Resolver::new());
     // The HTTPS connector wraps this one, so it must accept https: URIs.
     http.enforce_http(false);
     http.set_connect_timeout(Some(Duration::from_millis(config.connect_timeout_ms)));
@@ -346,7 +355,7 @@ pub(crate) fn build_client(config: &NetConfig) -> Result<HttpClient, NetError> {
 /// Tokio runtime context.
 pub(crate) fn build_ws_client(config: &NetConfig) -> Result<HttpClient, NetError> {
     let tls = tls_config(config)?;
-    let mut http = HttpConnector::new();
+    let mut http = HttpConnector::new_with_resolver(crate::timing::Resolver::new());
     http.enforce_http(false);
     http.set_connect_timeout(Some(Duration::from_millis(config.connect_timeout_ms)));
     http.set_nodelay(true);

@@ -24,6 +24,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
+use rustomium_bindings::loadtiming::{Navigation, NavigationType};
 use rustomium_dom::NodeId;
 use rustomium_ipc::{Endpoint, Sender};
 use rustomium_net::{Destination, FetchRequest, NetError, ResponseHead};
@@ -349,6 +350,9 @@ struct PendingNavigation {
     generation: u64,
     /// A form was posted.
     post: bool,
+    /// Where it comes from, for Navigation Timing (its response is not
+    /// there yet).
+    navigation: rustomium_bindings::loadtiming::Navigation,
 }
 
 /// Pointer and keyboard state for event dispatch.
@@ -485,6 +489,9 @@ struct Renderer {
     navigation_guard: Option<(String, Box<rustomium_csp::Guard>)>,
     /// Who started the next navigation, if the browser said.
     initiator: Option<rustomium_net::Initiator>,
+    /// When the next navigation started
+    /// ([`ToRenderer::NavigationStart`]).
+    navigation_start: Option<u64>,
     /// The tab's history before the navigation under way (`history.rs`).
     session: Option<crate::protocol::SessionHistory>,
     /// See `unload.rs`.
@@ -621,6 +628,7 @@ impl Renderer {
             internal_html: None,
             navigation_guard: None,
             initiator: None,
+            navigation_start: None,
             session: None,
             leaving_state: unload::Leaving::default(),
             out,
@@ -878,6 +886,17 @@ impl Renderer {
             }
             Event::Browser(msg) => self.browser_message(msg),
             Event::Doc { generation, event } => self.doc_event(generation, event),
+            Event::Timed {
+                generation,
+                load,
+                timing,
+            } => {
+                if let Some(doc) = self.doc.as_mut()
+                    && doc.loads == generation
+                {
+                    doc.load_timed(load, timing);
+                }
+            }
             Event::Resource {
                 generation,
                 key,
@@ -1041,6 +1060,7 @@ impl Renderer {
                 self.navigation_guard = Some((url, csp));
             }
             ToRenderer::NavigationInitiator(i) => self.initiator = Some(i),
+            ToRenderer::NavigationStart(at) => self.navigation_start = Some(at),
             ToRenderer::BeforeUnload => self.before_unload(),
             ToRenderer::DropKept => self.drop_kept(0),
             ToRenderer::Park(h) => self.park(&h),
@@ -2256,6 +2276,10 @@ impl Renderer {
     fn navigate_with(&mut self, id: NavigationId, url: &str, post: Option<(Vec<u8>, String)>) {
         let submission = self.navigation_guard.take().filter(|(u, _)| u == url);
         let initiator = self.initiator.take();
+        let started = self
+            .navigation_start
+            .take()
+            .unwrap_or_else(rustomium_base::load_timing::unix_us);
         let Ok(url) = Url::parse(url) else {
             return;
         };
@@ -2340,6 +2364,15 @@ impl Renderer {
             url: url.clone(),
             generation,
             post: post.is_some(),
+            navigation: Navigation {
+                started: Some(started),
+                kind: match self.session.as_ref().map(|h| h.step) {
+                    Some(HistoryStep::Reload) => NavigationType::Reload,
+                    Some(HistoryStep::Traverse(_)) => NavigationType::BackForward,
+                    _ => NavigationType::Navigate,
+                },
+                ..Navigation::default()
+            },
         });
         let request = {
             let mut request = FetchRequest::navigate(url.href())
@@ -2406,7 +2439,20 @@ impl Renderer {
 
     fn commit(&mut self, mut doc: Document, error: bool) {
         let session = self.session.take();
+        let same_origin = self
+            .doc
+            .as_ref()
+            .is_some_and(|old| old.url.origin() == doc.url.origin());
+        let leaving = rustomium_base::load_timing::unix_us();
         self.leave(session.as_ref());
+        doc.start_clock();
+        if let Some(mut n) = doc.made_by.take() {
+            // (`unload` events of a document that is kept did not happen.)
+            if same_origin && !self.cache.keeps_leaving() {
+                n.unload = Some((leaving, rustomium_base::load_timing::unix_us()));
+            }
+            doc.with_page(|p| p.set_navigation(&n));
+        }
         // The navigable's target name (`window.name`) stays for the next
         // document of the same site; a cross-site navigation clears it.
         let name = self.doc.as_mut().and_then(|old| {
@@ -2461,7 +2507,7 @@ impl Renderer {
                     let doc = Document::from_html(p.id, p.generation, p.url, &html, &ctx);
                     self.commit(doc, true);
                 }
-                DocEvent::Body(_) | DocEvent::Done => {}
+                DocEvent::Body(_) | DocEvent::Timing(_) | DocEvent::Done => {}
             }
             return;
         }
@@ -2472,6 +2518,7 @@ impl Renderer {
         match event {
             DocEvent::Head(_) => {}
             DocEvent::Body(bytes) => doc.feed(&bytes),
+            DocEvent::Timing(t) => doc.navigation_timed(&t),
             DocEvent::Done | DocEvent::Failed(_) => doc.finish_body(),
         }
         self.process_outbox();
@@ -2565,6 +2612,10 @@ impl Renderer {
         let html = kind == BodyKind::Html;
         let mut doc = Document::new(p.id, p.generation, url, kind, charset, head.status, &ctx);
         doc.set_policies(policies);
+        doc.made_by = Some(Box::new(Navigation {
+            timing: (*head.timing).clone(),
+            ..p.navigation
+        }));
         // (`no-store`: it may show what must be gone after a logout.)
         let no_store = head
             .headers

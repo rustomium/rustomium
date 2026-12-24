@@ -73,6 +73,13 @@ pub(super) struct Cache {
     parked: bool,
 }
 
+impl Cache {
+    /// Whether the document being left is kept.
+    pub(super) fn keeps_leaving(&self) -> bool {
+        self.leaving.is_some()
+    }
+}
+
 impl Renderer {
     /// Whether the document can be kept: what stops it, else.
     fn cache_blocker(&mut self) -> Option<&'static str> {

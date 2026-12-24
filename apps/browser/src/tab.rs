@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+use rustomium_base::load_timing::unix_us;
 use rustomium_net::{Initiator, NetClient, SiteLock};
 use rustomium_renderer::{
     ClickModifiers, Disposition, Frame, FromRenderer, LoadState, MouseButton, NavigationId,
@@ -286,6 +287,11 @@ pub(crate) struct Tab {
     /// Renderer swaps after cross-site redirects in the current navigation
     /// (bounded, so sites redirecting to each other cannot loop forever).
     redirect_swaps: u8,
+    /// When the last navigation started (Unix time in µs).
+    nav_started: u64,
+    /// The next one goes on with one that started then, in another
+    /// renderer.
+    redirect_start: Option<u64>,
     /// Renderers started so far (a tab moved to another window keeps its
     /// renderer: this does not change).
     renderer_starts: u64,
@@ -430,6 +436,8 @@ impl Tab {
             started_by: None,
             initiator: Initiator::default(),
             redirect_swaps: 0,
+            nav_started: 0,
+            redirect_start: None,
             renderer_starts: 0,
             bypass_reload: false,
             download_times: Vec::new(),
@@ -662,6 +670,8 @@ impl Tab {
             return;
         }
         self.redirect_swaps = 0;
+        let started = self.redirect_start.take().unwrap_or_else(unix_us);
+        self.nav_started = started;
         self.forget_cleared();
         if let Some(e) = self.history.current_mut() {
             e.scroll_y = scroll_y;
@@ -717,6 +727,7 @@ impl Tab {
         if let Some(r) = self.renderer_for(url, step) {
             r.send(ToRenderer::SessionHistory(history));
             r.send(ToRenderer::NavigationInitiator(initiator));
+            r.send(ToRenderer::NavigationStart(started));
             if let Some((url, csp)) = guard {
                 r.send(ToRenderer::NavigationGuard { url, csp });
             }
@@ -1285,6 +1296,7 @@ impl Tab {
                     let scroll = self.last_scroll.1;
                     let swaps = self.redirect_swaps + 1;
                     self.started_by = Some((url.clone(), self.initiator.clone().redirected()));
+                    self.redirect_start = Some(self.nav_started);
                     self.navigate(&url, action, scroll);
                     self.redirect_swaps = swaps;
                     return;

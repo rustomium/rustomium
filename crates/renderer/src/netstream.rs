@@ -194,6 +194,7 @@ fn network(
                     sink(StreamEvent::Chunk(chunk));
                 }
             }
+            FetchEvent::Timing(t) => sink(StreamEvent::Timing(t)),
             FetchEvent::Done => sink(StreamEvent::End),
             FetchEvent::Failed(e) => {
                 answered.store(true, Ordering::Release);
@@ -228,6 +229,7 @@ pub(crate) fn start(
         return Ok(Box::new(Handle(slot)));
     }
     if intercept && !prepared.skip_service_worker && !UNLOADING.get() {
+        let asked = rustomium_base::load_timing::unix_us();
         let fallback = {
             let slot = slot.clone();
             let net = net.clone();
@@ -236,7 +238,21 @@ pub(crate) fn start(
             let options = options.clone();
             let answered = answered.clone();
             move |answer: Option<Result<rustomium_script::NetResponse, String>>| match answer {
-                Some(Ok(r)) => {
+                Some(Ok(mut r)) => {
+                    let of_type = r
+                        .headers
+                        .iter()
+                        .find(|(k, _)| k.eq_ignore_ascii_case("content-type"));
+                    r.timing = Some(Box::new(
+                        rustomium_bindings::loadtiming::answered_by_worker(
+                            &prepared.request.url,
+                            asked,
+                            r.status,
+                            of_type.map(|(_, v)| v.clone()).unwrap_or_default(),
+                            r.body.len() as u64,
+                            crate::netapi::is_opaque(&r),
+                        ),
+                    ));
                     let checked = crate::workers::verify_worker_response(&prepared.request, &r);
                     if !slot.lock().unwrap_or_else(PoisonError::into_inner).aborted {
                         // A service worker's response is a basic one

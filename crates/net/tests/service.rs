@@ -447,6 +447,11 @@ fn streaming_events() {
                 assert!(saw_head);
                 total += chunk.len();
             }
+            FetchEvent::Timing(t) => {
+                assert_eq!(t.decoded_size, 1 << 20);
+                assert!(t.start <= t.request_start && t.request_start <= t.response_start);
+                assert!(t.response_start <= t.response_end);
+            }
             FetchEvent::Done => break,
             FetchEvent::Failed(e) => panic!("{e}"),
         }

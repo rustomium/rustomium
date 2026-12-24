@@ -123,6 +123,7 @@ pub(crate) async fn fetch(
         headers: response.headers,
         http_version: String::new(),
         response_type: ResponseType::Basic,
+        timing: Box::default(),
     };
     if !emit(Event::Head(head)) {
         return Err(NetError::Cancelled);

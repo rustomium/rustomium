@@ -2083,6 +2083,7 @@ pub(crate) fn n_respond(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
                 kind,
                 redirected,
                 source,
+                timing: None,
             }))
         }
         _ => None,

@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+use rustomium_base::load_timing::unix_us;
 use rustomium_gfx::{Point, Rect};
 use rustomium_net::{Initiator, SiteLock};
 use rustomium_renderer::protocol::{CrossMessage, FrameContext, PageReply, ReplicatedFrame};
@@ -399,6 +400,7 @@ impl Tab {
         url: &str,
         by: Option<Initiator>,
     ) -> bool {
+        let started = unix_us();
         let top_lock = self
             .renderer
             .as_ref()
@@ -495,6 +497,7 @@ impl Tab {
         if let Some(by) = by {
             r.send(ToRenderer::NavigationInitiator(by));
         }
+        r.send(ToRenderer::NavigationStart(started));
         r.send(ToRenderer::Navigate {
             id,
             url: url.to_owned(),
@@ -671,6 +674,7 @@ impl Tab {
                     if let Some(by) = by {
                         r.send(ToRenderer::NavigationInitiator(by));
                     }
+                    r.send(ToRenderer::NavigationStart(unix_us()));
                     r.send(ToRenderer::Navigate {
                         id,
                         url: url.to_owned(),

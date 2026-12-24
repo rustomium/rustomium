@@ -46,6 +46,7 @@ fn main() -> ExitCode {
                     break ExitCode::FAILURE;
                 }
             }
+            Some(FetchEvent::Timing(t)) => eprintln!("{t:?}"),
             Some(FetchEvent::Done) => {
                 eprintln!("\n-- {total} body bytes in {:.0?}", started.elapsed());
                 break ExitCode::SUCCESS;

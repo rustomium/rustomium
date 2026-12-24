@@ -2011,7 +2011,10 @@ fn handle_message(vm: &mut Vm, agent: &Rc<AgentContext>, m: AgentMessage) {
         }
         AgentMessage::Service(s) => service::handle_message(vm, agent, s),
         AgentMessage::WebSocket { socket, event } => crate::websocket::deliver(vm, socket, event),
-        AgentMessage::NetStream { stream, event } => crate::netstream::deliver(vm, stream, event),
+        AgentMessage::NetStream { stream, event } => {
+            crate::netstream::deliver(vm, stream, event);
+            let _ = crate::loadtiming::flush(vm);
+        }
         AgentMessage::Rtc { peer, event } => crate::webrtc::deliver(vm, peer, event),
         AgentMessage::WebAudio { context, event } => crate::webaudio::deliver(vm, context, event),
         AgentMessage::MediaJob { job, event } => crate::mediajobs::deliver(vm, job, event),

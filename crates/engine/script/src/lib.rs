@@ -100,6 +100,8 @@ pub struct FrameDocument {
     pub encoding: Option<&'static str>,
     /// The policies of the response.
     pub policies: rustomium_bindings::policies::Policies,
+    /// When the steps of its load happened (`None`: no fetch).
+    pub timing: Option<Box<rustomium_base::load_timing::LoadTiming>>,
 }
 
 impl FrameDocument {
@@ -270,6 +272,12 @@ pub trait Host: std::fmt::Debug {
     fn fetch_frame(&mut self, url: &str, id: FetchId) -> FetchResponse {
         self.fetch(url, id)
     }
+    /// When the steps of the last fetch happened that was answered at once
+    /// (or failed), if it was one of HTTP. Asked right after it.
+    fn take_timing(&mut self) -> Option<Box<rustomium_base::load_timing::LoadTiming>> {
+        None
+    }
+
     /// [`Host::fetch_frame`] with what the embedding documents have to say
     /// about it; the default leaves that to the page.
     fn fetch_frame_with(
@@ -1034,20 +1042,92 @@ impl Page {
         self.guard(|vm, s| loader::fetch_complete(vm, s, id, body));
     }
 
+    /// The navigation that made the top-level document (before its scripts
+    /// run): `performance` counts from its start.
+    pub fn set_navigation(&mut self, navigation: &rustomium_bindings::loadtiming::Navigation) {
+        use rustomium_bindings::loadtiming;
+        if let Some(realm) = loadtiming::realm_of(self.env(), None) {
+            self.with_vm(|vm| loadtiming::navigated(vm, realm, navigation));
+        }
+    }
+
+    /// The response of the top-level document is complete.
+    pub fn navigation_ended(&mut self, timing: &rustomium_base::load_timing::LoadTiming) {
+        use rustomium_bindings::loadtiming;
+        if let Some(realm) = loadtiming::realm_of(self.env(), None) {
+            self.with_vm(|vm| loadtiming::navigation_ended(vm, realm, timing));
+        }
+    }
+
+    /// When the steps of a script or frame fetch happened; its result
+    /// ([`Page::fetch_complete`], [`Page::frame_complete`]) follows.
+    pub fn fetch_timed(
+        &mut self,
+        id: FetchId,
+        timing: Box<rustomium_base::load_timing::LoadTiming>,
+    ) {
+        self.shared.fetch_timed(id, timing);
+    }
+
+    /// A style sheet of the document `doc` arrived, with this timing.
+    pub fn sheet_timed(&mut self, doc: NodeId, timing: &rustomium_base::load_timing::LoadTiming) {
+        use rustomium_bindings::loadtiming;
+        if let Some(realm) = loadtiming::realm_of(self.env(), Some(doc)) {
+            loadtiming::sheet_timed(self.env(), realm, timing);
+        }
+    }
+
+    /// Queues a Resource Timing entry of the document `doc` (`None`: the
+    /// top-level one) for a resource that the embedder loaded.
+    pub fn resource_timed(
+        &mut self,
+        doc: Option<NodeId>,
+        initiator: &'static str,
+        blocking: bool,
+        timing: rustomium_base::load_timing::LoadTiming,
+    ) {
+        use rustomium_bindings::loadtiming;
+        if let Some(realm) = loadtiming::realm_of(self.env(), doc) {
+            loadtiming::queue_resource(self.env(), realm, initiator, blocking, timing, None);
+        }
+    }
+
     /// Delivers a frame document requested with [`Host::fetch_frame`]
     /// (see [`FrameDocument`]), or `None` if it failed.
     pub fn frame_complete(&mut self, id: FetchId, result: Option<FrameDocument>) {
         self.guard(|vm, s| loader::frame_complete(vm, s, id, result));
     }
 
+    /// The host's clock (ms) starts: it was `now` at `at`. What was read
+    /// of the clock before (while the window was made) counted from then:
+    /// the time origins move, so that they stay the same Unix time.
+    pub fn start_clock(&mut self, now: f64, at: std::time::Instant) {
+        let unix = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0.0, |d| d.as_secs_f64() * 1000.0);
+        let mut st = self.env.state.borrow_mut();
+        let zero = unix - at.elapsed().as_secs_f64() * 1000.0 - now;
+        if let Some(old) = st.clock_unix_zero.replace(zero) {
+            for origin in st.time_origins.values_mut() {
+                *origin = ((*origin + old - zero) * 10.0).floor() * 0.1;
+            }
+        }
+        (st.now, st.now_offset, st.now_set_at) = (now, now, Some(at));
+    }
+
     /// Sets the host clock (ms; monotonic).
     pub fn set_time(&mut self, now: f64) {
+        self.set_time_at(now, std::time::Instant::now());
+    }
+
+    /// [`Page::set_time`] for a time that was read at `at`.
+    pub fn set_time_at(&mut self, now: f64, at: std::time::Instant) {
         let mut st = self.env.state.borrow_mut();
         if now >= st.now {
             // The high-resolution clock runs in real time from here (it
             // stays monotonic by itself, see `events::now`).
             st.now = now;
-            st.now_set_at = Some(std::time::Instant::now());
+            st.now_set_at = Some(at);
             // The first host time fixes where the clock's zero is in Unix
             // time (`performance.timeOrigin`).
             if st.clock_unix_zero.is_none() {

@@ -341,6 +341,7 @@ fn n_navigate(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     let handling = match string(vm, &c.arg(1))?.as_str() {
         "replace" => "replace",
         "reload" => "reload",
+        "traverse" => "traverse",
         _ => "push",
     };
     let p = NavParams {

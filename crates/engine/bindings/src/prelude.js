@@ -2333,6 +2333,7 @@
     signal.reason !== undefined ? signal.reason : domError('The operation was aborted.', 'AbortError');
 
   function fetch(input, init) {
+    const beacon = N.isBeacon();
     return new Promise((resolve, reject) => {
       let req;
       try {
@@ -2342,6 +2343,7 @@
         return;
       }
       const st = hidden.get(req);
+      if (beacon) st.beacon = true;
       const signal = st.signal;
       if (signal && signal.aborted) {
         reject(abortReason(signal));
@@ -2469,7 +2471,7 @@
             }
             default:
           }
-        }, 'body', '', st.integrity, st.keepalive);
+        }, 'body', '', st.integrity, st.keepalive, st.beacon ? 'beacon' : 'fetch');
       if (signal) signal.addEventListener('abort', onAbort);
     });
   }
@@ -3483,7 +3485,7 @@
       const delta = i - S.active;
       savePending('traverse', she.url, undefined, she.key);
       if (navIsTop()) N.navGo(delta);
-      else N.navNavigate(she.url, 'push', true);
+      else N.navNavigate(she.url, 'traverse', true);
     });
   }
 
