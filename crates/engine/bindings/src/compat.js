@@ -945,11 +945,12 @@
       constructor(type, init = {}) {
         if (arguments.length < 1) throw new TypeError(`Failed to construct '${name}': 1 argument required, but only 0 present.`);
         super(type, init);
-        for (const [k, d] of fields) {
+        for (const [k, d, long] of fields) {
           let value = init && init[k] !== undefined ? init[k] : d;
           // As Web IDL converts the members (strings that may be null aside).
           if (typeof d === 'string') value = String(value);
           else if (typeof d === 'boolean') value = Boolean(value);
+          else if (long) value |= 0;
           else if (typeof d === 'number') {
             value = Number(value);
             if (!Number.isFinite(value)) throw new TypeError(`Failed to construct '${name}': '${k}' is not a finite number.`);
@@ -962,11 +963,11 @@
     global(name, C);
   };
   // https://drafts.csswg.org/css-animations/#interface-animationevent
-  eventClass('AnimationEvent', G.Event, [['animationName', ''], ['elapsedTime', 0], ['pseudoElement', '']]);
-  eventClass('TransitionEvent', G.Event, [['propertyName', ''], ['elapsedTime', 0], ['pseudoElement', '']]);
+  eventClass('AnimationEvent', G.Event, [['animationName', ''], ['elapsedTime', 0], ['pseudoElement', ''], ['animation', null]]);
+  eventClass('TransitionEvent', G.Event, [['propertyName', ''], ['elapsedTime', 0], ['pseudoElement', ''], ['animation', null]]);
   // https://w3c.github.io/pointerevents/#pointerevent-interface (mouse only)
-  eventClass('PointerEvent', G.MouseEvent, [['pointerId', 0], ['width', 1], ['height', 1], ['pressure', 0],
-    ['tangentialPressure', 0], ['tiltX', 0], ['tiltY', 0], ['twist', 0], ['altitudeAngle', Math.PI / 2],
+  eventClass('PointerEvent', G.MouseEvent, [['pointerId', 0, true], ['width', 1], ['height', 1], ['pressure', 0],
+    ['tangentialPressure', 0], ['tiltX', 0, true], ['tiltY', 0, true], ['twist', 0, true], ['altitudeAngle', Math.PI / 2],
     ['azimuthAngle', 0], ['pointerType', ''], ['isPrimary', false]]);
   if (G.PointerEvent && !G.PointerEvent.prototype.getCoalescedEvents) {
     method(G.PointerEvent.prototype, 'getCoalescedEvents', function getCoalescedEvents() { return []; });

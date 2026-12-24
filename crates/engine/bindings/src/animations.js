@@ -88,7 +88,7 @@
   const sendEvents = () => {
     const list = events.splice(0);
     // (By their time on the timeline, cancellations first.)
-    const when = (e) => (e.at === null ? -Infinity : e.at);
+    const when = (e) => (e.at === null ? -Infinity : Math.round(e.at * 1000));
     list.sort((x, y) => when(x) - when(y) || order(x.animation) - order(y.animation));
     for (const e of list) {
       e.animation.dispatchEvent(new AnimationPlaybackEvent(e.type, { currentTime: e.currentTime, timelineTime: e.timelineTime }));
@@ -312,6 +312,15 @@
     names.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
     return names.map(([k, n]) => [n, read(o[k])]);
   };
+  // The text of a keyframe's declarations: shorthands of logical sides come
+  // before those of the physical ones, which win.
+  const LOGICAL = /^(margin|padding|inset|scroll-margin|scroll-padding|border)-(inline|block)(-(color|style|width))?$/;
+  const declarations = (props) => {
+    const list = Array.from(props, ([k, v]) => `${k}:${v}`);
+    const first = Array.from(props.keys(), (k) => LOGICAL.test(k));
+    if (!first.includes(true)) return list.join(';');
+    return [...list.filter((_, i) => first[i]), ...list.filter((_, i) => !first[i])].join(';');
+  };
   const listOr = (convert) => (v) => (iterable(v) && typeof v !== 'string' ? Array.from(v, convert) : [convert(v)]);
   // "Process a keyframes argument" (§6.6.3): [{ offset, easing, composite,
   // props: Map(css name: text) }].
@@ -513,7 +522,7 @@
     const progress = t.easing === 'linear' ? directed : N.easing(t.easing, directed, before);
     return { phase, progress, iteration };
   };
-  const PSEUDO = /^::?(before|after|first-line|first-letter)$|^::(marker|placeholder|selection|backdrop|file-selector-button)$|^::(part|highlight|view-transition-(group|image-pair|old|new))\([\w -]+\)$/i;
+  const PSEUDO = /^::?(before|after|first-line|first-letter)$|^::(marker|placeholder|selection|backdrop|file-selector-button|checkmark|picker-icon|details-content|target-text|search-text|spelling-error|grammar-error)$|^::(part|highlight|view-transition-(group|image-pair|old|new))\([\w -]+\)$/i;
   const pseudo = (v) => {
     if (v === null || v === undefined) return null;
     v = String(v);
@@ -930,7 +939,7 @@
     if (!e.sent) {
       frames = framesOf(s.effect).map((f) => [
         isPlaced(f.offset) ? `${f.offset.name} ${f.offset.offset}` : f.computed, f.easing,
-        Array.from(f.props, ([k, v]) => `${k}:${v}`).join(';'),
+        declarations(f.props),
       ]);
       // (Values of the parent are read anew each time.)
       e.sent = !frames.some((f) => /\b(inherit|unset|revert|currentcolor)\b/i.test(f[2]));
