@@ -107,6 +107,8 @@ pub(crate) struct Helpers {
     pub(crate) light_v: i64,
     /// [`h_for_in_next`]: as `exec`, for `ForInNext`.
     pub(crate) for_in_next: i64,
+    /// [`h_get_arg_keyed`]: as `exec`, for `GetArgKeyed`.
+    pub(crate) get_arg_keyed: i64,
     /// [`h_call`]: `(ctx, call site) -> next pc or exit code`, for `Call`.
     pub(crate) call: i64,
     /// [`h_call_intrinsic`]: `(ctx, call site, which) -> next pc or
@@ -240,6 +242,7 @@ impl Helpers {
             light: h_light as *const () as i64,
             light_v: h_light_v as *const () as i64,
             for_in_next: h_for_in_next as *const () as i64,
+            get_arg_keyed: h_get_arg_keyed as *const () as i64,
             call: h_call as *const () as i64,
             call_intrinsic: h_call_intrinsic as *const () as i64,
             safepoint: h_safepoint as *const () as i64,
@@ -1872,10 +1875,41 @@ extern "C" fn h_light(ctx: *mut Ctx, op: u32, x: u32, y: u64, pc: u32) -> i64 {
             .unwrap_or("?");
         rt_count(|| format!("light {name}"));
     }
+    if op == oxide_js_vm::jit::light_op::LDA_ARGC {
+        // SAFETY: only called by compiled code, with its context block,
+        // whose `acc` is the VM's accumulator; nothing else refers to it
+        // during the call.
+        unsafe {
+            *(*ctx).acc = RawValue::Number((*ctx).argc as f64);
+        }
+        return i64::from(pc) + 1;
+    }
     // SAFETY: only called by compiled code, with its context block; the
     // operations never call into JavaScript, push a frame or resize the
     // stacks (as for `h_exec_light`).
     unsafe { with_vm_light(ctx, |vm| vm.jit_light_op(pc, op, x, y)) }
+}
+
+/// `GetArgKeyed` (`arguments[i]` of a function whose arguments object is
+/// not made): the argument, read from the frame, when the accumulator
+/// holds the index of one that was passed; else as [`h_exec`].
+extern "C" fn h_get_arg_keyed(ctx: *mut Ctx, pc: u32) -> i64 {
+    // SAFETY: only called by compiled code, with its context block: `acc`
+    // is the VM's accumulator and `args` the first of the running frame's
+    // `argc` arguments (compiled code and `refresh` keep them so); the
+    // index is checked against `argc` before the read.
+    unsafe {
+        let c = &*ctx;
+        if let Some(n) = (*c.acc).as_number()
+            && n >= 0.0
+            && n < c.argc as f64
+            && n.trunc() == n
+        {
+            *c.acc = *c.args.add(n as usize);
+            return i64::from(pc) + 1;
+        }
+    }
+    h_exec(ctx, pc)
 }
 
 /// [`h_light`] for an operation with a value (an allocation or a frame

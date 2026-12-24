@@ -2542,6 +2542,31 @@ impl Tx<'_, '_> {
                 self.exit_at(pc);
             }
             Insn::ForInNext { .. } => self.exec_via(pc, self.helpers.for_in_next),
+            // `arguments.length` and `arguments[i]` of a function whose
+            // arguments object is not made: read from the frame (an index
+            // that is not one of a passed argument: the VM).
+            Insn::LdaArgc if !matches!(self.drv, Driver::Stub(_)) => {
+                let argc = self.ctx_load(types::I64, rt::OFF_ARGC);
+                let n = self.b.ins().ireduce(types::I32, argc);
+                let dst = self.acc_addr();
+                self.store_int(dst, n);
+                self.next(pc);
+            }
+            Insn::GetArgKeyed { .. } if !matches!(self.drv, Driver::Stub(_)) => {
+                let miss = self.cold_block();
+                let acc = self.acc_addr();
+                let i = self.index_at(acc, miss);
+                let argc = self.ctx_load(types::I64, rt::OFF_ARGC);
+                let c = self.b.ins().icmp(IntCC::UnsignedLessThan, i, argc);
+                self.guard(c, miss);
+                let args = self.ctx_load(PTR, rt::OFF_ARGS);
+                let off = self.b.ins().imul_imm_s(i, L::SIZE as i64);
+                let src = self.b.ins().iadd(args, off);
+                self.copy(acc, src);
+                self.next(pc);
+                self.b.switch_to_block(miss);
+                self.exec_via(pc, self.helpers.get_arg_keyed);
+            }
             _ => self.exec(pc),
         }
     }

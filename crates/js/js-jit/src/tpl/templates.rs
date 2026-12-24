@@ -635,6 +635,7 @@ impl<M: Masm> Gen<'_, M> {
                 self.exec(pc);
             }
             Insn::ForInNext { .. } => self.exec_via(pc, entry::FOR_IN_NEXT, true),
+            Insn::GetArgKeyed { .. } => self.exec_via(pc, entry::GET_ARG_KEYED, true),
             _ => self.exec(pc),
         }
         Some(())

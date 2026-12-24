@@ -53,7 +53,7 @@ pub(crate) const UINT8_CLAMPED: usize = 2;
 impl Tx<'_, '_> {
     /// The array index held by the Number at `a` (an `i64`), or a jump to
     /// `miss`.
-    fn index_at(&mut self, a: V, miss: Block) -> V {
+    pub(crate) fn index_at(&mut self, a: V, miss: Block) -> V {
         let f = self.checked_number(a, miss);
         let i = self.b.ins().fcvt_to_sint_sat(types::I64, f);
         let back = self.b.ins().fcvt_from_sint(types::F64, i);

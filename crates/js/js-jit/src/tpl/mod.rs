@@ -71,8 +71,10 @@ pub(crate) mod entry {
     /// `h_light` (`(ctx, operation, x, y, pc)`, the next pc or an exit
     /// code; `oxide_js_vm::jit::light_op`).
     pub(crate) const LIGHT: u32 = DEFINE_NAMED_FAST + 1;
+    /// `h_get_arg_keyed` (as `EXEC`).
+    pub(crate) const GET_ARG_KEYED: u32 = LIGHT + 1;
     /// The table's length.
-    pub(crate) const COUNT: u32 = LIGHT + 1;
+    pub(crate) const COUNT: u32 = GET_ARG_KEYED + 1;
 
     /// The right operand kinds of a binary entry (`codegen::stubs`).
     pub(crate) const RHS_ACC: u32 = 0;
@@ -351,6 +353,7 @@ impl Inner {
             set(entry::EXEC, 0, h.exec);
             set(entry::EXEC_LIGHT, 0, h.exec_light);
             set(entry::FOR_IN_NEXT, 0, h.for_in_next);
+            set(entry::GET_ARG_KEYED, 0, h.get_arg_keyed);
             set(entry::CALL, s.call, h.call);
             set(entry::SAFEPOINT, 0, h.safepoint);
             set(entry::TRUTHY, 0, h.truthy);

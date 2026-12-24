@@ -2503,6 +2503,44 @@ fn polymorphic_call_sites() {
     );
 }
 
+/// `arguments.length` and `arguments[i]` read from the frame in compiled
+/// code: indexes out of range, negative, fractional, strings and symbols,
+/// more and fewer arguments than parameters, parameters assigned to,
+/// strict and sloppy functions, and an arguments object that is made
+/// after all (`arguments` escapes in a sibling path).
+#[test]
+fn arguments_read_from_the_frame() {
+    let (r, _) = check(
+        "var r = []; \
+         function sum() { var s = 0; for (var i = 0; i < arguments.length; i++) s += arguments[i]; return s; } \
+         function at(k) { return arguments[k]; } \
+         function len() { return arguments.length; } \
+         function copy() { for (var n = arguments.length, a = new Array(n), k = 0; k < n; k++) a[k] = arguments[k]; return a.join('/'); } \
+         function mapped(a, b) { a = 'A'; var x = arguments[0]; arguments[1] = 'B'; return x + ':' + b + ':' + arguments.length; } \
+         function strict(a, b) { 'use strict'; a = 'A'; return arguments[0] + ':' + arguments[1] + ':' + arguments.length; } \
+         function odd() { return [arguments[-1], arguments[1.5], arguments['1'], arguments['length'], arguments[arguments.length], \
+           arguments[4294967296], arguments[NaN], typeof arguments[Symbol.iterator], arguments['x']].join(); } \
+         function proto() { return arguments[5]; } \
+         function holes(i) { return arguments[i] === undefined; } \
+         for (var k = 0; k < 40; k++) { \
+           r.push(sum(), sum(k), sum(1, 2, k), sum(1, 2, 3, 4, 5, 6, 7, 8, 9, k), sum('a', k, {}), \
+             at(0), at(1, 'x'), at(2, 'x'), at(k % 5, 1, 2, 3), at('1', 'q'), at(-0, 'z'), \
+             len(), len(k), len(1, 2, 3), len.apply(null, new Array(k % 7)), len.call(null, 1, 2), \
+             copy(), copy(k, 'b'), mapped(1, 2), mapped(1), mapped(), strict(1, 2), strict(1), \
+             odd('p', 'q', 'r'), holes(0), holes(1, void 0), holes(3, 1, 2)); \
+           if (k == 25) Object.prototype[5] = 'inherited'; \
+           r.push(proto(), proto(0, 1, 2, 3, 4, 'own')); \
+         } \
+         delete Object.prototype[5]; \
+         r.join()",
+    );
+    assert!(
+        r.starts_with("string 0,0,3,45,0a0[object Object],0,x,,0,q,0,0,1,3,0,2,,0/b,A:B:2,A:undefined:1,undefined:undefined:0,1:2:2,1:undefined:1,,,q,3,,,,function,,false,true,true,,own,"),
+        "{r}"
+    );
+    assert!(r.contains(",inherited,own,"), "{r}");
+}
+
 /// `typeof` of objects inline: functions (plain, native, bound, class,
 /// proxy of a function) and other objects, including compact ones.
 #[test]

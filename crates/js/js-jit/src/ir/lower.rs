@@ -1258,6 +1258,12 @@ impl Lower<'_, '_, '_> {
                 let w = a(self, 0);
                 Some(self.tx.word_is_object(w))
             }
+            // The argument count is in the context block.
+            Op::LightV { op, .. } if op == oxide_js_vm::jit::light_op::LDA_ARGC => {
+                let argc = self.tx.ctx_load(types::I64, rt::OFF_ARGC);
+                let n = self.tx.b.ins().ireduce(types::I32, argc);
+                Some(self.tx.box_int32(n))
+            }
             Op::LightV { op, x, y } => Some(self.tx.call_light_v(op, x, y, d.pc)),
             Op::ClosureV { c } => {
                 let f = a(self, 0);
