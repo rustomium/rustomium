@@ -389,7 +389,7 @@ impl Tx<'_, '_> {
                 pc,
             }
         };
-        let (r, flen, flen1) = self.direct_call(site, ops, o, slow, None, 0);
+        let (r, flen, flen1) = self.direct_call(site, ops, o, slow, None, 0, true);
         let finish = self.cold_block();
         self.direct_pop(o, r, flen, flen1, finish, None);
         self.next(pc);
@@ -420,7 +420,7 @@ impl Tx<'_, '_> {
     ) {
         let none = self.b.ins().iconst(PTR, 0);
         let ops = Ops::Getter { callee, this, pc };
-        let (r, flen, flen1) = self.direct_call(none, ops, o, slow, None, 0);
+        let (r, flen, flen1) = self.direct_call(none, ops, o, slow, None, 0, false);
         let finish = self.cold_block();
         self.direct_pop(o, r, flen, flen1, finish, None);
         self.next(0);
@@ -472,7 +472,8 @@ impl Tx<'_, '_> {
             argc,
             pc: outer_pc,
         };
-        let (r, flen, flen1) = self.direct_call(site, ops, o, slow, Some((virt, levels)), ways);
+        let (r, flen, flen1) =
+            self.direct_call(site, ops, o, slow, Some((virt, levels)), ways, false);
         let finish = self.cold_block();
         self.direct_pop(o, r, flen, flen1, finish, Some(levels));
         (finish, r, flen1)
@@ -483,7 +484,10 @@ impl Tx<'_, '_> {
     /// `virt`: the caller frame's virtual-frames word during the call.
     /// `ways` > 0: `site` is the first of that many ways of an
     /// `rt::LazySites`; the one whose template has the callee's code is
-    /// used (the first when none has: its guard then fails).
+    /// used (the first when none has: its guard then fails). `poly`: a
+    /// callee that is not the site's template's is looked for in the
+    /// site's own ways (`rt::CallSite::poly`).
+    #[allow(clippy::too_many_arguments)]
     fn direct_call(
         &mut self,
         site: V,
@@ -492,6 +496,7 @@ impl Tx<'_, '_> {
         slow: cranelift_codegen::ir::Block,
         virt: Option<(i64, i64)>,
         ways: usize,
+        poly: bool,
     ) -> (V, V, V) {
         let (callee, this, argc) = match ops {
             Ops::Const {
@@ -577,6 +582,41 @@ impl Tx<'_, '_> {
             let c = self.b.ins().icmp_imm_s(IntCC::NotEqual, ready, 0);
             self.guard(c, slow);
         }
+        // Another callee than the template's: the way of the site that
+        // has its code, if the site has ways (a way not ready has a zero
+        // code word; the guards below check the way chosen like the site).
+        let site = if poly {
+            let tcode = self.load64(site, tpl + f.frame_code);
+            let hit = self.b.ins().icmp(IntCC::Equal, code, tcode);
+            let chosen = self.b.create_block();
+            let chosen_site = self.b.append_block_param(chosen, PTR);
+            let other = self.cold_block();
+            self.b
+                .ins()
+                .brif(hit, chosen, &[BlockArg::Value(site)], other, &[]);
+            self.b.switch_to_block(other);
+            let first = self.b.ins().load(PTR, mem(), site, rt::SITE_POLY);
+            let c = self.b.ins().icmp_imm_s(IntCC::NotEqual, first, 0);
+            self.guard(c, slow);
+            let mut s = first;
+            for k in (1..rt::LAZY_WAYS).rev() {
+                let wk = self
+                    .b
+                    .ins()
+                    .iadd_imm_s(first, k as i64 * rt::LAZY_WAY_STRIDE);
+                let tk = self.load64(wk, tpl + f.frame_code);
+                let hit = self.b.ins().icmp(IntCC::Equal, code, tk);
+                s = self.b.ins().select(hit, wk, s);
+            }
+            let ready = self.load64(s, rt::SITE_READY as usize);
+            let c = self.b.ins().icmp_imm_s(IntCC::NotEqual, ready, 0);
+            self.guard(c, slow);
+            self.b.ins().jump(chosen, &[BlockArg::Value(s)]);
+            self.b.switch_to_block(chosen);
+            chosen_site
+        } else {
+            site
+        };
         let tcode = self.load64(site, tpl + f.frame_code);
         let c1 = self.b.ins().icmp(IntCC::Equal, code, tcode);
         let realm = self.load32(fd, f.fn_realm);

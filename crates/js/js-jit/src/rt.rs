@@ -584,6 +584,14 @@ pub(crate) struct CallSite {
     /// The callee register's word at the last native call (the callee is
     /// looked at again only when it changes).
     native_word: std::cell::Cell<u64>,
+    /// The frame templates of a site that called several callees: null,
+    /// or the first of the [`LAZY_WAYS`] ways of `poly_ways` (one callee
+    /// each). Compiled code whose callee is not the template's looks for it
+    /// there before it takes [`h_call`], which fills the ways: such a site
+    /// would otherwise take the helper, and have its template captured
+    /// again, whenever its callee changed.
+    poly: std::cell::Cell<*const CallSite>,
+    poly_ways: std::cell::RefCell<Option<Box<LazySites>>>,
     /// The WebAssembly function the site calls directly
     /// ([`call_wasm_direct`]).
     #[cfg(feature = "wasm")]
@@ -608,6 +616,7 @@ pub(crate) const LAZY_WAYS: usize = 4;
 /// callee's code (`codegen::calls`); [`h_call_lazy`] captures a missing
 /// callee into a free way, else into the next one in turn. Kept for the
 /// backend's life (compiled code embeds the address).
+#[derive(Debug)]
 #[repr(C)]
 pub(crate) struct LazySites {
     pub(crate) ways: [CallSite; LAZY_WAYS],
@@ -725,6 +734,7 @@ pub(crate) const SITE_NUM_REGS: i32 = offset_of!(CallSite, num_regs) as i32;
 pub(crate) const SITE_THIS_MODE: i32 = offset_of!(CallSite, this_mode) as i32;
 pub(crate) const SITE_GLOBAL_THIS: i32 = offset_of!(CallSite, global_this) as i32;
 pub(crate) const SITE_TEMPLATE: i32 = offset_of!(CallSite, template) as i32;
+pub(crate) const SITE_POLY: i32 = offset_of!(CallSite, poly) as i32;
 /// Offsets of a call site's operands (`CallSite::op`), for the call stub.
 pub(crate) const SITE_OP: i32 = offset_of!(CallSite, op) as i32;
 pub(crate) const OP_PC: i32 = offset_of!(oxide_js_vm::jit::JitCallOp, pc) as i32;
@@ -756,9 +766,41 @@ impl CallSite {
             waited: std::cell::Cell::new(false),
             native: std::cell::Cell::new(0),
             native_word: std::cell::Cell::new(0),
+            poly: std::cell::Cell::new(std::ptr::null()),
+            poly_ways: std::cell::RefCell::new(None),
             #[cfg(feature = "wasm")]
             wasm: Default::default(),
         }
+    }
+
+    /// Records the top frame (just pushed for this site's call of a callee
+    /// with function index `func` and compiled entry `entry`) as the
+    /// template of one of the site's ways ([`CallSite::poly`]), made on
+    /// the first call.
+    ///
+    /// # Safety
+    ///
+    /// As for [`CallSite::capture`].
+    unsafe fn capture_way(
+        &self,
+        ctx: *mut Ctx,
+        o: &ObjLayout,
+        func: u32,
+        entry: *const u8,
+        opt: Option<usize>,
+    ) {
+        let mut ways = self.poly_ways.borrow_mut();
+        let g = ways.get_or_insert_with(|| Box::new(LazySites::new()));
+        // SAFETY: the contract; the context block is live and no mutable
+        // reference to the VM is.
+        unsafe {
+            let w = g.way_for((*(*ctx).vm).jit_top_code().as_ref(), LAZY_WAYS);
+            w.func.set(func);
+            w.capture(ctx, o, entry, opt);
+        }
+        // The box is kept as long as the site: compiled code reads the
+        // ways through this address.
+        self.poly.set(g.ways.as_ptr());
     }
 
     /// Records a call of the native function with behaviour `f`
@@ -1018,7 +1060,13 @@ extern "C" fn h_call(ctx: *mut Ctx, site: *const CallSite) -> i64 {
         };
         let captures = site.captures.get();
         if let (Some(e), Some(o)) = (entry, jit.layout()) {
-            site.capture(ctx, &o, e, jit.opt_entry_addr(func));
+            let opt = jit.opt_entry_addr(func);
+            site.capture(ctx, &o, e, opt);
+            // A site of several callees keeps a template for each of the
+            // last few.
+            if site.is_ready() && site.captures.get() > 1 {
+                site.capture_way(ctx, &o, func, e, opt);
+            }
         }
         if crate::stats_enabled() {
             let k = if entry.is_none() {

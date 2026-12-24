@@ -2451,6 +2451,58 @@ fn pure_natives_match_the_builtins() {
     assert!(r.contains(",91,true,[object Object],cc2abc,30*3,"), "{r}");
 }
 
+/// Call sites of several callees (`rt::CallSite::poly`): each callee's
+/// frame is pushed from its own template, whatever the order of the
+/// calls, with the receiver, the arguments, the environment and the
+/// realm of the function called; more callees than ways, natives, bound
+/// functions, classes, throwing and recursive callees between them.
+#[test]
+fn polymorphic_call_sites() {
+    let (r, _) = check(
+        "'use strict'; var r = []; \
+         function mk(k) { return function (a, b) { return k + ':' + a + ':' + b + ':' + arguments.length + ':' + (this === undefined ? 'u' : this.n); }; } \
+         var fs = [mk('p'), mk('q'), function a1(a) { return 'a1' + a; }, function a3(a, b, c) { return 'a3' + a + b + c; }, \
+           Function('return (function () { return typeof this + (this === globalThis); })')(), \
+           (a, b) => 'arrow' + a + b, Math.max, mk('z').bind({ n: 'bound' }, 9), \
+           function thrower(a) { if (a % 7 == 3) throw new Error('t' + a); return 'ok' + a; }, \
+           function rec(a) { return a > 60 ? rec.call(this, a - 61) + 1 : a; }, \
+           class K { constructor() { this.n = 1; } static s(a) { return 'K' + a; } }.s]; \
+         function call(f, t, a, b) { return f(a, b); } \
+         function callm(o, a, b) { return o.m(a, b); } \
+         function run(n, order) { \
+           for (var i = 0; i < 200; i++) { var k = order(i) % n; var f = fs[k]; \
+             try { r.push(call(f, null, i, k)); } catch (e) { r.push('E' + e.message); } \
+             try { r.push(callm({ m: f, n: 'o' + k }, i, k)); } catch (e) { r.push('E' + e.message); } } } \
+         run(2, i => i); run(2, i => i >> 3); run(3, i => i * 7); run(4, i => i); run(5, i => i * 3); \
+         run(fs.length, i => i); run(fs.length, i => i * i + (i >> 2)); run(1, i => 0); run(4, i => 3 - i % 4); \
+         r.join()",
+    );
+    assert!(
+        r.starts_with("string p:0:0:2:u,p:0:0:2:o0,q:1:1:2:u,q:1:1:2:o1,"),
+        "{r}"
+    );
+    assert!(r.contains("Et52"), "{r}");
+    assert!(r.contains("objectfalse"), "{r}");
+    assert!(r.contains("objecttrue"), "{r}");
+    // Callees replaced, recompiled and collected while a site has ways for
+    // them; a callee that changes the site's callees while it runs; deep
+    // recursion through a polymorphic site ends as the stack limit says.
+    check(
+        "var r = []; var fs = []; \
+         function call(f, a) { return f(a); } \
+         for (var gen = 0; gen < 30; gen++) { \
+           fs = [0, 1, 2, 3, 4].map(k => Function('a', 'return a + ' + (gen * 10 + k))); \
+           for (var i = 0; i < 40; i++) r.push(call(fs[i % (1 + gen % 5)], i)); \
+           if (gen % 7 == 0 && typeof gc === 'function') gc(); } \
+         function a(x) { if (x > 0) { fs[0] = b; return call(fs[x % 2], x - 1) + 1; } return 0; } \
+         function b(x) { if (x > 0) { fs[1] = a; return call(fs[(x + 1) % 2], x - 1) + 2; } return 0; } \
+         fs = [a, b]; for (var i = 0; i < 50; i++) r.push(call(fs[i % 2], i % 9)); \
+         function deep1(n) { return call(n % 2 ? deep1 : deep2, n + 1); } function deep2(n) { return call(n % 3 ? deep1 : deep2, n + 1); } \
+         for (var i = 0; i < 3; i++) { try { deep1(0); } catch (e) { r.push(e instanceof RangeError); } } \
+         r.join()",
+    );
+}
+
 /// `typeof` of objects inline: functions (plain, native, bound, class,
 /// proxy of a function) and other objects, including compact ones.
 #[test]
