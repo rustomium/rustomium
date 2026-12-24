@@ -113,6 +113,9 @@ fn cubic_bezier(x1: f64, y1: f64, x2: f64, y2: f64, x: f64) -> f64 {
             y1 / x1
         } else if y1 == 0.0 && x2 > 0.0 {
             y2 / x2
+        } else if y1 == 0.0 && y2 == 0.0 {
+            // (Both control points at the end: a line.)
+            1.0
         } else {
             0.0
         };
@@ -123,6 +126,8 @@ fn cubic_bezier(x1: f64, y1: f64, x2: f64, y2: f64, x: f64) -> f64 {
             (y2 - 1.0) / (x2 - 1.0)
         } else if y2 == 1.0 && x1 < 1.0 {
             (y1 - 1.0) / (x1 - 1.0)
+        } else if y2 == 1.0 && y1 == 1.0 {
+            1.0
         } else {
             0.0
         };

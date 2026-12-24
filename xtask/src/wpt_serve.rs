@@ -2554,6 +2554,11 @@ impl ViewHost for WptView {
         self.layout.computed_style(dom, document, node, pseudo)
     }
 
+    fn computed_values(&self, dom: &Dom, document: NodeId, node: NodeId) -> Vec<(String, String)> {
+        self.sync(dom, document);
+        self.layout.computed_values(dom, document, node)
+    }
+
     fn computed_style_without_layout(
         &self,
         dom: &Dom,
@@ -2618,6 +2623,49 @@ impl ViewHost for WptView {
         self.sync(dom, document);
         self.layout.nearest_scroller(dom, document, node)
     }
+    fn css_animations(
+        &self,
+        dom: &Dom,
+        document: NodeId,
+    ) -> Vec<rustomium_bindings::animations::CssAnimationInfo> {
+        self.sync(dom, document);
+        self.layout.css_animations(dom, document)
+    }
+
+    fn css_animation_times(
+        &self,
+        dom: &Dom,
+        document: NodeId,
+        uid: u64,
+    ) -> Option<(Option<f64>, Option<f64>, bool)> {
+        self.sync(dom, document);
+        self.layout.css_animation_times(dom, document, uid)
+    }
+
+    fn css_keyframes(
+        &self,
+        dom: &Dom,
+        document: NodeId,
+        uid: u64,
+    ) -> Vec<rustomium_bindings::animations::CssKeyframeInfo> {
+        self.sync(dom, document);
+        self.layout.css_keyframes(dom, document, uid)
+    }
+
+    fn control_css_animation(
+        &self,
+        dom: &Dom,
+        document: NodeId,
+        uid: u64,
+        control: rustomium_style::timeline::Control,
+        now: f64,
+        silent: bool,
+    ) {
+        self.sync(dom, document);
+        self.layout
+            .control_css_animation(dom, document, uid, control, now, silent);
+    }
+
     fn set_script_animation(&self, spec: rustomium_bindings::compat::ScriptAnimationSpec) {
         self.layout.set_script_animation(spec);
     }

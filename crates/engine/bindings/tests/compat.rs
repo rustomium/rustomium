@@ -657,6 +657,8 @@ fn svg_animated_attributes_load_in_place() {
         const ifaces = Object.getOwnPropertyNames(globalThis).filter((n) => /^SVG.*Element$/.test(n));
         const snap = () => JSON.stringify([Reflect.ownKeys(globalThis).filter((k) => typeof k === 'string'),
           ...ifaces.flatMap((n) => [Reflect.ownKeys(globalThis[n]), Reflect.ownKeys(globalThis[n].prototype)])]);
+        // (Enumerating an element loads these, which define their names anew.)
+        void [ScrollTimeline, CSSStyleValue];
         const before = snap();
         log('x' in SVGRectElement.prototype, 'SVGLength' in globalThis);
         const keys = [];

@@ -769,6 +769,11 @@ pub trait ViewHost: std::fmt::Debug {
     ) -> Vec<(String, String)> {
         self.computed_style(dom, document, node, pseudo)
     }
+    /// The computed values of `node`, for `computedStyleMap()`: never
+    /// those that layout used in their place.
+    fn computed_values(&self, dom: &Dom, document: NodeId, node: NodeId) -> Vec<(String, String)> {
+        self.computed_style_without_layout(dom, document, node, None)
+    }
     /// A navigation requested by the page.
     fn navigate(&self, _request: NavigationRequest) {}
     /// Starts a network request; the response is delivered later with
@@ -986,6 +991,46 @@ pub trait ViewHost: std::fmt::Debug {
     /// The scroll container `node` scrolls in (`None`: the document).
     fn nearest_scroller(&self, _dom: &Dom, _document: NodeId, _node: NodeId) -> Option<NodeId> {
         None
+    }
+    /// The CSS animations and transitions of the document.
+    fn css_animations(
+        &self,
+        _dom: &Dom,
+        _document: NodeId,
+    ) -> Vec<crate::animations::CssAnimationInfo> {
+        Vec::new()
+    }
+    /// Start and held time of CSS animation `uid`, and whether its style
+    /// has it paused (`None`: it is gone).
+    fn css_animation_times(
+        &self,
+        _dom: &Dom,
+        _document: NodeId,
+        _uid: u64,
+    ) -> Option<(Option<f64>, Option<f64>, bool)> {
+        None
+    }
+    /// The keyframes of CSS animation `uid`: offset (or place in a range),
+    /// easing, and the names and computed values of its properties.
+    fn css_keyframes(
+        &self,
+        _dom: &Dom,
+        _document: NodeId,
+        _uid: u64,
+    ) -> Vec<crate::animations::CssKeyframeInfo> {
+        Vec::new()
+    }
+    /// A script plays CSS animation `uid`, from `now` of its clock on
+    /// (`silent`: cancelling it is no event).
+    fn control_css_animation(
+        &self,
+        _dom: &Dom,
+        _document: NodeId,
+        _uid: u64,
+        _control: rustomium_style::timeline::Control,
+        _now: f64,
+        _silent: bool,
+    ) {
     }
     /// Removes a script animation from the document timeline.
     fn remove_script_animation(&self, _id: u64) {}
@@ -1655,7 +1700,8 @@ fn n_style(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
         Value::String(s) => Some(s.to_rust_string()),
         _ => None,
     };
-    // Third argument `false`: no layout-dependent value is needed.
+    // Third argument `false`: no layout-dependent value is needed; `null`:
+    // the computed values, whatever layout made of them.
     let layout = !matches!(c.arg(2), Value::Bool(false));
     let _forced = rustomium_base::trace::forced_by(|| "getComputedStyle".into());
     let pairs = match (host(vm), document(vm)) {
@@ -1663,7 +1709,9 @@ fn n_style(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
             let env = env(vm);
             let dom = env.dom.borrow();
             if dom.contains(node) && dom.is_connected(node) && in_page(&env, &dom, node, doc) {
-                if layout {
+                if matches!(c.arg(2), Value::Null) {
+                    h.computed_values(&dom, doc, node)
+                } else if layout {
                     h.computed_style(&dom, doc, node, pseudo.as_deref())
                 } else {
                     h.computed_style_without_layout(&dom, doc, node, pseudo.as_deref())
@@ -2803,6 +2851,7 @@ pub(crate) fn install_prelude(vm: &mut Vm) {
     crate::workers::lazy::install(vm, crate::workers::lazy::Lazy::WebRtc);
     crate::workers::lazy::install(vm, crate::workers::lazy::Lazy::Capture);
     crate::workers::lazy::install(vm, crate::workers::lazy::Lazy::WebCodecs);
+    crate::workers::lazy::install(vm, crate::workers::lazy::Lazy::Animations);
 }
 
 /// Runs [`PRELUDE`] alone in the current realm (worker realms run it with

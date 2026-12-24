@@ -23,6 +23,7 @@
 #![forbid(unsafe_code)]
 
 pub mod accessibility;
+pub mod animations;
 pub mod audioworklet;
 pub mod bfcache;
 pub mod browser;

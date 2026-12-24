@@ -63,6 +63,8 @@ pub enum Lazy {
     /// `svganimated.js` (window realms; installed by the compatibility
     /// prelude where it ran that part, see `Lazy::in_place`).
     SvgAnimated,
+    /// `animations.js` (window realms).
+    Animations,
 }
 
 impl Lazy {
@@ -86,6 +88,7 @@ impl Lazy {
             Lazy::Fs => "fs",
             Lazy::WorkerFs => "workerfs",
             Lazy::Credentials => "credentials",
+            Lazy::Animations => "animations",
         }
     }
 
@@ -119,6 +122,7 @@ impl Lazy {
             "fs" => Lazy::Fs,
             "workerfs" => Lazy::WorkerFs,
             "credentials" => Lazy::Credentials,
+            "animations" => Lazy::Animations,
             _ => return None,
         })
     }
@@ -153,6 +157,7 @@ impl Lazy {
             Lazy::Fs => crate::fs::WINDOW_GLOBALS,
             Lazy::WorkerFs => crate::fs::WORKER_GLOBALS,
             Lazy::Credentials => crate::credentials::GLOBALS,
+            Lazy::Animations => crate::animations::GLOBALS,
         }
     }
 
@@ -176,6 +181,7 @@ impl Lazy {
             Lazy::Fs => FS_MEMBERS,
             Lazy::WorkerFs => &[],
             Lazy::Credentials => CREDENTIALS_MEMBERS,
+            Lazy::Animations => ANIMATIONS_MEMBERS,
         }
     }
 
@@ -215,6 +221,7 @@ impl Lazy {
             }
             Lazy::Fs | Lazy::WorkerFs => crate::fs::install_fs_prelude(vm),
             Lazy::Credentials => crate::credentials::install_credentials_prelude(vm),
+            Lazy::Animations => crate::animations::install_animations_prelude(vm),
             Lazy::WebCodecs => crate::webcodecs::install_webcodecs_prelude(vm),
             Lazy::SvgAnimated => crate::view::run_prelude_module(
                 vm,
@@ -275,6 +282,14 @@ const FS_MEMBERS: &[Member] = &[member(
 
 /// `navigator.credentials`.
 const CREDENTIALS_MEMBERS: &[Member] = &[member("Navigator", "credentials", On::Prototype, false)];
+
+const ANIMATIONS_MEMBERS: &[Member] = &[
+    member("Element", "animate", On::Prototype, false),
+    member("Element", "getAnimations", On::Prototype, false),
+    member("Document", "getAnimations", On::Prototype, false),
+    member("Document", "timeline", On::Prototype, false),
+    member("ShadowRoot", "getAnimations", On::Prototype, false),
+];
 
 const STORAGE_MEMBERS: &[Member] = &[member("Navigator", "storage", On::Prototype, false)];
 

@@ -429,6 +429,180 @@ impl Engine {
     }
 }
 
+impl Engine {
+    /// The engine and document that show `document`, for a script's
+    /// question.
+    fn with_document<T>(
+        &mut self,
+        dom: &Dom,
+        document: NodeId,
+        f: impl FnOnce(&mut Engine) -> T,
+    ) -> T {
+        f(self.engine_for_document(dom, document))
+    }
+
+    /// The CSS animations and transitions of `document`, as scripts see
+    /// them.
+    pub(crate) fn css_animations(
+        &mut self,
+        dom: &Dom,
+        document: NodeId,
+    ) -> Vec<rustomium_bindings::animations::CssAnimationInfo> {
+        use crate::scroll_timelines::Found;
+        use rustomium_bindings::animations::{CssAnimationInfo, CssTimeline};
+        use rustomium_style::animation::{AnimationDirection as Dir, AnimationFillMode as Fill};
+        use rustomium_style::scroll_timeline::{TimelineRef, insets_css, range_css};
+        use rustomium_style::timeline::TimelineSource;
+        self.with_document(dom, document, |engine| {
+            if engine.ensure_styles(dom, document).is_none() {
+                return Vec::new();
+            }
+            let mut playing = engine.timeline.borrow().css_playing();
+            playing
+                .retain(|p| dom.contains(p.target.0) && dom.node_document(p.target.0) == document);
+            let follows = |t: &TimelineRef| !matches!(t, TimelineRef::Auto | TimelineRef::None);
+            let wanted: Vec<_> = playing
+                .iter()
+                .filter(|p| follows(&p.timeline))
+                .map(|p| (p.target, TimelineSource::Css(p.timeline.clone())))
+                .collect();
+            let mut found = Vec::new();
+            if !wanted.is_empty() {
+                engine.ensure_layout(dom, document);
+                found = engine.find_timelines(dom, document, &wanted);
+            }
+            let mut found = found.into_iter().map(|(f, _)| f);
+            playing
+                .into_iter()
+                .map(|p| {
+                    let timeline = if follows(&p.timeline) {
+                        match found.next().flatten() {
+                            None => CssTimeline::None,
+                            Some(Found::Scroll(n, a)) => CssTimeline::Scroll(n, a.name()),
+                            Some(Found::View(k, a, inset)) => {
+                                CssTimeline::View(k.0, a.name(), insets_css(&[inset]))
+                            }
+                        }
+                    } else if p.timeline == TimelineRef::None {
+                        CssTimeline::None
+                    } else {
+                        CssTimeline::Document
+                    };
+                    CssAnimationInfo {
+                        uid: p.uid,
+                        target: p.target.0,
+                        pseudo: match p.target.1 {
+                            Some(PseudoElement::Before) => "::before",
+                            Some(PseudoElement::After) => "::after",
+                            _ => "",
+                        },
+                        transition: p.transition.is_some(),
+                        name: p.name.to_string(),
+                        start: p.start,
+                        hold: p.hold,
+                        timing: [
+                            p.timing.delay,
+                            p.timing.end_delay,
+                            p.timing.duration,
+                            p.timing.iterations,
+                        ],
+                        auto_duration: p.auto_duration,
+                        direction: match p.timing.direction {
+                            Dir::Normal => "normal",
+                            Dir::Reverse => "reverse",
+                            Dir::Alternate => "alternate",
+                            Dir::AlternateReverse => "alternate-reverse",
+                        },
+                        fill: match p.timing.fill {
+                            Fill::None => "none",
+                            Fill::Forwards => "forwards",
+                            Fill::Backwards => "backwards",
+                            Fill::Both => "both",
+                        },
+                        easing: p.timing.easing.to_css(),
+                        timeline,
+                        range: (
+                            range_css(&[p.range.0], false),
+                            range_css(&[p.range.1], true),
+                        ),
+                    }
+                })
+                .collect()
+        })
+    }
+
+    /// Start and held time of CSS animation `uid`.
+    pub(crate) fn css_animation_times(
+        &mut self,
+        dom: &Dom,
+        document: NodeId,
+        uid: u64,
+    ) -> Option<(Option<f64>, Option<f64>, bool)> {
+        self.with_document(dom, document, |engine| {
+            engine.ensure_styles(dom, document)?;
+            engine.timeline.borrow().css_times(uid)
+        })
+    }
+
+    /// The computed keyframes of CSS animation `uid`.
+    pub(crate) fn css_keyframes(
+        &mut self,
+        dom: &Dom,
+        document: NodeId,
+        uid: u64,
+    ) -> Vec<rustomium_bindings::animations::CssKeyframeInfo> {
+        self.with_document(dom, document, |engine| {
+            engine.ensure_styles(dom, document);
+            let frames = engine.timeline.borrow().css_keyframes(uid);
+            frames
+                .into_iter()
+                .map(|f| {
+                    let all = crate::engine::computed_text(&f.style);
+                    let value = |name: &str| {
+                        let (_, v) = all.iter().find(|(k, _)| k == name)?;
+                        Some((name.to_owned(), v.clone()))
+                    };
+                    rustomium_bindings::animations::CssKeyframeInfo {
+                        offset: f.offset,
+                        place: f
+                            .place
+                            .map(|(name, part)| format!("{} {}%", name.name(), part * 100.0)),
+                        easing: f.easing.to_css(),
+                        values: f.props.iter().filter_map(|p| value(p.name())).collect(),
+                    }
+                })
+                .collect()
+        })
+    }
+
+    /// A script plays CSS animation `uid` from now on; its clock is at
+    /// `now` (see [`script_animation_on`]).
+    pub(crate) fn control_css_animation(
+        &mut self,
+        dom: &Dom,
+        document: NodeId,
+        uid: u64,
+        mut control: rustomium_style::timeline::Control,
+        now: f64,
+        silent: bool,
+    ) {
+        self.with_document(dom, document, |engine| {
+            let mut timeline = engine.timeline.borrow_mut();
+            let ahead = now - timeline.now();
+            if ahead > 0.0
+                && let Some(start) = control.start.as_mut()
+            {
+                *start -= ahead;
+            }
+            let target = timeline.control_css(uid, control, silent);
+            drop(timeline);
+            if let Some((node, _)) = target {
+                engine.restyle_elements([node]);
+            }
+        });
+    }
+}
+
 /// Converts an `element.animate()` animation from the bindings and places it
 /// on the document timeline, which stands at the last frame's time
 /// (`timeline_now`) while the script's clock (`spec.now`) runs on between
@@ -488,7 +662,7 @@ pub(crate) fn script_animation(
     ScriptAnimation {
         id: spec.id,
         target: (spec.target, pseudo),
-        keyframes,
+        keyframes: (!spec.same_keyframes).then_some(keyframes),
         timing: Timing {
             delay: finite(spec.delay, 0.0),
             end_delay: finite(spec.end_delay, 0.0),

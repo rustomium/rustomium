@@ -526,6 +526,48 @@ impl ViewHost for RendererView {
         (f64::from(s.width), f64::from(s.height))
     }
 
+    fn css_animations(
+        &self,
+        dom: &Dom,
+        document: NodeId,
+    ) -> Vec<rustomium_bindings::animations::CssAnimationInfo> {
+        self.engine.borrow_mut().css_animations(dom, document)
+    }
+
+    fn css_animation_times(
+        &self,
+        dom: &Dom,
+        document: NodeId,
+        uid: u64,
+    ) -> Option<(Option<f64>, Option<f64>, bool)> {
+        self.engine
+            .borrow_mut()
+            .css_animation_times(dom, document, uid)
+    }
+
+    fn css_keyframes(
+        &self,
+        dom: &Dom,
+        document: NodeId,
+        uid: u64,
+    ) -> Vec<rustomium_bindings::animations::CssKeyframeInfo> {
+        self.engine.borrow_mut().css_keyframes(dom, document, uid)
+    }
+
+    fn control_css_animation(
+        &self,
+        dom: &Dom,
+        document: NodeId,
+        uid: u64,
+        control: rustomium_style::timeline::Control,
+        now: f64,
+        silent: bool,
+    ) {
+        self.engine
+            .borrow_mut()
+            .control_css_animation(dom, document, uid, control, now, silent);
+    }
+
     fn set_script_animation(&self, spec: rustomium_bindings::compat::ScriptAnimationSpec) {
         // The element's computed style changes now: a getComputedStyle()
         // right after animate() or setKeyframes() sees the effect.
@@ -672,6 +714,12 @@ impl ViewHost for RendererView {
         self.engine
             .borrow_mut()
             .computed_style(dom, document, node, pseudo)
+    }
+
+    fn computed_values(&self, dom: &Dom, document: NodeId, node: NodeId) -> Vec<(String, String)> {
+        self.engine
+            .borrow_mut()
+            .computed_values(dom, document, node)
     }
 
     fn computed_style_without_layout(

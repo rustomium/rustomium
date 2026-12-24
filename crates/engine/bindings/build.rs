@@ -239,6 +239,7 @@ const PRELUDES: &[&str] = &[
     "capture.js",
     "webcodecs.js",
     "share.js",
+    "animations.js",
 ];
 
 /// Writes the code image of every prelude and the table `images.rs`

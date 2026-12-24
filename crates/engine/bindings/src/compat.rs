@@ -113,6 +113,8 @@ pub struct ScriptAnimationSpec {
     pub pseudo: String,
     /// Keyframes: (computed offset, easing text, declarations text).
     pub keyframes: Vec<(f64, String, String)>,
+    /// The keyframes are those it has already.
+    pub same_keyframes: bool,
     /// Those in a named range of a view timeline: (range, fraction of it),
     /// easing text, declarations text.
     pub placed_keyframes: Vec<((RangeName, f64), String, String)>,
@@ -188,10 +190,17 @@ fn timeline_arg(vm: &mut Vm, v: &Value) -> JsResult<Option<TimelineSource>> {
     })
 }
 
-/// `N.timelineProgress(timeline)`: `[offset, start, end]` of a progress
-/// timeline in px of scrolling (`undefined`: it is inactive).
+/// `N.timelineProgress(timeline, rangeStart, rangeEnd)`: `[offset, start,
+/// end, …]` of a progress timeline in px of scrolling (`undefined`: it is
+/// inactive), then the start and end of the attachment range, and whether
+/// the scroller stands at an end.
 fn n_timeline_progress(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     let source = timeline_arg(vm, &c.arg(0))?;
+    let mut bound = |i: usize| match c.arg(i) {
+        Value::Undefined => Ok(None),
+        v => str_arg(vm, &v).map(|t| script_range(&t, i == 2)),
+    };
+    let range = (bound(1)?, bound(2)?);
     let (Some(source), Some(host)) = (source, crate::view::host_of(vm)) else {
         return Ok(Value::Undefined);
     };
@@ -201,11 +210,17 @@ fn n_timeline_progress(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
         host.timeline_progress(&dom, document, source)
     });
     Ok(match at {
-        Some(p) => Value::Object(vm.new_array(vec![
-            Value::Number(p.offset),
-            Value::Number(p.range.0),
-            Value::Number(p.range.1),
-        ])),
+        Some(p) => {
+            let span = p.attachment(&range.0, &range.1);
+            Value::Object(vm.new_array(vec![
+                Value::Number(p.offset),
+                Value::Number(p.range.0),
+                Value::Number(p.range.1),
+                Value::Number(span.0),
+                Value::Number(span.1),
+                Value::Bool(p.at_boundary()),
+            ]))
+        }
         None => Value::Undefined,
     })
 }
@@ -230,7 +245,7 @@ fn n_nearest_scroller(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
 
 /// `N.setAnimation(id, target, pseudo, frames, timing, start, hold, rate,
 /// now, attached)`: `frames` is `[[offset, easing, cssText], …]` (an offset
-/// can be text: `entry 25%`), `timing` is `[delay, endDelay, duration,
+/// can be text: `entry 25%`; `undefined`: as before), `timing` is `[delay, endDelay, duration,
 /// iterations, iterationStart, direction, fill, easing]`; on a progress
 /// timeline `attached` is `[timeline, rangeStart, rangeEnd, duration is
 /// auto]`.
@@ -300,6 +315,7 @@ fn n_set_animation(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
         target,
         pseudo,
         keyframes,
+        same_keyframes: matches!(frames, Value::Undefined),
         placed_keyframes,
         delay: num_arg(vm, &tv[0])?,
         end_delay: num_arg(vm, &tv[1])?,
@@ -384,6 +400,14 @@ fn n_ua_data(_vm: &mut Vm, _c: &CallCtx<'_>) -> JsResult<Value> {
     Ok(Value::str(&json.to_string()))
 }
 
+/// The natives of the engine's timeline (for `animations.js`).
+pub(crate) const ANIMATION_NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
+    ("setAnimation", 8, n_set_animation),
+    ("timelineProgress", 3, n_timeline_progress),
+    ("nearestScroller", 1, n_nearest_scroller),
+    ("removeAnimation", 1, n_remove_animation),
+];
+
 const NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
     ("objectUrl", 2, n_object_url),
     ("uaData", 0, n_ua_data),
@@ -400,10 +424,6 @@ const NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
     ("svgPath", 3, n_svg_path),
     ("linkSheetEpoch", 0, n_link_sheet_epoch),
     ("linkSheetText", 1, n_link_sheet_text),
-    ("setAnimation", 8, n_set_animation),
-    ("timelineProgress", 1, n_timeline_progress),
-    ("nearestScroller", 1, n_nearest_scroller),
-    ("removeAnimation", 1, n_remove_animation),
     ("setHook", 2, crate::view::n_set_hook),
     ("dispatch", 2, crate::view::n_dispatch),
     ("trusted", 1, crate::view::n_trusted),

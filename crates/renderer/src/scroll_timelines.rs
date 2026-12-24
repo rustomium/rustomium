@@ -32,7 +32,7 @@ pub(crate) struct Names {
 
 /// A timeline with its elements found.
 #[derive(Debug, Clone)]
-enum Found {
+pub(crate) enum Found {
     /// The scroll container (`None`: the document) of a scroll timeline.
     Scroll(Option<NodeId>, Axis),
     /// The subject of a view timeline.
@@ -151,6 +151,17 @@ impl Engine {
         document: NodeId,
         wanted: &[(AnimKey, TimelineSource)],
     ) -> Vec<Option<Progress>> {
+        let found = self.find_timelines(dom, document, wanted);
+        found.into_iter().map(|(_, p)| p).collect()
+    }
+
+    /// The timelines themselves and where they stand.
+    pub(crate) fn find_timelines(
+        &mut self,
+        dom: &Dom,
+        document: NodeId,
+        wanted: &[(AnimKey, TimelineSource)],
+    ) -> Vec<(Option<Found>, Option<Progress>)> {
         let by_name = |s: &TimelineSource| matches!(s, TimelineSource::Css(TimelineRef::Named(_)));
         if self.timeline_names.layout != Some(self.layout_count)
             && wanted.iter().any(|(_, s)| by_name(s))
@@ -168,7 +179,7 @@ impl Engine {
             };
         }
         let Some(tree) = self.last_layout() else {
-            return vec![None; wanted.len()];
+            return vec![(None, None); wanted.len()];
         };
         let root = dom.document_element(document);
         // The elements first: one walk of the tree for all their boxes.
@@ -262,28 +273,27 @@ impl Engine {
                 })
             }
         };
-        found
-            .iter()
-            .map(|f| match f.as_ref()? {
-                Found::Scroll(node, axis) => {
-                    let (offset, max) = port(*node)?.along(*axis);
-                    // Without a scroll range the timeline is inactive.
-                    (max > 0.0).then_some(Progress {
-                        offset,
-                        range: (0.0, max),
-                        limits: (0.0, max),
-                        view: None,
-                    })
-                }
-                Found::View(key, axis, inset) => {
-                    let subject = match key.1 {
-                        None => boxes.get(&key.0)?.layout_border,
-                        Some(p) => tree.pseudo_box(key.0, layout_pseudo(Some(p))??)?,
-                    };
-                    view_progress(&port(scroller(*key)?)?, subject, *axis, inset)
-                }
-            })
-            .collect()
+        let place = |f: &Found| match f {
+            Found::Scroll(node, axis) => {
+                let (offset, max) = port(*node)?.along(*axis);
+                // Without a scroll range the timeline is inactive.
+                (max > 0.0).then_some(Progress {
+                    offset,
+                    range: (0.0, max),
+                    limits: (0.0, max),
+                    view: None,
+                })
+            }
+            Found::View(key, axis, inset) => {
+                let subject = match key.1 {
+                    None => boxes.get(&key.0)?.layout_border,
+                    Some(p) => tree.pseudo_box(key.0, layout_pseudo(Some(p))??)?,
+                };
+                view_progress(&port(scroller(*key)?)?, subject, *axis, inset)
+            }
+        };
+        let at: Vec<Option<Progress>> = found.iter().map(|f| f.as_ref().and_then(place)).collect();
+        found.into_iter().zip(at).collect()
     }
 
     fn is_vertical(&self, node: Option<NodeId>) -> bool {
