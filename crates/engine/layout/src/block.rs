@@ -629,6 +629,28 @@ pub(crate) fn widths(
     h
 }
 
+/// [`widths`] of a block-level box in normal flow: it fills its containing
+/// block, but an `auto` width of a `<button>` is `fit-content` (HTML
+/// Rendering §15.5.2, button layout), whatever its `display`.
+fn in_flow_widths(
+    ctx: &mut LayoutContext<'_>,
+    id: BoxId,
+    cb_width: f32,
+    cb_rtl: bool,
+) -> Horizontal {
+    let b = ctx.tree.get(id);
+    if !b.is_button || !sizing::width_is_auto(&b.style) || b.style.width_stretch {
+        return widths(ctx, id, cb_width, cb_rtl, AutoWidth::Fill);
+    }
+    let style = b.style.clone();
+    let mut h = widths(ctx, id, cb_width, cb_rtl, AutoWidth::ShrinkToFit);
+    let bp = h.border.horizontal() + h.padding.horizontal();
+    let (l, r) = sizing::solve_margins(&style, cb_width, cb_rtl, h.content_width, bp);
+    h.margin_left = l;
+    h.margin_right = r;
+    h
+}
+
 /// Lays out `id` as the root of an independent formatting context with the
 /// given horizontal metrics. The fragment's border box is at `(0, 0)`;
 /// pending absolutely positioned descendants are relative to it.
@@ -1219,7 +1241,7 @@ pub(crate) fn layout_in_flow_block(
     }
     let floats_before = bfc.floats.len();
 
-    let h = widths(ctx, id, cb.width, cb.rtl, AutoWidth::Fill);
+    let h = in_flow_widths(ctx, id, cb.width, cb.rtl);
     let h = justify_block(ctx, id, &style, h, cb.width, cb.rtl);
     let mt = sizing::lpa(style.margin.top, cb.width).unwrap_or(0.0);
     let mb = sizing::lpa(style.margin.bottom, cb.width).unwrap_or(0.0);
@@ -1529,7 +1551,7 @@ fn layout_in_flow_bfc_root(
                 replaced::block_level_horizontal(&style, width, w)
             }
             None => {
-                let h = widths(ctx, id, width, cb.rtl, AutoWidth::Fill);
+                let h = in_flow_widths(ctx, id, width, cb.rtl);
                 justify_block(ctx, id, &style, h, width, cb.rtl)
             }
         }

@@ -195,6 +195,26 @@ fn aspect_ratio_with_an_indefinite_percentage_height() {
     assert_rect(&d, "c", 0.0, 130.0, 200.0, 50.0);
 }
 
+/// The `auto` width of a block-level `<button>` fits its contents, also
+/// without the browser's styles; stretched as an item, it fills.
+#[test]
+fn block_level_buttons_fit_their_contents() {
+    let d = run(
+        "<div style='width: 400px'>\
+         <button id=a style='all: unset; display: block'><div style='width: 50px; height: 10px'></div></button>\
+         <button id=b style='all: unset; display: flex; margin: 0 auto'><div style='width: 50px; height: 10px'></div></button>\
+         <button id=c style='all: unset; display: block; width: 100%'><div style='width: 50px; height: 10px'></div></button>\
+         <button id=d style='all: unset; display: block; height: 100%; aspect-ratio: 1'><div style='width: 50px; height: 10px'></div></button></div>\
+         <div style='display: flex; flex-direction: column; width: 400px'><button id=e style='all: unset'><div style='width: 50px; height: 10px'></div></button></div>",
+        "",
+    );
+    assert_rect(&d, "a", 0.0, 0.0, 50.0, 10.0);
+    assert_rect(&d, "b", 175.0, 10.0, 50.0, 10.0);
+    assert_rect(&d, "c", 0.0, 20.0, 400.0, 10.0);
+    assert_rect(&d, "d", 0.0, 30.0, 50.0, 50.0);
+    assert_rect(&d, "e", 0.0, 80.0, 400.0, 10.0);
+}
+
 #[test]
 fn aspect_ratio_never_shrinks_below_content() {
     let d = run(

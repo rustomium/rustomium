@@ -358,6 +358,7 @@ impl Prep<'_> {
             span: 1,
             row_span: 1,
             rendered_legend: None,
+            is_button: false,
         };
         let inner_id = self.tree.push(inner);
         {

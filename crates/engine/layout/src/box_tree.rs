@@ -271,6 +271,8 @@ pub struct LayoutBox {
     /// `<fieldset>`: its rendered legend (laid out in the top border,
     /// HTML Rendering §15.3.12).
     pub rendered_legend: Option<NodeId>,
+    /// The box of an HTML `<button>` (its `auto` width fits its contents).
+    pub is_button: bool,
 }
 
 impl LayoutBox {
@@ -1567,6 +1569,8 @@ impl Builder<'_> {
             (BoxKind::BlockFlow | BoxKind::InlineFlow, Some(n), None) => self.rendered_legend(n),
             _ => None,
         };
+        let is_button =
+            pseudo.is_none() && node.is_some_and(|n| self.dom.is_html_element(n, "button"));
         // A fieldset's contents are an independent formatting context
         // (HTML §15.3.13): a line clamp on the fieldset clamps nothing.
         let style = match node {
@@ -1589,6 +1593,7 @@ impl Builder<'_> {
             span: 1,
             row_span: 1,
             rendered_legend,
+            is_button,
         })
     }
 
