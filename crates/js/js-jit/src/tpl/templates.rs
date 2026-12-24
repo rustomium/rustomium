@@ -456,6 +456,17 @@ impl<M: Masm> Gen<'_, M> {
                 self.exec(pc);
                 self.m.bind(ok);
             }
+            Insn::ThrowIfNotObject(_) => {
+                // An object passes (every step of an iteration that calls
+                // `next`); the VM throws the TypeError.
+                let ok = self.m.new_label();
+                self.m.load(R::W0, Base::Acc, 0);
+                self.m.shr(R::W0, L::TAG_SHIFT as u8);
+                self.m.cmp_imm(R::W0, L::TAG_OBJECT as i32);
+                self.m.jump_if(Cond::Eq, ok);
+                self.exec(pc);
+                self.m.bind(ok);
+            }
             Insn::RequireObjectCoercible => {
                 // `undefined` and `null` differ in bit 0 only (as in
                 // `JumpIfNullish`); the VM throws the TypeError.

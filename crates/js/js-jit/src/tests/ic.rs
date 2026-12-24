@@ -784,6 +784,24 @@ eq("symbol", has(Symbol.iterator, a), true);
 }
 
 #[test]
+fn iteration_results_that_are_not_objects() {
+    ok(r#"
+function drain(it) { var out = []; for (var v of it) out.push(v); return out.join(); }
+function* gen(n) { for (var i = 0; i < n; i++) yield i; }
+function fake(results) { var i = 0; return { [Symbol.iterator]() { return { next() { return results[i++]; } }; } }; }
+for (var n = 0; n < 60; n++) {
+  eq("generator", drain(gen(3)), "0,1,2");
+  eq("hand-made", drain(fake([{ value: 1, done: false }, { value: 2 }, { done: true }])), "1,2");
+  eq("function result", drain(fake([Object.assign(function () {}, { value: "f" }), { done: 1 }])), "f");
+}
+var bad = [undefined, null, 1, "s", true, Symbol()];
+for (var i = 0; i < bad.length; i++)
+  eq("not an object " + i, thrown(function () { return drain(fake([{ value: 1 }, bad[i]])); }), "TypeError");
+eq("still fine", drain(gen(2)), "0,1");
+"#);
+}
+
+#[test]
 fn keyed_access_with_string_keys() {
     ok(r#"
 function get(o, k) { return o[k]; }
