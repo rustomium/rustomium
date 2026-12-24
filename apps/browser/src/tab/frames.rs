@@ -124,6 +124,7 @@ fn browser_settings() -> rustomium_renderer::protocol::EmbedderSettings {
         video_windows: crate::window::pip::available(),
         // (Neither has a headless browser.)
         speech: crate::window::pip::available() && crate::speech::available(),
+        desktop: crate::window::eyedropper::available() && crate::idle::available(),
         ..Default::default()
     }
 }
@@ -1259,6 +1260,11 @@ impl Tab {
                     }
                     return;
                 }
+                // (Only for the page itself.)
+                if let R::IdleWatch { id, .. } = request {
+                    self.reply_to_renderer(sender, 0, PageReply::Idle { id, state: None });
+                    return;
+                }
                 if let R::PictureInPictureState(video) = request {
                     crate::window::pip::state(sender, video);
                     return;
@@ -1275,6 +1281,7 @@ impl Tab {
                         rustomium_bindings::pip::PipEvent::Refused,
                     )),
                     R::ChooseFiles { .. } => Some(PageReply::Files(Vec::new())),
+                    R::EyeDropper => Some(PageReply::EyeDropper(None)),
                     // (Only what the user allowed the page already.)
                     R::Permission { name, .. }
                         if name == "geolocation" && self.frame_may_locate(window) =>

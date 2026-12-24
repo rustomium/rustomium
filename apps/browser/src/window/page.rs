@@ -297,6 +297,8 @@ pub(super) fn navigated(state: &mut WindowState, tab: u64) {
     crate::geolocation::navigated(tab);
     super::pip::gone(tab);
     crate::speech::gone(tab);
+    crate::idle::gone(tab);
+    super::eyedropper::stop(tab);
     crate::wake_lock::set(tab, false);
     let leave = with(|s| {
         s.location_dismissed.remove(&tab);
@@ -320,6 +322,8 @@ pub(super) fn tab_closed(tab: u64) {
     crate::geolocation::tab_gone(tab);
     super::pip::gone(tab);
     crate::speech::gone(tab);
+    crate::idle::gone(tab);
+    super::eyedropper::stop(tab);
     crate::wake_lock::set(tab, false);
     with(|s| {
         s.location_dismissed.remove(&tab);
@@ -380,13 +384,13 @@ pub(super) fn request(
         }
         PageRequest::Permission { name, origin } => {
             let current = crate::profile::permission(partition, &origin, &name);
-            // Pages ask for notifications, for reading the clipboard and for
-            // the position; other permissions are not implemented (denied)
+            // Pages ask for notifications, for reading the clipboard, for
+            // the position and whether the user is there; other permissions are not implemented (denied)
             // or not requestable (pop-ups).
             let location = name == "geolocation";
             let valid = (name == "notifications"
                 || name == "clipboard-read"
-                || (location && secure_origin(&origin)))
+                || ((location || name == "idle-detection") && secure_origin(&origin)))
                 && origin_of(url).as_deref() == Some(origin.as_str());
             if !valid {
                 reply(state, PageReply::Permission("denied".into()));
@@ -409,7 +413,7 @@ pub(super) fn request(
                     tab: tab_id,
                     tag,
                     icon: match name.as_str() {
-                        "clipboard-read" => Icon::Lock,
+                        "clipboard-read" | "idle-detection" => Icon::Lock,
                         "geolocation" => Icon::Globe,
                         _ => Icon::Bell,
                     },
@@ -417,6 +421,7 @@ pub(super) fn request(
                     lines: vec![match name.as_str() {
                         "clipboard-read" => "See text and images copied to the clipboard".into(),
                         "geolocation" => "Know your location".into(),
+                        "idle-detection" => "Know when you are using this computer".into(),
                         _ => "Show notifications".into(),
                     }],
                     fields: Vec::new(),
@@ -587,6 +592,32 @@ pub(super) fn request(
                     state,
                     PageReply::PictureInPicture(rustomium_bindings::pip::PipEvent::Refused),
                 ),
+            }
+        }
+        // The active tab, right after a click.
+        PageRequest::EyeDropper if active && activation => super::eyedropper::open(tab_id, id),
+        PageRequest::EyeDropper => reply(state, PageReply::EyeDropper(None)),
+        PageRequest::EyeDropperStop => super::eyedropper::stop(tab_id),
+        PageRequest::IdleWatch { id, after } => {
+            let allowed = origin_of(url).is_some_and(|o| {
+                secure_origin(&o)
+                    && crate::profile::permission(partition, &o, "idle-detection").as_deref()
+                        == Some("granted")
+            });
+            let Some(t) = tab_of(state, tab_id) else {
+                return;
+            };
+            match t.main_id() {
+                Some(renderer) if allowed => {
+                    let after = std::time::Duration::from_secs(after.into());
+                    crate::idle::watch((tab_id, renderer, id), after, waker);
+                }
+                _ => t.page_reply(0, PageReply::Idle { id, state: None }),
+            }
+        }
+        PageRequest::IdleStop { id } => {
+            if let Some(renderer) = tab_of(state, tab_id).and_then(|t| t.main_id()) {
+                crate::idle::stop((tab_id, renderer, id));
             }
         }
         PageRequest::Speech(s) => {
@@ -1387,6 +1418,14 @@ impl App {
                 .find(|t| t.id == tab)
         {
             t.page_reply(0, rustomium_renderer::protocol::PageReply::Gamepads(pads));
+        }
+        // Whether the user is there.
+        for ((tab, renderer, id), now) in crate::idle::poll() {
+            let tabs = self.windows.iter_mut().flat_map(|w| w.tabs.iter_mut());
+            if let Some(t) = tabs.into_iter().find(|t| t.id == tab) {
+                let state = Some(now);
+                t.reply_to_renderer(renderer, 0, PageReply::Idle { id, state });
+            }
         }
         // How the pages' speech goes.
         for (tab, renderer, event) in crate::speech::poll() {

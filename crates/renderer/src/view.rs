@@ -173,6 +173,7 @@ const PROMPTABLE: &[&str] = &[
     "microphone",
     "clipboard-read",
     "geolocation",
+    "idle-detection",
 ];
 
 /// The state of permission `name` for `origin` in this renderer.

@@ -64,6 +64,7 @@ pub const PERMISSION_NAMES: &[&str] = &[
     "autoplay",
     "clipboard-read",
     "geolocation",
+    "idle-detection",
 ];
 
 /// Default HTTP disk cache size in MiB.

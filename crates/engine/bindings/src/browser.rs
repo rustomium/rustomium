@@ -151,6 +151,22 @@ pub enum BrowserRequest {
     /// Speech synthesis (not answered; [`BrowserReply::Speech`] says how it
     /// goes).
     Speech(crate::speech::SpeechRequest),
+    /// `EyeDropper.open()` (answered with [`BrowserReply::EyeDropper`]).
+    EyeDropper,
+    /// The page gave up on it (not answered).
+    EyeDropperStop,
+    /// An idle detector starts ([`BrowserReply::Idle`] while it runs).
+    IdleWatch {
+        /// Its number.
+        id: u64,
+        /// The seconds without input that make the user idle.
+        after: u32,
+    },
+    /// An idle detector stops (not answered).
+    IdleStop {
+        /// Its number.
+        id: u64,
+    },
     /// `GamepadHapticActuator.playEffect()` / `reset()` (not answered;
     /// the browser plays it only for the focused page).
     GamepadEffect(crate::gamepad::GamepadEffect),
@@ -252,6 +268,16 @@ pub enum BrowserReply {
     PictureInPicture(crate::pip::PipEvent),
     /// (Request id 0.) What happens to the page's speech.
     Speech(crate::speech::SpeechEvent),
+    /// The colour the user picked (`#rrggbb`), if they did.
+    EyeDropper(Option<String>),
+    /// (Request id 0.) What an idle detector sees (`None`: nothing, it is
+    /// refused).
+    Idle {
+        /// Its number.
+        id: u64,
+        /// Whether the user is there.
+        state: Option<crate::desktop::IdleState>,
+    },
     /// The picked entries, or the error (a `DOMException` name and
     /// message: `AbortError` when the user canceled).
     Entries(Result<Vec<rustomium_storage::protocol::PickedEntry>, (String, String)>),
@@ -533,6 +559,10 @@ pub fn deliver_browser_reply(vm: &mut Vm, id: u64, reply: BrowserReply) {
                 crate::speech::deliver(vm, &e);
                 Ok(None)
             }
+            BrowserReply::Idle { id, state } => {
+                crate::desktop::deliver(vm, id, state);
+                Ok(None)
+            }
             _ => Ok(None),
         };
         if let Err(t) = r {
@@ -590,6 +620,7 @@ pub fn deliver_browser_reply(vm: &mut Vm, id: u64, reply: BrowserReply) {
             Value::Object(vm.new_array(entries))
         }
         BrowserReply::KeyboardLayout(_) => Value::Null,
+        BrowserReply::EyeDropper(c) => c.map_or(Value::Null, |c| Value::str(&c)),
         BrowserReply::PictureInPicture(crate::pip::PipEvent::Opened(w, h)) => {
             let size = [w, h].map(|v| Value::Number(f64::from(v)));
             Value::Object(vm.new_array(size.to_vec()))
@@ -633,6 +664,7 @@ pub fn deliver_browser_reply(vm: &mut Vm, id: u64, reply: BrowserReply) {
         | BrowserReply::MediaSessionAction(_)
         | BrowserReply::Gamepads(_)
         | BrowserReply::Speech(_)
+        | BrowserReply::Idle { .. }
         | BrowserReply::Geolocation(_) => Value::Undefined,
     };
     if let Err(t) = vm.call(&cb, Value::Undefined, &[arg]) {

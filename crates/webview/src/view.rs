@@ -478,6 +478,7 @@ impl WebView {
                         host_bridge: self.options.bridge_global.clone(),
                         video_windows: false,
                         speech: false,
+                        desktop: false,
                     }));
                     r.send(ToRenderer::Resize(self.viewport));
                     if let Some(screen) = self.screen {
@@ -831,6 +832,7 @@ impl WebView {
                     PageRequest::ChooseFiles { .. } => Some(PageReply::Files(Vec::new())),
                     PageRequest::Permission { .. } => Some(PageReply::Permission("denied".into())),
                     PageRequest::Fullscreen { .. } => Some(PageReply::Fullscreen(false)),
+                    PageRequest::EyeDropper => Some(PageReply::EyeDropper(None)),
                     PageRequest::PictureInPicture(_) => Some(PageReply::PictureInPicture(
                         PipEvent::Refused,
                     )),
@@ -866,6 +868,9 @@ impl WebView {
                     | PageRequest::Geolocation { .. }
                     | PageRequest::PictureInPictureState(_)
                     | PageRequest::Speech(_)
+                    | PageRequest::EyeDropperStop
+                    | PageRequest::IdleWatch { .. }
+                    | PageRequest::IdleStop { .. }
                     | PageRequest::GamepadEffect(_)
                     | PageRequest::WebAuthnCancel => None,
                 };

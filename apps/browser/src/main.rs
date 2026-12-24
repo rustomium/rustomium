@@ -22,6 +22,7 @@ mod geolocation;
 mod gpu;
 mod headless;
 mod history;
+mod idle;
 mod media;
 mod media_session;
 mod native_crash;

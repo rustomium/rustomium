@@ -69,6 +69,9 @@ pub enum Lazy {
     TypedOm,
     /// `speech.js` (window realms, where the embedder can speak).
     Speech,
+    /// `desktop.js` (window realms, secure contexts, where the embedder
+    /// can).
+    Desktop,
     /// `observable.js` (window and worker realms).
     Observable,
 }
@@ -97,6 +100,7 @@ impl Lazy {
             Lazy::Animations => "animations",
             Lazy::TypedOm => "typedom",
             Lazy::Speech => "speech",
+            Lazy::Desktop => "desktop",
             Lazy::Observable => "observable",
         }
     }
@@ -134,6 +138,7 @@ impl Lazy {
             "animations" => Lazy::Animations,
             "typedom" => Lazy::TypedOm,
             "speech" => Lazy::Speech,
+            "desktop" => Lazy::Desktop,
             "observable" => Lazy::Observable,
             _ => return None,
         })
@@ -172,6 +177,7 @@ impl Lazy {
             Lazy::Animations => crate::animations::GLOBALS,
             Lazy::TypedOm => crate::typedom::GLOBALS,
             Lazy::Speech => crate::speech::GLOBALS,
+            Lazy::Desktop => crate::desktop::GLOBALS,
             Lazy::Observable => &["Subscriber", "Observable"],
         }
     }
@@ -198,7 +204,7 @@ impl Lazy {
             Lazy::Credentials => CREDENTIALS_MEMBERS,
             Lazy::Animations => ANIMATIONS_MEMBERS,
             Lazy::TypedOm => TYPED_OM_MEMBERS,
-            Lazy::Speech => &[],
+            Lazy::Speech | Lazy::Desktop => &[],
             Lazy::Observable => OBSERVABLE_MEMBERS,
         }
     }
@@ -242,6 +248,7 @@ impl Lazy {
             Lazy::Animations => crate::animations::install_animations_prelude(vm),
             Lazy::TypedOm => crate::typedom::install_typedom_prelude(vm),
             Lazy::Speech => crate::speech::install_speech_prelude(vm),
+            Lazy::Desktop => crate::desktop::install_desktop_prelude(vm),
             Lazy::Observable => crate::observable::install_observable_prelude(vm),
             Lazy::WebCodecs => crate::webcodecs::install_webcodecs_prelude(vm),
             Lazy::SvgAnimated => crate::view::run_prelude_module(

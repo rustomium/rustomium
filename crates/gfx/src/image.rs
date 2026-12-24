@@ -45,6 +45,19 @@ impl Image {
         }
     }
 
+    /// [`Image::from_rgba`] with pixels that others keep too.
+    pub fn from_shared_rgba(data: Arc<Vec<u8>>, width: u32, height: u32) -> Self {
+        Self {
+            data: ImageData {
+                data: peniko::Blob::new(data),
+                format: ImageFormat::Rgba8,
+                alpha_type: ImageAlphaType::Alpha,
+                width,
+                height,
+            },
+        }
+    }
+
     /// Whether the pixels are stored premultiplied by their alpha.
     pub fn is_premultiplied(&self) -> bool {
         self.data.alpha_type == ImageAlphaType::AlphaPremultiplied

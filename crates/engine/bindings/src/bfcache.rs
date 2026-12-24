@@ -31,6 +31,7 @@ pub fn blocker(vm: &mut Vm) -> Option<&'static str> {
             (!st.wake_locks.is_empty(), "a wake lock"),
             (!st.geolocation.is_empty(), "a geolocation request"),
             (st.speech.busy(), "speech"),
+            (st.desktop.watching(), "an idle detector"),
             (st.pip.is_some(), "a video in Picture-in-Picture"),
             (!st.net_callbacks.is_empty(), "a request"),
             (!st.media_jobs.is_empty(), "a recording"),

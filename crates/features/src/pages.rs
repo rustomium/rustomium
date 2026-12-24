@@ -348,6 +348,7 @@ fn site_settings_html(list: &[(String, String, String)]) -> String {
             "autoplay" => "Sound (autoplay)",
             "clipboard-read" => "Clipboard",
             "geolocation" => "Location",
+            "idle-detection" => "Computer use",
             other => other,
         };
         let setting = if state == "granted" {

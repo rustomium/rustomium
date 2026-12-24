@@ -95,6 +95,7 @@ pub fn refuse_page_request(request: &PageRequest) -> Option<PageReply> {
         PageRequest::ChooseFiles { .. } => PageReply::Files(Vec::new()),
         PageRequest::Permission { .. } => PageReply::Permission("denied".into()),
         PageRequest::Fullscreen { .. } => PageReply::Fullscreen(false),
+        PageRequest::EyeDropper => PageReply::EyeDropper(None),
         PageRequest::PictureInPicture(_) => {
             PageReply::PictureInPicture(rustomium_bindings::pip::PipEvent::Refused)
         }
@@ -120,6 +121,9 @@ pub fn refuse_page_request(request: &PageRequest) -> Option<PageReply> {
         | PageRequest::Geolocation { .. }
         | PageRequest::PictureInPictureState(_)
         | PageRequest::Speech(_)
+        | PageRequest::EyeDropperStop
+        | PageRequest::IdleWatch { .. }
+        | PageRequest::IdleStop { .. }
         | PageRequest::GamepadEffect(_)
         | PageRequest::WebAuthnCancel => return None,
     })

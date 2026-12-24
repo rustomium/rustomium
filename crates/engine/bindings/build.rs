@@ -242,6 +242,7 @@ const PRELUDES: &[&str] = &[
     "animations.js",
     "typedom.js",
     "speech.js",
+    "desktop.js",
     "observable.js",
 ];
 

@@ -1070,6 +1070,7 @@ pub fn apply_secure_context(vm: &mut Vm, realm: oxide_js::vm::RealmId) {
     ]
     .into_iter()
     .chain(crate::credentials::GLOBALS.iter().copied())
+    .chain(crate::desktop::GLOBALS.iter().copied())
     {
         let _ = vm.delete(global, &PropertyKey::from_static(name));
     }

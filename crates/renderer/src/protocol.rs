@@ -202,6 +202,8 @@ pub struct EmbedderSettings {
     pub video_windows: bool,
     /// Pages can have text spoken (speech synthesis).
     pub speech: bool,
+    /// Pages can have a colour picked and learn when the user is idle.
+    pub desktop: bool,
 }
 
 /// A mouse button, for clicks on content.
@@ -1089,6 +1091,22 @@ pub enum PageRequest {
     /// Speech synthesis (not answered; [`PageReply::Speech`] says how it
     /// goes).
     Speech(rustomium_bindings::speech::SpeechRequest),
+    /// `EyeDropper.open()` (answered with [`PageReply::EyeDropper`]).
+    EyeDropper,
+    /// The page gave up on it (not answered).
+    EyeDropperStop,
+    /// An idle detector starts ([`PageReply::Idle`] while it runs).
+    IdleWatch {
+        /// Its number.
+        id: u64,
+        /// The seconds without input that make the user idle.
+        after: u32,
+    },
+    /// An idle detector stops (not answered).
+    IdleStop {
+        /// Its number.
+        id: u64,
+    },
     /// A gamepad haptic effect (not answered; played only for the
     /// focused page).
     GamepadEffect(rustomium_bindings::gamepad::GamepadEffect),
@@ -1200,6 +1218,16 @@ pub enum PageReply {
     PictureInPicture(rustomium_bindings::pip::PipEvent),
     /// (Request id 0.) What happens to the page's speech.
     Speech(rustomium_bindings::speech::SpeechEvent),
+    /// The colour the user picked (`#rrggbb`), if they did.
+    EyeDropper(Option<String>),
+    /// (Request id 0.) What an idle detector sees (`None`: nothing, it is
+    /// refused).
+    Idle {
+        /// Its number.
+        id: u64,
+        /// Whether the user is there.
+        state: Option<rustomium_bindings::desktop::IdleState>,
+    },
     /// (Request id 0.) The position, or why there is none (for a page that
     /// waits for one: [`PageRequest::Geolocation`]).
     Geolocation(
@@ -2297,6 +2325,10 @@ impl Validate for FromRenderer {
                     | PageRequest::Geolocation { .. } => true,
                     PageRequest::GamepadEffect(e) => e.valid(),
                     PageRequest::Speech(s) => s.valid(),
+                    PageRequest::IdleWatch { after, .. } => *after >= 60,
+                    PageRequest::EyeDropper
+                    | PageRequest::EyeDropperStop
+                    | PageRequest::IdleStop { .. } => true,
                     PageRequest::Share { title, text, url } => {
                         title.len() <= 4096
                             && text.len() <= 256 * 1024

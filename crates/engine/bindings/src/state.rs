@@ -403,6 +403,8 @@ pub struct LoopState {
     pub pip: Option<crate::pip::Pip>,
     /// Speech synthesis (see `speech.rs`).
     pub speech: crate::speech::SpeechState,
+    /// `EyeDropper` and `IdleDetector` (see `desktop.rs`).
+    pub desktop: crate::desktop::DesktopState,
     /// The embedder shows windows for them.
     pub video_windows: bool,
     /// Whether the browser was asked for gamepad snapshots (see

@@ -38,6 +38,7 @@ pub mod csp;
 mod cssom_rules;
 pub mod cssom_style;
 mod cssom_text;
+pub mod desktop;
 pub mod dom;
 pub mod editing;
 mod encoding;

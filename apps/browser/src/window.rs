@@ -35,6 +35,7 @@ mod accessibility;
 mod automation;
 mod bookmarks;
 mod devtools;
+pub(crate) mod eyedropper;
 mod features;
 mod leaving;
 mod manager;
@@ -168,6 +169,7 @@ struct App {
     gpu_wake_pending: Arc<AtomicBool>,
     /// The Picture-in-Picture window.
     pip: Option<pip::PipWindow>,
+    picker: Option<eyedropper::Picker>,
     /// The open windows (UI-004: tabs move between them).
     windows: Vec<WindowState>,
     /// Index of the window being handled (events, commands); out of range
@@ -285,6 +287,7 @@ pub(crate) fn run(options: WindowOptions) -> ExitCode {
         gpu_wake_pending,
         options,
         pip: None,
+        picker: None,
         windows: Vec::new(),
         current: 0,
         tab_move: None,
@@ -1810,7 +1813,7 @@ impl ApplicationHandler<WakeUp> for App {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
-        if self.pip_event(id, &event) {
+        if self.pip_event(id, &event) || self.picker_event(id, &event) {
             return;
         }
         // A tab dragged between windows takes the pointer.
@@ -2092,6 +2095,7 @@ impl ApplicationHandler<WakeUp> for App {
             let at = Instant::now() + VIDEO_POLL;
             wake = Some(wake.map_or(at, |w| w.min(at)));
         }
+        self.run_picker(event_loop);
         if let Some(at) = self.run_pip(event_loop) {
             wake = Some(wake.map_or(at, |w| w.min(at)));
         }

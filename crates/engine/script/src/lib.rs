@@ -1586,6 +1586,15 @@ impl Page {
         self.env().state.borrow_mut().video_windows = allow;
     }
 
+    /// The embedder has a colour picker and knows when the user is idle:
+    /// offers `EyeDropper` and `IdleDetector`.
+    pub fn allow_desktop(&mut self) {
+        self.guard(|vm, _| {
+            rustomium_bindings::desktop::allow(vm);
+            Ok(())
+        });
+    }
+
     /// The embedder can speak: offers speech synthesis.
     pub fn allow_speech(&mut self) {
         self.guard(|vm, _| {

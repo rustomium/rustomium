@@ -115,6 +115,25 @@ setTimeout(async () => {\
 });\
 </script>";
 
+const DESKTOP: &str = "<!doctype html><title>desktop</title>\
+<style>body{margin:0} button{position:absolute;left:20px;top:20px;width:200px;height:30px}</style><button id=b>pick</button>\
+<script type=speculationrules>{\"prefetch\":[{\"urls\":[\"/never\"]}]}</script>\
+<script>\
+const fail = (e) => e.name;\
+const early = 'EyeDropper' in window ? new EyeDropper().open().catch(fail) : 'none';\
+Promise.all([early, document.hasStorageAccess(), document.requestStorageAccess().then(() => 'ok', fail),\
+  navigator.permissions.query({ name: 'storage-access' }).then((s) => s.state)]).then((l) => { document.title = 'ready:' + l; });\
+b.onclick = async () => {\
+  const p = new EyeDropper().open();\
+  const twice = await new EyeDropper().open().catch(fail);\
+  const color = (await p).sRGBHex;\
+  const d = new IdleDetector();\
+  const denied = await d.start().catch(fail);\
+  const short = await d.start({ threshold: 1000 }).catch(fail);\
+  document.title = 'picked:' + [twice, color, denied, short, d.userState];\
+};\
+</script>";
+
 const SPEECH: &str = "<!doctype html><title>speech</title>\
 <style>body{margin:0} button{position:absolute;left:20px;top:20px;width:200px;height:30px}</style><button id=b>say</button>\
 <script>\
@@ -275,6 +294,7 @@ fn server() -> (String, Hits) {
                     "/scripted" => ("200 OK", "text/html", "", SCRIPTED.as_bytes().to_vec()),
                     "/perms" => ("200 OK", "text/html", "", PERMS.as_bytes().to_vec()),
                     "/location" => ("200 OK", "text/html", "", LOCATION.as_bytes().to_vec()),
+                    "/desktop" => ("200 OK", "text/html", "", DESKTOP.as_bytes().to_vec()),
                     "/speech" => ("200 OK", "text/html", "", SPEECH.as_bytes().to_vec()),
                     "/pip" => ("200 OK", "text/html", "", PIP.as_bytes().to_vec()),
                     "/clipboard" => ("200 OK", "text/html", "", CLIPBOARD.as_bytes().to_vec()),
@@ -1052,6 +1072,47 @@ fn pages_speak_where_the_browser_does() {
     assert_eq!(
         title_starting(&r, "said:"),
         "said:start one two 0+0,boundary one two 4+3,end one two 7+0,start three 0+0,end three 5+0"
+    );
+    let _ = r.shutdown();
+}
+
+/// The picker's answer reaches the page; the user's idleness needs the
+/// permission. A top-level page has its cookies.
+#[test]
+fn colours_are_picked_by_the_browser() {
+    use rustomium_renderer::protocol::EmbedderSettings;
+    let (base, _) = server();
+    let r = renderer(net());
+    let seen = load(&r, 1, &format!("{base}/desktop"));
+    let ready = "ready:none,true,ok,granted";
+    assert_eq!(title_after(&r, &seen, ready), ready);
+    r.send(ToRenderer::Embedder(EmbedderSettings {
+        desktop: true,
+        ..EmbedderSettings::default()
+    }));
+    let seen = load(&r, 2, &format!("{base}/desktop"));
+    let ready = "ready:NotAllowedError,true,ok,granted";
+    assert_eq!(title_after(&r, &seen, ready), ready);
+    click(&r, 100.0, 35.0);
+    let msgs = wait_for(&r, |m| {
+        matches!(
+            m,
+            FromRenderer::PageRequest {
+                request: PageRequest::EyeDropper,
+                ..
+            }
+        )
+    });
+    let Some(FromRenderer::PageRequest { id, .. }) = msgs.last() else {
+        unreachable!()
+    };
+    r.send(ToRenderer::PageReply {
+        id: *id,
+        reply: PageReply::EyeDropper(Some("#0330ff".into())),
+    });
+    assert_eq!(
+        title_starting(&r, "picked:"),
+        "picked:InvalidStateError,#0330ff,NotAllowedError,TypeError,"
     );
     let _ = r.shutdown();
 }
