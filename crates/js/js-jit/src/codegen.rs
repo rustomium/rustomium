@@ -2697,9 +2697,11 @@ impl Tx<'_, '_> {
     }
 
     pub(crate) fn binary(&mut self, pc: usize, op: BinOp, lhs: u32, rhs: Rhs) {
-        if op == BinOp::InstanceOf && !matches!(rhs, Rhs::Imm(_) | Rhs::ImmV(_)) {
-            // A plain function's default `@@hasInstance` without the VM
-            // round trip (`Vm::jit_binary_prim`), else the VM.
+        if matches!(op, BinOp::InstanceOf | BinOp::In) && !matches!(rhs, Rhs::Imm(_) | Rhs::ImmV(_))
+        {
+            // A plain function's default `@@hasInstance`, or a key in an
+            // ordinary object, without the VM round trip
+            // (`Vm::jit_binary_prim`), else the VM.
             let vm_path = self.cold_block();
             let p = self.pc_word(pc);
             let none = self.b.ins().iconst(PTR, 0);

@@ -39,9 +39,9 @@ use crate::rt::{self, Helpers, ObjLayout};
 pub(crate) const ENV_DEPTHS: usize = 9;
 
 /// The binary operators with stubs (the template baseline's; T1 keeps
-/// its inline arithmetic): `Exp` and `In` go to the VM in both
-/// baselines, `InstanceOf` through `h_binary_fast` first.
-pub(crate) const BIN_OPS: [BinOp; 20] = [
+/// its inline arithmetic): `Exp` goes to the VM in both baselines,
+/// `InstanceOf` and `In` through `h_binary_fast` first.
+pub(crate) const BIN_OPS: [BinOp; 21] = [
     BinOp::Add,
     BinOp::Sub,
     BinOp::Mul,
@@ -63,6 +63,8 @@ pub(crate) const BIN_OPS: [BinOp; 20] = [
     BinOp::GtEq,
     // `Vm::jit_binary_prim`'s `instanceof` (no inline path).
     BinOp::InstanceOf,
+    // Its `in` on ordinary objects (no inline path either).
+    BinOp::In,
 ];
 
 /// The unary operators with stubs (those `Tx::unary` has inline paths
