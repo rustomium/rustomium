@@ -317,8 +317,12 @@ impl rustomium_svg::ForeignObjects for Provider<'_> {
 }
 
 /// Most filtered HTML elements whose result is kept (repaints of an
-/// unchanged element reuse it).
-const MAX_FILTER_CACHE: usize = 64;
+/// unchanged element reuse it). A page that shows more than this filters
+/// every one of them again in each frame (the oldest result is always the
+/// next one needed), so it is well above what pages show: news sites have
+/// a `filter` on each of a hundred pictures. The pixels are limited by
+/// [`MAX_FILTER_CACHE_BYTES`].
+const MAX_FILTER_CACHE: usize = 1024;
 /// Most bytes of filter result pixels kept in all (results are images of
 /// up to twice the viewport each).
 const MAX_FILTER_CACHE_BYTES: usize = 64 << 20;

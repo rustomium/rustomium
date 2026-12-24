@@ -570,6 +570,36 @@ mod tests {
         }
     }
 
+    /// A page with a `filter` on each of many pictures (news sites) filters
+    /// them once: repaints take the results kept.
+    #[test]
+    fn many_filtered_elements_are_filtered_once() {
+        let _lock = crate::svg::lock_filter_results();
+        fn images(list: &DisplayList, out: &mut Vec<u64>) {
+            for item in list.items() {
+                match item {
+                    DisplayItem::Image { image, .. } => out.push(image.id()),
+                    DisplayItem::List(l) => images(l, out),
+                    _ => {}
+                }
+            }
+        }
+        let mut p = Page::new(&format!(
+            "<style>i {{ display: inline-block; width: 20px; height: 20px;
+                         background: linear-gradient(red, blue); filter: brightness(.9) }}</style>{}",
+            "<i></i>".repeat(200)
+        ));
+        let mut paint = || {
+            p.engine.paint_cache.clear();
+            let mut out = Vec::new();
+            images(&p.engine.paint(&p.dom, p.document).list, &mut out);
+            out
+        };
+        let first = paint();
+        assert_eq!(first.len(), 200);
+        assert_eq!(paint(), first);
+    }
+
     /// A page-sized `backdrop-filter` over a small animation: only the part
     /// of the backdrop that changed is filtered again, and the page looks
     /// the same as with everything filtered.
