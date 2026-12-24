@@ -751,10 +751,23 @@ impl Tx<'_, '_> {
         } else {
             self.b.ins().jump(accessor, &[]);
         }
-        // Data: the extended kinds go to the helpers directly.
+        // Data: the extended kinds go to the helpers directly, except a
+        // primitive receiver's (dictionary-mode prototypes), which the
+        // fast helper answers.
         self.b.switch_to_block(data);
         let ext = self.b.ins().band_imm_s(k, i64::from(kind::X));
         let ext = self.b.ins().icmp_imm_s(IntCC::NotEqual, ext, 0);
+        let pd = self
+            .b
+            .ins()
+            .icmp_imm_s(IntCC::Equal, base, i64::from(kind::PRIM_DATA));
+        let pm = self
+            .b
+            .ins()
+            .icmp_imm_s(IntCC::Equal, base, i64::from(kind::PRIM_MISSING));
+        let prim = self.b.ins().bor(pd, pm);
+        let not_prim = self.b.ins().bxor_imm_s(prim, 1);
+        let ext = self.b.ins().band(ext, not_prim);
         let other = self.b.create_block();
         self.b.ins().brif(ext, mega, &[], other, &[]);
         // A prototype data property of depth 1..=4.
