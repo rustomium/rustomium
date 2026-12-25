@@ -1339,6 +1339,33 @@
     // A declaration block's methods that change it.
     const STYLE_MUTATORS = new Set(['setProperty', 'removeProperty']);
     const ruleStyles = new WeakMap();
+    // The live declarations of a rule: `write` gets their text after a
+    // change.
+    const ruleStyleFor = (rule, decls, write) => {
+      let p = ruleStyles.get(rule);
+      if (p) return p;
+      const d = G.document.createElement('div');
+      fillDecls(d, decls);
+      const decl = d.style;
+      const sync = () => write((d.getAttribute('style') || '').trim());
+      p = new Proxy(decl, {
+        get: (o, k) => {
+          const v = Reflect.get(o, k, o);
+          if (typeof v !== 'function' || k === 'constructor') return v;
+          if (STYLE_MUTATORS.has(k)) return (...a) => { const r = v.apply(o, a); sync(); return r; };
+          return v.bind(o);
+        },
+        set: (o, k, v) => {
+          // (Declarations are parsed as a rule's: invalid ones go.)
+          if (k === 'cssText') fillDecls(d, blockParts(String(v)).decls);
+          else Reflect.set(o, k, v, o);
+          sync();
+          return true;
+        },
+      });
+      ruleStyles.set(rule, p);
+      return p;
+    };
     class CSSStyleRule extends BaseRule {
       get type() { return 1; }
       // `selector { declarations }`, serialized (a rule with nested rules,
@@ -1370,32 +1397,9 @@
       // The rule's declarations, live: a change through them changes the
       // rule (and the sheet's style).
       get style() {
-        let p = ruleStyles.get(this);
-        if (p) return p;
-        const d = G.document.createElement('div');
-        fillDecls(d, blockParts(inner(srcText(this))).decls);
-        const decl = d.style;
-        const sync = () => {
-          const body = (d.getAttribute('style') || '').trim();
+        return ruleStyleFor(this, blockParts(inner(srcText(this))).decls, (body) => {
           ruleChanged(this, `${this.selectorText} { ${body}${body ? ' ' : ''}}`);
-        };
-        p = new Proxy(decl, {
-          get: (o, k) => {
-            const v = Reflect.get(o, k, o);
-            if (typeof v !== 'function' || k === 'constructor') return v;
-            if (STYLE_MUTATORS.has(k)) return (...a) => { const r = v.apply(o, a); sync(); return r; };
-            return v.bind(o);
-          },
-          set: (o, k, v) => {
-            // (Declarations are parsed as a rule's: invalid ones go.)
-            if (k === 'cssText') fillDecls(d, blockParts(String(v)).decls);
-            else Reflect.set(o, k, v, o);
-            sync();
-            return true;
-          },
         });
-        ruleStyles.set(this, p);
-        return p;
       }
       set style(v) { this.style.cssText = v; }
     }
@@ -1538,10 +1542,49 @@
       get cssText() { return groupText(`@supports ${this.conditionText}`, this); }
     }
     // `@import url [layer] [supports()] [media]`: the media part.
+    const LAYER_NAME = /^(?:-?[A-Za-z_\u0080-￿]|--|\\[^\n])(?:[-\w\u0080-￿]|\\[^\n])*(?:\.(?:-?[A-Za-z_\u0080-￿]|--|\\[^\n])(?:[-\w\u0080-￿]|\\[^\n])*)*$/;
+    // The end of the () block that starts at `t[i]`, past strings.
+    const parenEnd = (t, i) => {
+      let depth = 0;
+      for (let q = null; i < t.length; i++) {
+        const c = t[i];
+        if (c === '\\') i++;
+        else if (q) { if (c === q) q = null; }
+        else if (c === '"' || c === "'") q = c;
+        else if (c === '(') depth++;
+        else if (c === ')' && --depth === 0) return i + 1;
+      }
+      return t.length;
+    };
     const importParts = (t) => {
-      const m = /^@import\s*(url\((?:[^)"']|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')*\)|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')\s*((?:layer(?:\([^)]*\))?\s*)?(?:supports\((?:[^()]|\([^()]*\))*\)\s*)?)/i.exec(t);
-      if (!m) return { head: t.replace(/;\s*$/, ''), media: '' };
-      return { head: m[0].trim(), media: t.slice(m[0].length).replace(/;\s*$/, '').trim() };
+      const m = /^@import\s*(url\((?:[^)"']|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')*\)|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')\s*/i.exec(t);
+      if (!m) return { head: t.replace(/;\s*$/, ''), href: '', layer: null, supports: null, media: '' };
+      let rest = t.slice(m[0].length).replace(/;\s*$/, '').trim();
+      const out = { head: m[0].trim(), href: cssUrl(m[1]), layer: null, supports: null, media: '' };
+      const l = /^layer(?![-\w\u0080-￿])/i.exec(rest);
+      if (l) {
+        const end = rest[5] === '(' ? parenEnd(rest, 5) : 5;
+        const name = rest[5] === '(' ? rest.slice(6, end - 1).trim() : '';
+        if (end === 5 || LAYER_NAME.test(name)) {
+          out.layer = name;
+          out.head += ` layer${name ? `(${name})` : ''}`;
+          rest = rest.slice(end).trim();
+        }
+      }
+      if (/^supports\(/i.test(rest)) {
+        const end = parenEnd(rest, 8);
+        out.supports = rest.slice(9, end - 1).trim();
+        out.head += ` supports(${out.supports})`;
+        rest = rest.slice(end).trim();
+      }
+      out.media = rest;
+      return out;
+    };
+    // The URL a `url()` or a string holds.
+    const cssUrl = (text) => {
+      const u = /^url\(\s*([^]*?)\s*\)$/i.exec(text);
+      const uri = u ? u[1] : text;
+      return /^["']/.test(uri) ? uri.slice(1, -1).replace(/\\(.)/g, '$1') : uri;
     };
     // `@namespace`: prefix and URI.
     const namespaceParts = (t) => {
@@ -1753,6 +1796,7 @@
           sync();
           return true;
         },
+        getPrototypeOf: (o) => (descriptors ? CSSPageDescriptors.prototype : Reflect.getPrototypeOf(o)),
       });
       pageStyles.set(rule, p);
       return p;
@@ -1843,8 +1887,105 @@
         });
       }
       set media(v) { this.media.mediaText = v; }
+      get href() { return importParts(srcText(this)).href; }
+      get layerName() { return importParts(srcText(this)).layer; }
+      get supportsText() { return importParts(srcText(this)).supports; }
+      get cssText() {
+        const { href, layer, supports } = importParts(srcText(this));
+        const media = this.media.mediaText;
+        return `@import url(${serializeString(href)})${layer === null ? '' : layer ? ` layer(${layer})` : ' layer'}` +
+          `${supports === null ? '' : ` supports(${supports})`}${media ? ` ${media}` : ''};`;
+      }
     }
-    class CSSFontFaceRule extends BaseRule { get type() { return 5; } }
+    // The attributes of a descriptor block's interface, defined when the
+    // interface is first used (the blocks answer for themselves).
+    const descriptorAttributes = (C, names) => () => {
+      for (const n of names) {
+        const camel = n.replace(/-([a-z])/g, (_, c) => c.toUpperCase());
+        for (const attribute of camel === n ? [n] : [camel, n]) {
+          Object.defineProperty(C.prototype, attribute, Object.getOwnPropertyDescriptor({
+            get [attribute]() { return this.getPropertyValue(n); },
+            set [attribute](v) { this.setProperty(n, v === null ? '' : `${v}`); },
+          }, attribute));
+        }
+      }
+    };
+    // `@font-face`: its descriptors, checked and serialized natively.
+    const FONT_FACE_DESCRIPTORS = ['src', 'font-family', 'font-style', 'font-weight', 'font-stretch', 'font-width', 'size-adjust',
+      'unicode-range', 'font-feature-settings', 'font-variation-settings', 'font-display', 'ascent-override', 'descent-override',
+      'line-gap-override'];
+    const fontFaceStyles = new WeakMap();
+    const fontFaceStyleFor = (rule) => {
+      let p = fontFaceStyles.get(rule);
+      if (p) return p;
+      const values = new Map();
+      // (`font-stretch` is the legacy name of `font-width`.)
+      const key = (n) => { n = String(n).toLowerCase(); return n === 'font-width' ? 'font-stretch' : n; };
+      const put = (n, v) => {
+        const value = IMPORTANT.test(v) ? null : N.fontDescriptor(n, v.trim());
+        if (value === null) return false;
+        values.delete(n);
+        values.set(n, value);
+        return true;
+      };
+      const load = (list) => {
+        values.clear();
+        for (const t of list) {
+          const c = t.indexOf(':');
+          if (c > 0) put(key(t.slice(0, c).trim()), t.slice(c + 1));
+        }
+      };
+      load(blockParts(inner(srcText(rule))).decls);
+      const text = () => [...values].map(([k, v]) => `${k}: ${v};`).join(' ');
+      const sync = () => { const b = text(); ruleChanged(rule, `@font-face { ${b}${b ? ' ' : ''}}`); };
+      const methods = {
+        getPropertyValue(property) { return values.get(key(property)) || ''; },
+        getPropertyPriority(property) { return ''; },
+        setProperty(property, value, priority = '') {
+          const n = key(property);
+          const v = value === null ? '' : String(value);
+          if (priority !== null && String(priority) !== '') return;
+          if (v === '' ? values.delete(n) : put(n, v)) sync();
+        },
+        removeProperty(property) {
+          const old = values.get(key(property)) || '';
+          if (values.delete(key(property))) sync();
+          return old;
+        },
+        item(index) { return [...values.keys()][index >>> 0] || ''; },
+        [Symbol.iterator]() { return [...values.keys()][Symbol.iterator](); },
+      };
+      const own = (k) => typeof k === 'string' && FONT_FACE_DESCRIPTORS.includes(tryName(k));
+      p = new Proxy(Object.create(CSSFontFaceDescriptors.prototype), {
+        get: (o, k, self) => {
+          if (Object.prototype.hasOwnProperty.call(methods, k)) return methods[k];
+          if (k === 'cssText') return text();
+          if (k === 'length') return values.size;
+          if (k === 'parentRule') return rule;
+          if (isIndex(k)) return [...values.keys()][+k];
+          if (own(k)) return values.get(key(tryName(k))) || '';
+          return k === 'constructor' || typeof k === 'symbol' ? Reflect.get(o, k, self) : undefined;
+        },
+        set: (o, k, v) => {
+          if (k === 'cssText') { load(blockParts(String(v)).decls); sync(); }
+          else if (own(k)) methods.setProperty(tryName(k), v);
+          else if (k !== 'length' && k !== 'parentRule' && !isIndex(k)) return Reflect.defineProperty(o, k, { value: v, writable: true, enumerable: true, configurable: true });
+          return true;
+        },
+        has: (o, k) => own(k) || (isIndex(k) ? +k < values.size : Reflect.has(o, k)),
+      });
+      fontFaceStyles.set(rule, p);
+      return p;
+    };
+    class CSSFontFaceRule extends BaseRule {
+      get type() { return 5; }
+      get style() { return fontFaceStyleFor(this); }
+      set style(v) { this.style.cssText = v; }
+      get cssText() {
+        const b = fontFaceStyleFor(this).cssText;
+        return `@font-face { ${b}${b ? ' ' : ''}}`;
+      }
+    }
     // `@position-try`: its declarations of the properties it accepts.
     const POSITION_TRY_PROPS = new Set(['top', 'right', 'bottom', 'left', 'inset', 'inset-block', 'inset-inline',
       'inset-block-start', 'inset-block-end', 'inset-inline-start', 'inset-inline-end', 'margin', 'margin-top',
@@ -1866,6 +2007,8 @@
     const StyleDeclaration = G.__rustomiumStyleDeclaration || G.CSSStyleDeclaration || Object;
     delete G.__rustomiumStyleDeclaration;
     class CSSPositionTryDescriptors extends StyleDeclaration {}
+    class CSSFontFaceDescriptors extends StyleDeclaration {}
+    class CSSPageDescriptors extends StyleDeclaration {}
     const tryStyleFor = (rule, decls, write) => {
       let p = tryStyles.get(rule);
       if (p) return p;
@@ -1923,12 +2066,161 @@
         return `@position-try ${this.name} { ${b}${b ? ' ' : ''}}`;
       }
     }
+    // `@keyframes`. A keyframe selector list serialized (`from, 50%` is
+    // `0%, 50%`), or null when it is invalid.
+    const keyText = (text) => {
+      const out = [];
+      for (const part of String(text).split(',')) {
+        const m = /^(?:(cover|contain|entry|exit|entry-crossing|exit-crossing|scroll)\s+)?([-+]?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?)%$/i.exec(part.trim());
+        const word = part.trim().toLowerCase();
+        if (word === 'from') out.push('0%');
+        else if (word === 'to') out.push('100%');
+        else if (m && (m[1] || (+m[2] >= 0 && +m[2] <= 100))) out.push(`${m[1] ? m[1].toLowerCase() + ' ' : ''}${+m[2] + 0}%`);
+        else return null;
+      }
+      return out.join(', ');
+    };
+    class CSSKeyframeRule extends BaseRule {
+      get type() { return 8; }
+      get keyText() {
+        const t = srcText(this);
+        return keyText(t.slice(0, blockStart(t))) || '';
+      }
+      set keyText(v) {
+        const k = keyText(v);
+        if (k === null) throw new DOMException(`Failed to set the 'keyText' property on 'CSSKeyframeRule': '${v}' is invalid.`, 'SyntaxError');
+        const t = srcText(this);
+        ruleChanged(this, `${k} ${t.slice(blockStart(t))}`);
+      }
+      get style() {
+        // (Important declarations are not valid in a keyframe.)
+        return ruleStyleFor(this, blockParts(inner(srcText(this))).decls.filter((d) => !IMPORTANT.test(d)), (body) => {
+          ruleChanged(this, `${this.keyText} { ${body}${body ? ' ' : ''}}`);
+        });
+      }
+      set style(v) { this.style.cssText = v; }
+      get cssText() {
+        const b = this.style.cssText;
+        return `${this.keyText} { ${b}${b ? ' ' : ''}}`;
+      }
+    }
+    // The keyframe rules of a block's text (those with an invalid selector
+    // are dropped, as the parser does).
+    const keyframesIn = (text) => blockParts(text).rules
+      .filter((t) => t[0] !== '@' && blockStart(t) >= 0 && keyText(t.slice(0, blockStart(t))) !== null);
+    // The indexed properties of a CSSKeyframesRule.
+    const keyframeIndexes = (rule, list, before) => {
+      for (let i = before; i < list.length; i++) {
+        Object.defineProperty(rule, i, { get: () => list[i], enumerable: true, configurable: true });
+      }
+      for (let i = list.length; i < before; i++) delete rule[i];
+    };
+    const lastKeyframe = (rule, select) => {
+      const k = keyText(select);
+      return k === null ? -1 : rule.cssRules.map((r) => r.keyText).lastIndexOf(k);
+    };
     class CSSKeyframesRule extends BaseRule {
       get type() { return 7; }
       get name() {
-        const t = this.cssText;
-        return t.slice(t.indexOf(' ') + 1, t.indexOf('{')).trim();
+        const t = srcText(this);
+        const name = t.slice(/^@[-\w]+/.exec(t)[0].length, blockStart(t)).trim();
+        return /^["']/.test(name) ? cssUrl(name) : name.replace(/\\([0-9a-fA-F]{1,6})\s?|\\([^])/g, (_, h, c) => (h ? String.fromCodePoint(parseInt(h, 16)) : c));
       }
+      set name(v) {
+        const t = srcText(this);
+        ruleChanged(this, `${/^@[-\w]+/.exec(t)[0]} ${keyframesName(`${v}`)} ${t.slice(blockStart(t))}`);
+      }
+      get cssRules() {
+        let l = groupLists.get(this);
+        if (!l) {
+          l = ruleList(keyframesIn(inner(srcText(this))).map((t) => new CSSKeyframeRule(t)));
+          for (const r of l) ruleParents.set(r, { rule: this });
+          groupLists.set(this, l);
+          keyframeIndexes(this, l, 0);
+        }
+        return l;
+      }
+      get length() { return this.cssRules.length; }
+      appendRule(rule) {
+        const l = this.cssRules;
+        if (arguments.length === 0) throw new TypeError("Failed to execute 'appendRule' on 'CSSKeyframesRule': 1 argument required, but only 0 present.");
+        const text = `${rule}`;
+        const parts = blockParts(text);
+        if (parts.decls.length || parts.rules.length !== 1 || !parts.rules[0].endsWith('}')) return;
+        const [t] = keyframesIn(text);
+        if (t === undefined) return;
+        const r = new CSSKeyframeRule(t);
+        ruleParents.set(r, { rule: this });
+        l.push(r);
+        keyframeIndexes(this, l, l.length - 1);
+        regroup(this);
+      }
+      deleteRule(select) {
+        if (arguments.length === 0) throw new TypeError("Failed to execute 'deleteRule' on 'CSSKeyframesRule': 1 argument required, but only 0 present.");
+        const l = this.cssRules;
+        const i = lastKeyframe(this, select);
+        if (i < 0) return;
+        ruleParents.delete(l[i]);
+        l.splice(i, 1);
+        keyframeIndexes(this, l, l.length + 1);
+        regroup(this);
+      }
+      findRule(select) {
+        if (arguments.length === 0) throw new TypeError("Failed to execute 'findRule' on 'CSSKeyframesRule': 1 argument required, but only 0 present.");
+        return this.cssRules[lastKeyframe(this, select)] || null;
+      }
+      get cssText() { return groupText(`${/^@[-\w]+/.exec(srcText(this))[0].toLowerCase()} ${keyframesName(this.name)}`, this); }
+    }
+    // A `<keyframes-name>`: an identifier, unless it would be a keyword.
+    const keyframesName = (name) => (name === '' || name.toLowerCase() === 'none' || CSS_WIDE.has(name.toLowerCase())
+      ? serializeString(name) : serializeIdent(name));
+    // `@container [<container-name>? <container-query>?]#`.
+    const containerConditions = (r) => {
+      const t = srcText(r);
+      const text = t.slice(10, blockStart(t)).replace(/\/\*[^]*?\*\//g, ' ');
+      const parts = [];
+      let start = 0;
+      for (let i = 0; i <= text.length; i++) {
+        if (text[i] === '(') i = parenEnd(text, i) - 1;
+        else if (i >= text.length || text[i] === ',') { parts.push(text.slice(start, i).trim().replace(/\s+/g, ' ')); start = i + 1; }
+      }
+      return parts.map((p) => {
+        const m = /^((?:[-\w\u0080-￿]|\\[^\n])+)(?=\s|$)/.exec(p);
+        const name = m && !/^(not|and|or)$/i.test(m[1]) ? m[1] : '';
+        return { name, query: p.slice(name.length).trim() };
+      });
+    };
+    const containerLists = new WeakMap();
+    class CSSContainerRule extends CSSConditionRule {
+      get type() { return 0; }
+      get containerName() { const c = this.conditions; return c.length === 1 ? c[0].name : ''; }
+      get containerQuery() { const c = this.conditions; return c.length === 1 ? c[0].query : ''; }
+      get conditions() {
+        let c = containerLists.get(this);
+        if (!c) containerLists.set(this, c = Object.freeze(containerConditions(this)));
+        return c;
+      }
+      get conditionText() { return this.conditions.map((c) => (c.name && c.query ? `${c.name} ${c.query}` : c.name || c.query)).join(', '); }
+      get cssText() { return groupText(`@container ${this.conditionText}`, this); }
+    }
+    // `@layer <layer-name>? { … }` and `@layer <layer-name>#;`.
+    class CSSLayerBlockRule extends CSSGroupingRule {
+      get type() { return 0; }
+      get name() {
+        const t = srcText(this);
+        return t.slice(6, blockStart(t)).trim();
+      }
+      get cssText() { return groupText(`@layer${this.name ? ` ${this.name}` : ''}`, this); }
+    }
+    const layerNames = new WeakMap();
+    class CSSLayerStatementRule extends BaseRule {
+      get type() { return 0; }
+      get nameList() {
+        let l = layerNames.get(this);
+        if (!l) layerNames.set(this, l = Object.freeze(srcText(this).slice(6).replace(/;\s*$/, '').split(',').map((n) => n.trim())));
+        return l;
+      }
+      get cssText() { return `@layer ${this.nameList.join(', ')};`; }
     }
     // `@property` (CSS Properties and Values API): the descriptors as the
     // style system parsed them (only valid rules get here).
@@ -2050,13 +2342,19 @@
       if (/^@property\b/i.test(t)) return new CSSPropertyRule(t);
       if (/^@position-try\b/i.test(t)) return new CSSPositionTryRule(t);
       if (/^@scope\b/i.test(t)) return new CSSScopeRule(t);
+      if (/^@container\b/i.test(t)) return new CSSContainerRule(t);
+      if (/^@layer\b/i.test(t)) return blockStart(t) < 0 ? new CSSLayerStatementRule(t) : new CSSLayerBlockRule(t);
       if (/^@(-(webkit|moz|o|ms)-)?font-feature-values\b/i.test(t)) return new CSSFontFeatureValuesRule(t);
       switch (ruleKind(t)) {
         case 1: return new CSSStyleRule(t);
         case 3: return new CSSImportRule(t);
         case 4: return new CSSMediaRule(t);
         case 5: return new CSSFontFaceRule(t);
-        case 7: return new CSSKeyframesRule(t);
+        case 7: {
+          const r = new CSSKeyframesRule(t);
+          void r.cssRules; // Its indexed properties.
+          return r;
+        }
         case 12: return new CSSSupportsRule(t);
         case 10: return new CSSNamespaceRule(t);
         case 6: return new CSSPageRule(t);
@@ -2069,8 +2367,16 @@
       ['CSSFontFeatureValuesRule', CSSFontFeatureValuesRule], ['CSSFontFeatureValuesMap', CSSFontFeatureValuesMap],
       ['CSSConditionRule', CSSConditionRule], ['MediaList', MediaList], ['CSSRuleList', CSSRuleList],
       ['CSSNamespaceRule', CSSNamespaceRule], ['CSSPageRule', CSSPageRule], ['CSSMarginRule', CSSMarginRule],
-      ['CSSPositionTryRule', CSSPositionTryRule], ['CSSScopeRule', CSSScopeRule], ['CSSPositionTryDescriptors', CSSPositionTryDescriptors]]) {
+      ['CSSPositionTryRule', CSSPositionTryRule], ['CSSScopeRule', CSSScopeRule], ['CSSKeyframeRule', CSSKeyframeRule],
+      ['CSSContainerRule', CSSContainerRule], ['CSSLayerBlockRule', CSSLayerBlockRule], ['CSSLayerStatementRule', CSSLayerStatementRule]]) {
+      def(c.prototype, Symbol.toStringTag, { value: n, enumerable: false });
       if (missing(n)) global(n, c);
+    }
+    for (const [n, c, names] of [['CSSPositionTryDescriptors', CSSPositionTryDescriptors, [...POSITION_TRY_PROPS]],
+      ['CSSFontFaceDescriptors', CSSFontFaceDescriptors, FONT_FACE_DESCRIPTORS],
+      ['CSSPageDescriptors', CSSPageDescriptors, ['margin', 'margin-top', 'margin-right', 'margin-bottom', 'margin-left', ...PAGE_DESCRIPTORS]]]) {
+      def(c.prototype, Symbol.toStringTag, { value: n, enumerable: false });
+      N.lazyGlobal(n, c, descriptorAttributes(c, names));
     }
     for (const [k, v] of [['STYLE_RULE', 1], ['CHARSET_RULE', 2], ['IMPORT_RULE', 3], ['MEDIA_RULE', 4], ['FONT_FACE_RULE', 5],
       ['PAGE_RULE', 6], ['KEYFRAMES_RULE', 7], ['KEYFRAME_RULE', 8], ['MARGIN_RULE', 9], ['NAMESPACE_RULE', 10], ['SUPPORTS_RULE', 12],

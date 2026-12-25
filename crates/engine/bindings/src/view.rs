@@ -3270,7 +3270,7 @@ const LAZY_GETTER: usize = 4;
 /// defines it as `global(name, value)` would have (writable, configurable,
 /// not enumerable, in the same place), calls `init()` and makes the
 /// members of `value` enumerable ([`enumerable_members`]).
-fn n_lazy_global(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+pub(crate) fn n_lazy_global(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     let name = vm.to_string(&c.arg(0))?;
     let global = vm.current_realm().global;
     let mut slots = vec![

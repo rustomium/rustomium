@@ -192,6 +192,41 @@ fn aria_attributes_reflect() {
 }
 
 #[test]
+fn style_rules_of_every_kind_are_objects() {
+    let out = run(
+        "<style id=st>@keyframes k { from { top: 1px } 50%, to { top: 2px !important; left: 3px } bad { } }
+         @font-face { font-family: 'F'; src: url(a.woff2) format(woff2), junk; font-weight: 1 2 3; font-width: condensed }
+         @container n (min-width: 1px) { p { color: red } } @layer a.b { p { color: red } }</style>",
+        "const [k, f, c, l] = document.getElementById('st').sheet.cssRules;
+         log(k.name, k.length, k[1].keyText, k[1].style.left, k[1].style.top === '');
+         k.appendRule('75% { top: 9px }'); k.findRule('0%').style.top = '5px'; k.deleteRule('100%, 50%');
+         log(k.length, k[2].cssText, k[0].cssText, k[3], k[2].parentRule === k);
+         k.name = 'none'; log(k.cssText.split('{')[0]);
+         log(thrown(() => { k[0].keyText = '101%'; }));
+         log(f.style.fontFamily, f.style.src, f.style.fontWeight === '', f.style.getPropertyValue('font-stretch'), 'unicode-range' in f.style);
+         f.style.fontDisplay = 'swap'; f.style.fontDisplay = 'bad'; log(f.cssText);
+         log(c.containerName, c.containerQuery, c.conditions.length, c.cssRules[0].style.color);
+         log(l.name, l.cssRules.length, l instanceof CSSLayerBlockRule, String(f));
+         const s = new CSSStyleSheet(); s.replaceSync('@layer x, y;');
+         log(s.cssRules[0].nameList.join('+'));",
+    );
+    assert_eq!(
+        out,
+        [
+            "k 2 50%, 100% 3px true",
+            "3 75% { top: 9px; } 0% { top: 5px; }  true",
+            "@keyframes \"none\" ",
+            "SyntaxError",
+            "F url(\"a.woff2\") format(\"woff2\") true condensed true",
+            "@font-face { font-family: F; src: url(\"a.woff2\") format(\"woff2\"); font-stretch: condensed; font-display: swap; }",
+            "n (min-width: 1px) 1 red",
+            "a.b 1 true [object CSSFontFaceRule]",
+            "x+y",
+        ]
+    );
+}
+
+#[test]
 fn font_faces_check_their_descriptors() {
     let out = run(
         "",
