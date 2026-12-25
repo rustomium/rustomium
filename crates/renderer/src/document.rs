@@ -123,6 +123,10 @@ pub(crate) fn stylesheet_timeout() -> Duration {
     });
     *TIMEOUT
 }
+/// How long page tasks give way to a first paint that only waits for the
+/// parse of stylesheets that already arrived (from the last arrival; a
+/// sheet of 3 MB takes about 100 ms).
+const ARRIVED_SHEETS_HOLD: Duration = Duration::from_millis(250);
 /// How long a slow document may delay the first paint while parsing.
 pub(crate) const PARSE_PAINT_DELAY: Duration = Duration::from_millis(400);
 /// JS heap limit per document (live cells).
@@ -358,6 +362,9 @@ pub(crate) struct Document {
     /// The navigation that made it, until it is committed.
     pub(crate) made_by: Option<Box<rustomium_bindings::loadtiming::Navigation>>,
     blocking: HashSet<u64>,
+    /// Those of [`Document::blocking`] whose response arrived (they are
+    /// being parsed off the main thread), and when the last one did.
+    arrived_sheets: (HashSet<u64>, Option<Instant>),
     /// The render-blocking stylesheets of frame documents that were not
     /// rendered yet (by document, with when the first was found): a frame
     /// is not styled or painted before they arrive, like the page before
@@ -413,6 +420,8 @@ pub(crate) struct Document {
     /// through with (see [`Document::discover_first_fonts`]), and until
     /// when the fonts it needs hold the first paint.
     first_fonts: Option<((usize, usize, bool), Instant)>,
+    /// When web fonts were first requested before the first paint.
+    fonts_asked: Option<Instant>,
     /// Number of `<style>` elements seen by the last discovery.
     style_elements: usize,
     /// The `<link rel=icon>` elements of the document, as of the last
@@ -656,6 +665,7 @@ impl Document {
             timed: HashMap::new(),
             made_by: None,
             blocking: HashSet::new(),
+            arrived_sheets: (HashSet::new(), None),
             frame_blocking: HashMap::new(),
             frames_rendered: HashSet::new(),
             script_fetches: HashSet::new(),
@@ -684,6 +694,7 @@ impl Document {
             font_rules_key: None,
             font_layout_seen: 0,
             first_fonts: None,
+            fonts_asked: None,
             style_elements: 0,
             icon_links: Vec::new(),
             favicon_memo: RefCell::new(None),
@@ -2980,6 +2991,15 @@ impl Document {
         Some(request)
     }
 
+    /// The response for the stylesheet `key` is in this process (it is
+    /// being parsed).
+    pub(crate) fn sheet_arrived(&mut self, key: u64) {
+        if self.blocking.contains(&key) {
+            self.arrived_sheets.0.insert(key);
+            self.arrived_sheets.1 = Some(Instant::now());
+        }
+    }
+
     /// When the steps of a load happened (its result follows).
     pub(crate) fn load_timed(&mut self, load: crate::loader::Load, timing: Box<LoadTiming>) {
         use crate::loader::Load;
@@ -2988,6 +3008,7 @@ impl Document {
                 self.with_page(|p| p.fetch_timed(id, timing));
             }
             Load::Resource(key) => {
+                self.sheet_arrived(key);
                 if let Some((doc, initiator, blocking)) = self.timed.remove(&key) {
                     if matches!(self.resources.get(&key), Some(Resource::Sheet(_))) {
                         self.with_page(|p| p.sheet_timed(doc, &timing));
@@ -3012,6 +3033,7 @@ impl Document {
         }
         // (What it blocks waits for its imports too.)
         let blocked = self.blocking.remove(&key);
+        self.arrived_sheets.0.remove(&key);
         let mut frame_blocked = Vec::new();
         if !self.frame_blocking.is_empty() {
             for (&doc, (keys, since)) in &mut self.frame_blocking {
@@ -3545,6 +3567,7 @@ impl Document {
         }
         if !requests.is_empty() {
             self.update_load_delay();
+            self.fonts_asked.get_or_insert_with(Instant::now);
         }
         if registered || !requests.is_empty() {
             self.notify_fonts();
@@ -3633,6 +3656,35 @@ impl Document {
             return Err(self.committed_at + PARSE_PAINT_DELAY);
         }
         Ok(())
+    }
+
+    /// Until when the page's tasks give way to the first frame: all it
+    /// waits for is in this process already (stylesheets being parsed) or
+    /// may be in a moment (the fonts of its text, if they are cached). A
+    /// start-up script that is ready in that moment would hold the frame
+    /// back for as long as it runs. `None`: tasks run (the frame may be
+    /// painted now, or waits for something slow).
+    ///
+    /// (Which task queue goes first is the browser's choice:
+    /// <https://html.spec.whatwg.org/#event-loop-processing-model>.)
+    pub(crate) fn first_frame_near(&self, now: Instant) -> Option<Instant> {
+        // (An unfinished parser waits for its script or for the network.)
+        if self.first_paint_done || !self.parse_done() {
+            return None;
+        }
+        let until = if self.blocking.is_empty() {
+            if !self.fonts_blocking() {
+                return None;
+            }
+            self.fonts_asked? + crate::webfonts::FIRST_FONTS_TIMEOUT
+        } else {
+            let (arrived, last) = &self.arrived_sheets;
+            if !self.blocking.is_subset(arrived) {
+                return None;
+            }
+            (*last)? + ARRIVED_SHEETS_HOLD
+        };
+        (now < until).then_some(until)
     }
 
     /// Runs style, layout (if anything changed) and paint.

@@ -634,8 +634,9 @@ impl Loader {
         });
     }
 
-    /// Fetches (and for images, decodes) a subresource.
-    pub(crate) fn fetch_resource(&self, generation: u64, resource: ResourceRequest) {
+    /// Fetches (and for images, decodes) a subresource. Returns whether the
+    /// response is here already (a finished preload).
+    pub(crate) fn fetch_resource(&self, generation: u64, resource: ResourceRequest) -> bool {
         let ResourceRequest {
             key,
             request,
@@ -651,6 +652,7 @@ impl Loader {
             ResourceKind::Stylesheet(_) => self.take_preload(&request),
             ResourceKind::Image | ResourceKind::Font => None,
         };
+        let here = pre.as_ref().is_some_and(|rx| rx.borrow().is_some());
         let (url, started) = (request.url.clone(), unix_us());
         self.runtime.spawn(async move {
             let work = async {
@@ -767,6 +769,7 @@ impl Loader {
                 payload,
             });
         });
+        here
     }
 
     /// Fetches and decodes the page icon (see [`crate::favicon`]); it

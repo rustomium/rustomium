@@ -827,7 +827,9 @@ impl Renderer {
             at(now);
         }
         if let Some(t) = doc.next_script_deadline() {
-            at(t);
+            // (Tasks that wait for the first frame do not spin the loop.)
+            let near = (!self.hidden).then(|| doc.first_frame_near(now)).flatten();
+            at(near.map_or(t, |n| n.max(t)));
         }
         if let Some(t) = self.forms_deadline() {
             at(t);
@@ -2878,7 +2880,11 @@ impl Renderer {
             });
             doc.after_script();
         }
-        if let Some(doc) = self.doc.as_mut() {
+        // (Not while the first frame is about to be ready: it goes first.)
+        let hidden = self.hidden;
+        if let Some(doc) = self.doc.as_mut()
+            && (hidden || doc.first_frame_near(Instant::now()).is_none())
+        {
             let (epoch, seen) = (self.input_epoch.clone(), self.input_seen);
             let (results, results_seen) = (self.task_results.clone(), self.results_seen);
             doc.run_event_loop(
@@ -3006,7 +3012,10 @@ impl Renderer {
             self.discovered_dom = doc.mark_discovered();
             let generation = doc.loads;
             for r in doc.discover(viewport) {
-                self.loader.fetch_resource(generation, r);
+                let key = r.key;
+                if self.loader.fetch_resource(generation, r) {
+                    doc.sheet_arrived(key);
+                }
             }
         }
         self.update_favicon();
