@@ -2839,6 +2839,15 @@ impl Renderer {
     fn update(&mut self) {
         self.flush_pointer_move();
         self.settle_user_scrolls();
+        // The document is complete: it shows now, not when the next frame
+        // of an unfinished one would have been due.
+        if let Some(doc) = self.doc.as_mut()
+            && doc.parse_frame
+            && doc.parse_done()
+        {
+            doc.parse_frame = false;
+            doc.next_render_at = doc.next_render_at.min(Instant::now());
+        }
         // The first frame goes out as soon as it may (stylesheets and the
         // parser allow it), before the next run of script tasks: start-up
         // scripts that arrived together (preloaded) would otherwise hold it
@@ -3153,6 +3162,7 @@ impl Renderer {
         }
         let Some(doc) = self.doc.as_mut() else { return };
         doc.next_render_at = next_frame_after(cadence, Instant::now(), cost, parse_done);
+        doc.parse_frame = !parse_done;
         if std::env::var_os("RUSTOMIUM_TRACE_RENDERER").is_some() {
             eprintln!(
                 "rustomium-renderer: frame {} for {} in {} ms ({} display items, {:.0}x{:.0}, {} layouts)",

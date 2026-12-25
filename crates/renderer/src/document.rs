@@ -127,8 +127,9 @@ pub(crate) fn stylesheet_timeout() -> Duration {
 /// parse of stylesheets that already arrived (from the last arrival; a
 /// sheet of 3 MB takes about 100 ms).
 const ARRIVED_SHEETS_HOLD: Duration = Duration::from_millis(250);
-/// How long a slow document may delay the first paint while parsing.
-pub(crate) const PARSE_PAINT_DELAY: Duration = Duration::from_millis(400);
+/// How long a slow document may delay the first paint while parsing (a
+/// quick one is painted once, when it is complete).
+pub(crate) const PARSE_PAINT_DELAY: Duration = Duration::from_millis(100);
 /// JS heap limit per document (live cells).
 const SCRIPT_HEAP_LIMIT: usize = 24_000_000;
 /// Console messages kept per document.
@@ -396,6 +397,9 @@ pub(crate) struct Document {
     /// `dirty`, this does not hold back the load state).
     pub(crate) anim_dirty: bool,
     pub(crate) next_render_at: Instant,
+    /// The last frame was one of the rare ones while the document is
+    /// parsed: the next one is due when that is done.
+    pub(crate) parse_frame: bool,
     pub(crate) complete_sent: bool,
     pub(crate) settled_sent: bool,
     pub(crate) interactive_sent: bool,
@@ -680,6 +684,7 @@ impl Document {
             dirty: true,
             anim_dirty: false,
             next_render_at: now,
+            parse_frame: false,
             complete_sent: false,
             settled_sent: false,
             interactive_sent: false,
@@ -3643,7 +3648,9 @@ impl Document {
         if self.first_paint_done {
             return Ok(());
         }
-        if !self.blocking.is_empty() && now < self.committed_at + stylesheet_timeout() {
+        if (!self.blocking.is_empty() || self.head_unfinished())
+            && now < self.committed_at + stylesheet_timeout()
+        {
             return Err(self.committed_at + stylesheet_timeout());
         }
         let font_deadline = self.committed_at + crate::webfonts::FONT_BLOCK_TIMEOUT;
@@ -3653,10 +3660,32 @@ impl Document {
         if let Some(until) = self.first_fonts_wait(now) {
             return Err(until);
         }
-        if !self.parse_done() && now < self.committed_at + PARSE_PAINT_DELAY {
+        if self.parse_may_finish(now) {
             return Err(self.committed_at + PARSE_PAINT_DELAY);
         }
         Ok(())
+    }
+
+    /// Whether the parser has not come to the body yet: the rest of the
+    /// head may hold stylesheets the first paint waits for
+    /// (<https://html.spec.whatwg.org/#render-blocked>).
+    fn head_unfinished(&self) -> bool {
+        !self.parse_done()
+            && self.dom().is_some_and(|(dom, document)| {
+                let root = dom
+                    .children(document)
+                    .find(|&n| dom.is_html_element(n, "html"));
+                !root.is_some_and(|root| {
+                    dom.children(root).any(|n| {
+                        dom.is_html_element(n, "body") || dom.is_html_element(n, "frameset")
+                    })
+                })
+            })
+    }
+
+    /// Whether the document is still being parsed, and may be done soon.
+    fn parse_may_finish(&self, now: Instant) -> bool {
+        !self.parse_done() && now < self.committed_at + PARSE_PAINT_DELAY
     }
 
     /// Until when the page's tasks give way to the first frame: all it
@@ -3669,8 +3698,7 @@ impl Document {
     /// (Which task queue goes first is the browser's choice:
     /// <https://html.spec.whatwg.org/#event-loop-processing-model>.)
     pub(crate) fn first_frame_near(&self, now: Instant) -> Option<Instant> {
-        // (An unfinished parser waits for its script or for the network.)
-        if self.first_paint_done || !self.parse_done() {
+        if self.first_paint_done || self.parse_may_finish(now) || self.head_unfinished() {
             return None;
         }
         let until = if self.blocking.is_empty() {
