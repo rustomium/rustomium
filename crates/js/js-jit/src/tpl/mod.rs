@@ -643,6 +643,7 @@ impl Inner {
             call_conv,
             config,
             index,
+            jit: self.jit_id,
             reply: self.done_tx.clone(),
             plan: None,
             ir_opt: false,

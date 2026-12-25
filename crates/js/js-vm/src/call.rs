@@ -84,10 +84,32 @@ impl Vm {
             return Ok(stub.clone());
         };
         let traced = crate::trace::active().map(|h| (h, std::time::Instant::now()));
+        let logged = (crate::evlog::enabled() && lazy.compiled().is_none()).then(|| {
+            (
+                std::time::Instant::now(),
+                oxide_js_bytecode::rebuilt_trees().1,
+            )
+        });
         let code = match lazy.compile() {
             Ok(c) => c,
             Err(e) => return Err(self.throw_error(crate::vm::ErrorType::Syntax, &e.message)),
         };
+        if let Some((start, rebuilt)) = logged {
+            crate::evlog::event(
+                "lazy_compile",
+                format_args!(
+                    "insns={}\tbytes={}\tfuncs={}\treparse_ms={:.3}\tms={:.3}",
+                    code.insns.len(),
+                    stub.span.1.saturating_sub(stub.span.0),
+                    code.consts
+                        .iter()
+                        .filter(|c| matches!(c, oxide_js_bytecode::Constant::Function(_)))
+                        .count(),
+                    (oxide_js_bytecode::rebuilt_trees().1 - rebuilt) as f64 / 1e6,
+                    crate::evlog::ms(start.elapsed())
+                ),
+            );
+        }
         if let Some((h, start)) = traced {
             (h.record)(
                 crate::trace::EngineWork::CompileFunction,

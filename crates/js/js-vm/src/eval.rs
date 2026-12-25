@@ -41,12 +41,23 @@ impl Vm {
     /// Parses, compiles and runs a classic script in `realm`. Returns the
     /// completion value.
     pub fn eval_script_in(&mut self, source: &str, realm: RealmId) -> Result<Value, ScriptError> {
+        let logged = crate::evlog::enabled().then(std::time::Instant::now);
         let code = match self.code_cache.script(source) {
-            Some(c) => c,
+            Some(c) => {
+                if let Some(t) = logged {
+                    crate::evlog::source_reused("script", "cache", source.len(), t);
+                }
+                c
+            }
             None => {
                 let traced = crate::trace::active().map(|h| (h, std::time::Instant::now()));
                 let code = match self.script_from_image(source) {
-                    Some(c) => c,
+                    Some(c) => {
+                        if let Some(t) = logged {
+                            crate::evlog::source_reused("script", "image", source.len(), t);
+                        }
+                        c
+                    }
                     None => self.compile_script(source)?,
                 };
                 if let Some((h, start)) = traced {
@@ -66,16 +77,21 @@ impl Vm {
 
     /// Parses and compiles a classic script, for the code cache.
     fn compile_script(&mut self, source: &str) -> Result<Rc<CodeBlock>, ScriptError> {
+        let logged = crate::evlog::enabled().then(std::time::Instant::now);
         let program = match oxide_js_parser::parse_script(source) {
             Ok(p) => p,
             Err(e) => return Err(ScriptError::Syntax(e.describe(source))),
         };
+        let parsed = logged.map(|t| (t, std::time::Instant::now(), program.ast.functions.len()));
         let text: Rc<str> = Rc::from(source);
         let cacheable = crate::codecache::cacheable(&program);
         let code = match oxide_js_bytecode::compile_script_lazy(program, text.clone()) {
             Ok(c) => c,
             Err(e) => return Err(ScriptError::Syntax(e.message)),
         };
+        if let Some((t, p, funcs)) = parsed {
+            crate::evlog::source_compiled("script", source.len(), funcs, code.insns.len(), t, p);
+        }
         imagestore::compiled(imagestore::Kind::Script, source, cacheable);
         if cacheable {
             self.code_cache.insert_script(text, &code);
@@ -251,10 +267,12 @@ impl Vm {
             }),
             ..ParseOptions::default()
         };
+        let logged = crate::evlog::enabled().then(std::time::Instant::now);
         let program = match oxide_js_parser::parse(&text, Goal::Script, &opts) {
             Ok(p) => p,
             Err(e) => return Err(self.syntax_error_value(&e.describe(&text))),
         };
+        let parsed = logged.map(|t| (t, std::time::Instant::now(), program.ast.functions.len()));
         let strict = program.strict;
         let cacheable = crate::codecache::cacheable(&program);
         let code = match oxide_js_bytecode::compile_eval_lazy(
@@ -267,6 +285,9 @@ impl Vm {
             Ok(c) => c,
             Err(e) => return Err(self.syntax_error_value(&e.message)),
         };
+        if let Some((t, p, funcs)) = parsed {
+            crate::evlog::source_compiled("eval", text.len(), funcs, code.insns.len(), t, p);
+        }
         if cacheable {
             self.code_cache
                 .insert_eval(s.clone(), Some(info.clone()), &code);
@@ -321,10 +342,13 @@ impl Vm {
             Some(c) => c,
             None => {
                 let text = s.to_rust_string();
+                let logged = crate::evlog::enabled().then(std::time::Instant::now);
                 let program = match oxide_js_parser::parse_script(&text) {
                     Ok(p) => p,
                     Err(e) => return Err(self.syntax_error_value(&e.describe(&text))),
                 };
+                let parsed =
+                    logged.map(|t| (t, std::time::Instant::now(), program.ast.functions.len()));
                 let strict = program.strict;
                 let cacheable = crate::codecache::cacheable(&program);
                 let code = match oxide_js_bytecode::compile_eval_lazy(
@@ -337,6 +361,16 @@ impl Vm {
                     Ok(c) => c,
                     Err(e) => return Err(self.syntax_error_value(&e.message)),
                 };
+                if let Some((t, p, funcs)) = parsed {
+                    crate::evlog::source_compiled(
+                        "eval",
+                        text.len(),
+                        funcs,
+                        code.insns.len(),
+                        t,
+                        p,
+                    );
+                }
                 if cacheable {
                     self.code_cache.insert_eval(s.clone(), None, &code);
                 }
@@ -448,6 +482,7 @@ impl Vm {
     ) -> JsResult<(Rc<oxide_js_bytecode::CodeBlock>, bool)> {
         // Parameters and body must each be valid on their own (prevents
         // injection through comments or unbalanced braces).
+        let logged = crate::evlog::enabled().then(std::time::Instant::now);
         let check_params = format!("({prefix} anonymous({p}\n) {{}})");
         let check_body = format!("({prefix} anonymous() {{\n{body}\n}})");
         for src in [&check_params, &check_body] {
@@ -476,9 +511,22 @@ impl Vm {
             return Err(self.syntax_error_value("invalid function source"));
         };
         let cacheable = crate::codecache::cacheable(&program);
+        let parsed = logged.map(|t| (t, std::time::Instant::now(), program.ast.functions.len()));
         match oxide_js_bytecode::compile_function_body_lazy(program, Rc::from(source.as_str()), fid)
         {
-            Ok(c) => Ok((c, cacheable)),
+            Ok(c) => {
+                if let Some((t, p, funcs)) = parsed {
+                    crate::evlog::source_compiled(
+                        "function",
+                        source.len(),
+                        funcs,
+                        c.insns.len(),
+                        t,
+                        p,
+                    );
+                }
+                Ok((c, cacheable))
+            }
             Err(e) => Err(self.syntax_error_value(&e.message)),
         }
     }

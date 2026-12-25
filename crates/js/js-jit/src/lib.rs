@@ -761,6 +761,13 @@ fn deopt_kind(code: &CodeBlock, r: u32) -> String {
         format!("hoisted:{name}")
     } else if r & REASON_DENSE != 0 {
         format!("dense:{name}")
+    } else if let (Some(oxide_js_bytecode::code::Insn::Star(_)), Some(prev)) = (
+        code.insns.get(pc),
+        pc.checked_sub(1).and_then(|p| code.insns.get(p)),
+    ) {
+        // The value's origin says what the Number guard met.
+        let d = format!("{prev:?}");
+        format!("Star<{}", d.split([' ', '{', '(']).next().unwrap_or("?"))
     } else {
         name
     }
@@ -1551,6 +1558,7 @@ impl Inner {
             call_conv,
             config,
             index,
+            jit: self.jit_id,
             reply: self.done_tx.clone(),
             plan: None,
             ir_opt: false,
@@ -1698,6 +1706,47 @@ impl Inner {
     /// `osr`: the loop header whose back-edge asked (0: the function entry);
     /// the code gets an OSR entry there only (design-jsir.md §7.3).
     fn compile_opt(
+        &mut self,
+        slot: &rt::OptSlot,
+        code_rc: &Rc<CodeBlock>,
+        vm: &Vm,
+        osr: u32,
+        deps: &DepRecords,
+    ) -> Option<bool> {
+        if !oxide_js_vm::evlog::enabled() {
+            return self.compile_opt_now(slot, code_rc, vm, osr, deps);
+        }
+        let start = std::time::Instant::now();
+        let r = self.compile_opt_now(slot, code_rc, vm, osr, deps);
+        let outcome = match r {
+            None => "refused",
+            Some(false) => "deferred",
+            Some(true) if slot.state.get() == rt::OPT_COMPILING => "queued",
+            Some(true) => "compiled",
+        };
+        oxide_js_vm::evlog::event(
+            "opt_request",
+            format_args!(
+                "jit={}\tindex={}\tinsns={}\toutcome={outcome}\tosr={osr}\tinvalidations={}\tms={:.3}\tkinds={}\tfn={}",
+                self.jit_id,
+                slot.func,
+                code_rc.insns.len(),
+                slot.invalidations.get(),
+                oxide_js_vm::evlog::ms(start.elapsed()),
+                slot.failed
+                    .borrow()
+                    .iter()
+                    .map(|&r| deopt_kind(code_rc, r))
+                    .collect::<Vec<_>>()
+                    .join(","),
+                jitmap::clean(&code_rc.name.to_rust_string())
+            ),
+        );
+        r
+    }
+
+    /// See [`Self::compile_opt`].
+    fn compile_opt_now(
         &mut self,
         slot: &rt::OptSlot,
         code_rc: &Rc<CodeBlock>,
@@ -1972,6 +2021,7 @@ impl Inner {
                 call_conv,
                 config,
                 index: slot.func,
+                jit: self.jit_id,
                 reply: self.done_tx.clone(),
                 plan: Some(Box::new(plan)),
                 ir_opt,
@@ -3307,7 +3357,8 @@ impl Inner {
                 else {
                     continue;
                 };
-                if matches!(stats_target(), Some(Some(_))) {
+                let logged = oxide_js_vm::evlog::enabled();
+                if logged || matches!(stats_target(), Some(Some(_))) {
                     let state = self.slots.get(i).map_or(0, |s| s.state.get());
                     let outcome = if done.skipped {
                         cancelled.unwrap_or("skipped")
@@ -3321,14 +3372,31 @@ impl Inner {
                         "installed"
                     };
                     let (name, insns) = info.as_ref().map_or(("?", 0), |(n, k)| (n.as_str(), *k));
-                    stats_line(&format!(
-                        "oxjs-jit-opt\t{}\t{outcome}\t{insns}\t{}\t{}\t{}\t{}\t{name}",
-                        unix_ms(),
-                        done.queued.as_micros(),
-                        done.time.as_micros(),
-                        requested.elapsed().as_micros(),
-                        ticket.heat.load(Ordering::Relaxed)
-                    ));
+                    if logged {
+                        oxide_js_vm::evlog::event(
+                            "opt_done",
+                            format_args!(
+                                "jit={}\tindex={}\toutcome={outcome}\tbytes={}\tqueued_ms={:.3}\twork_ms={:.3}\tms={:.3}\theat={}",
+                                self.jit_id,
+                                done.index,
+                                done.code.as_ref().map_or(0, |(b, _)| b.len()),
+                                oxide_js_vm::evlog::ms(done.queued),
+                                oxide_js_vm::evlog::ms(done.time),
+                                oxide_js_vm::evlog::ms(requested.elapsed()),
+                                ticket.heat.load(Ordering::Relaxed)
+                            ),
+                        );
+                    }
+                    if matches!(stats_target(), Some(Some(_))) {
+                        stats_line(&format!(
+                            "oxjs-jit-opt\t{}\t{outcome}\t{insns}\t{}\t{}\t{}\t{}\t{name}",
+                            unix_ms(),
+                            done.queued.as_micros(),
+                            done.time.as_micros(),
+                            requested.elapsed().as_micros(),
+                            ticket.heat.load(Ordering::Relaxed)
+                        ));
+                    }
                 }
                 if done.skipped {
                     // Cancelled before it ran: the function may ask again

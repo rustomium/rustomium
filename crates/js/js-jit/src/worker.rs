@@ -41,6 +41,8 @@ pub(crate) struct Job {
     pub(crate) config: TargetFrontendConfig,
     /// The JIT's function index.
     pub(crate) index: u32,
+    /// The JIT's id (the event log).
+    pub(crate) jit: u32,
     /// Where the result goes.
     pub(crate) reply: Sender<Done>,
     /// The optimizing tier's plan (an optimized compilation of baseline
@@ -218,7 +220,8 @@ pub(crate) fn submit(mut job: Box<Job>) -> Result<(usize, usize), Box<Job>> {
         oxide_js_vm::evlog::event(
             "worker_submit",
             format_args!(
-                "kind={kind}\tindex={}\tinsns={}\tqueue_base={}\tqueue_opt={}",
+                "kind={kind}\tjit={}\tindex={}\tinsns={}\tqueue_base={}\tqueue_opt={}",
+                job.jit,
                 job.index,
                 job.src.insns.len(),
                 lens.0,
@@ -353,16 +356,19 @@ fn work(isa: &OwnedTargetIsa, fast: &OwnedTargetIsa, ir: Option<&OwnedTargetIsa>
         } else {
             "baseline"
         };
-        let log = |code: bool, time: std::time::Duration| {
+        let log = |code: Option<usize>, time: std::time::Duration| {
             if oxide_js_vm::evlog::enabled() {
                 oxide_js_vm::evlog::event(
                     "worker_job",
                     format_args!(
-                        "kind={kind}\tindex={}\tinsns={}\tqueued_ms={:.3}\tms={:.3}\tok={code}",
+                        "kind={kind}\tjit={}\tindex={}\tinsns={}\tqueued_ms={:.3}\tms={:.3}\tok={}\tbytes={}",
+                        job.jit,
                         job.index,
                         job.src.insns.len(),
                         oxide_js_vm::evlog::ms(queued),
-                        oxide_js_vm::evlog::ms(time)
+                        oxide_js_vm::evlog::ms(time),
+                        code.is_some(),
+                        code.unwrap_or(0)
                     ),
                 );
             }
@@ -373,7 +379,7 @@ fn work(isa: &OwnedTargetIsa, fast: &OwnedTargetIsa, ir: Option<&OwnedTargetIsa>
                 .flatten()
                 .map(|(bytes, _)| (bytes, 16));
             let time = start.elapsed();
-            log(code.is_some(), time);
+            log(code.as_ref().map(|(b, _)| b.len()), time);
             let _ = job.reply.send(Done {
                 index: job.index,
                 opt: false,
@@ -430,7 +436,7 @@ fn work(isa: &OwnedTargetIsa, fast: &OwnedTargetIsa, ir: Option<&OwnedTargetIsa>
             ctx = Context::new();
             fctx = FunctionBuilderContext::new();
         }
-        log(code.is_some(), start.elapsed());
+        log(code.as_ref().map(|(b, _)| b.len()), start.elapsed());
         // The JIT may be gone (its VM dropped): the result is then unused.
         let _ = job.reply.send(Done {
             index: job.index,

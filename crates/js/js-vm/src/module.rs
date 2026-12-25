@@ -306,10 +306,21 @@ impl Vm {
 
     /// Parses and registers a module and loads its dependencies.
     pub fn add_module(&mut self, path: String, source: &str) -> JsResult<u32> {
+        let logged = crate::evlog::enabled().then(std::time::Instant::now);
         let (code, info) = match self.code_cache.module(source) {
-            Some(cached) => cached,
+            Some(cached) => {
+                if let Some(t) = logged {
+                    crate::evlog::source_reused("module", "cache", source.len(), t);
+                }
+                cached
+            }
             None => match self.module_from_image(source) {
-                Some(kept) => kept,
+                Some(kept) => {
+                    if let Some(t) = logged {
+                        crate::evlog::source_reused("module", "image", source.len(), t);
+                    }
+                    kept
+                }
                 None => {
                     let program = match oxide_js_parser::parse_module(source) {
                         Ok(p) => p,
@@ -317,6 +328,8 @@ impl Vm {
                             return Err(self.throw_error(ErrorType::Syntax, &e.describe(source)));
                         }
                     };
+                    let parsed =
+                        logged.map(|t| (t, std::time::Instant::now(), program.ast.functions.len()));
                     let cacheable = crate::codecache::cacheable(&program);
                     let text: Rc<str> = Rc::from(source);
                     let (code, info) =
@@ -324,6 +337,16 @@ impl Vm {
                             Ok(r) => r,
                             Err(e) => return Err(self.throw_error(ErrorType::Syntax, &e.message)),
                         };
+                    if let Some((t, p, funcs)) = parsed {
+                        crate::evlog::source_compiled(
+                            "module",
+                            source.len(),
+                            funcs,
+                            code.insns.len(),
+                            t,
+                            p,
+                        );
+                    }
                     imagestore::compiled(imagestore::Kind::Module, source, cacheable);
                     if cacheable {
                         self.code_cache.insert_module(text, &code, &info);

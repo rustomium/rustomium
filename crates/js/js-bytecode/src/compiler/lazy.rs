@@ -159,6 +159,16 @@ thread_local! {
     static DEAD_TREES: RefCell<(Vec<DeadTree>, usize)> = const { RefCell::new((Vec::new(), 0)) };
     /// Bumped whenever a tree is built (see [`syntax_tree_epoch`]).
     static EPOCH: Cell<u64> = const { Cell::new(0) };
+    /// Trees parsed again after their release, and the nanoseconds that
+    /// took (see [`rebuilt_trees`]).
+    static REBUILT: Cell<(u64, u64)> = const { Cell::new((0, 0)) };
+}
+
+/// How many released syntax trees this thread parsed and analysed again
+/// for a function compiled later, and the nanoseconds that took in all
+/// (statistics).
+pub fn rebuilt_trees() -> (u64, u64) {
+    REBUILT.get()
 }
 
 /// A counter of the syntax trees built on this thread (new units and
@@ -318,7 +328,10 @@ impl Unit {
         if let Some(t) = &*self.tree.borrow() {
             return Ok(t.clone());
         }
+        let start = Instant::now();
         let tree = Rc::new(self.rebuild()?);
+        let (n, ns) = REBUILT.get();
+        REBUILT.set((n + 1, ns + start.elapsed().as_nanos() as u64));
         EPOCH.set(EPOCH.get() + 1);
         *self.tree.borrow_mut() = Some(tree.clone());
         Ok(tree)

@@ -26,6 +26,6 @@ pub use compiler::{
     bigint_literal_to_decimal, compile_eval, compile_eval_lazy, compile_function_body,
     compile_function_body_lazy, compile_module, compile_module_lazy, compile_script,
     compile_script_lazy, dead_trees_pending, defer_tree_drops, end_tree_drop_deferral,
-    number_to_string, release_dead_trees, release_syntax_trees, syntax_tree_epoch,
+    number_to_string, rebuilt_trees, release_dead_trees, release_syntax_trees, syntax_tree_epoch,
 };
 pub use string::JsStr;

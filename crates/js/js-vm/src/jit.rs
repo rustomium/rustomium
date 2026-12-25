@@ -1657,11 +1657,13 @@ impl Vm {
             crate::evlog::event(
                 "baseline_compile",
                 format_args!(
-                    "fn={}\tinsns={}\tok={}\tms={:.3}",
+                    "fn={}\tinsns={}\tok={}\tms={:.3}\tjit={}\tindex={}",
                     code.name.to_rust_string(),
                     code.insns.len(),
                     compiled.is_some(),
-                    crate::evlog::ms(start.elapsed())
+                    crate::evlog::ms(start.elapsed()),
+                    backend.id(),
+                    compiled.map_or(-1, i64::from)
                 ),
             );
         }
