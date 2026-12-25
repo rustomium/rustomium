@@ -12,7 +12,10 @@ use std::fmt;
 
 use crate::{Dom, Namespace, NodeData, NodeId};
 
-/// Deepest nesting of an expression.
+/// Deepest nesting of an expression in parentheses, predicates and
+/// arguments. Each adds a few levels at most to the parsed tree (one per
+/// precedence level: chains of operators are lists), so this bounds the
+/// recursion over it.
 const MAX_DEPTH: usize = 128;
 
 /// Why an expression cannot be used.
@@ -244,13 +247,22 @@ enum Start {
 enum Expr {
     Number(f64),
     Literal(String),
-    Binary(Op, Box<Expr>, Box<Expr>),
+    /// Operators of one precedence level, applied from the left.
+    Chain(Box<Expr>, Vec<(Op, Expr)>),
     Negate(Box<Expr>),
     Call(Function, Vec<Expr>),
     Path(Start, Vec<Step>),
 }
 
 impl Expr {
+    fn chain(first: Expr, rest: Vec<(Op, Expr)>) -> Expr {
+        if rest.is_empty() {
+            first
+        } else {
+            Expr::Chain(Box::new(first), rest)
+        }
+    }
+
     /// Whether its value as a predicate depends on the context position or
     /// size: it is a number, or it asks for them.
     fn is_positional(&self) -> bool {
@@ -260,9 +272,9 @@ impl Expr {
     fn gives_number(&self) -> bool {
         match self {
             Expr::Number(_) | Expr::Negate(_) => true,
-            Expr::Binary(op, ..) => {
+            Expr::Chain(_, rest) => rest.first().is_some_and(|(op, _)| {
                 matches!(op, Op::Add | Op::Sub | Op::Mul | Op::Div | Op::Mod)
-            }
+            }),
             Expr::Call(f, _) => f.gives_number(),
             Expr::Literal(_) | Expr::Path(..) => false,
         }
@@ -271,7 +283,9 @@ impl Expr {
     fn reads_position(&self) -> bool {
         match self {
             Expr::Number(_) | Expr::Literal(_) => false,
-            Expr::Binary(_, a, b) => a.reads_position() || b.reads_position(),
+            Expr::Chain(first, rest) => {
+                first.reads_position() || rest.iter().any(|(_, e)| e.reads_position())
+            }
             Expr::Negate(e) => e.reads_position(),
             Expr::Call(Function::Last | Function::Position, _) => true,
             Expr::Call(_, args) => args.iter().any(Expr::reads_position),
@@ -489,20 +503,14 @@ impl Parser<'_> {
         let Some(ops) = LEVELS.get(level) else {
             return self.unary();
         };
-        let mut left = self.binary(level + 1)?;
-        // (A long chain would nest as deep.)
-        let mut length = 0;
+        let first = self.binary(level + 1)?;
+        let mut rest = Vec::new();
         while let Some(Token::Operator(op)) =
             self.next_if(|t| matches!(t, Token::Operator(op) if ops.contains(op)))
         {
-            length += 1;
-            if length > 4 * MAX_DEPTH {
-                return Err(Error::Syntax);
-            }
-            let right = self.binary(level + 1)?;
-            left = Expr::Binary(op, Box::new(left), Box::new(right));
+            rest.push((op, self.binary(level + 1)?));
         }
-        Ok(left)
+        Ok(Expr::chain(first, rest))
     }
 
     fn unary(&mut self) -> Result<Expr, Error> {
@@ -510,16 +518,12 @@ impl Parser<'_> {
         while self.next_if(|t| *t == Token::Operator(Op::Sub)).is_some() {
             minus += 1;
         }
-        let mut e = self.path()?;
-        let mut length = 0;
+        let first = self.path()?;
+        let mut rest = Vec::new();
         while self.next_if(|t| *t == Token::Operator(Op::Union)).is_some() {
-            length += 1;
-            if length > 4 * MAX_DEPTH {
-                return Err(Error::Syntax);
-            }
-            let right = self.path()?;
-            e = Expr::Binary(Op::Union, Box::new(e), Box::new(right));
+            rest.push((Op::Union, self.path()?));
         }
+        let e = Expr::chain(first, rest);
         Ok(match minus {
             0 => e,
             // (Two are the conversion to a number.)
@@ -962,50 +966,75 @@ impl Evaluator<'_> {
             Expr::Number(n) => Value::Number(*n),
             Expr::Literal(s) => Value::String(s.clone()),
             Expr::Negate(e) => Value::Number(-self.number(&self.value(e, cx)?)),
-            Expr::Binary(op @ (Op::Or | Op::And), a, b) => {
-                let left = boolean(&self.value(a, cx)?);
-                Value::Boolean(if left == (*op == Op::Or) {
-                    left
-                } else {
-                    boolean(&self.value(b, cx)?)
-                })
-            }
-            Expr::Binary(Op::Union, a, b) => {
-                let mut all = self.nodes(a, cx)?;
-                all.extend(self.nodes(b, cx)?);
-                self.sort(&mut all);
-                Value::Nodes(all)
-            }
-            Expr::Binary(op, a, b) => {
-                let (a, b) = (self.value(a, cx)?, self.value(b, cx)?);
-                let numbers = || (self.number(&a), self.number(&b));
-                match op {
-                    Op::Add => Value::Number(numbers().0 + numbers().1),
-                    Op::Sub => Value::Number(numbers().0 - numbers().1),
-                    Op::Mul => Value::Number(numbers().0 * numbers().1),
-                    Op::Div => Value::Number(numbers().0 / numbers().1),
-                    Op::Mod => Value::Number(numbers().0 % numbers().1),
-                    _ => Value::Boolean(self.compare(*op, &a, &b)),
-                }
-            }
+            Expr::Chain(first, rest) => self.chain(first, rest, cx)?,
             Expr::Call(f, args) => self.call(*f, args, cx)?,
-            Expr::Path(start, steps) => {
-                let mut set = match start {
-                    Start::Context => vec![cx.node],
-                    Start::Root => vec![XNode::Node(self.root)],
-                    Start::Filter(e, predicates) => {
-                        let mut set = self.nodes(e, cx)?;
-                        for p in predicates {
-                            set = self.filter(set, p)?;
-                        }
-                        set
-                    }
-                };
-                for s in steps {
-                    set = self.step(s, &set)?;
+            Expr::Path(start, steps) => self.path(start, steps, cx)?,
+        })
+    }
+
+    fn path(&self, start: &Start, steps: &[Step], cx: Context) -> Result<Value, Error> {
+        let mut set = match start {
+            Start::Context => vec![cx.node],
+            Start::Root => vec![XNode::Node(self.root)],
+            Start::Filter(e, predicates) => {
+                let mut set = self.nodes(e, cx)?;
+                for p in predicates {
+                    set = self.filter(set, p)?;
                 }
-                Value::Nodes(set)
+                set
             }
+        };
+        for s in steps {
+            set = self.step(s, &set)?;
+        }
+        Ok(Value::Nodes(set))
+    }
+
+    /// Operators of one precedence level, from the left.
+    fn chain(&self, first: &Expr, rest: &[(Op, Expr)], cx: Context) -> Result<Value, Error> {
+        let mut left = self.value(first, cx)?;
+        match rest.first() {
+            Some((op @ (Op::Or | Op::And), _)) => {
+                // (The first that decides ends it.)
+                let decides = *op == Op::Or;
+                let mut last = boolean(&left);
+                for (_, e) in rest {
+                    if last == decides {
+                        break;
+                    }
+                    last = boolean(&self.value(e, cx)?);
+                }
+                left = Value::Boolean(last);
+            }
+            Some((Op::Union, _)) => {
+                let Value::Nodes(all) = &mut left else {
+                    return Err(Error::Type);
+                };
+                for (_, e) in rest {
+                    all.extend(self.nodes(e, cx)?);
+                }
+                self.sort(all);
+            }
+            _ => {
+                for (op, e) in rest {
+                    let right = self.value(e, cx)?;
+                    left = self.apply(*op, &left, &right);
+                }
+            }
+        }
+        Ok(left)
+    }
+
+    /// An arithmetic operator or a comparison.
+    fn apply(&self, op: Op, a: &Value, b: &Value) -> Value {
+        let numbers = || (self.number(a), self.number(b));
+        Value::Number(match op {
+            Op::Add => numbers().0 + numbers().1,
+            Op::Sub => numbers().0 - numbers().1,
+            Op::Mul => numbers().0 * numbers().1,
+            Op::Div => numbers().0 / numbers().1,
+            Op::Mod => numbers().0 % numbers().1,
+            _ => return Value::Boolean(self.compare(op, a, b)),
         })
     }
 
@@ -1248,14 +1277,23 @@ impl Evaluator<'_> {
         }
     }
 
-    /// The function library (§4).
     fn call(&self, f: Function, args: &[Expr], cx: Context) -> Result<Value, Error> {
-        let arg = |i: usize| self.value(&args[i], cx);
-        let text = |i: usize| arg(i).map(|v| self.string(&v));
+        let args: Result<Vec<Value>, Error> = args.iter().map(|e| self.value(e, cx)).collect();
+        self.function(f, &args?, cx)
+    }
+
+    /// The function library (§4). (Apart from [`Evaluator::call`], which
+    /// recurses: this one needs much more stack.)
+    fn function(&self, f: Function, args: &[Value], cx: Context) -> Result<Value, Error> {
+        let text = |i: usize| self.string(&args[i]);
+        let nodes = || match &args[0] {
+            Value::Nodes(n) => Ok(n),
+            _ => Err(Error::Type),
+        };
         // The argument, or the context node.
         let text_or_node = || {
             if args.is_empty() {
-                Ok(self.string_of(cx.node))
+                self.string_of(cx.node)
             } else {
                 text(0)
             }
@@ -1264,7 +1302,7 @@ impl Evaluator<'_> {
             let n = if args.is_empty() {
                 Some(cx.node)
             } else {
-                self.nodes(&args[0], cx)?.first().copied()
+                nodes()?.first().copied()
             };
             Ok(Value::String(
                 match n {
@@ -1297,15 +1335,15 @@ impl Evaluator<'_> {
         Ok(match f {
             Function::Last => Value::Number(cx.size as f64),
             Function::Position => Value::Number(cx.position as f64),
-            Function::Count => Value::Number(self.nodes(&args[0], cx)?.len() as f64),
+            Function::Count => Value::Number(nodes()?.len() as f64),
             Function::Id => {
-                let ids = match arg(0)? {
+                let ids = match &args[0] {
                     Value::Nodes(n) => n
                         .iter()
                         .map(|&n| self.string_of(n))
                         .collect::<Vec<_>>()
                         .join(" "),
-                    v => self.string(&v),
+                    v => self.string(v),
                 };
                 let mut wanted: HashSet<&str> =
                     ids.split(is_space).filter(|s| !s.is_empty()).collect();
@@ -1330,23 +1368,23 @@ impl Evaluator<'_> {
                 Some(p) => format!("{p}:{local}"),
                 None => local.to_owned(),
             })?,
-            Function::String => Value::String(text_or_node()?),
+            Function::String => Value::String(text_or_node()),
             Function::Concat => {
                 let mut out = String::new();
                 for i in 0..args.len() {
-                    out.push_str(&text(i)?);
+                    out.push_str(&text(i));
                 }
                 Value::String(out)
             }
-            Function::StartsWith => Value::Boolean(text(0)?.starts_with(&text(1)?)),
-            Function::Contains => Value::Boolean(text(0)?.contains(&text(1)?)),
+            Function::StartsWith => Value::Boolean(text(0).starts_with(&text(1))),
+            Function::Contains => Value::Boolean(text(0).contains(&text(1))),
             Function::SubstringBefore => {
-                let s = text(0)?;
-                let end = s.find(&text(1)?).unwrap_or(0);
+                let s = text(0);
+                let end = s.find(&text(1)).unwrap_or(0);
                 Value::String(s[..end].to_owned())
             }
             Function::SubstringAfter => {
-                let (s, t) = (text(0)?, text(1)?);
+                let (s, t) = (text(0), text(1));
                 Value::String(
                     s.find(&t)
                         .map(|i| s[i + t.len()..].to_owned())
@@ -1354,10 +1392,10 @@ impl Evaluator<'_> {
                 )
             }
             Function::Substring => {
-                let s = text(0)?;
-                let from = round(self.number(&arg(1)?));
+                let s = text(0);
+                let from = round(self.number(&args[1]));
                 let to = match args.get(2) {
-                    Some(_) => from + round(self.number(&arg(2)?)),
+                    Some(_) => from + round(self.number(&args[2])),
                     None => f64::INFINITY,
                 };
                 Value::String(
@@ -1371,17 +1409,17 @@ impl Evaluator<'_> {
                         .collect(),
                 )
             }
-            Function::StringLength => Value::Number(text_or_node()?.chars().count() as f64),
+            Function::StringLength => Value::Number(text_or_node().chars().count() as f64),
             Function::NormalizeSpace => Value::String(
-                text_or_node()?
+                text_or_node()
                     .split(is_space)
                     .filter(|w| !w.is_empty())
                     .collect::<Vec<_>>()
                     .join(" "),
             ),
             Function::Translate => {
-                let (s, from) = (text(0)?, text(1)?);
-                let to: Vec<char> = text(2)?.chars().collect();
+                let (s, from) = (text(0), text(1));
+                let to: Vec<char> = text(2).chars().collect();
                 let mut map: HashMap<char, Option<char>> = HashMap::new();
                 for (i, c) in from.chars().enumerate() {
                     map.entry(c).or_insert_with(|| to.get(i).copied());
@@ -1392,12 +1430,12 @@ impl Evaluator<'_> {
                         .collect(),
                 )
             }
-            Function::Boolean => Value::Boolean(boolean(&arg(0)?)),
-            Function::Not => Value::Boolean(!boolean(&arg(0)?)),
+            Function::Boolean => Value::Boolean(boolean(&args[0])),
+            Function::Not => Value::Boolean(!boolean(&args[0])),
             Function::True => Value::Boolean(true),
             Function::False => Value::Boolean(false),
             Function::Lang => {
-                let wanted = text(0)?.to_ascii_lowercase();
+                let wanted = text(0).to_ascii_lowercase();
                 let mut cur = match cx.node {
                     XNode::Node(n) | XNode::Attribute(n, _) => Some(n),
                 };
@@ -1428,17 +1466,17 @@ impl Evaluator<'_> {
             Function::Number => Value::Number(if args.is_empty() {
                 to_number(&self.string_of(cx.node))
             } else {
-                self.number(&arg(0)?)
+                self.number(&args[0])
             }),
             Function::Sum => Value::Number(
-                self.nodes(&args[0], cx)?
+                nodes()?
                     .iter()
                     .map(|&n| to_number(&self.string_of(n)))
                     .sum(),
             ),
-            Function::Floor => Value::Number(self.number(&arg(0)?).floor()),
-            Function::Ceiling => Value::Number(self.number(&arg(0)?).ceil()),
-            Function::Round => Value::Number(round(self.number(&arg(0)?))),
+            Function::Floor => Value::Number(self.number(&args[0]).floor()),
+            Function::Ceiling => Value::Number(self.number(&args[0]).ceil()),
+            Function::Round => Value::Number(round(self.number(&args[0]))),
         })
     }
 }
@@ -1568,8 +1606,6 @@ mod tests {
         assert_eq!(eval("1 | 2"), Err(Error::Type));
         let deep = "(".repeat(100_000);
         assert_eq!(eval(&deep), Err(Error::Syntax));
-        let long = vec!["1"; 100_000].join("+");
-        assert_eq!(eval(&long), Err(Error::Syntax));
     }
 
     // (Looking a token ahead costs the same wherever it is: this takes
@@ -1583,5 +1619,92 @@ mod tests {
         );
         let steps = vec!["self::node()"; 50_000].join("/");
         assert_eq!(eval(&steps).map(|v| boolean(&v)), Ok(true));
+    }
+
+    #[test]
+    fn long_chains() {
+        assert_eq!(number(&vec!["1"; 100_000].join("+")), 100_000.0);
+        assert_eq!(number(&format!("9{}", " - 1 + 1".repeat(50_000))), 9.0);
+        assert_eq!(
+            eval(&vec!["//p"; 1000].join("|")).map(|v| boolean(&v)),
+            Ok(true)
+        );
+        assert_eq!(
+            eval(&format!("{}true()", "false() or ".repeat(50_000))),
+            Ok(Value::Boolean(true))
+        );
+        // The first operand that decides ends the evaluation.
+        assert_eq!(
+            eval("1 = 1 or count(1) or count(2)"),
+            Ok(Value::Boolean(true))
+        );
+        assert_eq!(eval("1 and 0 and count(1)"), Ok(Value::Boolean(false)));
+        assert_eq!(eval("0 or 0 or count(1)"), Err(Error::Type));
+        assert_eq!(number("100 div 5 div 2 * 3 mod 4"), 2.0);
+        assert_eq!(eval("3 > 2 > 1"), Ok(Value::Boolean(false)));
+        assert_eq!(eval("//p | 1"), Err(Error::Type));
+    }
+
+    /// Runs `f` on a thread with `stack` bytes of stack.
+    fn on_stack(stack: usize, f: impl FnOnce() + Send + 'static) {
+        std::thread::Builder::new()
+            .stack_size(stack)
+            .spawn(f)
+            .expect("spawns")
+            .join()
+            .expect("does not panic");
+    }
+
+    /// Expressions nested `depth` deep in every way that nests, with chains
+    /// `length` long on every precedence level at each depth.
+    fn nested(depth: usize, length: usize) -> Vec<String> {
+        let chains: String = ["* 1", "+ 1", "< 1", "= 1", "and 1", "or 1"]
+            .iter()
+            .map(|op| format!(" {op}").repeat(length))
+            .collect();
+        // (With how many expressions each is inside the one around it.)
+        [
+            ("(", ")", 1),
+            ("- (", ")", 1),
+            ("- string(", ")", 1),
+            ("- concat('', ", ")", 1),
+            ("- count((//p)[", "][1]/. | //b)", 2),
+            ("- count(//p[", "] | //b)", 2),
+        ]
+        .iter()
+        .map(|(open, close, levels)| {
+            let n = depth / levels;
+            format!(
+                "{}1{}",
+                open.repeat(n),
+                format!("{chains}{close}").repeat(n)
+            )
+        })
+        .collect()
+    }
+
+    // Half the stack of a renderer (8 MiB): scripts may have used the rest.
+    #[test]
+    fn nested_chains_do_not_overflow_the_stack() {
+        for (depth, length) in [(MAX_DEPTH - 2, 1), (MAX_DEPTH - 2, 40), (5000, 3)] {
+            for text in nested(depth, length) {
+                let start = text[..12].to_owned();
+                on_stack(4 << 20, move || {
+                    let parsed = Expression::parse(&text, &mut |_| None);
+                    if depth >= MAX_DEPTH {
+                        assert_eq!(parsed, Err(Error::Syntax), "{start}");
+                        return;
+                    }
+                    let parsed = parsed.expect("parses");
+                    assert_eq!(parsed.clone(), parsed);
+                    let mut dom = Dom::new();
+                    // (One node a set, or the time grows with the depth's power.)
+                    let page = "<p><b>1</b></p>";
+                    let options = crate::ParseOptions::default();
+                    let document = crate::parse_document(&mut dom, page, options);
+                    assert!(parsed.evaluate(&dom, document).is_ok(), "{start}");
+                });
+            }
+        }
     }
 }
