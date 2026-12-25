@@ -61768,9 +61768,6 @@ css/css-view-transitions/transition-skipped-after-animation-started.html
 css/css-view-transitions/transition-skipped-after-animation-started.html#skipTransition() after animations have started running should resolve finished promise
 css/css-view-transitions/transition-skipped-callback-from-detached-iframe.html#Using a callback from a detached iframe should not crash
 css/css-view-transitions/unhandled-rejection.html
-css/css-view-transitions/unhandled-rejection.html#If the promise returned by updateCallback rejects, the transition is skipped.
-css/css-view-transitions/unhandled-rejection.html#Reference error in callback triggers rejection of view-transition promises
-css/css-view-transitions/unhandled-rejection.html#Unhandled rejection of ready promise due to skipping a view-transition throws an DOMException
 css/css-view-transitions/unset-and-initial-view-transition-name.html
 css/css-view-transitions/unset-and-initial-view-transition-name.html#validates that view-transition-name: unset or initial are ignored
 css/css-view-transitions/view-transition-name-on-removed-element.html
@@ -71584,8 +71581,6 @@ dom/nodes/remove-unscopable.html#() should be unscopable (4)
 dom/nodes/remove-unscopable.html#() should be unscopable (5)
 dom/nodes/remove-unscopable.html#() should be unscopable (6)
 dom/observable/tentative/observable-constructor.window.html#Observable from EventTarget does not get notified for events in detached documents
-dom/observable/tentative/observable-from.any.html#from(): Async iterable: `Iterator#return()` must return an Object, or a Promise rejects asynchronously
-dom/observable/tentative/observable-from.any.html#from(): Async iterable: error thrown from IteratorRecord#return() is wrapped in rejected Promise
 dom/observable/tentative/observable-takeUntil.any.html#takeUntil: notifier calls `Subscriber#error()` twice; second goes to global error handler
 dom/ranges/Range-expand-shadow.tentative.html#Range.expand("word") before <video controls> does not leak user-agent shadow tree nodes
 dom/ranges/Range-expand-shadow.tentative.html#Range.expand("word") inside a shadow root does not enter a nested closed shadow root
