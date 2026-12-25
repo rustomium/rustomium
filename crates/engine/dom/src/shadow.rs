@@ -104,6 +104,49 @@ pub struct CustomElementInfo {
     /// The custom states of the element's `CustomStateSet`
     /// (`ElementInternals.states`, `:state()`).
     pub states: Vec<Box<str>>,
+    /// The form-associated custom element's own data (`None`: the element
+    /// is not one).
+    pub form: Option<Box<FormAssociated>>,
+}
+
+/// What a form-associated custom element told its `ElementInternals`, and
+/// what it was told last.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FormAssociated {
+    /// The submission value (`setFormValue()`).
+    pub value: FormValue,
+    /// The validity flags (`setValidity()`), in the order of
+    /// `ValidityStateFlags`.
+    pub validity: [bool; 10],
+    /// The validation message.
+    pub message: String,
+    /// The element the message is shown at, if it is another one.
+    pub anchor: Option<NodeId>,
+    /// The form owner `formAssociatedCallback` was called with last.
+    pub owner: Option<NodeId>,
+    /// The state `formDisabledCallback` was called with last.
+    pub disabled: bool,
+}
+
+/// The submission value of a form-associated custom element.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum FormValue {
+    /// Nothing is submitted.
+    #[default]
+    None,
+    /// One entry, named by the element's `name` attribute.
+    One(FormDatum),
+    /// The entries of a `FormData`.
+    Entries(Vec<(String, FormDatum)>),
+}
+
+/// The value of an entry of a [`FormValue`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FormDatum {
+    /// A string.
+    Text(String),
+    /// A file.
+    File(crate::forms::SelectedFile),
 }
 
 /// Side tables for shadow roots, manual slot assignment and custom element
@@ -891,6 +934,12 @@ impl Dom {
         self.custom_element_info_mut(el).states = states;
     }
 
+    /// The data of the form-associated custom element `el` (`None`: it is
+    /// not one).
+    pub fn form_associated(&self, el: NodeId) -> Option<&FormAssociated> {
+        self.shadow.custom.get(&el)?.form.as_deref()
+    }
+
     /// Whether `el` is defined (`:defined`): its state is "custom" or
     /// "uncustomized".
     pub fn is_defined(&self, el: NodeId) -> bool {
@@ -928,6 +977,7 @@ impl Dom {
                     is_value: is_value.map(Into::into),
                     definition: None,
                     states: Vec::new(),
+                    form: None,
                 },
             );
         }

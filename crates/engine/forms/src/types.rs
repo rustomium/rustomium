@@ -249,6 +249,8 @@ pub enum ControlKind {
     FieldSet,
     /// `<object>`.
     Object,
+    /// A form-associated custom element.
+    Custom,
 }
 
 /// The type of a `<button>`.
@@ -337,17 +339,19 @@ pub fn control_kind(dom: &Dom, el: NodeId) -> Option<ControlKind> {
         "output" => ControlKind::Output,
         "fieldset" => ControlKind::FieldSet,
         "object" => ControlKind::Object,
+        _ if dom.form_associated(el).is_some() => ControlKind::Custom,
         _ => return None,
     })
 }
 
 /// Listed elements (`form.elements`): button, fieldset, input, object,
-/// output, select, textarea.
+/// output, select, textarea, form-associated custom elements.
 pub fn is_listed(dom: &Dom, el: NodeId) -> bool {
     control_kind(dom, el).is_some()
 }
 
-/// Submittable elements: button, input, select, textarea.
+/// Submittable elements: button, input, select, textarea, form-associated
+/// custom elements.
 pub fn is_submittable(dom: &Dom, el: NodeId) -> bool {
     matches!(
         control_kind(dom, el),
@@ -356,11 +360,13 @@ pub fn is_submittable(dom: &Dom, el: NodeId) -> bool {
                 | ControlKind::Button(_)
                 | ControlKind::Select
                 | ControlKind::TextArea
+                | ControlKind::Custom
         )
     )
 }
 
-/// Resettable elements: input, output, select, textarea.
+/// Resettable elements: input, output, select, textarea (form-associated
+/// custom elements reset themselves in their `formResetCallback`).
 pub fn is_resettable(dom: &Dom, el: NodeId) -> bool {
     matches!(
         control_kind(dom, el),
@@ -374,12 +380,13 @@ pub fn is_resettable(dom: &Dom, el: NodeId) -> bool {
 }
 
 /// Labelable elements: button, input (not hidden), meter, output,
-/// progress, select, textarea.
+/// progress, select, textarea, form-associated custom elements.
 pub fn is_labelable(dom: &Dom, el: NodeId) -> bool {
     match html_name(dom, el) {
         Some("button" | "meter" | "output" | "progress" | "select" | "textarea") => true,
         Some("input") => input_type(dom, el) != InputType::Hidden,
-        _ => false,
+        Some(_) => dom.form_associated(el).is_some(),
+        None => false,
     }
 }
 

@@ -62,10 +62,16 @@ pub fn is_disabled(dom: &Dom, el: NodeId) -> bool {
     let Some(name) = html_name(dom, el) else {
         return false;
     };
+    let custom = dom.form_associated(el).is_some();
     match name {
         "option" => crate::value::option_disabled(dom, el),
         "optgroup" => dom.has_attribute(el, "disabled"),
-        "button" | "input" | "select" | "textarea" | "fieldset" => {
+        _ if custom
+            || matches!(
+                name,
+                "button" | "input" | "select" | "textarea" | "fieldset"
+            ) =>
+        {
             if dom.has_attribute(el, "disabled") {
                 return true;
             }
@@ -149,7 +155,7 @@ pub fn will_validate(dom: &Dom, el: NodeId) -> bool {
             !matches!(t, InputType::Hidden | InputType::Reset | InputType::Button)
                 && !(t.readonly_applies() && dom.has_attribute(el, "readonly"))
         }
-        Some(ControlKind::TextArea) => !dom.has_attribute(el, "readonly"),
+        Some(ControlKind::TextArea | ControlKind::Custom) => !dom.has_attribute(el, "readonly"),
         Some(ControlKind::Select) => true,
         Some(ControlKind::Button(b)) => b == crate::types::ButtonType::Submit,
         _ => false,
@@ -170,6 +176,7 @@ pub fn is_focusable(dom: &Dom, el: NodeId) -> bool {
             crate::types::input_type(dom, el) != InputType::Hidden && !is_disabled(dom, el)
         }
         Some("button" | "select" | "textarea") => !is_disabled(dom, el),
+        Some(_) if dom.form_associated(el).is_some() && is_disabled(dom, el) => false,
         Some("a" | "area") => dom.has_attribute(el, "href") || tabindex,
         Some("iframe" | "summary") => true,
         // Media elements with the UA's controls (`<audio controls>`).

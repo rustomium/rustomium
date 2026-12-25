@@ -21,7 +21,9 @@ use std::collections::{HashMap, VecDeque};
 
 use oxide_js::vm::GcMarker;
 use oxide_js::vm::vm::Job;
-use rustomium_dom::{CustomElementState, Namespace, NodeId, is_valid_custom_element_name};
+use rustomium_dom::{
+    CustomElementState, FormDatum, FormValue, Namespace, NodeId, is_valid_custom_element_name,
+};
 
 use crate::Imp;
 use crate::dom::node::{with_dom, with_dom_mut};
@@ -47,6 +49,11 @@ const CONNECTED: usize = 0;
 const DISCONNECTED: usize = 1;
 const ADOPTED: usize = 3;
 const ATTRIBUTE_CHANGED: usize = 4;
+
+/// Indices of [`FORM_CALLBACKS`].
+const FORM_ASSOCIATED: usize = 0;
+const FORM_RESET: usize = 1;
+const FORM_DISABLED: usize = 2;
 
 /// Form-associated callback names.
 const FORM_CALLBACKS: [&str; 4] = [
@@ -121,6 +128,8 @@ pub struct CeState {
     /// `ElementInternals` object keeps its element alive, not the other
     /// way round; ids of freed nodes are dropped as the set grows).
     internals: std::collections::HashSet<NodeId>,
+    /// The form-associated custom elements (not a root either).
+    form_elements: Vec<NodeId>,
     /// Slots with a pending `slotchange` ("signal slots").
     pub(crate) signal_slots: Vec<NodeId>,
     /// A microtask to fire `slotchange` events is queued.
@@ -509,6 +518,7 @@ fn upgrade(vm: &mut Vm, el: NodeId, def: u32) -> JsResult<()> {
         info.definition = Some(def);
         info.state = CustomElementState::Failed;
     });
+    make_form_associated(vm, el, def);
     let attrs: Vec<(String, String, Option<String>)> = with_dom(vm, |d| {
         d.element(el)
             .map(|e| {
@@ -576,19 +586,14 @@ fn upgrade(vm: &mut Vm, el: NodeId, def: u32) -> JsResult<()> {
             let info = d.custom_element_info_mut(el);
             info.definition = None;
             info.state = CustomElementState::Failed;
+            info.form = None;
         });
         return Err(e);
     }
     with_dom_mut(vm, |d| {
         d.set_custom_element_state(el, CustomElementState::Custom)
     });
-    let form = def_value(vm, def, |d| Value::Bool(d.form_associated));
-    if form.to_boolean() {
-        let f = def_value(vm, def, |d| d.form_callbacks[0].clone());
-        if !f.is_undefined() {
-            enqueue_reaction(vm, el, Reaction::Callback(f, vec![Value::Null]));
-        }
-    }
+    sync_forms(vm, |_, e| e == el);
     Ok(())
 }
 
@@ -792,6 +797,7 @@ pub fn html_constructor(
             info.is_value = is_value.map(Into::into);
             el
         });
+        make_form_associated(vm, el, def);
         let w = rt::wrap::wrap_node_with_proto(vm, el, proto);
         return Ok(Value::Object(w));
     }
@@ -959,13 +965,16 @@ pub fn upgrade_parsed(vm: &mut Vm, root: NodeId) {
             .filter(|&x| d.custom_element_state(x) == CustomElementState::Undefined)
             .collect()
     });
-    if candidates.is_empty() {
+    let forms = !env(vm).custom.borrow().form_elements.is_empty();
+    if candidates.is_empty() && !forms {
         return;
     }
     let _ = ce_reactions(vm, |vm| {
         for el in candidates {
             try_upgrade(vm, el);
         }
+        // (The form an element names may have been parsed after it.)
+        sync_forms(vm, |d, e| d.has_attribute(e, "form"));
         Ok(())
     });
 }
@@ -1400,19 +1409,20 @@ impl ElementInternalsMethods for Imp {
         }))
     }
     fn form(vm: &mut Vm, this: ObjRef) -> JsResult<Option<NodeId>> {
-        let el = internals_target(vm, this)?;
-        Ok(with_dom(vm, |d| {
-            d.ancestors(el).find(|&a| d.is_html_element(a, "form"))
-        })
-        .filter(|_| form_associated(vm, el)))
+        let el = form_target(vm, this)?;
+        Ok(with_dom(vm, |d| rustomium_forms::owner::form_owner(d, el)))
     }
     fn will_validate(vm: &mut Vm, this: ObjRef) -> JsResult<bool> {
-        let el = internals_target(vm, this)?;
-        Ok(form_associated(vm, el))
+        let el = form_target(vm, this)?;
+        Ok(with_dom(vm, |d| {
+            rustomium_forms::owner::will_validate(d, el)
+        }))
     }
     fn validation_message(vm: &mut Vm, this: ObjRef) -> JsResult<String> {
-        internals_target(vm, this)?;
-        Ok(String::new())
+        let el = form_target(vm, this)?;
+        Ok(with_dom(vm, |d| {
+            rustomium_forms::validity::validation_message(d, el)
+        }))
     }
     fn states(vm: &mut Vm, this: ObjRef) -> JsResult<ObjRef> {
         // The set lives in the prelude (setlike); it reports its contents
@@ -1425,54 +1435,218 @@ impl ElementInternalsMethods for Imp {
         }
     }
     fn labels(vm: &mut Vm, this: ObjRef) -> JsResult<ObjRef> {
-        internals_target(vm, this)?;
-        let empty = vm.new_array(Vec::new());
-        Ok(empty)
+        let el = form_target(vm, this)?;
+        Ok(crate::dom::forms::labels_of(vm, el))
     }
     fn set_form_value(
         vm: &mut Vm,
         this: ObjRef,
-        _value: Option<String>,
+        value: Option<String>,
         _state: Option<Option<String>>,
     ) -> JsResult<()> {
-        let el = internals_target(vm, this)?;
-        if !form_associated(vm, el) {
-            return Err(rt::dom_exception(
-                vm,
-                "NotSupportedError",
-                "The target element is not a form-associated custom element.",
-            ));
-        }
+        // (The forms prelude replaces this one: files and `FormData`
+        // objects are its own.)
+        let el = form_target(vm, this)?;
+        set_form_value(
+            vm,
+            el,
+            value.map_or(FormValue::None, |v| FormValue::One(FormDatum::Text(v))),
+        );
         Ok(())
     }
     fn set_validity(
         vm: &mut Vm,
         this: ObjRef,
-        _flags: dicts::ValidityStateFlags,
-        _message: Option<String>,
-        _anchor: Option<NodeId>,
+        flags: dicts::ValidityStateFlags,
+        message: Option<String>,
+        anchor: Option<NodeId>,
     ) -> JsResult<()> {
-        let el = internals_target(vm, this)?;
-        if !form_associated(vm, el) {
-            return Err(rt::dom_exception(
-                vm,
-                "NotSupportedError",
-                "The target element is not a form-associated custom element.",
+        let el = form_target(vm, this)?;
+        let validity = [
+            flags.value_missing,
+            flags.type_mismatch,
+            flags.pattern_mismatch,
+            flags.too_long,
+            flags.too_short,
+            flags.range_underflow,
+            flags.range_overflow,
+            flags.step_mismatch,
+            flags.bad_input,
+            flags.custom_error,
+        ];
+        let invalid = validity.contains(&true);
+        let message = message.unwrap_or_default();
+        if invalid && message.is_empty() {
+            return Err(vm.type_error(
+                "Failed to execute 'setValidity' on 'ElementInternals': The second argument should not be empty if one or more flags in the first argument are true.",
             ));
         }
+        if let Some(a) = anchor
+            && !with_dom(vm, |d| d.shadow_including_descendants(el).contains(&a))
+        {
+            return Err(rt::dom_exception(
+                vm,
+                "NotFoundError",
+                "The anchor element should be a shadow-including inclusive descendant of the target element.",
+            ));
+        }
+        with_dom_mut(vm, |d| {
+            if let Some(f) = &mut d.custom_element_info_mut(el).form {
+                f.validity = validity;
+                f.message = if invalid { message } else { String::new() };
+                f.anchor = anchor.filter(|_| invalid);
+            }
+        });
         Ok(())
     }
     fn check_validity(vm: &mut Vm, this: ObjRef) -> JsResult<bool> {
-        internals_target(vm, this)?;
-        Ok(true)
+        let el = form_target(vm, this)?;
+        crate::dom::forms::check_validity(vm, el)
     }
     fn report_validity(vm: &mut Vm, this: ObjRef) -> JsResult<bool> {
-        internals_target(vm, this)?;
-        Ok(true)
+        let el = form_target(vm, this)?;
+        crate::dom::forms::report_validity(vm, el)
     }
 }
 
-fn form_associated(vm: &Vm, el: NodeId) -> bool {
-    element_definition(vm, el)
-        .is_some_and(|d| env(vm).custom.borrow().defs[d as usize].form_associated)
+// ----------------------------------------------------------------------
+// Form-associated custom elements
+// ----------------------------------------------------------------------
+
+/// The element of `this`, which must be form-associated.
+fn form_target(vm: &mut Vm, this: ObjRef) -> JsResult<NodeId> {
+    let el = internals_target(vm, this)?;
+    if with_dom(vm, |d| d.form_associated(el).is_some()) {
+        return Ok(el);
+    }
+    Err(rt::dom_exception(
+        vm,
+        "NotSupportedError",
+        "The target element is not a form-associated custom element.",
+    ))
+}
+
+/// `N.internalsElement(internals)`: the form-associated element of
+/// `internals`.
+pub(crate) fn n_internals_element(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let Value::Object(this) = c.arg(0) else {
+        return Err(vm.type_error("Illegal invocation"));
+    };
+    let el = form_target(vm, this)?;
+    Ok(crate::wrap(vm, el))
+}
+
+/// Sets the submission value of `el`.
+pub(crate) fn set_form_value(vm: &mut Vm, el: NodeId, value: FormValue) {
+    with_dom_mut(vm, |d| {
+        if let Some(f) = &mut d.custom_element_info_mut(el).form {
+            f.value = value;
+        }
+    });
+}
+
+/// Makes `el` the form-associated custom element its definition `def`
+/// says it is.
+fn make_form_associated(vm: &mut Vm, el: NodeId, def: u32) {
+    let env = env(vm);
+    {
+        let mut st = env.custom.borrow_mut();
+        let d = &st.defs[def as usize];
+        // (Only autonomous custom elements can be.)
+        if !d.form_associated || d.name != d.local_name {
+            return;
+        }
+        st.form_elements.push(el);
+        if st.form_elements.len() >= 256 && st.form_elements.len().is_power_of_two() {
+            let dom = env.dom.borrow();
+            st.form_elements.retain(|n| dom.contains(*n));
+        }
+    }
+    with_dom_mut(vm, |d| {
+        d.custom_element_info_mut(el).form = Some(Default::default())
+    });
+}
+
+/// `nodes` (with their descendants) were inserted or removed: tells the
+/// form-associated custom elements whose form owner or disabled state is
+/// another one now.
+pub fn forms_changed(vm: &mut Vm, nodes: &[NodeId]) {
+    sync_forms(vm, |d, el| {
+        d.has_attribute(el, "form")
+            || nodes.contains(&el)
+            || d.ancestors(el).any(|a| nodes.contains(&a))
+            // (Another first legend of a disabled fieldset.)
+            || nodes
+                .iter()
+                .any(|&n| d.contains(n) && d.is_html_element(n, "legend"))
+    });
+}
+
+/// The attribute `local` of `el` changed (see [`forms_changed`]).
+pub fn form_attribute_changed(vm: &mut Vm, el: NodeId, local: &str) {
+    match local {
+        "id" => sync_forms(vm, |d, e| d.has_attribute(e, "form")),
+        "form" => sync_forms(vm, |_, e| e == el),
+        "disabled" => sync_forms(vm, |d, e| e == el || d.ancestors(e).any(|a| a == el)),
+        _ => {}
+    }
+}
+
+/// Calls `formAssociatedCallback` and `formDisabledCallback` of the
+/// form-associated custom elements `affected` picks, where something
+/// changed since they were called last.
+fn sync_forms(vm: &mut Vm, affected: impl Fn(&rustomium_dom::Dom, NodeId) -> bool) {
+    let env = env(vm);
+    if env.custom.borrow().form_elements.is_empty() {
+        return;
+    }
+    let els = env.custom.borrow().form_elements.clone();
+    for el in els {
+        let change = with_dom(vm, |d| {
+            if !d.contains(el)
+                || d.custom_element_state(el) != CustomElementState::Custom
+                || !affected(d, el)
+            {
+                return None;
+            }
+            let old = d.form_associated(el)?;
+            let owner = rustomium_forms::owner::form_owner(d, el);
+            let disabled = rustomium_forms::owner::is_disabled(d, el);
+            let changed = (old.owner != owner, old.disabled != disabled);
+            (changed.0 || changed.1).then_some((changed, owner, disabled))
+        });
+        let Some(((owner_changed, disabled_changed), owner, disabled)) = change else {
+            continue;
+        };
+        with_dom_mut(vm, |d| {
+            if let Some(f) = &mut d.custom_element_info_mut(el).form {
+                f.owner = owner;
+                f.disabled = disabled;
+            }
+        });
+        if owner_changed {
+            let form = owner.map_or(Value::Null, |f| crate::wrap(vm, f));
+            enqueue_form_callback(vm, el, FORM_ASSOCIATED, vec![form]);
+        }
+        if disabled_changed {
+            enqueue_form_callback(vm, el, FORM_DISABLED, vec![Value::Bool(disabled)]);
+        }
+    }
+}
+
+/// `formResetCallback` of `el`, whose form was reset.
+pub(crate) fn form_reset(vm: &mut Vm, el: NodeId) {
+    if state_of(vm, el) == CustomElementState::Custom {
+        enqueue_form_callback(vm, el, FORM_RESET, Vec::new());
+    }
+}
+
+fn enqueue_form_callback(vm: &mut Vm, el: NodeId, index: usize, args: Vec<Value>) {
+    let Some(def) = element_definition(vm, el) else {
+        return;
+    };
+    let f = def_value(vm, def, |d| d.form_callbacks[index].clone());
+    if !f.is_undefined() {
+        enqueue_reaction(vm, el, Reaction::Callback(f, args));
+    }
 }

@@ -10,7 +10,7 @@
 use std::sync::Arc;
 
 use encoding_rs::{Encoding, UTF_8};
-use rustomium_dom::{Dom, NodeId};
+use rustomium_dom::{Dom, FormDatum, FormValue, NodeId};
 use rustomium_url::Url;
 
 use crate::owner;
@@ -92,6 +92,25 @@ pub fn entry_list_with_charset(
             continue;
         }
         let kind = control_kind(dom, el);
+        // https://html.spec.whatwg.org/multipage/custom-elements.html#face-entry-construction
+        if let Some(form) = dom.form_associated(el) {
+            let mut push = |name: &str, v: &FormDatum| {
+                out.push(match v {
+                    FormDatum::Text(s) => Entry::new(name, s.as_str()),
+                    FormDatum::File(f) => Entry::file(name, &f.name, &f.mime, f.data.clone()),
+                });
+            };
+            match &form.value {
+                FormValue::None => {}
+                FormValue::One(v) => {
+                    if let Some(name) = dom.get_attribute(el, "name").filter(|n| !n.is_empty()) {
+                        push(name, v);
+                    }
+                }
+                FormValue::Entries(list) => list.iter().for_each(|(n, v)| push(n, v)),
+            }
+            continue;
+        }
         let is_button = matches!(
             kind,
             Some(ControlKind::Button(_))

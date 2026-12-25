@@ -58,6 +58,30 @@
       },
     });
   }
+  // (N.internalsElement throws unless the element is form-associated.)
+  if (G.ElementInternals) {
+    def(ElementInternals.prototype, 'validity', {
+      get() {
+        const el = N.internalsElement(this);
+        let s = states.get(el);
+        if (!s) states.set(el, s = new ValidityState(TOKEN, el));
+        return s;
+      },
+    });
+    def(ElementInternals.prototype, 'setFormValue', {
+      writable: true,
+      value: function setFormValue(value) {
+        if (arguments.length < 1) throw new TypeError("Failed to execute 'setFormValue' on 'ElementInternals': 1 argument required, but only 0 present.");
+        // (The second argument, the state, is for formStateRestoreCallback:
+        // form state is not restored here.)
+        const isFile = (v) => typeof G.File === 'function' && v instanceof G.File;
+        const list = value == null ? null : value instanceof FormData ? data.get(value)
+          : [['', isFile(value) ? value : str(value).toWellFormed()]];
+        const el = N.internalsElement(this);
+        N.setFormValue(el, list && flatten(list), !(value instanceof FormData));
+      },
+    });
+  }
 
   // ------------------------------------------------------------ select.remove
 
@@ -223,6 +247,20 @@
     if (argc >= 3) throw new TypeError("Failed to execute 'append' on 'FormData': parameter 2 is not of type 'Blob'.");
     return str(value);
   };
+  // Entries as the natives take them: `[name, value, …]`, files as
+  // `[filename, type, ArrayBuffer]`.
+  const flatten = (list) => {
+    const flat = [];
+    for (const [k, v] of list) {
+      if (typeof v === 'string') {
+        flat.push(k, v);
+      } else {
+        const r = G.__rustomiumFormDataBody(v);
+        flat.push(k, [v.name, v.type, r ? r[1] : new ArrayBuffer(0)]);
+      }
+    }
+    return flat;
+  };
   // Forms whose entry list is being constructed (the "constructing entry
   // list" flag): `new FormData(form)` from a `formdata` listener throws and
   // a submission from one does nothing.
@@ -383,17 +421,7 @@
   // ArrayBuffer]`); `null` when the form is constructing its entry list.
   N.setHook('submissionEntries', function (form, submitter, charset) {
     const list = constructEntryList(form, submitter || null, charset);
-    if (list === null) return null;
-    const flat = [];
-    for (const [k, v] of list) {
-      if (typeof v === 'string') {
-        flat.push(k, v);
-      } else {
-        const r = G.__rustomiumFormDataBody(v);
-        flat.push(k, [v.name, v.type, r ? r[1] : new ArrayBuffer(0)]);
-      }
-    }
-    return flat;
+    return list && flatten(list);
   });
 
   // https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#multipart-form-data

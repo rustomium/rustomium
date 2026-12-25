@@ -255,3 +255,61 @@ fn font_faces_check_their_descriptors() {
     );
 }
 
+#[test]
+fn form_associated_custom_elements_take_part_in_forms() {
+    let out = run(
+        "<form id=f><fieldset id=fs><label for=x>l</label><x-field id=x name=a></x-field></fieldset></form><form id=g></form>",
+        "const calls = [];
+         class XField extends HTMLElement {
+           static formAssociated = true;
+           constructor() { super(); this.i = this.attachInternals(); }
+           connectedCallback() { calls.push('connected'); }
+           formAssociatedCallback(f) { calls.push('form ' + (f && f.id)); }
+           formDisabledCallback(d) { calls.push('disabled ' + d); }
+           formResetCallback() { calls.push('reset'); this.i.setFormValue('0'); }
+         }
+         customElements.define('x-field', XField);
+         const flush = () => log(calls.splice(0).join(', '));
+         flush();
+         const entries = () => JSON.stringify([...new FormData(f)]);
+         log(entries(), f.elements.length, x.i.form === f, x.i.labels.length, fs.elements[0] === x);
+         x.i.setFormValue('1'); log(entries());
+         const d = new FormData(); d.append('p', 'q'); d.append('r', new File(['abc'], 'n.txt'));
+         x.i.setFormValue(d);
+         log([...new FormData(f)].map(([k, v]) => k + '=' + (v.name ? v.name + ':' + v.size : v)).join('&'));
+         x.i.setFormValue(null); log(entries());
+         f.reset(); flush(); log(entries());
+         x.i.setValidity({ valueMissing: true }, 'Say something', x);
+         log(f.checkValidity(), x.i.validity.valueMissing, x.i.validity.valid, x.i.validationMessage, x.matches(':invalid'));
+         log(thrown(() => x.i.setValidity({ badInput: true })), thrown(() => x.i.setValidity({ badInput: true }, 'm', f)));
+         fs.disabled = true; flush();
+         log(x.i.willValidate, x.matches(':disabled'), f.checkValidity(), entries());
+         fs.disabled = false; x.i.setValidity({}); log(f.checkValidity()); calls.length = 0;
+         x.setAttribute('form', 'g'); flush();
+         x.remove(); flush();
+         class XPlain extends HTMLElement { constructor() { super(); this.i = this.attachInternals(); } }
+         customElements.define('x-plain', XPlain);
+         log(thrown(() => new XPlain().i.setFormValue('')), thrown(() => new XPlain().i.validity));",
+    );
+    assert_eq!(
+        out,
+        [
+            "connected, form f",
+            "[] 2 true 1 true",
+            "[[\"a\",\"1\"]]",
+            "p=q&r=n.txt:3",
+            "[]",
+            "reset",
+            "[[\"a\",\"0\"]]",
+            "false true false Say something true",
+            "TypeError NotFoundError",
+            "disabled true",
+            "false true true []",
+            "true",
+            "form g",
+            "form null",
+            "NotSupportedError NotSupportedError",
+        ]
+    );
+}
+

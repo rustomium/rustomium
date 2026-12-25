@@ -108,6 +108,7 @@ fn notify_changed(vm: &mut Vm, el: NodeId, local: &str, ns: &Option<Namespace>, 
     mo::queue_attribute_record(vm, el, local, ns_str(ns).as_deref(), old);
     crate::dom::custom_elements::attribute_changed(vm, el, local, ns.as_ref(), old);
     if ns.is_none() {
+        crate::dom::custom_elements::form_attribute_changed(vm, el, local);
         crate::aria::attribute_changed(el, local);
         crate::dom::shadow::attribute_changed(vm, el, local);
         crate::frames::frame_attribute_changed(vm, el, local);

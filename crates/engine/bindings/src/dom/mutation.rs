@@ -26,6 +26,7 @@ fn nodes_of(vm: &Vm, node: NodeId) -> Vec<NodeId> {
 fn shadow_and_custom_after_insert(vm: &mut Vm, parent: NodeId, nodes: &[NodeId]) {
     crate::dom::shadow::children_changed(vm, parent, nodes, &[]);
     crate::dom::custom_elements::after_insert(vm, nodes);
+    crate::dom::custom_elements::forms_changed(vm, nodes);
 }
 
 /// Adoption steps for nodes moved into `parent`'s document.
@@ -328,6 +329,8 @@ pub fn replace(vm: &mut Vm, node: NodeId, child: NodeId, parent: NodeId) -> JsRe
     mo::queue_tree_record(vm, parent, &nodes, &removed, prev, next);
     crate::dom::shadow::children_changed(vm, parent, &nodes, &removed);
     crate::dom::custom_elements::after_insert(vm, &nodes);
+    crate::dom::custom_elements::forms_changed(vm, &nodes);
+    crate::dom::custom_elements::forms_changed(vm, &[child]);
     let _ = after_insert(vm, &nodes);
     Ok(child)
 }
@@ -348,6 +351,7 @@ pub fn remove(vm: &mut Vm, node: NodeId) {
         crate::frames::disconnect_frames(vm);
         crate::media::connected_changed(vm);
     }
+    crate::dom::custom_elements::forms_changed(vm, &[node]);
 }
 
 /// "Replace all" children of `parent` with `node` (or nothing).
@@ -384,6 +388,8 @@ pub fn replace_all(vm: &mut Vm, node: Option<NodeId>, parent: NodeId, removed: V
     }
     crate::dom::shadow::children_changed(vm, parent, &added, &removed);
     crate::dom::custom_elements::after_insert(vm, &added);
+    crate::dom::custom_elements::forms_changed(vm, &removed);
+    crate::dom::custom_elements::forms_changed(vm, &added);
     let _ = after_insert(vm, &added);
 }
 

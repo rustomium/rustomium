@@ -1104,7 +1104,8 @@ impl<'a> MatchingContext<'a> {
         if !matches!(
             name,
             "button" | "input" | "select" | "textarea" | "optgroup" | "option" | "fieldset"
-        ) {
+        ) && self.dom.form_associated(el).is_none()
+        {
             return None;
         }
         if e.attribute_ns(None, "disabled").is_some() {

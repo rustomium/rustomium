@@ -90,7 +90,7 @@ fn form_of(vm: &Vm, el: NodeId) -> Option<NodeId> {
     dom_r(vm, |d| owner::form_owner(d, el))
 }
 
-fn labels_of(vm: &mut Vm, el: NodeId) -> ObjRef {
+pub(crate) fn labels_of(vm: &mut Vm, el: NodeId) -> ObjRef {
     let l = dom_r(vm, |d| owner::labels(d, el));
     collections::new_node_list(vm, ListKind::Static(l))
 }
@@ -387,7 +387,12 @@ fn report_to_user(vm: &mut Vm, el: NodeId) -> JsResult<()> {
     crate::view::call_hook(vm, "focusAt", &[w])?;
     let msg = validation_message(vm, el);
     if let Some(h) = crate::view::host_of(vm) {
-        h.report_validity(el, &msg);
+        // (A form-associated custom element can name another one.)
+        let at = dom_r(vm, |d| {
+            let anchor = d.form_associated(el)?.anchor?;
+            (d.contains(anchor) && d.is_connected(anchor)).then_some(anchor)
+        });
+        h.report_validity(at.unwrap_or(el), &msg);
     }
     Ok(())
 }
@@ -531,6 +536,12 @@ fn submission_entries(
             })));
         }
     };
+    Ok(Some(read_entries(vm, list)?))
+}
+
+/// The entries of the flat array `list` (`[name, value, …]`, files as
+/// `[filename, type, ArrayBuffer]`).
+fn read_entries(vm: &mut Vm, list: ObjRef) -> JsResult<Vec<submit::Entry>> {
     use oxide_js::vm::PropertyKey;
     let this = Value::Object(list);
     let len = vm.get(list, &PropertyKey::from_static("length"), &this)?;
@@ -567,7 +578,7 @@ fn submission_entries(
         };
         entries.push(entry);
     }
-    Ok(Some(entries))
+    Ok(entries)
 }
 
 /// The frame a form submission navigates (its `target` names a frame, or
@@ -673,6 +684,9 @@ pub fn reset_form(vm: &mut Vm, form: NodeId) -> JsResult<()> {
     let w = rt::wrap_node(vm, form);
     if crate::dom::events::fire_event(vm, w, "reset", true, true)? {
         dom_w(vm, |d| value::reset_form(d, form));
+        for el in dom_r(vm, |d| owner::listed_elements(d, form)) {
+            crate::dom::custom_elements::form_reset(vm, el);
+        }
     }
     Ok(())
 }
@@ -2297,6 +2311,44 @@ fn n_form_entries(vm: &mut Vm, c: &oxide_js::vm::CallCtx<'_>) -> JsResult<Value>
     Ok(Value::Object(vm.new_array(flat)))
 }
 
+/// `N.setFormValue(el, entries, one)`: the submission value of the
+/// form-associated custom element `el`: nothing (`entries` is `null`), the
+/// value of the only entry (`one`), or the entries.
+fn n_set_form_value(vm: &mut Vm, c: &oxide_js::vm::CallCtx<'_>) -> JsResult<Value> {
+    use rustomium_dom::{FormDatum, FormValue, forms::SelectedFile};
+    let Some(el) = node_arg(vm, &c.arg(0)) else {
+        return Ok(Value::Undefined);
+    };
+    let mut entries = match c.arg(1) {
+        Value::Object(list) => read_entries(vm, list)?,
+        _ => Vec::new(),
+    }
+    .into_iter()
+    .map(|e| {
+        let datum = match e.file {
+            Some(f) => FormDatum::File(SelectedFile {
+                name: e.value,
+                mime: f.mime,
+                data: f.data,
+                ..SelectedFile::default()
+            }),
+            None => FormDatum::Text(e.value),
+        };
+        (e.name, datum)
+    });
+    let value = if !c.arg(1).is_object() {
+        FormValue::None
+    } else if c.arg(2).to_boolean() {
+        entries
+            .next()
+            .map_or(FormValue::None, |(_, v)| FormValue::One(v))
+    } else {
+        FormValue::Entries(entries.collect())
+    };
+    crate::dom::custom_elements::set_form_value(vm, el, value);
+    Ok(Value::Undefined)
+}
+
 /// `N.isForm(v)`.
 fn n_is_form(vm: &mut Vm, c: &oxide_js::vm::CallCtx<'_>) -> JsResult<Value> {
     let r =
@@ -2453,6 +2505,12 @@ const NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
     ("formEntries", 3, n_form_entries),
     ("isForm", 1, n_is_form),
     ("isSubmitButton", 1, n_is_submit_button),
+    (
+        "internalsElement",
+        1,
+        crate::dom::custom_elements::n_internals_element,
+    ),
+    ("setFormValue", 3, n_set_form_value),
     ("multipart", 1, n_multipart),
     ("trusted", 1, crate::view::n_trusted),
     ("dispatch", 2, crate::view::n_dispatch),

@@ -106,6 +106,21 @@ fn placeholder_option(dom: &Dom, select: NodeId) -> Option<NodeId> {
 
 /// The validity flags of `el`.
 pub fn validity(dom: &Dom, el: NodeId) -> Validity {
+    if let Some(form) = dom.form_associated(el) {
+        let f = form.validity;
+        return Validity {
+            value_missing: f[0],
+            type_mismatch: f[1],
+            pattern_mismatch: f[2],
+            too_long: f[3],
+            too_short: f[4],
+            range_underflow: f[5],
+            range_overflow: f[6],
+            step_mismatch: f[7],
+            bad_input: f[8],
+            custom_error: f[9],
+        };
+    }
     let mut v = Validity {
         custom_error: dom
             .control_state(el)
@@ -235,8 +250,12 @@ pub fn container_invalid(dom: &Dom, container: NodeId) -> bool {
         .any(|e| crate::types::is_submittable(dom, e) && !is_valid(dom, e))
 }
 
-/// `validationMessage`: empty when the element is valid or not a candidate.
+/// `validationMessage`: empty when the element is valid or not a candidate
+/// (a form-associated custom element's is what it set).
 pub fn validation_message(dom: &Dom, el: NodeId) -> String {
+    if let Some(form) = dom.form_associated(el) {
+        return form.message.clone();
+    }
     if !will_validate(dom, el) {
         return String::new();
     }
