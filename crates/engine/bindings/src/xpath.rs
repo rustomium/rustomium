@@ -2,6 +2,7 @@
 //! `XPathResult` (`xpath.js`, over [`rustomium_dom::xpath`]).
 
 use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use oxide_js::vm::{CallCtx, JsResult, PropertyKey, Value, Vm};
@@ -47,13 +48,10 @@ fn parse(text: &str, spaces: Vec<String>) -> Result<Rc<Expression>, xpath::Error
     if let Some(e) = cached {
         return Ok(e);
     }
+    let pairs = spaces.as_chunks::<2>().0;
+    let namespaces: HashMap<&str, &str> = pairs.iter().map(|[p, url]| (&**p, &**url)).collect();
     let e = Rc::new(Expression::parse(text, &mut |p| {
-        spaces
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .find(|s| s[0] == p)
-            .map(|s| s[1].clone())
+        namespaces.get(p).map(|&url| url.to_owned())
     })?);
     CACHE.with_borrow_mut(|c| {
         if c.len() == CACHED {
@@ -68,17 +66,17 @@ fn parse(text: &str, spaces: Vec<String>) -> Result<Rc<Expression>, xpath::Error
 /// `null` if it is not a valid expression.
 fn n_prefixes(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     let text = vm.to_string(&c.arg(0))?.to_rust_string();
-    let mut found: Vec<String> = Vec::new();
+    let mut seen = HashSet::new();
+    let mut found = Vec::new();
     let parsed = Expression::parse(&text, &mut |p| {
-        if !found.iter().any(|f| f == p) {
-            found.push(p.to_owned());
+        if seen.insert(p.to_owned()) {
+            found.push(Value::str(p));
         }
         Some(String::new())
     });
     if parsed.is_err() {
         return Ok(Value::Null);
     }
-    let found = found.iter().map(|p| Value::str(p)).collect();
     Ok(Value::Object(vm.new_array(found)))
 }
 

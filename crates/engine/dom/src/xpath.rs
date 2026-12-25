@@ -411,15 +411,39 @@ fn tokenize(text: &str) -> Result<Vec<Token>, Error> {
 // ---------------------------------------------------------------- parser
 
 struct Parser<'a> {
-    tokens: std::iter::Peekable<std::vec::IntoIter<Token>>,
+    tokens: Vec<Token>,
+    /// The index of the next token (those before it are taken).
+    at: usize,
     resolve: &'a mut dyn FnMut(&str) -> Option<String>,
     depth: usize,
 }
 
 impl Parser<'_> {
+    fn peek(&self) -> Option<&Token> {
+        self.tokens.get(self.at)
+    }
+
+    /// The token after the next one.
+    fn peek_second(&self) -> Option<&Token> {
+        self.tokens.get(self.at + 1)
+    }
+
+    fn next(&mut self) -> Option<Token> {
+        let t = self.tokens.get_mut(self.at)?;
+        self.at += 1;
+        Some(std::mem::replace(t, Token::Star))
+    }
+
+    fn next_if(&mut self, f: impl FnOnce(&Token) -> bool) -> Option<Token> {
+        if self.peek().is_some_and(f) {
+            self.next()
+        } else {
+            None
+        }
+    }
+
     fn eat(&mut self, p: &str) -> bool {
-        self.tokens
-            .next_if(|t| matches!(t, Token::Punctuation(q) if *q == p))
+        self.next_if(|t| matches!(t, Token::Punctuation(q) if *q == p))
             .is_some()
     }
 
@@ -468,9 +492,8 @@ impl Parser<'_> {
         let mut left = self.binary(level + 1)?;
         // (A long chain would nest as deep.)
         let mut length = 0;
-        while let Some(Token::Operator(op)) = self
-            .tokens
-            .next_if(|t| matches!(t, Token::Operator(op) if ops.contains(op)))
+        while let Some(Token::Operator(op)) =
+            self.next_if(|t| matches!(t, Token::Operator(op) if ops.contains(op)))
         {
             length += 1;
             if length > 4 * MAX_DEPTH {
@@ -484,16 +507,12 @@ impl Parser<'_> {
 
     fn unary(&mut self) -> Result<Expr, Error> {
         let mut minus = 0;
-        while self.tokens.next_if_eq(&Token::Operator(Op::Sub)).is_some() {
+        while self.next_if(|t| *t == Token::Operator(Op::Sub)).is_some() {
             minus += 1;
         }
         let mut e = self.path()?;
         let mut length = 0;
-        while self
-            .tokens
-            .next_if_eq(&Token::Operator(Op::Union))
-            .is_some()
-        {
+        while self.next_if(|t| *t == Token::Operator(Op::Union)).is_some() {
             length += 1;
             if length > 4 * MAX_DEPTH {
                 return Err(Error::Syntax);
@@ -520,16 +539,16 @@ impl Parser<'_> {
 
     fn path(&mut self) -> Result<Expr, Error> {
         let mut steps = Vec::new();
-        let start = match self.tokens.peek() {
+        let start = match self.peek() {
             Some(Token::Punctuation("/")) => {
-                self.tokens.next();
+                self.next();
                 if !self.at_step() {
                     return Ok(Expr::Path(Start::Root, steps));
                 }
                 Start::Root
             }
             Some(Token::Punctuation("//")) => {
-                self.tokens.next();
+                self.next();
                 steps.push(DESCENDANTS);
                 Start::Root
             }
@@ -544,9 +563,7 @@ impl Parser<'_> {
                     name.as_str(),
                     "comment" | "text" | "processing-instruction" | "node"
                 );
-                let mut ahead = self.tokens.clone();
-                ahead.next();
-                if ahead.peek() == Some(&Token::Punctuation("(")) && !node_type {
+                if self.peek_second() == Some(&Token::Punctuation("(")) && !node_type {
                     match self.filter()? {
                         Ok(start) => start,
                         Err(e) => return Ok(e),
@@ -574,7 +591,7 @@ impl Parser<'_> {
     /// A primary expression: with predicates or steps after it, the start
     /// of a path; else itself (`Err`).
     fn filter(&mut self) -> Result<Result<Start, Expr>, Error> {
-        let e = match self.tokens.next() {
+        let e = match self.next() {
             Some(Token::Number(n)) => Expr::Number(n),
             Some(Token::Literal(s)) => Expr::Literal(s),
             Some(Token::Punctuation("(")) => {
@@ -603,7 +620,7 @@ impl Parser<'_> {
             _ => return Err(Error::Syntax),
         };
         let predicates = self.predicates()?;
-        let goes_on = matches!(self.tokens.peek(), Some(Token::Punctuation("/" | "//")));
+        let goes_on = matches!(self.peek(), Some(Token::Punctuation("/" | "//")));
         Ok(if predicates.is_empty() && !goes_on {
             Err(e)
         } else {
@@ -613,7 +630,7 @@ impl Parser<'_> {
 
     fn at_step(&mut self) -> bool {
         matches!(
-            self.tokens.peek(),
+            self.peek(),
             Some(
                 Token::Punctuation("." | ".." | "@")
                     | Token::Star
@@ -637,17 +654,14 @@ impl Parser<'_> {
         let mut axis = Axis::Child;
         if self.eat("@") {
             axis = Axis::Attribute;
-        } else if let Some(Token::Name(None, name)) = self.tokens.peek() {
-            let name = name.clone();
-            let mut ahead = self.tokens.clone();
-            ahead.next();
-            if ahead.peek() == Some(&Token::Punctuation("::")) {
-                axis = Axis::from_name(&name).ok_or(Error::Syntax)?;
-                self.tokens.next();
-                self.tokens.next();
-            }
+        } else if let Some(Token::Name(None, name)) = self.peek()
+            && self.peek_second() == Some(&Token::Punctuation("::"))
+        {
+            axis = Axis::from_name(name).ok_or(Error::Syntax)?;
+            self.next();
+            self.next();
         }
-        let test = match self.tokens.next() {
+        let test = match self.next() {
             Some(Token::Star) => NodeTest::Any(None),
             Some(Token::PrefixStar(p)) => NodeTest::Any(Some(self.namespace(&p)?)),
             Some(Token::Name(None, name)) if self.eat("(") => {
@@ -656,7 +670,7 @@ impl Parser<'_> {
                     "text" => NodeTest::Text,
                     "comment" => NodeTest::Comment,
                     "processing-instruction" => {
-                        let target = self.tokens.next_if(|t| matches!(t, Token::Literal(_)));
+                        let target = self.next_if(|t| matches!(t, Token::Literal(_)));
                         NodeTest::Instruction(match target {
                             Some(Token::Literal(s)) => Some(s),
                             _ => None,
@@ -713,12 +727,13 @@ impl Expression {
         resolve: &mut dyn FnMut(&str) -> Option<String>,
     ) -> Result<Expression, Error> {
         let mut p = Parser {
-            tokens: tokenize(text)?.into_iter().peekable(),
+            tokens: tokenize(text)?,
+            at: 0,
             resolve,
             depth: 0,
         };
         let e = p.expr()?;
-        if p.tokens.next().is_some() {
+        if p.next().is_some() {
             return Err(Error::Syntax);
         }
         Ok(Expression(e))
@@ -1555,5 +1570,18 @@ mod tests {
         assert_eq!(eval(&deep), Err(Error::Syntax));
         let long = vec!["1"; 100_000].join("+");
         assert_eq!(eval(&long), Err(Error::Syntax));
+    }
+
+    // (Looking a token ahead costs the same wherever it is: this takes
+    // minutes if it does not.)
+    #[test]
+    fn long_argument_lists() {
+        let names = vec!["title"; 50_000].join(",");
+        assert_eq!(
+            eval(&format!("concat({names})")),
+            Ok(Value::String(String::new()))
+        );
+        let steps = vec!["self::node()"; 50_000].join("/");
+        assert_eq!(eval(&steps).map(|v| boolean(&v)), Ok(true));
     }
 }
