@@ -37,6 +37,7 @@ pub mod shadow;
 pub mod testing;
 pub mod toplayer;
 mod xml;
+pub mod xpath;
 
 #[cfg(test)]
 mod tests;

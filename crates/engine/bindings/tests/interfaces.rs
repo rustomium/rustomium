@@ -129,3 +129,38 @@ fn the_svg_prelude_replaces_its_stubs() {
     assert_eq!(out, ["true true"]);
 }
 
+#[test]
+fn xpath_expressions_are_evaluated() {
+    let out = run(
+        "<ul id=u class='a b'><li>one</li><li class=x>two</li><li>3</li></ul><p>text <b>bold</b></p>",
+        "const all = (e, t = 7, c = document) => document.evaluate(e, c, null, t, null);
+         const s = all('//li');
+         log(s.snapshotLength, s.snapshotItem(1).textContent, s.snapshotItem(9));
+         log(all('//li[contains(concat(\" \", @class, \" \"), \" x \")]', 9).singleNodeValue.textContent);
+         log(all('count(//li)', 1).numberValue, all('string(//b)', 2).stringValue, all('//li = \"two\"', 3).booleanValue);
+         log(all('sum(//li[3]) * 2 - 1', 0).numberValue, all('//li[last()]/preceding-sibling::li[1]', 9).singleNodeValue.className);
+         const i = all('.//li', 4, document.getElementById('u'));
+         log(i.iterateNext().textContent, i.invalidIteratorState);
+         document.getElementById('u').append('x');
+         log(i.invalidIteratorState, thrown(() => i.iterateNext()), thrown(() => i.snapshotLength));
+         log(thrown(() => all('//li[')), thrown(() => all('//x:li')), thrown(() => all('1', 8)));
+         const e = new XPathEvaluator().createExpression('../@id');
+         log(e.evaluate(document.querySelector('li'), 2).stringValue, all('id(\"u\")/@class', 2).stringValue);
+         log(all('//text()[normalize-space()=\"text\"]/..', 9).singleNodeValue.localName);",
+    );
+    assert_eq!(
+        out,
+        [
+            "3 two ",
+            "two",
+            "3 bold true",
+            "5 x",
+            "one false",
+            "true InvalidStateError TypeError",
+            "SyntaxError NamespaceError TypeError",
+            "u a b",
+            "p",
+        ]
+    );
+}
+

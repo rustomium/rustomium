@@ -89,6 +89,7 @@ pub mod webgl;
 pub mod webrtc;
 pub mod websocket;
 pub mod workers;
+mod xpath;
 
 use std::rc::Rc;
 

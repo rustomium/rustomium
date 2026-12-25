@@ -76,6 +76,8 @@ pub enum Lazy {
     Observable,
     /// `geometry.js` (window and worker realms).
     Geometry,
+    /// `xpath.js` (window realms).
+    XPath,
 }
 
 impl Lazy {
@@ -105,6 +107,7 @@ impl Lazy {
             Lazy::Desktop => "desktop",
             Lazy::Observable => "observable",
             Lazy::Geometry => "geometry",
+            Lazy::XPath => "xpath",
         }
     }
 
@@ -144,6 +147,7 @@ impl Lazy {
             "desktop" => Lazy::Desktop,
             "observable" => Lazy::Observable,
             "geometry" => Lazy::Geometry,
+            "xpath" => Lazy::XPath,
             _ => return None,
         })
     }
@@ -184,6 +188,7 @@ impl Lazy {
             Lazy::Desktop => crate::desktop::GLOBALS,
             Lazy::Observable => &["Subscriber", "Observable"],
             Lazy::Geometry => crate::geometry::GLOBALS,
+            Lazy::XPath => crate::xpath::GLOBALS,
         }
     }
 
@@ -211,6 +216,7 @@ impl Lazy {
             Lazy::TypedOm => TYPED_OM_MEMBERS,
             Lazy::Speech | Lazy::Desktop | Lazy::Geometry => &[],
             Lazy::Observable => OBSERVABLE_MEMBERS,
+            Lazy::XPath => XPATH_MEMBERS,
         }
     }
 
@@ -256,6 +262,7 @@ impl Lazy {
             Lazy::Desktop => crate::desktop::install_desktop_prelude(vm),
             Lazy::Observable => crate::observable::install_observable_prelude(vm),
             Lazy::Geometry => crate::geometry::install_geometry_prelude(vm),
+            Lazy::XPath => crate::xpath::install_xpath_prelude(vm),
             Lazy::WebCodecs => crate::webcodecs::install_webcodecs_prelude(vm),
             Lazy::Svg => {
                 crate::view::run_prelude_module(vm, "rustomium:svg", SVG_PRELUDE, SVG_NATIVES)
@@ -332,6 +339,13 @@ const ANIMATIONS_MEMBERS: &[Member] = &[
     member("Document", "getAnimations", On::Prototype, false),
     member("Document", "timeline", On::Prototype, false),
     member("ShadowRoot", "getAnimations", On::Prototype, false),
+];
+
+/// `document.evaluate()` and the like.
+const XPATH_MEMBERS: &[Member] = &[
+    member("Document", "evaluate", On::Prototype, false),
+    member("Document", "createExpression", On::Prototype, false),
+    member("Document", "createNSResolver", On::Prototype, false),
 ];
 
 const OBSERVABLE_MEMBERS: &[Member] = &[member("EventTarget", "when", On::Prototype, false)];

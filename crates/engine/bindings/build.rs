@@ -246,6 +246,7 @@ const PRELUDES: &[&str] = &[
     "observable.js",
     "geometry.js",
     "svg.js",
+    "xpath.js",
 ];
 
 /// Writes the code image of every prelude and the table `images.rs`
