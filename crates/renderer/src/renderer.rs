@@ -124,6 +124,10 @@ const TRIM_AFTER_LOAD: Duration = Duration::from_secs(10);
 const TRIM_INTERVAL: Duration = Duration::from_secs(30);
 /// ...and fully once it has been hidden this long.
 const TRIM_WHEN_HIDDEN: Duration = Duration::from_secs(30);
+/// How long the full trim of a visible page waits for its garbage
+/// collection to run in steps, and how often it looks.
+const TRIM_COLLECTION_WAIT: Duration = Duration::from_secs(5);
+const TRIM_COLLECTION_POLL: Duration = Duration::from_millis(20);
 /// Two clicks closer than this (and 4 px) make a double click.
 const DOUBLE_CLICK: Duration = Duration::from_millis(500);
 
@@ -554,6 +558,9 @@ struct Renderer {
     /// When to give back memory next (see [`Renderer::trim_memory`]), and
     /// whether that trim is a full one (after loading, when hidden).
     trim_at: Option<Instant>,
+    /// Since when the full trim that is due waits for its garbage
+    /// collection, which runs in steps (see `maybe_trim_memory`).
+    trim_waiting: Option<Instant>,
     /// When the user's scrolls of these boxes (`None`: the document)
     /// settle, so that their snap containers snap (CSS Scroll Snap 1).
     user_snap: Option<(Instant, Vec<Option<NodeId>>)>,
@@ -662,6 +669,7 @@ impl Renderer {
             discovered: None,
             discovered_dom: None,
             trim_at: None,
+            trim_waiting: None,
             user_snap: None,
             trim_full: false,
             trim_epoch: None,
@@ -2932,6 +2940,23 @@ impl Renderer {
         }
         match self.trim_at {
             Some(t) if t <= now => {
+                // A visible page stays responsive: the collection of a
+                // full trim runs in steps first, for a few seconds at
+                // most (the trim then collects in one pause, as it does
+                // for a hidden page).
+                let waited = self
+                    .trim_waiting
+                    .map_or(Duration::ZERO, |w| now.saturating_duration_since(w));
+                if self.trim_full
+                    && !self.hidden
+                    && waited < TRIM_COLLECTION_WAIT
+                    && doc.collect_before_trim()
+                {
+                    self.trim_waiting.get_or_insert(now);
+                    self.trim_at = Some(now + TRIM_COLLECTION_POLL);
+                    return;
+                }
+                self.trim_waiting = None;
                 let full = std::mem::take(&mut self.trim_full);
                 // The compiled code cache is emptied only for a hidden
                 // page: after loading, the page may well be running (a

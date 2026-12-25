@@ -101,6 +101,225 @@ fn nodes_wrapped_and_dropped_die_young() {
     assert_eq!(p.gc_counts().full, full, "no full collection");
 }
 
+/// On a large heap the full collection that falls due between two tasks
+/// is only started there: its marking runs in steps while the next tasks
+/// run and while the page is idle, and its last pause comes between two
+/// tasks (or in an idle run), where it reclaims DOM nodes like the
+/// collection in one pause did.
+#[test]
+fn periodic_collections_of_large_heaps_run_in_steps() {
+    let mut p = page();
+    p.load(
+        "<div id=box></div><script>
+          var kept = [], ticks = 0;
+          function grow(n) { for (var i = 0; i < n; i++) kept.push({ i: i }); }
+          function nodes() {
+            var old = [];
+            for (var i = 0; i < 500; i++) old.push(document.createElement('p'));
+            window.old = old;
+          }
+          function tick(left, n) {
+            ticks++;
+            grow(n);
+            if (left > 1) setTimeout(tick, 0, left - 1, n);
+          }
+          function queue(tasks, n) { setTimeout(tick, 0, tasks, n); }
+        </script>",
+        0.0,
+    );
+    p.runtime().vm_mut().set_gc_incremental(Some(0));
+    p.eval("grow(50000); nodes()").unwrap();
+    // The wrappers of the 500 elements are old after this: once dropped,
+    // only a full collection between tasks frees their nodes.
+    p.collect_garbage();
+    let before = live(&p);
+    let fulls = |p: &mut Page| p.with_vm(|vm| vm.heap_stats().full_collections);
+    let full = fulls(&mut p);
+    p.eval("window.old = null; queue(300, 1000)").unwrap();
+    // One timer task per run, then idle slices, as an embedder with
+    // little time gets them.
+    let (mut marking, mut runs) = (false, 0);
+    loop {
+        runs += 1;
+        p.set_time(f64::from(runs) * 5.0);
+        let more = p.run_for(std::time::Duration::from_micros(100));
+        marking |= p.with_vm(|vm| vm.gc_marking());
+        if !more && p.next_timer_due().is_none() {
+            break;
+        }
+        assert!(runs < 100_000, "the page never goes idle");
+    }
+    assert!(marking, "the collection was not started in steps");
+    assert!(fulls(&mut p) > full);
+    assert!(!p.with_vm(|vm| vm.gc_marking() || vm.gc_idle_work()));
+    assert!(!p.has_tasks());
+    assert!(
+        live(&p) + 500 <= before,
+        "{} nodes, {before} before",
+        live(&p)
+    );
+    p.eval("console.log(ticks, kept.length, kept[349999].i)")
+        .unwrap();
+    assert_eq!(log(&mut p), ["300 350000 999"]);
+}
+
+/// A page that never goes idle (a timer that always queues the next one)
+/// still finishes its collections in steps, one after the other, and
+/// neither its heap nor its nodes pile up: what its tasks keep for a while
+/// (objects and elements that grow old before they are dropped) is
+/// reclaimed by the collections that end between two tasks.
+#[test]
+fn collections_in_steps_keep_up_with_a_page_that_never_idles() {
+    let mut p = page();
+    p.load(
+        "<script>
+          var ring = [], n = 0, base = [];
+          for (var i = 0; i < 80000; i++) base.push({ i: i });
+          function tick() {
+            var objs = [], els = [];
+            for (var i = 0; i < 3000; i++) objs.push({ i: i, n: n });
+            for (var i = 0; i < 50; i++) els.push(document.createElement('p'));
+            ring[n++ % 40] = [objs, els];
+            setTimeout(tick, 0);
+          }
+          setTimeout(tick, 0);
+        </script>",
+        0.0,
+    );
+    p.runtime().vm_mut().set_gc_incremental(Some(0));
+    p.set_step_limit(None);
+    p.collect_garbage();
+    let full = p.with_vm(|vm| vm.heap_stats().full_collections);
+    let (mut most_cells, mut most_nodes, mut cycles, mut was_marking) = (0, 0, 0, false);
+    for t in 1..=4000 {
+        p.set_time(f64::from(t) * 5.0);
+        let more = p.run_for(std::time::Duration::from_micros(100));
+        // The next timer is not due yet: only the collector may have work.
+        let marking = p.with_vm(|vm| vm.gc_marking());
+        assert!(!more || marking || p.with_vm(|vm| vm.gc_idle_work()));
+        cycles += usize::from(marking && !was_marking);
+        was_marking = marking;
+        most_cells = most_cells.max(p.with_vm(|vm| vm.heap_live()));
+        most_nodes = most_nodes.max(live(&p));
+    }
+    p.eval("console.log(n >= 4000)").unwrap();
+    assert_eq!(log(&mut p), ["true"]);
+    let fulls = p.with_vm(|vm| vm.heap_stats().full_collections) - full;
+    assert!(cycles >= 3, "{cycles} collections in steps, {fulls} in all");
+    assert!((3..=400).contains(&fulls), "{fulls} full collections");
+    // 12 million cells and 200,000 elements were allocated; about 80,000
+    // + 40 * 3,000 cells and 2,000 elements are alive at any time.
+    assert!(most_cells < 1_500_000, "{most_cells} cells");
+    assert!(most_nodes < 40_000, "{most_nodes} nodes");
+}
+
+/// A collection the host asks for while one is in progress in steps (a
+/// page that is hidden, trimmed or kept for back/forward navigation)
+/// frees what died after that one started, nodes included; and a page run
+/// to idleness without a time limit (a worker, a test) leaves no
+/// collection in progress.
+#[test]
+fn host_collections_during_a_collection_in_steps_are_complete() {
+    for how in 0..3 {
+        let mut p = page();
+        p.load(
+            "<script>
+              var kept = [];
+              for (var i = 0; i < 100000; i++) kept.push({ i: i });
+              var old = [];
+              for (var i = 0; i < 500; i++) old.push(document.createElement('p'));
+            </script>",
+            0.0,
+        );
+        p.runtime().vm_mut().set_gc_incremental(Some(0));
+        p.collect_garbage();
+        let before = live(&p);
+        let full = p.with_vm(|vm| vm.heap_stats().full_collections);
+        assert!(p.with_vm(|vm| vm.start_full_collection()));
+        // Dropped after the collection started: that one may keep them.
+        p.eval("old = null; kept.length = 1000;").unwrap();
+        assert!(p.with_vm(|vm| vm.gc_marking()), "{how}");
+        match how {
+            0 => p.collect_garbage(),
+            1 => {
+                p.trim_memory(true, true);
+            }
+            _ => {
+                p.run_until_idle();
+                assert!(!p.with_vm(|vm| vm.gc_marking() || vm.gc_idle_work()));
+                assert!(!p.has_tasks());
+                assert_eq!(p.with_vm(|vm| vm.heap_stats().full_collections), full + 1);
+                continue;
+            }
+        }
+        assert!(!p.with_vm(|vm| vm.gc_marking()));
+        assert_eq!(p.with_vm(|vm| vm.heap_stats().full_collections), full + 2);
+        assert!(
+            live(&p) + 500 <= before,
+            "{how}: {} nodes, {before} before",
+            live(&p)
+        );
+        p.eval("console.log(kept.length, kept[999].i)").unwrap();
+        assert_eq!(log(&mut p), ["1000 999"]);
+    }
+}
+
+/// The collection of a full memory trim, run in steps ahead of it for a
+/// visible page: the host waits while the page reports work, idle runs do
+/// it, and the trim that follows frees what a trim always freed (dead
+/// objects and nodes) without collecting again.
+#[test]
+fn the_collection_of_a_trim_runs_in_steps_first() {
+    let mut p = page();
+    p.load(
+        "<script>
+          var kept = [];
+          for (var i = 0; i < 150000; i++) kept.push({ i: i });
+          var old = [];
+          for (var i = 0; i < 500; i++) old.push(document.createElement('p'));
+        </script>",
+        0.0,
+    );
+    p.runtime().vm_mut().set_gc_incremental(Some(0));
+    p.collect_garbage();
+    let before = live(&p);
+    let cells = p.with_vm(|vm| vm.heap_live());
+    p.eval("old = null; kept.length = 1000;").unwrap();
+    let full = p.with_vm(|vm| vm.heap_stats().full_collections);
+    let mut waits = 0;
+    while p.collect_before_trim() {
+        waits += 1;
+        assert!(waits < 100_000, "the collection never ends");
+        assert!(p.has_tasks(), "nothing brings the host back");
+        p.run_for(std::time::Duration::from_micros(200));
+    }
+    assert!(waits > 0, "the collection ran at once");
+    assert!(!p.with_vm(|vm| vm.gc_marking() || vm.gc_idle_work()));
+    assert_eq!(p.with_vm(|vm| vm.heap_stats().full_collections), full + 1);
+    assert!(live(&p) + 500 <= before, "{} nodes", live(&p));
+    assert!(p.with_vm(|vm| vm.heap_live()) + 140_000 < cells);
+    p.trim_memory(true, true);
+    assert_eq!(p.with_vm(|vm| vm.heap_stats().full_collections), full + 1);
+    // A trim nobody prepared collects itself, as does the next one.
+    p.eval("kept = null;").unwrap();
+    p.trim_memory(true, true);
+    assert_eq!(p.with_vm(|vm| vm.heap_stats().full_collections), full + 2);
+    // A small heap is collected at once (what is left is its lazy sweep).
+    p.runtime().vm_mut().set_gc_incremental(Some(1 << 30));
+    let mut waits = 0;
+    while p.collect_before_trim() {
+        waits += 1;
+        assert!(waits < 100_000 && !p.with_vm(|vm| vm.gc_marking()));
+        p.run_for(std::time::Duration::from_micros(200));
+    }
+    assert_eq!(p.with_vm(|vm| vm.heap_stats().full_collections), full + 3);
+    p.trim_memory(true, true);
+    assert_eq!(p.with_vm(|vm| vm.heap_stats().full_collections), full + 3);
+    p.eval("console.log(typeof document.createElement('p'))")
+        .unwrap();
+    assert_eq!(log(&mut p), ["object"]);
+}
+
 #[test]
 fn inner_html_churn_needs_no_full_collection() {
     let mut p = page();

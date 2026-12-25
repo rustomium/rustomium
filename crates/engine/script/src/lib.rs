@@ -575,6 +575,11 @@ const GC_TASKS: u32 = 64;
 /// [`Page::set_hidden`]; Chrome and Firefox also run them at most once a
 /// second).
 pub const HIDDEN_TIMER_ALIGNMENT_MS: f64 = 1000.0;
+/// The time an idle run gives the collection in progress before it
+/// returns to the embedder (which comes back while work is left), and the
+/// length of one of its steps (input is looked for between steps).
+const GC_IDLE_SLICE: Duration = Duration::from_millis(4);
+const GC_IDLE_STEP: Duration = Duration::from_micros(1500);
 /// Tasks after which the periodic collection runs regardless of allocation.
 const GC_TASKS_MAX: u32 = 1024;
 /// Growth of the DOM arena since the last collection that reclaimed nodes
@@ -634,6 +639,16 @@ fn dom_gc_log(kind: &str, before: usize, after: usize) {
     }
 }
 
+/// See [`Page::collect_before_trim`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TrimGc {
+    None,
+    /// Started.
+    Running,
+    /// Ended between two tasks: the trim needs no collection of its own.
+    Done,
+}
+
 /// A document with its window, JS runtime, parser and event loop.
 #[derive(Debug)]
 pub struct Page {
@@ -646,6 +661,12 @@ pub struct Page {
     /// (see [`Page::dom_gc_due`]) and after the last full one (see
     /// [`Page::collect_dom_garbage`]).
     dom_gc_mark: (usize, usize),
+    /// An idle run could not go on with the collection in progress (see
+    /// [`Page::collect_when_idle`]); until a task runs.
+    gc_idle_stuck: bool,
+    /// The collection of the next full [`Page::trim_memory`], run in steps
+    /// ahead of it (see [`Page::collect_before_trim`]).
+    trim_gc: TrimGc,
     watchdog: Option<Watchdog>,
     task_steps: Option<u64>,
     aborted_tasks: u32,
@@ -734,6 +755,8 @@ impl Page {
             last_version: 0,
             tasks_since_gc: 0,
             dom_gc_mark: (0, 0),
+            gc_idle_stuck: false,
+            trim_gc: TrimGc::None,
             watchdog: None,
             task_steps: None,
             aborted_tasks: 0,
@@ -1204,9 +1227,22 @@ impl Page {
     /// Whether tasks are queued (not counting timers), FinalizationRegistry
     /// cleanups included.
     pub fn has_tasks(&self) -> bool {
+        self.has_own_tasks() || self.gc_wants_idle_time()
+    }
+
+    /// [`Page::has_tasks`] without the collector's idle work.
+    fn has_own_tasks(&self) -> bool {
         self.shared.has_tasks()
             || self.agent.inbox.has_messages()
             || self.rt.vm().pending_finalization_cleanups() > 0
+    }
+
+    /// Whether a collection in progress has work for an idle run (see
+    /// [`Page::collect_when_idle`]): it counts as a task, so that the
+    /// embedder comes back for it.
+    fn gc_wants_idle_time(&self) -> bool {
+        let vm = self.rt.vm();
+        !self.gc_idle_stuck && (vm.gc_idle_work() || vm.gc_marking_done())
     }
 
     /// Runs queued tasks and due timers (with a microtask checkpoint after
@@ -1268,13 +1304,100 @@ impl Page {
                 r.map(|_| ())
             });
             if !ran {
+                self.collect_when_idle(deadline, interrupt);
                 break;
             }
+            self.gc_idle_stuck = false;
             self.tasks_since_gc += 1;
-            if self.tasks_since_gc >= GC_TASKS && self.periodic_gc_due() {
-                self.collect_garbage();
+            if self.rt.vm().gc_marking() {
+                // The marking ends here, between two tasks, once it is
+                // done (and DOM collections wait for it: they would end
+                // it in one pause wherever it is). Also one the engine
+                // started by itself inside a task: left alone it ends
+                // inside a later task, where it frees no node.
+                self.rt.vm_mut().start_full_collection();
+                self.end_marking_if_done();
+            } else if self.tasks_since_gc >= GC_TASKS && self.periodic_gc_due() {
+                self.collect_garbage_in_steps("tasks");
             } else if self.dom_gc_due() {
                 self.collect_dom_garbage();
+            }
+        }
+    }
+
+    /// Ends the incremental marking in progress if it has nothing left to
+    /// trace: its last pause is short, and here, between two tasks, it
+    /// also reclaims DOM nodes.
+    fn end_marking_if_done(&mut self) {
+        if self.rt.vm().gc_marking_done() {
+            self.rt.vm_mut().note_gc_reason("marked");
+            self.collect_garbage_once();
+        }
+    }
+
+    /// The full collection that is due between two tasks: on a large heap
+    /// only its first pause (`Vm::start_full_collection`). The marking
+    /// then runs in steps while the page's scripts run and while the page
+    /// is idle ([`Page::collect_when_idle`]), and ends between two later
+    /// tasks ([`Page::end_marking_if_done`]), where it reclaims DOM nodes
+    /// like [`Page::collect_garbage`]; if the scripts allocate too much
+    /// first, the engine ends it inside a task, without the nodes (those
+    /// wait for the next collection, as after any collection the engine
+    /// runs by itself). A small heap is collected at once.
+    fn collect_garbage_in_steps(&mut self, reason: &'static str) {
+        let vm = self.rt.vm_mut();
+        vm.note_gc_reason(reason);
+        if vm.start_full_collection() {
+            self.tasks_since_gc = 0;
+        } else {
+            self.collect_garbage_once();
+        }
+    }
+
+    /// Nothing is runnable: the collection in progress, if any, gets the
+    /// time. With a `deadline` (an embedder that comes back, see
+    /// [`Page::has_tasks`]) a slice of it: steps of the marking, its last
+    /// pause when it is done, steps of the lazy sweep; without one, the
+    /// marking is ended and the sweep finished at once.
+    fn collect_when_idle(
+        &mut self,
+        deadline: Option<std::time::Instant>,
+        interrupt: &dyn Fn() -> bool,
+    ) {
+        if !self.gc_wants_idle_time() {
+            return;
+        }
+        let Some(deadline) = deadline else {
+            if self.rt.vm().gc_marking() {
+                self.rt.vm_mut().note_gc_reason("idle");
+                self.collect_garbage_once();
+            }
+            let far = std::time::Instant::now() + Duration::from_secs(3600);
+            self.rt.vm_mut().gc_idle_step(far);
+            self.gc_idle_stuck = self.gc_wants_idle_time();
+            return;
+        };
+        if interrupt() {
+            return;
+        }
+        let end = deadline.min(std::time::Instant::now() + GC_IDLE_SLICE);
+        loop {
+            let vm = self.rt.vm_mut();
+            let step_end = end.min(std::time::Instant::now() + GC_IDLE_STEP);
+            let more = vm.gc_idle_step(step_end);
+            if vm.gc_marking_done() {
+                self.rt.vm_mut().note_gc_reason("marked_idle");
+                self.collect_garbage_once();
+                if self.rt.vm().gc_marking() {
+                    // It cannot end now (a parser is active): later.
+                    self.gc_idle_stuck = true;
+                    return;
+                }
+            } else if !more {
+                return;
+            }
+            if std::time::Instant::now() >= end || interrupt() || self.has_own_tasks() {
+                return;
             }
         }
     }
@@ -1309,7 +1432,9 @@ impl Page {
             rustomium_bindings::timeline::end_task(vm, start, r.is_ok())?;
             r
         });
-        if self.dom_gc_due() {
+        if self.rt.vm().gc_marking() {
+            self.end_marking_if_done();
+        } else if self.dom_gc_due() {
             self.collect_dom_garbage();
         }
     }
@@ -2024,10 +2149,48 @@ impl Page {
     /// Returns the approximate bytes of syntax trees released and the
     /// number of trees kept.
     pub fn trim_memory(&mut self, full: bool, keep_code: bool) -> (usize, usize) {
-        if full {
+        let collected = std::mem::replace(&mut self.trim_gc, TrimGc::None) == TrimGc::Done;
+        if full && !(collected && !self.rt.vm().gc_marking()) {
+            self.rt.vm_mut().note_gc_reason("trim");
             self.collect_garbage();
         }
         self.rt.trim_memory(!full, keep_code)
+    }
+
+    /// Runs the full collection of a coming `trim_memory(true, ..)` ahead
+    /// of it, in steps, for a host whose page is visible (one that went
+    /// idle after loading: the collection of a large heap in one pause is
+    /// tens of milliseconds, in which the page answers no input). Returns
+    /// whether the host should wait and ask again (the page reports tasks
+    /// while the collection has work for an idle run, see
+    /// [`Page::has_tasks`]); once it returns `false`, the trim that
+    /// follows at once does not collect again. A small heap is collected
+    /// here at once. If the collection did not end between two tasks (the
+    /// page's scripts allocated too much meanwhile), the trim collects as
+    /// it always did.
+    pub fn collect_before_trim(&mut self) -> bool {
+        match self.trim_gc {
+            // (What is left of its lazy sweep goes first, in idle runs.)
+            TrimGc::Done => self.gc_wants_idle_time(),
+            TrimGc::Running if self.rt.vm().gc_marking() => true,
+            TrimGc::Running => {
+                // Ended, but not here (`Page::collect_garbage_once` says
+                // when it does): by the engine, inside a task.
+                self.trim_gc = TrimGc::None;
+                false
+            }
+            TrimGc::None => {
+                if self.rt.vm().gc_marking() {
+                    // One already in progress keeps what died before it
+                    // started: the trim's own follows it.
+                    self.rt.vm_mut().start_full_collection();
+                    return true;
+                }
+                self.trim_gc = TrimGc::Running;
+                self.collect_garbage_in_steps("trim");
+                self.trim_gc == TrimGc::Running || self.gc_wants_idle_time()
+            }
+        }
     }
 
     /// Whether the DOM arena grew enough since the last collection that
@@ -2046,11 +2209,27 @@ impl Page {
         live.saturating_sub(live_then) >= dom_gc_growth(live_then)
     }
 
-    /// Runs a full garbage collection, which also reclaims DOM nodes.
+    /// Runs a full garbage collection, which also reclaims DOM nodes. If
+    /// one is in progress in steps (see `Page::collect_garbage_in_steps`),
+    /// it is ended first: it keeps what was alive when it started, and
+    /// whoever asks here (the host that hides, trims or caches the page, a
+    /// test) wants what is dead now gone.
     pub fn collect_garbage(&mut self) {
+        if self.rt.vm().gc_marking() {
+            self.collect_garbage_once();
+        }
+        self.collect_garbage_once();
+    }
+
+    /// One full collection at this quiescent point: the end of the one in
+    /// progress, if any.
+    fn collect_garbage_once(&mut self) {
         self.tasks_since_gc = 0;
         let before = self.env.dom.borrow().len();
         rustomium_bindings::collect_garbage(self.rt.vm_mut(), &self.env);
+        if self.trim_gc == TrimGc::Running && !self.rt.vm().gc_marking() {
+            self.trim_gc = TrimGc::Done;
+        }
         let live = self.env.dom.borrow().len();
         self.dom_gc_mark = (live, live);
         dom_gc_log("full", before, live);
@@ -2069,12 +2248,14 @@ impl Page {
     /// that survived).
     pub fn collect_dom_garbage(&mut self) {
         let before = self.env.dom.borrow().len();
+        self.rt.vm_mut().note_gc_reason("dom");
         rustomium_bindings::collect_dom_garbage(self.rt.vm_mut(), &self.env);
         let live = self.env.dom.borrow().len();
         dom_gc_log("minor", before, live);
         let (_, live_full) = self.dom_gc_mark;
         if live.saturating_sub(live_full) >= DOM_GC_NODES.max(2 * live_full) {
             // Not a forced one (`dom_gc_growth`): this is the backstop.
+            self.rt.vm_mut().note_gc_reason("dom_backstop");
             self.collect_garbage();
         } else {
             self.dom_gc_mark = (live, live_full);

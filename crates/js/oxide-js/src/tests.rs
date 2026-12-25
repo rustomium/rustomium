@@ -465,6 +465,106 @@ fn gc_non_generational_fallback() {
     assert!(s.full_collections > s0.full_collections + 10);
 }
 
+/// A full collection the embedder starts and ends itself
+/// (`Vm::start_full_collection`): the marking runs in steps, at the
+/// safepoints and in idle steps, waits for the embedder once it is done,
+/// keeps what the program stores and creates meanwhile, and frees the
+/// rest.
+#[test]
+fn gc_full_collection_ended_by_the_embedder() {
+    use std::time::{Duration, Instant};
+    let mut rt = Runtime::new();
+    rt.vm_mut().set_gc_incremental(Some(0));
+    rt.eval(
+        "var keep = [], lose = []; \
+         for (var i = 0; i < 20000; i++) { keep.push({ i: i, a: [i] }); lose.push({ i: i }); } 0",
+    )
+    .unwrap();
+    rt.vm_mut().collect_garbage();
+    while rt
+        .vm_mut()
+        .gc_idle_step(Instant::now() + Duration::from_secs(60))
+    {}
+    let s0 = rt.vm().heap_stats();
+    rt.eval("lose = null; 0").unwrap();
+    assert!(rt.vm_mut().start_full_collection());
+    assert!(rt.vm().gc_marking() && !rt.vm().gc_marking_done());
+    // Starting it again changes nothing.
+    assert!(rt.vm_mut().start_full_collection());
+    // The program runs on: stores into objects that may be marked already,
+    // new objects, references that move.
+    rt.eval(
+        "for (var i = 0; i < 2000; i++) { \
+           keep[i].late = { i: i }; keep.push({ i: -i, a: keep[i].a }); keep[i].a = null; } 0",
+    )
+    .unwrap();
+    assert!(rt.vm().gc_marking(), "the safepoints do not end it");
+    let mut steps = 0;
+    while rt
+        .vm_mut()
+        .gc_idle_step(Instant::now() + Duration::from_micros(100))
+    {
+        steps += 1;
+        assert!(steps < 10_000_000, "the marking makes no progress");
+    }
+    assert!(rt.vm().gc_marking_done());
+    assert!(!rt.vm().gc_idle_work());
+    assert_eq!(rt.vm().heap_stats().full_collections, s0.full_collections);
+    // Done, it still waits while the program runs.
+    rt.eval("for (var i = 0; i < 500; i++) keep[i].later = [keep[i + 1]]; 0")
+        .unwrap();
+    assert!(rt.vm().gc_marking());
+    rt.vm_mut().collect_garbage();
+    assert!(!rt.vm().gc_marking());
+    while rt
+        .vm_mut()
+        .gc_idle_step(Instant::now() + Duration::from_secs(60))
+    {}
+    assert!(!rt.vm().gc_idle_work());
+    let s = rt.vm().heap_stats();
+    assert_eq!(s.full_collections, s0.full_collections + 1);
+    assert!(
+        s.live + 15_000 < s0.live,
+        "{} live, {} before",
+        s.live,
+        s0.live
+    );
+    let r = rt.eval(
+        "var ok = keep.length === 22000; \
+         for (var i = 0; i < 2000; i++) \
+           ok = ok && keep[i].i === i && keep[i].late.i === i && keep[20000 + i].a[0] === i; \
+         for (var i = 2000; i < 20000; i++) ok = ok && keep[i].a[0] === i; \
+         for (var i = 0; i < 500; i++) ok = ok && keep[i].later[0] === keep[i + 1]; \
+         ok",
+    );
+    assert_eq!(r.unwrap().as_bool(), Some(true));
+}
+
+/// Such a collection ends at a safepoint after all once the program
+/// allocated as much as the heap held when it started (at least 256 Ki
+/// cells) or 32 Ki cells after the marking was done: until it ends, every
+/// new cell is kept.
+#[test]
+fn gc_full_collection_left_to_the_embedder_ends_when_the_program_allocates() {
+    let mut rt = Runtime::new();
+    rt.vm_mut().set_gc_incremental(Some(0));
+    rt.eval("var keep = []; for (var i = 0; i < 1000; i++) keep.push({ i: i }); 0")
+        .unwrap();
+    let fulls = rt.vm().heap_stats().full_collections;
+    assert!(rt.vm_mut().start_full_collection());
+    rt.eval("for (var n = 0; n < 30; n++) { var t = []; for (var i = 0; i < 10000; i++) t.push({ i: i }); } 0")
+        .unwrap();
+    assert!(rt.vm().heap_stats().full_collections > fulls);
+    // The next one waits again (ending the one in progress, if the
+    // engine started its own meanwhile, starts from a known state).
+    rt.vm_mut().collect_garbage();
+    assert!(rt.vm_mut().start_full_collection());
+    rt.eval("keep.length").unwrap();
+    assert!(rt.vm().gc_marking());
+    rt.vm_mut().collect_garbage();
+    assert_eq!(rt.eval("keep[999].i").unwrap().as_number(), Some(999.0));
+}
+
 #[cfg(feature = "intl")]
 fn run_utc(src: &str) -> Vec<String> {
     set_default_time_zone(Some("UTC"));
