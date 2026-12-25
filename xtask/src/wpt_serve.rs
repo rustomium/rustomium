@@ -2752,18 +2752,25 @@ impl ViewHost for WptView {
         Some(self.fonts.clone())
     }
 
-    fn register_font(
-        &self,
-        family: &str,
-        data: &[u8],
-        _descriptors: &rustomium_bindings::fonts::FontDescriptors,
-    ) -> Result<(), String> {
-        self.fonts
-            .borrow_mut()
-            .register_web_font(data, &WebFontFace::new(family))
-            .map_err(|e| e.to_string())?;
+    fn fonts_changed(&self) {
         self.layout.fonts_changed();
-        Ok(())
+    }
+
+    fn font_faces(
+        &self,
+        dom: &Dom,
+        document: NodeId,
+    ) -> Vec<rustomium_style::stylesheet::FontFaceRule> {
+        self.layout.font_faces(dom, document)
+    }
+
+    fn svg_geometry(
+        &self,
+        dom: &Dom,
+        document: NodeId,
+        node: NodeId,
+    ) -> Option<rustomium_script::SvgGeometry> {
+        self.layout.svg_geometry(dom, document, node)
     }
 }
 

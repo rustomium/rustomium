@@ -47,6 +47,10 @@ pub(crate) struct Outbox {
     pub(crate) validity: Vec<(NodeId, String)>,
     /// A script registered a font (`FontFace`): restyle and relayout.
     pub(crate) fonts_changed: bool,
+    /// `@font-face` rules a script wants loaded (their keys).
+    pub(crate) font_loads: Vec<String>,
+    /// Scripts' faces that load once text needs them (`None`: no more).
+    pub(crate) font_watches: Vec<(u32, Option<rustomium_text::WebFontFace>)>,
     /// Frame documents to load (`<iframe src>`).
     pub(crate) frames: Vec<(FetchId, String, rustomium_script::FrameOptions)>,
     /// Text (and HTML) to put on the system clipboard.
@@ -1077,25 +1081,37 @@ impl ViewHost for RendererView {
         Some((f64::from(r.width), f64::from(r.height)))
     }
 
-    fn register_font(
-        &self,
-        family: &str,
-        data: &[u8],
-        descriptors: &rustomium_script::FontDescriptors,
-    ) -> Result<(), String> {
-        let face = crate::webfonts::script_face(family, descriptors);
-        let engine = self.engine.borrow();
-        engine
-            .fonts
-            .borrow_mut()
-            .register_web_font(data, &face)
-            .map_err(|e| e.to_string())?;
-        drop(engine);
-        let mut engine = self.engine.borrow_mut();
+    fn fonts_changed(&self) {
         // Computed values do not depend on font metrics; layout does.
-        engine.invalidate_fonts();
+        self.engine.borrow_mut().invalidate_fonts();
         self.outbox.borrow_mut().fonts_changed = true;
-        Ok(())
+    }
+
+    fn font_faces(
+        &self,
+        dom: &Dom,
+        document: NodeId,
+    ) -> Vec<rustomium_style::stylesheet::FontFaceRule> {
+        self.engine.borrow_mut().font_faces(dom, document)
+    }
+
+    fn load_font_face(&self, document: NodeId, key: &str) -> bool {
+        // (Only the page's own rules are loaded here, not its frames'.)
+        if self
+            .engine
+            .borrow()
+            .frame_docs
+            .iter()
+            .any(|&(_, d)| d == document)
+        {
+            return false;
+        }
+        self.outbox.borrow_mut().font_loads.push(key.to_owned());
+        true
+    }
+
+    fn watch_font(&self, number: u32, face: Option<rustomium_text::WebFontFace>) {
+        self.outbox.borrow_mut().font_watches.push((number, face));
     }
 }
 

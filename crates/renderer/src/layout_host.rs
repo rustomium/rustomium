@@ -216,6 +216,14 @@ impl ViewHost for LayoutHost {
         }
     }
 
+    fn font_faces(
+        &self,
+        dom: &Dom,
+        document: NodeId,
+    ) -> Vec<rustomium_style::stylesheet::FontFaceRule> {
+        self.engine.borrow_mut().font_faces(dom, document)
+    }
+
     fn scroll_offset(&self) -> (f64, f64) {
         let (x, y) = self.engine.borrow().scroll;
         (f64::from(x), f64::from(y))

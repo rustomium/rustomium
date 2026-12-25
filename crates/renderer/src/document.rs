@@ -1252,6 +1252,10 @@ impl Document {
         if std::mem::take(&mut self.outbox.borrow_mut().element_scrolled) {
             self.dirty = true;
         }
+        // (The next frame looks at the text for them.)
+        if !self.outbox.borrow().font_watches.is_empty() {
+            self.dirty = true;
+        }
         if std::mem::take(&mut self.outbox.borrow_mut().fonts_changed) {
             self.dirty = true;
             self.with_page(|p| p.invalidate_layout());
@@ -3453,7 +3457,7 @@ impl Document {
             let styles = engine.ensure_styles(&dom, document)?;
             self.webfonts.styled_text(&dom, document, styles)
         };
-        let (wanted, registered) = {
+        let wanted = {
             let engine = self.engine.borrow();
             let mut fonts = engine.fonts.borrow_mut();
             self.webfonts.wanted(&used, &mut fonts)
@@ -3465,7 +3469,7 @@ impl Document {
             |(_, until)| until,
         );
         self.first_fonts = Some((rules_key, until));
-        let requests = self.request_fonts(wanted, registered);
+        let requests = self.request_fonts(wanted);
         self.first_fonts_wait(now).map(|_| requests)
     }
 
@@ -3521,6 +3525,7 @@ impl Document {
     /// (see [`crate::webfonts`]); forces a layout, unless fonts found
     /// before the first one are on their way.
     pub(crate) fn discover_fonts(&mut self) -> Vec<ResourceRequest> {
+        self.take_font_wishes();
         let rules_key = (self.sheets_loaded, self.style_elements, self.parse_done());
         if let Some(requests) = self.discover_first_fonts(rules_key) {
             return requests;
@@ -3544,9 +3549,11 @@ impl Document {
         }
         self.font_rules_key = Some(rules_key);
         self.font_layout_seen = layout_count;
-        let (wanted, registered) = {
+        let wanted = {
             let engine = self.engine.borrow();
-            self.webfonts.add_rules(rules);
+            if new_rules {
+                self.webfonts.add_rules(rules);
+            }
             let used = engine
                 .last_layout()
                 .map(|tree| self.webfonts.unseen_text(tree))
@@ -3554,28 +3561,59 @@ impl Document {
             let mut fonts = engine.fonts.borrow_mut();
             self.webfonts.wanted(&used, &mut fonts)
         };
-        self.request_fonts(wanted, registered)
+        self.request_fonts(wanted)
     }
 
-    /// Fetches the `wanted` fonts; `registered`: installed ones were
-    /// registered.
-    fn request_fonts(
-        &mut self,
-        wanted: Vec<crate::webfonts::FontRequest>,
-        registered: bool,
-    ) -> Vec<ResourceRequest> {
+    /// Whether a script asked for the font of an `@font-face` rule since
+    /// the fonts were looked for.
+    pub(crate) fn fonts_asked(&self) -> bool {
+        !self.outbox.borrow().font_loads.is_empty()
+    }
+
+    /// What scripts said about `document.fonts` since the last call.
+    fn take_font_wishes(&mut self) {
+        let (loads, watches) = {
+            let mut out = self.outbox.borrow_mut();
+            if out.font_loads.is_empty() && out.font_watches.is_empty() {
+                return;
+            }
+            (
+                std::mem::take(&mut out.font_loads),
+                std::mem::take(&mut out.font_watches),
+            )
+        };
+        for (number, face) in watches {
+            self.webfonts.watch(number, face);
+        }
+        for key in loads {
+            self.webfonts.force(key);
+        }
+        // The rules may be new, and the text is looked through again.
+        self.font_rules_key = None;
+        if let Some((key, _)) = &mut self.first_fonts {
+            key.0 = usize::MAX;
+        }
+    }
+
+    /// Fetches the `wanted` fonts.
+    fn request_fonts(&mut self, wanted: crate::webfonts::Wanted) -> Vec<ResourceRequest> {
+        let registered = wanted.registered;
         if registered {
             self.fonts_changed();
         }
+        for number in wanted.scripts {
+            self.with_page(|p| p.notify_font_wanted(number));
+            self.after_script();
+        }
         let mut requests = Vec::new();
-        for r in wanted {
+        for r in wanted.requests {
             requests.extend(self.font_request(r));
         }
         if !requests.is_empty() {
             self.update_load_delay();
             self.fonts_asked.get_or_insert_with(Instant::now);
         }
-        if registered || !requests.is_empty() {
+        if registered || wanted.report || !requests.is_empty() {
             self.notify_fonts();
         }
         requests

@@ -103,3 +103,81 @@ fn svg_elements_tell_where_they_are() {
     );
 }
 
+/// The Ahem subset font, every glyph of which is 1em wide.
+fn ahem() -> String {
+    let data = include_bytes!("../../engine/text/tests/fixtures/ahem-subset.woff2");
+    let mut out = String::from("data:font/woff2;base64,");
+    const DIGITS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    for c in data.chunks(3) {
+        let n = (u32::from(c[0]) << 16)
+            | (u32::from(*c.get(1).unwrap_or(&0)) << 8)
+            | u32::from(*c.get(2).unwrap_or(&0));
+        for i in 0..4 {
+            if i <= c.len() {
+                out.push(DIGITS[(n >> (18 - 6 * i)) as usize & 63] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
+/// `document.fonts` has the faces of the `@font-face` rules; `load()` loads
+/// one no text uses.
+#[test]
+fn font_face_rules_are_in_document_fonts() {
+    let title = done(
+        &r#"<!doctype html><style id=st>
+        @font-face { font-family: One; src: url(FONT) format("woff2"); font-weight: 700; unicode-range: U+41-5A }
+        @media print { @font-face { font-family: Print; src: url(x) } }</style><body>
+        <script>(async () => {
+        const out = [document.fonts.size];
+        const [f] = document.fonts;
+        out.push(f.family, f.weight, f.unicodeRange, f.status, document.fonts.check('16px One', 'A'));
+        const events = [];
+        document.fonts.onloadingdone = (e) => events.push(e.fontfaces.length, e.fontfaces[0] === f);
+        const faces = await document.fonts.load('bold 16px One', 'A');
+        out.push(faces.length, faces[0] === f, f.status, document.fonts.check('16px One', 'A'));
+        await document.fonts.ready;
+        out.push(...events);
+        document.getElementById('st').remove();
+        out.push(document.fonts.size, document.fonts.has(f));
+        document.title = 'done ' + out.join(' ');
+        })().catch((e) => { document.title = 'done ' + e; })</script>"#
+            .replace("FONT", &ahem()),
+    );
+    assert_eq!(
+        title,
+        "done 1 One 700 U+41-5A unloaded false 1 true loaded true 1 true 0 false"
+    );
+}
+
+/// A script's face is used while it is in `document.fonts`, with the
+/// descriptors it has then; one that is not loaded loads once text needs it.
+#[test]
+fn script_faces_are_used_while_they_are_in_document_fonts() {
+    let title = done(
+        &r#"<!doctype html><body><span id=s style="font:20px Mine, sans-serif">AB</span>
+        <span id=l style="font:20px Lazy, sans-serif">AB</span>
+        <script>(async () => {
+        const s = document.getElementById('s'), out = [];
+        const wide = () => out.push(s.getBoundingClientRect().width === 40);
+        const f = new FontFace('Mine', 'url(FONT)');
+        await f.load();
+        wide();
+        document.fonts.add(f); wide();
+        f.family = 'Other'; wide();
+        f.family = 'Mine'; wide();
+        document.fonts.delete(f); wide();
+        const lazy = new FontFace('Lazy', 'url(FONT)');
+        const idle = new FontFace('Idle', 'url(FONT)');
+        document.fonts.add(lazy).add(idle);
+        await lazy.loaded;
+        out.push(document.getElementById('l').getBoundingClientRect().width === 40, idle.status);
+        document.title = 'done ' + out.join(' ');
+        })().catch((e) => { document.title = 'done ' + e; })</script>"#
+            .replace("FONT", &ahem()),
+    );
+    assert_eq!(title, "done false true false true false true unloaded");
+}

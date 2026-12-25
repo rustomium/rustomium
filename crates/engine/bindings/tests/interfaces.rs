@@ -191,3 +191,32 @@ fn aria_attributes_reflect() {
     );
 }
 
+#[test]
+fn font_faces_check_their_descriptors() {
+    let out = run(
+        "",
+        "const f = new FontFace('A, B', 'url(a)', { width: 'expanded', stretch: 'condensed', featureSettings: \"'liga'\" });
+         log(f.family, f.stretch, f.width, f.featureSettings, f.status);
+         f.unicodeRange = 'U+0020-007F, u+4??';
+         log(f.unicodeRange, thrown(() => { f.weight = '2000'; }), f.weight);
+         const bad = new FontFace('x', 'url(a)', { ascentOverride: '-1%' });
+         bad.loaded.catch((e) => log(bad.status, e.name));
+         document.fonts.load('inherit').catch((e) => log('load', e.name));
+         const heavy = new FontFace('Set', 'url(a)', { weight: '700' }), light = new FontFace('Set', 'url(a)');
+         document.fonts.add(heavy).add(light);
+         log(document.fonts.size, document.fonts.check('16px Set'), document.fonts.check('16px Nothing'));
+         log(new FontFaceSetLoadEvent('loadingdone', { fontfaces: [heavy] }).fontfaces.length, thrown(() => document.fonts.add({})));",
+    );
+    assert_eq!(
+        out,
+        [
+            "\"A, B\" expanded expanded \"liga\" unloaded",
+            "U+20-7F, U+400-4FF SyntaxError normal",
+            "2 false true",
+            "1 TypeError",
+            "error SyntaxError",
+            "load SyntaxError",
+        ]
+    );
+}
+

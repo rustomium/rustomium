@@ -699,6 +699,18 @@ impl Engine {
         self.structure_generation += 1;
     }
 
+    /// The `@font-face` rules of `document` that name a family and a source.
+    pub(crate) fn font_faces(
+        &mut self,
+        dom: &Dom,
+        document: NodeId,
+    ) -> Vec<rustomium_style::stylesheet::FontFaceRule> {
+        let device = crate::document::device(self.viewport);
+        let mut rules = self.stylist.font_faces(dom, document, &device);
+        rules.retain(crate::webfonts::usable);
+        rules
+    }
+
     /// Web fonts were registered: the next layout relays out with the
     /// current styles. The box tree does not depend on fonts (an
     /// incremental layout keeps it, and the layouts of the boxes whose

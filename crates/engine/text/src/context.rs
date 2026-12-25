@@ -383,7 +383,54 @@ struct WebFonts {
     /// `font-variation-settings` descriptor of each registered blob.
     variations: HashMap<u64, Vec<([u8; 4], f32)>>,
     /// Registered faces, for unregistering.
-    registered: Vec<(FamilyId, FontWidth, FontStyle, FontWeight)>,
+    registered: Vec<RegisteredFace>,
+    /// The number of the last registration.
+    last: u64,
+}
+
+/// A registered web font face.
+struct RegisteredFace {
+    /// Its number (see [`FontContext::unregister_web_font`]).
+    number: u64,
+    /// The registered blob.
+    blob: u64,
+    /// Where the collection has it.
+    at: (FamilyId, FontWidth, FontStyle, FontWeight),
+    data: LoadedFont,
+    face: WebFontFace,
+}
+
+/// What faces of one internal family share: the CSS family (lowercase) and
+/// the sorted `unicode-range`.
+fn group_key(face: &WebFontFace) -> (String, Vec<(u32, u32)>) {
+    let mut ranges = face.unicode_range.clone();
+    ranges.sort_unstable();
+    (face.family.trim().to_lowercase(), ranges)
+}
+
+/// A decoded web font, shared by the faces registered with it.
+#[derive(Clone)]
+pub struct LoadedFont(std::sync::Arc<Vec<u8>>);
+
+impl fmt::Debug for LoadedFont {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "LoadedFont({} bytes)", self.0.len())
+    }
+}
+
+impl LoadedFont {
+    /// Decodes `data`: WOFF, WOFF2 or OpenType.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WebFontError`] if the data cannot be decoded or contains no
+    /// usable face.
+    pub fn decode(data: &[u8]) -> Result<LoadedFont, WebFontError> {
+        let sfnt = crate::webfont::decode_web_font(data)?;
+        skrifa::FontRef::from_index(&sfnt, 0)
+            .map_err(|_| WebFontError::Malformed("no usable face".into()))?;
+        Ok(LoadedFont(std::sync::Arc::new(sfnt)))
+    }
 }
 
 /// The web fonts of a document that may come back (see
@@ -630,56 +677,131 @@ impl FontContext {
         data: &[u8],
         face: &WebFontFace,
     ) -> Result<(), WebFontError> {
-        let sfnt = crate::webfont::decode_web_font(data)?;
-        self.register_web_sfnt(sfnt, face)
+        let font = LoadedFont::decode(data)?;
+        self.register_loaded_font(&font, face).map(|_| ())
     }
 
     /// Registers the installed font named `local_name` (a `local()` source)
     /// as a web font face. Returns `false` if no such font is installed.
     pub fn register_local_font(&mut self, local_name: &str, face: &WebFontFace) -> bool {
-        if self.provider.is_none() {
-            return false;
-        }
+        self.load_local_font(local_name)
+            .is_some_and(|font| self.register_loaded_font(&font, face).is_ok())
+    }
+
+    /// The installed font named `local_name` (a `local()` source), if there
+    /// is one.
+    pub fn load_local_font(&mut self, local_name: &str) -> Option<LoadedFont> {
+        self.provider.as_ref()?;
         let name = local_name.trim();
         let request = AttrKey::new(&TextStyle::default())
             .family_request(SystemFamily::Named(name.to_owned()));
         self.fetch_system(std::slice::from_ref(&request));
-        let Some(found) = self
-            .system_answers
-            .get(&request)
-            .and_then(|faces| faces.first())
-            .cloned()
-        else {
-            return false;
-        };
+        let found = self.system_answers.get(&request)?.first()?.clone();
         // Collections: only the first face can be re-registered.
         if found.index != 0 || !found.family.eq_ignore_ascii_case(name) {
-            return false;
+            return None;
         }
-        let Some(blob) = self.provider.as_ref().and_then(|p| p.file(found.file)) else {
-            return false;
-        };
+        let blob = self.provider.as_ref()?.file(found.file)?;
         let data = blob.as_ref().to_vec();
-        self.register_web_sfnt(data, face).is_ok()
+        skrifa::FontRef::from_index(&data, 0).ok()?;
+        Some(LoadedFont(std::sync::Arc::new(data)))
     }
 
-    fn register_web_sfnt(&mut self, sfnt: Vec<u8>, face: &WebFontFace) -> Result<(), WebFontError> {
+    /// Registers `font` as a web font face, as
+    /// [`FontContext::register_web_font`] does. Returns the number of the
+    /// registration, for [`FontContext::unregister_web_font`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WebFontError`] if the face has no family name or the font
+    /// no usable face.
+    pub fn register_loaded_font(
+        &mut self,
+        font: &LoadedFont,
+        face: &WebFontFace,
+    ) -> Result<u64, WebFontError> {
+        self.web.last += 1;
+        let number = self.web.last;
+        self.register_numbered(number, font, face)?;
+        Ok(number)
+    }
+
+    /// Unregisters the face with this number (see
+    /// [`FontContext::register_loaded_font`]) of the current document.
+    /// Returns whether there was one.
+    pub fn unregister_web_font(&mut self, number: u64) -> bool {
+        let (gone, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.web.registered)
+            .into_iter()
+            .partition(|r| r.number == number);
+        self.web.registered = rest;
+        let Some(face) = gone.first().map(|g| g.face.clone()) else {
+            return false;
+        };
+        // The collection forgets every face with the same attributes: the
+        // others come back.
+        let mut again: Vec<RegisteredFace> = Vec::new();
+        for g in &gone {
+            let (family, width, style, weight) = g.at;
+            self.collection
+                .unregister_font(family, width, style, weight);
+            self.forget_blob(g.blob);
+            let (same, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.web.registered)
+                .into_iter()
+                .partition(|r| r.at == g.at);
+            self.web.registered = rest;
+            again.extend(same);
+        }
+        again.dedup_by_key(|r| r.number);
+        for other in again {
+            self.forget_blob(other.blob);
+            // (It could be registered before.)
+            let _ = self.register_numbered(other.number, &other.data, &other.face);
+        }
+        let key = group_key(&face);
+        if !self
+            .web
+            .registered
+            .iter()
+            .any(|r| group_key(&r.face) == key)
+            && let Some(internal) = self.web.groups.remove(&key)
+            && let Some(list) = self.web.families.get_mut(&key.0)
+        {
+            list.retain(|n| *n != internal);
+            if list.is_empty() {
+                self.web.families.remove(&key.0);
+            }
+        }
+        self.forget_choices();
+        self.fonts_changed(Some(key.0));
+        true
+    }
+
+    fn forget_blob(&mut self, blob: u64) {
+        self.web.ranges.remove(&blob);
+        self.web.features.remove(&blob);
+        self.web.variations.remove(&blob);
+    }
+
+    fn register_numbered(
+        &mut self,
+        number: u64,
+        data: &LoadedFont,
+        face: &WebFontFace,
+    ) -> Result<(), WebFontError> {
         let variable_weight = {
             use skrifa::MetadataProvider;
-            let font = skrifa::FontRef::from_index(&sfnt, 0)
+            let font = skrifa::FontRef::from_index(&data.0, 0)
                 .map_err(|_| WebFontError::Malformed("no usable face".into()))?;
             font.axes()
                 .iter()
                 .any(|a| a.tag() == skrifa::Tag::new(b"wght"))
         };
-        let family_key = face.family.trim().to_lowercase();
+        let key = group_key(face);
+        let (family_key, ranges) = key.clone();
         if family_key.is_empty() {
             return Err(WebFontError::Malformed("no family name".into()));
         }
-        let mut ranges = face.unicode_range.clone();
-        ranges.sort_unstable();
-        let group_key = (family_key.clone(), ranges.clone());
-        let internal = match self.web.groups.get(&group_key) {
+        let internal = match self.web.groups.get(&key) {
             Some(n) => n.clone(),
             None => {
                 let list = self.web.families.entry(family_key.clone()).or_default();
@@ -687,10 +809,10 @@ impl FontContext {
                     "{}\u{2063}wf{}.{}",
                     face.family.trim(),
                     self.web.scope,
-                    list.len()
+                    number
                 );
                 list.push(name.clone());
-                self.web.groups.insert(group_key, name.clone());
+                self.web.groups.insert(key, name.clone());
                 name
             }
         };
@@ -716,16 +838,20 @@ impl FontContext {
                 .map(|p| FontWidth::from_percentage(p.clamp(50.0, 200.0))),
             ..FontInfoOverride::default()
         };
-        let blob = Blob::new(std::sync::Arc::new(sfnt));
+        let blob = Blob::new(data.0.clone());
         let blob_id = blob.id();
         let registered = self.collection.register_fonts(blob, Some(info));
         let mut any = false;
         for (family, faces) in &registered {
             for f in faces {
                 any = true;
-                self.web
-                    .registered
-                    .push((*family, f.width(), f.style(), f.weight()));
+                self.web.registered.push(RegisteredFace {
+                    number,
+                    blob: blob_id,
+                    at: (*family, f.width(), f.style(), f.weight()),
+                    data: data.clone(),
+                    face: face.clone(),
+                });
             }
         }
         if !any {
@@ -786,7 +912,8 @@ impl FontContext {
 
     /// Unregisters the fonts of a document that does not come back.
     pub fn drop_web_fonts(&mut self, kept: KeptWebFonts) {
-        for (family, width, style, weight) in kept.web.registered {
+        for RegisteredFace { at, .. } in kept.web.registered {
+            let (family, width, style, weight) = at;
             self.collection
                 .unregister_font(family, width, style, weight);
         }

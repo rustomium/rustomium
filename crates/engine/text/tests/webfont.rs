@@ -1,7 +1,8 @@
 //! WOFF/WOFF2 decoding and web font registration (`@font-face`).
 
 use rustomium_text::{
-    BUNDLED_FAMILY, FontContext, FontFamily, FontFormat, TextStyle, WebFontFace, decode_web_font,
+    BUNDLED_FAMILY, FontContext, FontFamily, FontFormat, LoadedFont, TextStyle, WebFontFace,
+    decode_web_font,
 };
 
 const TTF: &[u8] = include_bytes!("fixtures/ahem-subset.ttf");
@@ -155,4 +156,29 @@ fn the_families_of_registered_web_fonts_are_known() {
     cx.clear_web_fonts();
     assert_eq!(cx.families_changed_since(start), None);
     assert_eq!(cx.families_changed_since(after), None);
+}
+
+/// A face that is unregistered is not used any more, others of the same
+/// attributes still are.
+#[test]
+fn web_fonts_can_be_unregistered() {
+    let mut cx = FontContext::bundled_only();
+    let inter = cx.shape("AB", &style("Web Ahem")).width;
+    let ahem = LoadedFont::decode(WOFF2).expect("decodes");
+    let face = WebFontFace::new("Web Ahem");
+    let first = cx.register_loaded_font(&ahem, &face).expect("registers");
+    let second = cx.register_loaded_font(&ahem, &face).expect("registers");
+    let width = |cx: &mut FontContext| cx.shape("AB", &style("Web Ahem")).width;
+    assert!((width(&mut cx) - 20.0).abs() < 0.01);
+    let before = cx.generation();
+    assert!(cx.unregister_web_font(first));
+    assert!(!cx.unregister_web_font(first));
+    assert!((width(&mut cx) - 20.0).abs() < 0.01);
+    assert_eq!(
+        cx.families_changed_since(before),
+        Some(vec!["web ahem".to_owned()])
+    );
+    assert!(cx.unregister_web_font(second));
+    assert!(!cx.has_web_font("Web Ahem"));
+    assert!((width(&mut cx) - inter).abs() < 0.01);
 }

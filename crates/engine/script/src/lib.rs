@@ -73,7 +73,6 @@ use oxide_js::Runtime;
 pub use oxide_js::vm::Vm;
 use oxide_js::vm::{Halt, JsResult, PropertyKey, Throw, Value};
 use rustomium_bindings::Env;
-pub use rustomium_bindings::fonts::FontDescriptors;
 pub use rustomium_bindings::{
     CookieInfo, ElementMetrics, Geometry, GeometryQuery, HostCall, NavigationRequest, NetRequest,
     NetResponse, RectF, ScrollSnap, ScrollStyle, SvgGeometry, SvgTextGeometry, ViewHost,
@@ -1932,15 +1931,26 @@ impl Page {
         });
     }
 
-    /// Reports the state of the document's `@font-face` faces to
-    /// `document.fonts`: `(family, status)` with status `unloaded`,
+    /// Text needs a script's `FontFace` that is not loaded (see
+    /// [`ViewHost::watch_font`]).
+    pub fn notify_font_wanted(&mut self, number: u32) {
+        self.guard(|vm, s| {
+            let number = Value::Number(f64::from(number));
+            rustomium_bindings::view::call_hook(vm, "fontWanted", &[number])?;
+            loader::microtask_checkpoint(vm, s)
+        });
+    }
+
+    /// Reports the state of the document's `@font-face` rules to
+    /// `document.fonts`: `(key, status)` with the key of the rule
+    /// ([`rustomium_bindings::fonts::rule_key`]) and status `unloaded`,
     /// `loading`, `loaded` or `error`, and whether any is loading.
     pub fn notify_fonts(&mut self, faces: &[(String, &str)], loading: bool) {
         self.guard(|vm, s| {
             let list: Vec<Value> = faces
                 .iter()
-                .map(|(family, status)| {
-                    Value::Object(vm.new_array(vec![Value::str(family), Value::str(status)]))
+                .map(|(key, status)| {
+                    Value::Object(vm.new_array(vec![Value::str(key), Value::str(status)]))
                 })
                 .collect();
             let list = Value::Object(vm.new_array(list));

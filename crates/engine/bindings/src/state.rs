@@ -503,6 +503,8 @@ pub struct Env {
     /// A canvas bitmap changed since the embedder last looked
     /// ([`crate::canvas::take_canvas_changes`]).
     pub canvas_dirty: Cell<bool>,
+    /// The fonts scripts loaded (see [`crate::fonts`]).
+    pub loaded_fonts: RefCell<crate::fonts::LoadedFonts>,
     /// WebGL contexts of the realm (see `webgl`).
     pub webgl: RefCell<crate::webgl::WebGlRegistry>,
     /// The media elements (see [`crate::media`]).

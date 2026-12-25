@@ -957,16 +957,27 @@ pub trait ViewHost: std::fmt::Debug {
     fn frame_size(&self, _dom: &Dom, _document: NodeId, _frame: NodeId) -> Option<(f64, f64)> {
         None
     }
-    /// Registers a font loaded by a script (`FontFace`): WOFF, WOFF2 or
-    /// OpenType `data` for `family`, with its CSS descriptors.
-    fn register_font(
+    /// A script registered or removed a font in [`ViewHost::font_context`]
+    /// (`document.fonts`).
+    fn fonts_changed(&self) {}
+    /// The `@font-face` rules of `document` that have a family and a source,
+    /// in order.
+    fn font_faces(
         &self,
-        _family: &str,
-        _data: &[u8],
-        _descriptors: &crate::fonts::FontDescriptors,
-    ) -> Result<(), String> {
-        Err("fonts cannot be loaded here".into())
+        _dom: &Dom,
+        _document: NodeId,
+    ) -> Vec<rustomium_style::stylesheet::FontFaceRule> {
+        Vec::new()
     }
+    /// Loads the font of an `@font-face` rule of `document` (its key, see
+    /// [`crate::fonts::rule_key`]) though no text needs it; `false` if the
+    /// embedder does not load the fonts of this document.
+    fn load_font_face(&self, _document: NodeId, _key: &str) -> bool {
+        false
+    }
+    /// Calls the prelude hook `fontWanted` with `number` once text needs
+    /// `face`, a script's that is not loaded; `None`: not any more.
+    fn watch_font(&self, _number: u32, _face: Option<rustomium_text::WebFontFace>) {}
     /// The state of the image resource of the `<img>` element `node`:
     /// `None` while there is none or it is still loading,
     /// `Some((true, natural width, natural height))` once it is decoded

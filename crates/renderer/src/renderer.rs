@@ -3062,9 +3062,11 @@ impl Renderer {
         // After the first paint, only at rendering opportunities: the
         // discovery lays the document out, which must not happen after
         // every task (the frame rate adapts to the cost of rendering).
-        if !doc.first_paint_done
+        // (`document.fonts.load()` does not wait for a frame.)
+        if (!doc.first_paint_done
             && doc.parse_done()
-            && (doc.first_paint_gate(now).is_ok() || doc.fonts_blocking())
+            && (doc.first_paint_gate(now).is_ok() || doc.fonts_blocking()))
+            || doc.fonts_asked()
         {
             let generation = doc.loads;
             for r in doc.discover_fonts() {

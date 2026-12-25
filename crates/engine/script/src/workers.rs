@@ -198,17 +198,6 @@ impl ViewHost for WorkerView {
                 .map_err(|e| e.to_string()),
         )
     }
-
-    fn register_font(
-        &self,
-        family: &str,
-        data: &[u8],
-        _descriptors: &rustomium_bindings::fonts::FontDescriptors,
-    ) -> Result<(), String> {
-        // Workers have no layout: the face serves canvas text
-        // (`OffscreenCanvas`) in this worker.
-        rustomium_bindings::canvas::register_worker_font(family, data)
-    }
 }
 
 /// Module imports of a module worker (fetched synchronously).

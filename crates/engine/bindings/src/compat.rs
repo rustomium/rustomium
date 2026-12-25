@@ -416,6 +416,7 @@ const NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
     ("imageStatus", 1, n_image_status),
     ("setCssom", 3, n_set_cssom),
     ("cssPropertyRule", 1, crate::view::n_css_property_rule),
+    ("fontDescriptor", 2, crate::fonts::n_descriptor),
     ("cssSplitRules", 2, crate::cssom_rules::n_css_split_rules),
     ("cssBlockStart", 1, crate::cssom_rules::n_css_block_start),
     ("cssSelector", 3, crate::cssom_text::n_css_selector),

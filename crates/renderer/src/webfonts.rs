@@ -80,6 +80,10 @@ struct Face {
     base: Option<Url>,
     descriptors: WebFontFace,
     display: FontDisplay,
+    /// A script's face (its number), which the script loads.
+    script: Option<u32>,
+    /// It was a script's: another one may take its place.
+    free: bool,
     next_source: usize,
     status: Status,
 }
@@ -93,6 +97,19 @@ pub(crate) struct FontRequest {
     pub(crate) url: Url,
 }
 
+/// What [`WebFonts::wanted`] found.
+#[derive(Debug, Default)]
+pub(crate) struct Wanted {
+    /// The fetches to start.
+    pub(crate) requests: Vec<FontRequest>,
+    /// Installed fonts were registered.
+    pub(crate) registered: bool,
+    /// The scripts' faces to load.
+    pub(crate) scripts: Vec<u32>,
+    /// `document.fonts` waits for the state of the faces.
+    pub(crate) report: bool,
+}
+
 /// The web font state of one document.
 #[derive(Debug, Default)]
 pub(crate) struct WebFonts {
@@ -101,6 +118,11 @@ pub(crate) struct WebFonts {
     index: HashMap<String, usize>,
     /// Font resource key → face.
     keys: HashMap<u64, usize>,
+    /// The document's rules in order: their keys for `document.fonts` and
+    /// their faces (`None`: not loaded, there are too many).
+    rules: Vec<(String, Option<usize>)>,
+    /// The keys of the rules a script wants loaded.
+    forced: HashSet<String>,
     /// The mark of the fragment lists whose text these faces have seen
     /// (see [`WebFonts::unseen_text`]).
     mark: u32,
@@ -121,77 +143,14 @@ fn descriptor(rule: &FontFaceRule, name: &str) -> Option<String> {
         })
 }
 
-fn weight_value(s: &str) -> Option<f32> {
-    match s {
-        "normal" => Some(400.0),
-        "bold" => Some(700.0),
-        _ => s.parse::<f32>().ok().filter(|w| (1.0..=1000.0).contains(w)),
-    }
+/// Whether a rule names a family and a source.
+pub(crate) fn usable(rule: &FontFaceRule) -> bool {
+    rule.family.as_deref().is_some_and(|f| !f.trim().is_empty()) && !rule.sources.is_empty()
 }
 
 /// Parses the matching descriptors of a rule.
 pub(crate) fn face_descriptors(rule: &FontFaceRule) -> (WebFontFace, FontDisplay) {
-    let mut face = WebFontFace::new(rule.family.as_deref().unwrap_or_default());
-    face.unicode_range = rule.unicode_range.clone();
-    if let Some(w) = descriptor(rule, "font-weight") {
-        let parts: Vec<f32> = w.split_whitespace().filter_map(weight_value).collect();
-        face.weight = match parts.as_slice() {
-            [a] => Some((*a, *a)),
-            [a, b] => Some((a.min(*b), a.max(*b))),
-            _ => None,
-        };
-    }
-    if let Some(s) = descriptor(rule, "font-style") {
-        face.italic = match s.split_whitespace().next() {
-            Some("italic" | "oblique") => Some(true),
-            Some("normal") => Some(false),
-            _ => None,
-        };
-    }
-    if let Some(s) = descriptor(rule, "font-stretch") {
-        let first = s.split_whitespace().next().unwrap_or("");
-        face.stretch = match first {
-            "ultra-condensed" => Some(50.0),
-            "extra-condensed" => Some(62.5),
-            "condensed" => Some(75.0),
-            "semi-condensed" => Some(87.5),
-            "normal" => Some(100.0),
-            "semi-expanded" => Some(112.5),
-            "expanded" => Some(125.0),
-            "extra-expanded" => Some(150.0),
-            "ultra-expanded" => Some(200.0),
-            p => p.strip_suffix('%').and_then(|n| n.parse().ok()),
-        };
-    }
-    // (Feature tags are case-sensitive: the value as written.)
-    if let Some((_, v)) = rule
-        .descriptors
-        .iter()
-        .rev()
-        .find(|(n, _)| &**n == "font-feature-settings")
-        && let Some(list) = rustomium_style::font_features::parse_feature_settings_text(
-            &rustomium_css_parser::serialize_component_values(v),
-        )
-    {
-        face.features = list
-            .into_iter()
-            .map(|(tag, value)| rustomium_text::FontFeature { tag, value })
-            .collect();
-    }
-    if let Some((_, v)) = rule
-        .descriptors
-        .iter()
-        .rev()
-        .find(|(n, _)| &**n == "font-variation-settings")
-        && let Some(list) = rustomium_style::font_features::parse_variation_settings_text(
-            &rustomium_css_parser::serialize_component_values(v),
-        )
-    {
-        face.variations = list
-            .into_iter()
-            .map(|(tag, value)| rustomium_text::FontVariation { tag, value })
-            .collect();
-    }
+    let face = rustomium_bindings::fonts::web_font_face(rule);
     let display = match descriptor(rule, "font-display").as_deref() {
         Some("block") => FontDisplay::Block,
         Some("swap") => FontDisplay::Swap,
@@ -200,31 +159,6 @@ pub(crate) fn face_descriptors(rule: &FontFaceRule) -> (WebFontFace, FontDisplay
         _ => FontDisplay::Auto,
     };
     (face, display)
-}
-
-/// The face of a script-created `FontFace` (its descriptors are CSS text,
-/// parsed like an `@font-face` rule).
-pub(crate) fn script_face(family: &str, d: &rustomium_script::FontDescriptors) -> WebFontFace {
-    let clean = |v: &str| v.replace([';', '{', '}'], " ");
-    let css = format!(
-        "@font-face {{ font-weight: {}; font-style: {}; font-stretch: {}; unicode-range: {} }}",
-        clean(&d.weight),
-        clean(&d.style),
-        clean(&d.stretch),
-        clean(&d.unicode_range)
-    );
-    let sheet = rustomium_style::stylesheet::Stylesheet::parse(
-        &css,
-        rustomium_style::stylesheet::Origin::Author,
-        None,
-    );
-    let mut face = sheet
-        .font_faces
-        .first()
-        .map(|r| face_descriptors(r).0)
-        .unwrap_or_else(|| WebFontFace::new(family));
-    face.family = family.to_owned();
-    face
 }
 
 fn rule_key(rule: &FontFaceRule, base: Option<&Url>) -> String {
@@ -259,20 +193,24 @@ fn add_text(out: &mut UsedText, idle: &HashSet<String>, style: &ComputedValues, 
 
 impl WebFonts {
     /// Records the document's rules (with the base URL of the sheet each
-    /// came from).
+    /// came from): all of them.
     pub(crate) fn add_rules(&mut self, rules: Vec<(FontFaceRule, Option<Url>)>) {
+        self.rules.clear();
         for (rule, base) in rules {
-            if self.faces.len() >= MAX_FACES {
-                break;
-            }
-            if rule.family.as_deref().is_none_or(|f| f.trim().is_empty()) || rule.sources.is_empty()
-            {
+            if !usable(&rule) {
                 continue;
             }
+            let name = rustomium_bindings::fonts::rule_key(&rule);
             let key = rule_key(&rule, base.as_ref());
-            if self.index.contains_key(&key) {
+            if let Some(&i) = self.index.get(&key) {
+                self.rules.push((name, Some(i)));
                 continue;
             }
+            if self.faces.len() >= MAX_FACES {
+                self.rules.push((name, None));
+                continue;
+            }
+            self.rules.push((name, Some(self.faces.len())));
             let (descriptors, display) = face_descriptors(&rule);
             self.index.insert(key, self.faces.len());
             self.faces.push(Face {
@@ -280,12 +218,46 @@ impl WebFonts {
                 base,
                 descriptors,
                 display,
+                script: None,
+                free: false,
                 next_source: 0,
                 status: Status::Idle,
             });
             // The new face has seen no text.
             self.mark = 0;
         }
+    }
+
+    /// The rule `key` is to be loaded, whether text needs it or not.
+    pub(crate) fn force(&mut self, key: String) {
+        self.forced.insert(key);
+    }
+
+    /// A script's face loads once text needs it (`None`: not any more).
+    pub(crate) fn watch(&mut self, number: u32, face: Option<WebFontFace>) {
+        // (Its place is taken by a later one.)
+        if let Some(f) = self.faces.iter_mut().find(|f| f.script == Some(number)) {
+            f.status = Status::Loaded;
+            f.script = None;
+            f.free = true;
+        }
+        let Some(descriptors) = face else { return };
+        let face = Face {
+            rule: FontFaceRule::default(),
+            base: None,
+            descriptors,
+            display: FontDisplay::Swap,
+            script: Some(number),
+            free: false,
+            next_source: 0,
+            status: Status::Idle,
+        };
+        match self.faces.iter().position(|f| f.free) {
+            Some(i) => self.faces[i] = face,
+            None if self.faces.len() < MAX_FACES => self.faces.push(face),
+            None => return,
+        }
+        self.mark = 0;
     }
 
     /// The text of `tree` in the families of the faces nothing asked for
@@ -393,34 +365,46 @@ impl WebFonts {
     }
 
     /// The fetches for the faces the text `used` needs. `local()` sources
-    /// are registered right away (then the second value is `true`).
-    pub(crate) fn wanted(
-        &mut self,
-        used: &UsedText,
-        fonts: &mut FontContext,
-    ) -> (Vec<FontRequest>, bool) {
-        let mut requests = Vec::new();
-        let mut registered = false;
+    /// are registered right away (then `registered` is set).
+    pub(crate) fn wanted(&mut self, used: &UsedText, fonts: &mut FontContext) -> Wanted {
+        let mut out = Wanted::default();
+        let mut forced: HashSet<usize> = HashSet::new();
+        if !self.forced.is_empty() {
+            for (key, face) in &self.rules {
+                if self.forced.contains(key) {
+                    forced.extend(*face);
+                    out.report = true;
+                }
+            }
+            let rules = &self.rules;
+            self.forced.retain(|k| !rules.iter().any(|(r, _)| r == k));
+        }
         for i in 0..self.faces.len() {
             let face = &self.faces[i];
             if face.status != Status::Idle {
                 continue;
             }
             let family = face.descriptors.family.trim().to_lowercase();
-            let needed = used.get(&family).is_some_and(|chars| {
-                face.descriptors.unicode_range.is_empty()
-                    || chars.iter().any(|&c| face.descriptors.covers(c))
-            });
+            let needed = forced.contains(&i)
+                || used.get(&family).is_some_and(|chars| {
+                    face.descriptors.unicode_range.is_empty()
+                        || chars.iter().any(|&c| face.descriptors.covers(c))
+                });
             if !needed {
                 continue;
             }
+            if let Some(number) = face.script {
+                self.faces[i].status = Status::Loaded;
+                out.scripts.push(number);
+                continue;
+            }
             match self.next_source(i, fonts) {
-                Some(Ok(r)) => requests.push(r),
-                Some(Err(())) => registered = true,
+                Some(Ok(r)) => out.requests.push(r),
+                Some(Err(())) => out.registered = true,
                 None => {}
             }
         }
-        (requests, registered)
+        out
     }
 
     /// Advances face `i` to its next usable source: `Some(Ok(request))` to
@@ -529,20 +513,18 @@ impl WebFonts {
             .any(|f| matches!(f.status, Status::Loading { .. }))
     }
 
-    /// `(family, status)` of every face, for `document.fonts`.
+    /// The key and the status of every rule, for `document.fonts`.
     pub(crate) fn statuses(&self) -> Vec<(String, &'static str)> {
-        self.faces
+        self.rules
             .iter()
-            .map(|f| {
-                (
-                    f.descriptors.family.clone(),
-                    match f.status {
-                        Status::Idle => "unloaded",
-                        Status::Loading { .. } => "loading",
-                        Status::Loaded => "loaded",
-                        Status::Failed => "error",
-                    },
-                )
+            .map(|(key, face)| {
+                let status = match face.map(|i| &self.faces[i].status) {
+                    Some(Status::Idle) => "unloaded",
+                    Some(Status::Loading { .. }) => "loading",
+                    Some(Status::Loaded) => "loaded",
+                    Some(Status::Failed) | None => "error",
+                };
+                (key.clone(), status)
             })
             .collect()
     }
@@ -593,7 +575,11 @@ mod tests {
             "hello".chars().collect::<HashSet<char>>(),
         );
         wf.add_rules(rules(css));
-        let (reqs, registered) = wf.wanted(&used, &mut fonts);
+        let Wanted {
+            requests: reqs,
+            registered,
+            ..
+        } = wf.wanted(&used, &mut fonts);
         assert!(!registered);
         assert_eq!(reqs.len(), 1);
         assert_eq!(reqs[0].url.href(), "https://example.com/f/u.woff2");
@@ -601,8 +587,7 @@ mod tests {
         assert!(wf.owns(7) && wf.blocking());
         // The same rules again start nothing new.
         wf.add_rules(rules(css));
-        let (again, _) = wf.wanted(&used, &mut fonts);
-        assert!(again.is_empty());
+        assert!(wf.wanted(&used, &mut fonts).requests.is_empty());
         // A failed (or undecodable) source falls through to the next one.
         let (ok, next) = wf.loaded(7, Ok(Arc::new(b"garbage".to_vec())), &mut fonts);
         assert!(!ok);
@@ -615,8 +600,27 @@ mod tests {
         assert!(
             wf.statuses()
                 .iter()
-                .any(|(f, s)| f == "Used" && *s == "error")
+                .any(|(f, s)| f.contains("Used") && *s == "error")
         );
+        // A script asks for the unused one.
+        let key = wf.statuses()[1].0.clone();
+        assert_eq!(wf.statuses()[1].1, "unloaded");
+        wf.force(key);
+        let w = wf.wanted(&HashMap::new(), &mut fonts);
+        assert!(w.report && w.requests.len() == 1);
+        assert_eq!(w.requests[0].url.href(), "https://example.com/css/n.woff2");
+        // A script's own face is wanted once text needs it.
+        wf.watch(3, Some(WebFontFace::new("Mine")));
+        assert!(wf.wanted(&used, &mut fonts).scripts.is_empty());
+        used.insert("mine".to_owned(), HashSet::from(['x']));
+        assert_eq!(wf.wanted(&used, &mut fonts).scripts, [3]);
+        assert!(wf.wanted(&used, &mut fonts).scripts.is_empty());
+        // Removed ones make place for others.
+        let n = wf.faces.len();
+        wf.watch(4, Some(WebFontFace::new("Mine")));
+        wf.watch(4, None);
+        wf.watch(5, Some(WebFontFace::new("Mine")));
+        assert_eq!(wf.faces.len(), n + 1);
     }
 
     /// Text is looked through once: a relayout shows only what it changed,

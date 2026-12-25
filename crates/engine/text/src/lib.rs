@@ -31,7 +31,7 @@ mod words;
 
 pub use context::{
     BUNDLED_FAMILY, BUNDLED_FONT, FontContext, FontRegistrationError, FontSource, KeptWebFonts,
-    common_font_requests,
+    LoadedFont, common_font_requests,
 };
 pub use font::{
     Blob, Font, FontFamily, FontFeature, FontMetrics, FontVariation, FontWeight, OutlineCommand,

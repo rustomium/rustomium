@@ -585,7 +585,7 @@ fn parse_namespace(at: &AtRule, ctx: &mut SelectorContext) {
     }
 }
 
-fn url_of(v: &ComponentValue) -> Option<Arc<str>> {
+pub(crate) fn url_of(v: &ComponentValue) -> Option<Arc<str>> {
     match v {
         ComponentValue::Token(Token::String(s) | Token::Url(s), _) => Some(Arc::from(&**s)),
         ComponentValue::Function(f) if f.name.eq_ignore_ascii_case("url") => {

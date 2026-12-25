@@ -286,13 +286,14 @@ fn asymmetric_operations() {
 
 #[test]
 fn font_loading_api() {
+    let font = include_bytes!("../../text/tests/fixtures/ahem-subset.woff2");
     let out = run(
         "https://example.test/",
-        r#"
+        &r#"
         const log = (...a) => console.log(a.join(' '));
         const fonts = document.fonts;
         log(fonts === document.fonts, fonts instanceof FontFaceSet, fonts instanceof EventTarget, fonts.status, fonts.size);
-        const woff2 = new Uint8Array([0x77, 0x4f, 0x46, 0x32, 0, 0, 0, 0]);
+        const woff2 = new Uint8Array(FONT);
         const f = new FontFace('My Font', woff2, { weight: 'bold', unicodeRange: 'U+0041-005A' });
         log(f.family, f.weight, f.style, f.unicodeRange, f.status);
         fonts.add(f);
@@ -304,14 +305,15 @@ fn font_loading_api() {
         try { fonts.check('nonsense'); } catch (e) { log('check', e.name); }
         fonts.load('12px "My Font"', 'z').then((l) => log('load', l.length));
         try { new FontFaceSet(); } catch (e) { log(e instanceof TypeError); }
-        "#,
+        "#
+        .replace("FONT", &format!("{font:?}")),
     );
     assert_eq!(
         out,
         [
             "true true true loaded 0",
-            "My Font bold normal U+0041-005A loading",
-            "1 true false true",
+            "My Font bold normal U+41-5A loading",
+            "1 true true true",
             "check SyntaxError",
             "true",
             "load 0",

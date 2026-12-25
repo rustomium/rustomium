@@ -166,7 +166,7 @@ thread_local! {
     static FALLBACK_FONTS: RefCell<Option<FontContext>> = const { RefCell::new(None) };
 }
 
-fn with_fonts<R>(vm: &Vm, f: impl FnOnce(&mut FontContext) -> R) -> R {
+pub(crate) fn with_fonts<R>(vm: &Vm, f: impl FnOnce(&mut FontContext) -> R) -> R {
     if let Some(host) = crate::view::host_of(vm)
         && let Some(fonts) = host.font_context()
     {
@@ -1462,23 +1462,6 @@ fn n_decode_bitmap(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
         Value::Number(f64::from(w)),
         Value::Number(f64::from(h)),
     ])))
-}
-
-/// Registers a script-created font (`FontFace`) for the canvases of a
-/// thread without an embedder font context (workers): canvas text in this
-/// thread's realms can use it.
-///
-/// # Errors
-///
-/// The font data cannot be decoded.
-pub fn register_worker_font(family: &str, data: &[u8]) -> Result<(), String> {
-    FALLBACK_FONTS.with(|cell| {
-        let mut cell = cell.borrow_mut();
-        let fonts = cell.get_or_insert_with(FontContext::bundled_only);
-        fonts
-            .register_web_font(data, &rustomium_text::WebFontFace::new(family))
-            .map_err(|e| e.to_string())
-    })
 }
 
 const NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[

@@ -1,85 +1,357 @@
 //! CSS Font Loading (`FontFace`, `FontFaceSet`, `document.fonts`): the
 //! native half. The API is written in JavaScript ([`FONTS_PRELUDE`]);
-//! script-created faces are registered with the embedder through
-//! [`crate::ViewHost::register_font`], and the embedder reports the state of
-//! `@font-face` faces with the `fontsUpdated` prelude hook (see
-//! [`crate::view::call_hook`]).
+//! script-created faces are registered with the document's fonts
+//! ([`crate::ViewHost::font_context`]) while they are in `document.fonts`.
+//! The faces of `@font-face` rules come from the embedder
+//! ([`crate::ViewHost::font_faces`]), which reports their state with the
+//! `fontsUpdated` prelude hook (see [`crate::view::call_hook`]).
+
+use std::collections::HashMap;
 
 use oxide_js::vm::object::ObjectKind;
 use oxide_js::vm::{CallCtx, JsResult, Value, Vm};
+use rustomium_style::font_face::{descriptor_to_css, family_to_css, parse_family, rule_descriptor};
+use rustomium_style::stylesheet::{FontFaceRule, FontFaceSource, Origin, Stylesheet};
+use rustomium_text::{LoadedFont, WebFontFace};
 
 /// The script-facing implementation, in JavaScript.
 pub const FONTS_PRELUDE: &str = include_str!("fonts.js");
 
-/// The CSS descriptors of a script-created `FontFace` (as CSS text).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct FontDescriptors {
-    /// `font-weight`, e.g. `bold` or `100 900`.
-    pub weight: String,
-    /// `font-style`.
-    pub style: String,
-    /// `font-stretch`.
-    pub stretch: String,
-    /// `unicode-range`.
-    pub unicode_range: String,
+/// The fonts scripts loaded, by number.
+#[derive(Debug, Default)]
+pub struct LoadedFonts {
+    fonts: HashMap<u32, LoadedFont>,
+    last: u32,
+}
+
+impl LoadedFonts {
+    fn insert(&mut self, font: LoadedFont) -> Value {
+        self.last += 1;
+        self.fonts.insert(self.last, font);
+        Value::Number(f64::from(self.last))
+    }
+}
+
+/// What identifies an `@font-face` rule between the embedder and
+/// `document.fonts`: its descriptors as text.
+pub fn rule_key(rule: &FontFaceRule) -> String {
+    let mut key = String::new();
+    for (name, value) in &rule.descriptors {
+        key.push_str(name);
+        key.push(':');
+        key.push_str(&rustomium_css_parser::serialize_component_values(value));
+        key.push(';');
+    }
+    key
+}
+
+/// The descriptors of a rule that `FontFace` has attributes for (as
+/// `CSS_VALUES` in fonts.js).
+const DESCRIPTORS: [&str; 10] = [
+    "font-style",
+    "font-weight",
+    "font-stretch",
+    "unicode-range",
+    "font-feature-settings",
+    "font-variation-settings",
+    "font-display",
+    "ascent-override",
+    "descent-override",
+    "line-gap-override",
+];
+
+/// The matching descriptors of `rule`, for its fonts.
+pub fn web_font_face(rule: &FontFaceRule) -> WebFontFace {
+    let mut face = WebFontFace::new(rule.family.as_deref().unwrap_or_default());
+    face.unicode_range.clone_from(&rule.unicode_range);
+    if let Some(w) = rule_descriptor(rule, "font-weight") {
+        let parts: Vec<f32> = w
+            .split_whitespace()
+            .filter_map(|w| match w {
+                "normal" => Some(400.0),
+                "bold" => Some(700.0),
+                n => n.parse().ok(),
+            })
+            .collect();
+        face.weight = match parts.as_slice() {
+            [a] => Some((*a, *a)),
+            [a, b] => Some((a.min(*b), a.max(*b))),
+            _ => None,
+        };
+    }
+    if let Some(s) = rule_descriptor(rule, "font-style") {
+        face.italic = match s.split_whitespace().next() {
+            Some("italic" | "oblique") => Some(true),
+            Some("normal") => Some(false),
+            _ => None,
+        };
+    }
+    if let Some(s) = rule_descriptor(rule, "font-stretch") {
+        face.stretch = match s.split_whitespace().next().unwrap_or_default() {
+            "ultra-condensed" => Some(50.0),
+            "extra-condensed" => Some(62.5),
+            "condensed" => Some(75.0),
+            "semi-condensed" => Some(87.5),
+            "normal" => Some(100.0),
+            "semi-expanded" => Some(112.5),
+            "expanded" => Some(125.0),
+            "extra-expanded" => Some(150.0),
+            "ultra-expanded" => Some(200.0),
+            p => p.strip_suffix('%').and_then(|n| n.parse().ok()),
+        };
+    }
+    // (Feature tags are case-sensitive.)
+    if let Some(list) = rule_descriptor(rule, "font-feature-settings")
+        .and_then(|v| rustomium_style::font_features::parse_feature_settings_text(&v))
+    {
+        face.features = list
+            .into_iter()
+            .map(|(tag, value)| rustomium_text::FontFeature { tag, value })
+            .collect();
+    }
+    if let Some(list) = rule_descriptor(rule, "font-variation-settings")
+        .and_then(|v| rustomium_style::font_features::parse_variation_settings_text(&v))
+    {
+        face.variations = list
+            .into_iter()
+            .map(|(tag, value)| rustomium_text::FontVariation { tag, value })
+            .collect();
+    }
+    face
 }
 
 fn string(vm: &mut Vm, v: &Value) -> JsResult<String> {
     Ok(vm.to_string(v)?.to_rust_string())
 }
 
-/// `N.register(family, buffer, weight, style, stretch, unicodeRange)`:
-/// `undefined`, or an error message.
-fn n_register(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
-    let family = string(vm, &c.arg(0))?;
-    let data = match c.arg(1) {
+/// `N.decode(buffer)`: the number of the decoded font, or an error message.
+fn n_decode(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let data = match c.arg(0) {
         Value::Object(o) => match &vm.obj_for_kind(o).kind {
             ObjectKind::ArrayBuffer(b) => b.bytes.get().map(<[u8]>::to_vec).unwrap_or_default(),
             _ => Vec::new(),
         },
         _ => Vec::new(),
     };
-    let descriptors = FontDescriptors {
-        weight: string(vm, &c.arg(2))?,
-        style: string(vm, &c.arg(3))?,
-        stretch: string(vm, &c.arg(4))?,
-        unicode_range: string(vm, &c.arg(5))?,
-    };
-    let result = match crate::view::host_of(vm) {
-        Some(h) => h.register_font(&family, &data, &descriptors),
-        // Without an embedder (workers, headless runs) only validate; the
-        // face is also made available to canvas text.
-        None => match data.get(..4) {
-            Some(b"wOFF" | b"wOF2" | b"OTTO" | b"true" | b"ttcf" | [0, 1, 0, 0]) => {
-                let _ = crate::canvas::register_worker_font(&family, &data);
-                Ok(())
-            }
-            _ => Err("The font data could not be decoded".into()),
-        },
-    };
-    Ok(match result {
-        Ok(()) => Value::Undefined,
-        Err(e) => Value::str(&e),
+    Ok(match LoadedFont::decode(&data) {
+        Ok(font) => crate::state::env(vm).loaded_fonts.borrow_mut().insert(font),
+        Err(e) => Value::str(&e.to_string()),
     })
 }
 
-/// `N.registerLocal(family, localName)`: makes the installed font
-/// `localName` (a `local()` source) available as `family`; `false` if no
-/// such font is installed (or the document has no system fonts).
-fn n_register_local(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
-    let family = string(vm, &c.arg(0))?;
-    let local = string(vm, &c.arg(1))?;
-    let Some(fonts) = crate::view::host_of(vm).and_then(|h| h.font_context()) else {
-        return Ok(Value::Bool(false));
+/// `N.loadLocal(name)`: the number of the installed font `name` (a
+/// `local()` source); `null` if no such font is installed (or the document
+/// has no system fonts).
+fn n_load_local(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let name = string(vm, &c.arg(0))?;
+    let font = crate::canvas::with_fonts(vm, |fonts| fonts.load_local_font(&name));
+    Ok(match font {
+        Some(font) => crate::state::env(vm).loaded_fonts.borrow_mut().insert(font),
+        None => Value::Null,
+    })
+}
+
+/// The face the arguments from `first` on describe: the family, then the
+/// (valid) weight, style, stretch, unicode-range, feature and variation
+/// settings.
+fn face_arg(vm: &mut Vm, c: &CallCtx<'_>, first: usize) -> JsResult<WebFontFace> {
+    const NAMES: [&str; 6] = [
+        "font-weight",
+        "font-style",
+        "font-stretch",
+        "unicode-range",
+        "font-feature-settings",
+        "font-variation-settings",
+    ];
+    let family = string(vm, &c.arg(first))?;
+    let mut css = String::from("@font-face {");
+    for (i, name) in NAMES.iter().enumerate() {
+        let value = string(vm, &c.arg(first + 1 + i))?;
+        css.push_str(&format!("{name}:{value};"));
+    }
+    css.push('}');
+    let sheet = Stylesheet::parse(&css, Origin::Author, None);
+    let mut face = sheet
+        .font_faces
+        .first()
+        .map(web_font_face)
+        .unwrap_or_else(|| WebFontFace::new(""));
+    // (The whole range is no restriction.)
+    if face.unicode_range == [(0, 0x10_ffff)] {
+        face.unicode_range.clear();
+    }
+    face.family = family;
+    Ok(face)
+}
+
+fn changed(vm: &Vm) {
+    if let Some(h) = crate::view::host_of(vm) {
+        h.fonts_changed();
+    }
+}
+
+/// `N.addFace(font, family, …)`: uses the loaded font for text; returns the
+/// number of the face (0 if it cannot be used).
+fn n_add_face(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let number = vm.to_number(&c.arg(0))? as u32;
+    let face = face_arg(vm, c, 1)?;
+    let font = crate::state::env(vm)
+        .loaded_fonts
+        .borrow()
+        .fonts
+        .get(&number)
+        .cloned();
+    let Some(font) = font else {
+        return Ok(Value::Number(0.0));
     };
-    let face = rustomium_text::WebFontFace::new(family);
-    let found = fonts.borrow_mut().register_local_font(&local, &face);
-    Ok(Value::Bool(found))
+    let added = crate::canvas::with_fonts(vm, |fonts| fonts.register_loaded_font(&font, &face));
+    changed(vm);
+    Ok(Value::Number(added.map_or(0.0, |n| n as f64)))
+}
+
+/// `N.removeFace(face)`: undoes `N.addFace`.
+fn n_remove_face(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let number = vm.to_number(&c.arg(0))? as u64;
+    crate::canvas::with_fonts(vm, |fonts| fonts.unregister_web_font(number));
+    changed(vm);
+    Ok(Value::Undefined)
+}
+
+/// `N.watch(number, family, …)`: calls the `fontWanted` hook with `number`
+/// once text needs the face.
+fn n_watch(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let number = vm.to_number(&c.arg(0))? as u32;
+    let face = face_arg(vm, c, 1)?;
+    if let Some(h) = crate::view::host_of(vm) {
+        h.watch_font(number, Some(face));
+    }
+    Ok(Value::Undefined)
+}
+
+/// `N.unwatch(number)`.
+fn n_unwatch(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let number = vm.to_number(&c.arg(0))? as u32;
+    if let Some(h) = crate::view::host_of(vm) {
+        h.watch_font(number, None);
+    }
+    Ok(Value::Undefined)
+}
+
+/// `N.descriptor(name, value)`: the descriptor's value serialized, `null`
+/// if it is invalid.
+pub(crate) fn n_descriptor(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let name = string(vm, &c.arg(0))?;
+    let value = string(vm, &c.arg(1))?;
+    Ok(descriptor_to_css(&name, &value).map_or(Value::Null, |v| Value::str(&v)))
+}
+
+/// `N.family(name)`: a family name serialized.
+fn n_family(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let name = string(vm, &c.arg(0))?;
+    Ok(Value::str(&family_to_css(&name)))
+}
+
+/// `N.unquote(text)`: what the CSS string `text` holds, `null` if it is none.
+fn n_unquote(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let text = string(vm, &c.arg(0))?;
+    Ok(parse_family(&text).map_or(Value::Null, |v| Value::str(&v)))
+}
+
+/// `N.parseFont(value)`: weight, style (0 normal, 1 italic, 2 oblique),
+/// width (percentage) and families of a CSS `font` value; `null` if it is
+/// invalid.
+fn n_parse_font(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let text = string(vm, &c.arg(0))?;
+    let Some(f) = rustomium_canvas::font::parse_font(&text, 16.0) else {
+        return Ok(Value::Null);
+    };
+    let style = match (f.italic, f.oblique) {
+        (_, true) => 2.0,
+        (true, _) => 1.0,
+        _ => 0.0,
+    };
+    let width = match f.stretch {
+        Some("ultra-condensed") => 50.0,
+        Some("extra-condensed") => 62.5,
+        Some("condensed") => 75.0,
+        Some("semi-condensed") => 87.5,
+        Some("semi-expanded") => 112.5,
+        Some("expanded") => 125.0,
+        Some("extra-expanded") => 150.0,
+        Some("ultra-expanded") => 200.0,
+        _ => 100.0,
+    };
+    let mut out = vec![
+        Value::Number(f64::from(f.weight)),
+        Value::Number(style),
+        Value::Number(width),
+    ];
+    out.extend(f.families.iter().map(|f| Value::str(&f.name)));
+    Ok(Value::Object(vm.new_array(out)))
+}
+
+/// `N.cssFaces()`: the `@font-face` rules of the document, each as its key,
+/// family, sources (`[local, name or URL]`) and descriptors ([`DESCRIPTORS`],
+/// `null` for those it does not have).
+fn n_css_faces(vm: &mut Vm, _c: &CallCtx<'_>) -> JsResult<Value> {
+    let env = crate::state::env(vm);
+    let rules = match (crate::view::host_of(vm), crate::view::document(vm)) {
+        (Some(h), Some(doc)) => {
+            let dom = env.dom.borrow();
+            h.font_faces(&dom, doc)
+        }
+        _ => Vec::new(),
+    };
+    let mut out = Vec::with_capacity(rules.len());
+    for rule in rules {
+        let mut sources = Vec::new();
+        for s in &rule.sources {
+            let (local, text) = match s {
+                FontFaceSource::Local(name) => (true, name),
+                FontFaceSource::Url { url, .. } => (false, url),
+            };
+            let pair = vm.new_array(vec![Value::Bool(local), Value::str(text)]);
+            sources.push(Value::Object(pair));
+        }
+        let mut items = vec![
+            Value::str(&rule_key(&rule)),
+            Value::str(rule.family.as_deref().unwrap_or_default()),
+            Value::Object(vm.new_array(sources)),
+        ];
+        items.extend(
+            DESCRIPTORS
+                .iter()
+                .map(|name| rule_descriptor(&rule, name).map_or(Value::Null, |v| Value::str(&v))),
+        );
+        out.push(Value::Object(vm.new_array(items)));
+    }
+    Ok(Value::Object(vm.new_array(out)))
+}
+
+/// `N.loadCss(key)`: asks the embedder to load the font of an `@font-face`
+/// rule; `false` if it does not (the caller loads it).
+fn n_load_css(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let key = string(vm, &c.arg(0))?;
+    let asked = match (crate::view::host_of(vm), crate::view::document(vm)) {
+        (Some(h), Some(doc)) => h.load_font_face(doc, &key),
+        _ => false,
+    };
+    Ok(Value::Bool(asked))
 }
 
 const NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
-    ("register", 6, n_register),
-    ("registerLocal", 2, n_register_local),
+    ("decode", 1, n_decode),
+    ("loadLocal", 1, n_load_local),
+    ("addFace", 8, n_add_face),
+    ("removeFace", 1, n_remove_face),
+    ("watch", 8, n_watch),
+    ("unwatch", 1, n_unwatch),
+    ("descriptor", 2, n_descriptor),
+    ("family", 1, n_family),
+    ("unquote", 1, n_unquote),
+    ("parseFont", 1, n_parse_font),
+    ("cssFaces", 0, n_css_faces),
+    ("loadCss", 1, n_load_css),
     ("setHook", 2, crate::view::n_set_hook),
     ("allowed", 2, crate::csp::n_allowed),
 ];

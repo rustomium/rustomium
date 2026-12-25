@@ -670,6 +670,16 @@ pub fn parse_variation_settings_text(text: &str) -> Option<Vec<(Tag, f32)>> {
     parse_variation_settings(&values).map(|s| s.to_vec())
 }
 
+/// `font-feature-settings` as an `@font-face` descriptor, serialized.
+pub(crate) fn descriptor_features_to_css(value: &[ComponentValue]) -> Option<String> {
+    parse_feature_settings(value).map(|s| feature_settings_to_css(&s))
+}
+
+/// `font-variation-settings` as an `@font-face` descriptor, serialized.
+pub(crate) fn descriptor_variations_to_css(value: &[ComponentValue]) -> Option<String> {
+    parse_variation_settings(value).map(|s| variation_settings_to_css(&s))
+}
+
 /// `normal | [ <string> <number> ]#`.
 fn parse_variation_settings(value: &[ComponentValue]) -> Option<Arc<[(Tag, f32)]>> {
     let mut input = Input::new(value);
