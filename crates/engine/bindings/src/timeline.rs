@@ -13,7 +13,7 @@
 //!   whose layout position moved by 3 px or more between two frames give
 //!   a `layout-shift` entry (impact fraction × distance fraction, with up
 //!   to five sources). Times are the frame's time.
-//! - **Long tasks.** The event loop times its tasks ([`task_ran`]): one
+//! - **Long tasks.** Every call into the page is timed ([`task_ran`]): one
 //!   of 50 ms or more is a `longtask` of the windows.
 //! - **Event timing.** Trusted input events (see [`EVENT_TYPES`]) are
 //!   timed while they are dispatched (`event_dispatched`); their
@@ -150,8 +150,8 @@ struct WindowTimeline {
 #[derive(Debug, Default)]
 pub struct TimelineState {
     windows: Vec<WindowTimeline>,
-    /// A task is being timed (see [`begin_task`]).
-    timing: bool,
+    /// A task runs (see [`begin_task`]).
+    in_task: bool,
     /// The number of canvases with a context when the timeline last ran
     /// (a new one may be the first contentful paint).
     canvases: usize,
@@ -937,34 +937,28 @@ pub(crate) fn event_dispatched(
     t.events.push(event);
 }
 
-/// Starts timing a task for long tasks: its start on the shared clock,
-/// or `None` if a task around it is being timed already. End it with
-/// [`end_task`].
-pub fn begin_task(vm: &Vm) -> Option<f64> {
-    let env = env(vm);
-    if std::mem::replace(&mut env.state.borrow_mut().timeline.timing, true) {
-        return None;
-    }
-    Some(crate::dom::events::clock(vm))
+/// Starts a task of the event loop, or a script the parser runs. Returns
+/// whether it is not part of another one. End it with [`end_task`].
+pub fn begin_task(vm: &Vm) -> bool {
+    !std::mem::replace(&mut env(vm).state.borrow_mut().timeline.in_task, true)
 }
 
-/// Ends the task [`begin_task`] started (`None`: nothing to do); one
-/// that `ran` is reported (see [`task_ran`]).
-pub fn end_task(vm: &mut Vm, start: Option<f64>, ran: bool) -> JsResult<()> {
-    let Some(start) = start else { return Ok(()) };
-    env(vm).state.borrow_mut().timeline.timing = false;
-    crate::loadtiming::flush(vm)?;
-    if !ran {
+/// Ends the task [`begin_task`] started (`outermost`: what it returned):
+/// the script side gets the resource entries that wait.
+pub fn end_task(vm: &mut Vm, outermost: bool) -> JsResult<()> {
+    if !outermost {
         return Ok(());
     }
-    let end = crate::dom::events::clock(vm);
-    task_ran(vm, start, end)
+    env(vm).state.borrow_mut().timeline.in_task = false;
+    crate::loadtiming::flush(vm)
 }
 
-/// The event loop ran a task from `start` to `end` (shared clock): a task
-/// of `LONG_TASK_MS` or more is a long task of every window of the page
-/// that is still alive (attributed to the top-level window as `self`, to
-/// the others as an ancestor's work).
+/// The page had the thread from `start` to `end` (shared clock) in one call
+/// from the embedder: a task of the event loop, a part of the document, a
+/// frame's document with its scripts, an event. One of `LONG_TASK_MS` or
+/// more is a long task of every window of the page that is still alive
+/// (attributed to the top-level window as `self`, to the others as an
+/// ancestor's work).
 pub fn task_ran(vm: &mut Vm, start: f64, end: f64) -> JsResult<()> {
     if end - start >= 1.0 && oxide_js::vm::evlog::enabled() {
         oxide_js::vm::evlog::event("task", format_args!("ms={:.3}", end - start));

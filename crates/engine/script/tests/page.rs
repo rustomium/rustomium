@@ -139,6 +139,38 @@ fn parser_blocking_script_delivered_later() {
     assert_eq!(p.ready_state(), "complete");
 }
 
+/// All the scripts of a frame's document keep the thread in one go: they
+/// make one long task, although each is short.
+#[test]
+fn a_frame_document_with_its_scripts_is_one_long_task() {
+    let host = MapHost {
+        files: HashMap::new(),
+        pending: vec!["frame.html".into()],
+    };
+    let mut p = Page::new(PageOptions {
+        url: "http://test/".into(),
+        host: Box::new(host),
+        ..PageOptions::default()
+    });
+    p.load(
+        "<script>
+          new PerformanceObserver((list) => {
+            for (const e of list.getEntries()) console.log(e.name, e.duration >= 60);
+          }).observe({ entryTypes: ['longtask'] });
+        </script><iframe src=frame.html></iframe>",
+        0.0,
+    );
+    // (Making the page may have taken long itself.)
+    log(&mut p);
+    let busy =
+        "<script>{ const t = performance.now(); while (performance.now() - t < 30); }</script>";
+    let html = format!("{busy}{busy}");
+    let doc = rustomium_script::FrameDocument::new("http://test/frame.html", html);
+    p.frame_complete(FetchId(1), Some(doc));
+    p.run_until_idle();
+    assert_eq!(log(&mut p), ["self true"]);
+}
+
 #[test]
 fn timers_microtasks_and_animation_frames() {
     let mut p = page_with(&[]);

@@ -911,7 +911,13 @@ impl Page {
         // otherwise they would stay rooted for the page's lifetime.
         let mark = vm.root_stack_mark();
         let started = self.trace.map(|_| Instant::now());
-        let r = f(vm, &self.shared);
+        // Whatever keeps the thread is a long task, not only the tasks of
+        // the event loop (see `rustomium_bindings::timeline`).
+        let begun = rustomium_bindings::dom::events::clock(vm);
+        let r = f(vm, &self.shared).and_then(|()| {
+            let end = rustomium_bindings::dom::events::clock(vm);
+            rustomium_bindings::timeline::task_ran(vm, begun, end)
+        });
         vm.truncate_roots(mark);
         if let Some(w) = &self.watchdog {
             w.disarm();
@@ -1296,11 +1302,10 @@ impl Page {
             }
             let mut ran = false;
             self.guard(|vm, s| {
-                // Long tasks (see `rustomium_bindings::timeline`).
-                let start = rustomium_bindings::timeline::begin_task(vm);
+                let outermost = rustomium_bindings::timeline::begin_task(vm);
                 let r = loader::run_one_task(vm, s);
                 ran = matches!(r, Ok(true));
-                rustomium_bindings::timeline::end_task(vm, start, ran)?;
+                rustomium_bindings::timeline::end_task(vm, outermost)?;
                 r.map(|_| ())
             });
             if !ran {
@@ -1427,9 +1432,9 @@ impl Page {
     pub fn run_animation_frame(&mut self, now: f64) {
         self.set_time(now);
         self.guard(|vm, s| {
-            let start = rustomium_bindings::timeline::begin_task(vm);
+            let outermost = rustomium_bindings::timeline::begin_task(vm);
             let r = loader::run_animation_frame(vm, s, now);
-            rustomium_bindings::timeline::end_task(vm, start, r.is_ok())?;
+            rustomium_bindings::timeline::end_task(vm, outermost)?;
             r
         });
         if self.rt.vm().gc_marking() {

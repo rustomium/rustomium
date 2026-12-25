@@ -2081,14 +2081,11 @@ fn execute_script(
     if let Some(win) = rustomium_bindings::frames::window_for_document(&s.env, doc) {
         vm.realm = win.realm;
     }
-    // A script the parser runs is a task of its own (long tasks; one
-    // inside a task the event loop times is part of it).
-    let timed = rustomium_bindings::timeline::begin_task(vm);
+    // A script the parser runs is a task of its own (one inside a task of
+    // the event loop is part of it).
+    let outermost = rustomium_bindings::timeline::begin_task(vm);
     let r = run_classic(vm, source, url);
-    let r = match rustomium_bindings::timeline::end_task(vm, timed, r.is_ok()) {
-        Ok(()) => r,
-        Err(e) => Err(e),
-    };
+    let r = rustomium_bindings::timeline::end_task(vm, outermost).and(r);
     vm.realm = saved_realm;
     // "Clean up after running script" performs the microtask checkpoint
     // inside "execute the script element", before `currentScript` is
