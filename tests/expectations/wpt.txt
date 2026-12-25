@@ -61183,6 +61183,7 @@ css/css-view-transitions/navigation/pagereveal-with-view-transition.html#View tr
 css/css-view-transitions/navigation/pageswap-after-media-change.html?initial
 css/css-view-transitions/navigation/pageswap-after-media-change.html?initial#pageswap includes a view transition after initial media matching
 css/css-view-transitions/navigation/pageswap-after-media-change.html?resize#pageswap includes a view transition after resize media matching
+css/css-view-transitions/navigation/pageswap-ctor.html
 css/css-view-transitions/navigation/pageswap-ctor.html#Constructing pageswap event
 css/css-view-transitions/navigation/pageswap-ctor.html#Constructing pageswap event with a custom name
 css/css-view-transitions/navigation/pageswap-ctor.html#Constructing pageswap event with a null viewTransition
@@ -61663,8 +61664,10 @@ css/css-view-transitions/pseudo-element-animations.html#The specified CSS Animat
 css/css-view-transitions/pseudo-element-animations.html#The specified CSS Animations work on view transition pseudos.
 css/css-view-transitions/pseudo-get-computed-style-clean-style.html#properties of pseudo elements in update callback
 css/css-view-transitions/pseudo-get-computed-style-escaped-star.html#getComputedStyle() for ::view-transition-group(*) is not confused with the escaped name \*
+css/css-view-transitions/pseudo-get-computed-style.html
 css/css-view-transitions/pseudo-get-computed-style.html#properties of pseudo elements in update callback
 css/css-view-transitions/pseudo-get-computed-style.html#properties of pseudo elements outside of transition
+css/css-view-transitions/ready_resolves_after_dom_before_raf.html
 css/css-view-transitions/ready_resolves_after_dom_before_raf.html#updateCallbackDone resolves, then ready resolves with no rAF in between
 css/css-view-transitions/scoped/auto-name-on-descendant.html#Scoped view transition with name auto on the scoped element
 css/css-view-transitions/scoped/auto-name.html#Scoped view transition with name auto on the scoped element
@@ -61772,6 +61775,7 @@ css/css-view-transitions/unset-and-initial-view-transition-name.html
 css/css-view-transitions/unset-and-initial-view-transition-name.html#validates that view-transition-name: unset or initial are ignored
 css/css-view-transitions/view-transition-name-on-removed-element.html
 css/css-view-transitions/view-transition-name-on-removed-element.html#view-transition-name on an element removed by script should not be visited when discovering named elements
+css/css-view-transitions/view-transition-waituntil-finished-promise.html
 css/css-view-transitions/view-transition-waituntil-finished-promise.html#View transition finished promise is delayed by a rejecting waitUntil promise
 css/css-view-transitions/view-transition-waituntil-finished-promise.html#View transition finished promise is delayed by multiple waitUntil calls
 css/css-view-transitions/view-transition-waituntil-finished-promise.html#View transition finished promise is delayed by waitUntil
@@ -94288,6 +94292,7 @@ html/semantics/the-button-element/command-and-commandfor/fullscreen-behavior.ten
 html/semantics/the-button-element/command-and-commandfor/fullscreen-behavior.tentative.html#invoking fullscreen div with exit-fullscreen action exits fullscreen
 html/semantics/the-button-element/command-and-commandfor/fullscreen-behavior.tentative.html#invoking fullscreen div with toggle-fullscreen (case-insensitive) action exits fullscreen
 html/semantics/the-button-element/command-and-commandfor/fullscreen-behavior.tentative.html#invoking fullscreen div with toggle-fullscreen action exits fullscreen
+html/semantics/the-button-element/command-and-commandfor/on-audio-behavior.tentative.html
 html/semantics/the-button-element/command-and-commandfor/on-audio-behavior.tentative.html#invoking audio with play action (without user activation) is a no-op
 html/semantics/the-button-element/command-and-commandfor/on-audio-behavior.tentative.html#invoking audio with play action makes audio play
 html/semantics/the-button-element/command-and-commandfor/on-audio-behavior.tentative.html#invoking audio with play-pause action (without user activation) is a no-op
@@ -94324,6 +94329,7 @@ html/semantics/the-button-element/command-and-commandfor/on-scroll-behavior.tent
 html/semantics/the-button-element/command-and-commandfor/on-scroll-behavior.tentative.html#scroll command is case-insensitive: PAGE-UP
 html/semantics/the-button-element/command-and-commandfor/on-scroll-behavior.tentative.html#scroll command is case-insensitive: PaGe-Up
 html/semantics/the-button-element/command-and-commandfor/on-scroll-behavior.tentative.html#scroll command is case-insensitive: page-up
+html/semantics/the-button-element/command-and-commandfor/on-video-behavior.tentative.html
 html/semantics/the-button-element/command-and-commandfor/on-video-behavior.tentative.html#invoking muted video with toggle-muted action unmutes it
 html/semantics/the-button-element/command-and-commandfor/on-video-behavior.tentative.html#invoking playing video with pause action makes it pause
 html/semantics/the-button-element/command-and-commandfor/on-video-behavior.tentative.html#invoking playing video with play-pause action pauses it
@@ -96386,6 +96392,7 @@ pointerevents/pointerevent_fractional_coordinates_untrusted.html#PointerEvent.po
 pointerevents/pointerevent_iframe-touch-action-none_touch.html
 pointerevents/pointerevent_iframe-touch-action-none_touch.html#touch iframe received pointercancel
 pointerevents/pointerevent_lostpointercapture_for_disconnected_node.html#lostpointercapture must be received before the next pointerevent after the node is disconnected
+pointerevents/pointerevent_lostpointercapture_remove_setcapture_node.html
 pointerevents/pointerevent_lostpointercapture_remove_setcapture_node.html#setPointerCapture target removed by lostpointercapture
 pointerevents/pointerevent_mouse_capture_change_hover.html#Mouse down and capture to green, move to blue and release capture
 pointerevents/pointerevent_mouse_capture_change_hover.html#Mouse down at green and capture to blue.
@@ -96519,6 +96526,7 @@ pointerlock/idlharness.window.html#Document interface: attribute pointerLockElem
 pointerlock/idlharness.window.html#Document interface: operation exitPointerLock()
 pointerlock/idlharness.window.html#Element interface: operation requestPointerLock(optional PointerLockOptions)
 pointerlock/idlharness.window.html#ShadowRoot interface: attribute pointerLockElement
+pointerlock/pointerlock_fullscreen-change.html
 resize-observer/callback-cross-realm-report-exception.html#ResizeObserver reports the exception from its callback in the callback's global object
 resize-observer/fragments.html#Adding 2nd fragment
 resize-observer/fragments.html#Removing 2nd fragment
@@ -99481,6 +99489,7 @@ selection/user-select-on-input-and-contenteditable.html#selection for auto
 selection/user-select-on-input-and-contenteditable.html#selection for contain
 selection/user-select-on-input-and-contenteditable.html#selection for none
 selection/user-select-on-input-and-contenteditable.html#selection for text
+service-workers/cache-storage/cache-abort.https.any.html
 service-workers/cache-storage/cache-abort.https.any.html#add() followed by abort after headers received should reject with AbortError
 service-workers/cache-storage/cache-abort.https.any.html#addAll() followed by abort after headers received should reject with AbortError
 service-workers/cache-storage/cache-abort.https.any.html#put() followed by abort after headers received should reject with AbortError
@@ -110967,36 +110976,42 @@ webcodecs/video-encoder-rescaling.https.any.html#Scaling Image in Encoding from 
 webcodecs/video-encoder-rescaling.https.any.html#Scaling Image in Encoding from 64 x 64 to 128 x 128 Format: RGBX
 webcodecs/video-encoder-rescaling.https.any.html#Scaling Image in Encoding from 64 x 64 to 128 x 192 Format: I420
 webcodecs/video-encoder-rescaling.https.any.html#Scaling Image in Encoding from 64 x 64 to 128 x 192 Format: RGBX
+webcodecs/video-encoder-rescaling.https.any.html?av1&aspect
 webcodecs/video-encoder-rescaling.https.any.html?av1&aspect#Scaling Image in Encoding from 128 x 128 to 128 x 128 Format: I420
 webcodecs/video-encoder-rescaling.https.any.html?av1&aspect#Scaling Image in Encoding from 128 x 128 to 128 x 128 Format: RGBX
 webcodecs/video-encoder-rescaling.https.any.html?av1&aspect#Scaling Image in Encoding from 128 x 192 to 64 x 64 Format: I420
 webcodecs/video-encoder-rescaling.https.any.html?av1&aspect#Scaling Image in Encoding from 128 x 192 to 64 x 64 Format: RGBX
 webcodecs/video-encoder-rescaling.https.any.html?av1&aspect#Scaling Image in Encoding from 64 x 64 to 128 x 192 Format: I420
 webcodecs/video-encoder-rescaling.https.any.html?av1&aspect#Scaling Image in Encoding from 64 x 64 to 128 x 192 Format: RGBX
+webcodecs/video-encoder-rescaling.https.any.html?av1&downscale
 webcodecs/video-encoder-rescaling.https.any.html?av1&downscale#Scaling Image in Encoding from 128 x 128 to 64 x 64 Format: I420
 webcodecs/video-encoder-rescaling.https.any.html?av1&downscale#Scaling Image in Encoding from 128 x 128 to 64 x 64 Format: RGBX
 webcodecs/video-encoder-rescaling.https.any.html?av1&downscale#Scaling Image in Encoding from 128 x 256 to 64 x 128 Format: I420
 webcodecs/video-encoder-rescaling.https.any.html?av1&downscale#Scaling Image in Encoding from 128 x 256 to 64 x 128 Format: RGBX
 webcodecs/video-encoder-rescaling.https.any.html?av1&downscale#Scaling Image in Encoding from 192 x 192 to 64 x 64 Format: I420
 webcodecs/video-encoder-rescaling.https.any.html?av1&downscale#Scaling Image in Encoding from 192 x 192 to 64 x 64 Format: RGBX
+webcodecs/video-encoder-rescaling.https.any.html?av1&upscale
 webcodecs/video-encoder-rescaling.https.any.html?av1&upscale#Scaling Image in Encoding from 32 x 32 to 96 x 96 Format: I420
 webcodecs/video-encoder-rescaling.https.any.html?av1&upscale#Scaling Image in Encoding from 32 x 32 to 96 x 96 Format: RGBX
 webcodecs/video-encoder-rescaling.https.any.html?av1&upscale#Scaling Image in Encoding from 64 x 32 to 128 x 64 Format: I420
 webcodecs/video-encoder-rescaling.https.any.html?av1&upscale#Scaling Image in Encoding from 64 x 32 to 128 x 64 Format: RGBX
 webcodecs/video-encoder-rescaling.https.any.html?av1&upscale#Scaling Image in Encoding from 64 x 64 to 128 x 128 Format: I420
 webcodecs/video-encoder-rescaling.https.any.html?av1&upscale#Scaling Image in Encoding from 64 x 64 to 128 x 128 Format: RGBX
+webcodecs/video-encoder-rescaling.https.any.html?h264_annexb&aspect
 webcodecs/video-encoder-rescaling.https.any.html?h264_annexb&aspect#Scaling Image in Encoding from 128 x 128 to 128 x 128 Format: I420
 webcodecs/video-encoder-rescaling.https.any.html?h264_annexb&aspect#Scaling Image in Encoding from 128 x 128 to 128 x 128 Format: RGBX
 webcodecs/video-encoder-rescaling.https.any.html?h264_annexb&aspect#Scaling Image in Encoding from 128 x 192 to 64 x 64 Format: I420
 webcodecs/video-encoder-rescaling.https.any.html?h264_annexb&aspect#Scaling Image in Encoding from 128 x 192 to 64 x 64 Format: RGBX
 webcodecs/video-encoder-rescaling.https.any.html?h264_annexb&aspect#Scaling Image in Encoding from 64 x 64 to 128 x 192 Format: I420
 webcodecs/video-encoder-rescaling.https.any.html?h264_annexb&aspect#Scaling Image in Encoding from 64 x 64 to 128 x 192 Format: RGBX
+webcodecs/video-encoder-rescaling.https.any.html?h264_annexb&downscale
 webcodecs/video-encoder-rescaling.https.any.html?h264_annexb&downscale#Scaling Image in Encoding from 128 x 128 to 64 x 64 Format: I420
 webcodecs/video-encoder-rescaling.https.any.html?h264_annexb&downscale#Scaling Image in Encoding from 128 x 128 to 64 x 64 Format: RGBX
 webcodecs/video-encoder-rescaling.https.any.html?h264_annexb&downscale#Scaling Image in Encoding from 128 x 256 to 64 x 128 Format: I420
 webcodecs/video-encoder-rescaling.https.any.html?h264_annexb&downscale#Scaling Image in Encoding from 128 x 256 to 64 x 128 Format: RGBX
 webcodecs/video-encoder-rescaling.https.any.html?h264_annexb&downscale#Scaling Image in Encoding from 192 x 192 to 64 x 64 Format: I420
 webcodecs/video-encoder-rescaling.https.any.html?h264_annexb&downscale#Scaling Image in Encoding from 192 x 192 to 64 x 64 Format: RGBX
+webcodecs/video-encoder-rescaling.https.any.html?h264_annexb&upscale
 webcodecs/video-encoder-rescaling.https.any.html?h264_annexb&upscale#Scaling Image in Encoding from 32 x 32 to 96 x 96 Format: I420
 webcodecs/video-encoder-rescaling.https.any.html?h264_annexb&upscale#Scaling Image in Encoding from 32 x 32 to 96 x 96 Format: RGBX
 webcodecs/video-encoder-rescaling.https.any.html?h264_annexb&upscale#Scaling Image in Encoding from 64 x 32 to 128 x 64 Format: I420
@@ -111022,36 +111037,42 @@ webcodecs/video-encoder-rescaling.https.any.worker.html#Scaling Image in Encodin
 webcodecs/video-encoder-rescaling.https.any.worker.html#Scaling Image in Encoding from 64 x 64 to 128 x 128 Format: RGBX
 webcodecs/video-encoder-rescaling.https.any.worker.html#Scaling Image in Encoding from 64 x 64 to 128 x 192 Format: I420
 webcodecs/video-encoder-rescaling.https.any.worker.html#Scaling Image in Encoding from 64 x 64 to 128 x 192 Format: RGBX
+webcodecs/video-encoder-rescaling.https.any.worker.html?av1&aspect
 webcodecs/video-encoder-rescaling.https.any.worker.html?av1&aspect#Scaling Image in Encoding from 128 x 128 to 128 x 128 Format: I420
 webcodecs/video-encoder-rescaling.https.any.worker.html?av1&aspect#Scaling Image in Encoding from 128 x 128 to 128 x 128 Format: RGBX
 webcodecs/video-encoder-rescaling.https.any.worker.html?av1&aspect#Scaling Image in Encoding from 128 x 192 to 64 x 64 Format: I420
 webcodecs/video-encoder-rescaling.https.any.worker.html?av1&aspect#Scaling Image in Encoding from 128 x 192 to 64 x 64 Format: RGBX
 webcodecs/video-encoder-rescaling.https.any.worker.html?av1&aspect#Scaling Image in Encoding from 64 x 64 to 128 x 192 Format: I420
 webcodecs/video-encoder-rescaling.https.any.worker.html?av1&aspect#Scaling Image in Encoding from 64 x 64 to 128 x 192 Format: RGBX
+webcodecs/video-encoder-rescaling.https.any.worker.html?av1&downscale
 webcodecs/video-encoder-rescaling.https.any.worker.html?av1&downscale#Scaling Image in Encoding from 128 x 128 to 64 x 64 Format: I420
 webcodecs/video-encoder-rescaling.https.any.worker.html?av1&downscale#Scaling Image in Encoding from 128 x 128 to 64 x 64 Format: RGBX
 webcodecs/video-encoder-rescaling.https.any.worker.html?av1&downscale#Scaling Image in Encoding from 128 x 256 to 64 x 128 Format: I420
 webcodecs/video-encoder-rescaling.https.any.worker.html?av1&downscale#Scaling Image in Encoding from 128 x 256 to 64 x 128 Format: RGBX
 webcodecs/video-encoder-rescaling.https.any.worker.html?av1&downscale#Scaling Image in Encoding from 192 x 192 to 64 x 64 Format: I420
 webcodecs/video-encoder-rescaling.https.any.worker.html?av1&downscale#Scaling Image in Encoding from 192 x 192 to 64 x 64 Format: RGBX
+webcodecs/video-encoder-rescaling.https.any.worker.html?av1&upscale
 webcodecs/video-encoder-rescaling.https.any.worker.html?av1&upscale#Scaling Image in Encoding from 32 x 32 to 96 x 96 Format: I420
 webcodecs/video-encoder-rescaling.https.any.worker.html?av1&upscale#Scaling Image in Encoding from 32 x 32 to 96 x 96 Format: RGBX
 webcodecs/video-encoder-rescaling.https.any.worker.html?av1&upscale#Scaling Image in Encoding from 64 x 32 to 128 x 64 Format: I420
 webcodecs/video-encoder-rescaling.https.any.worker.html?av1&upscale#Scaling Image in Encoding from 64 x 32 to 128 x 64 Format: RGBX
 webcodecs/video-encoder-rescaling.https.any.worker.html?av1&upscale#Scaling Image in Encoding from 64 x 64 to 128 x 128 Format: I420
 webcodecs/video-encoder-rescaling.https.any.worker.html?av1&upscale#Scaling Image in Encoding from 64 x 64 to 128 x 128 Format: RGBX
+webcodecs/video-encoder-rescaling.https.any.worker.html?h264_annexb&aspect
 webcodecs/video-encoder-rescaling.https.any.worker.html?h264_annexb&aspect#Scaling Image in Encoding from 128 x 128 to 128 x 128 Format: I420
 webcodecs/video-encoder-rescaling.https.any.worker.html?h264_annexb&aspect#Scaling Image in Encoding from 128 x 128 to 128 x 128 Format: RGBX
 webcodecs/video-encoder-rescaling.https.any.worker.html?h264_annexb&aspect#Scaling Image in Encoding from 128 x 192 to 64 x 64 Format: I420
 webcodecs/video-encoder-rescaling.https.any.worker.html?h264_annexb&aspect#Scaling Image in Encoding from 128 x 192 to 64 x 64 Format: RGBX
 webcodecs/video-encoder-rescaling.https.any.worker.html?h264_annexb&aspect#Scaling Image in Encoding from 64 x 64 to 128 x 192 Format: I420
 webcodecs/video-encoder-rescaling.https.any.worker.html?h264_annexb&aspect#Scaling Image in Encoding from 64 x 64 to 128 x 192 Format: RGBX
+webcodecs/video-encoder-rescaling.https.any.worker.html?h264_annexb&downscale
 webcodecs/video-encoder-rescaling.https.any.worker.html?h264_annexb&downscale#Scaling Image in Encoding from 128 x 128 to 64 x 64 Format: I420
 webcodecs/video-encoder-rescaling.https.any.worker.html?h264_annexb&downscale#Scaling Image in Encoding from 128 x 128 to 64 x 64 Format: RGBX
 webcodecs/video-encoder-rescaling.https.any.worker.html?h264_annexb&downscale#Scaling Image in Encoding from 128 x 256 to 64 x 128 Format: I420
 webcodecs/video-encoder-rescaling.https.any.worker.html?h264_annexb&downscale#Scaling Image in Encoding from 128 x 256 to 64 x 128 Format: RGBX
 webcodecs/video-encoder-rescaling.https.any.worker.html?h264_annexb&downscale#Scaling Image in Encoding from 192 x 192 to 64 x 64 Format: I420
 webcodecs/video-encoder-rescaling.https.any.worker.html?h264_annexb&downscale#Scaling Image in Encoding from 192 x 192 to 64 x 64 Format: RGBX
+webcodecs/video-encoder-rescaling.https.any.worker.html?h264_annexb&upscale
 webcodecs/video-encoder-rescaling.https.any.worker.html?h264_annexb&upscale#Scaling Image in Encoding from 32 x 32 to 96 x 96 Format: I420
 webcodecs/video-encoder-rescaling.https.any.worker.html?h264_annexb&upscale#Scaling Image in Encoding from 32 x 32 to 96 x 96 Format: RGBX
 webcodecs/video-encoder-rescaling.https.any.worker.html?h264_annexb&upscale#Scaling Image in Encoding from 64 x 32 to 128 x 64 Format: I420
