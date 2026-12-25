@@ -25,6 +25,7 @@ use rustomium_bindings::{NetRequest, NetResponse};
 use rustomium_dom::{Dom, Namespace, NodeData, NodeId};
 use rustomium_net::cookies::{CookieJar, CookieSource};
 use rustomium_script::{Page, ViewHost};
+use rustomium_style::stylesheet::UrlModifiers;
 use rustomium_text::{FontContext, WebFontFace};
 
 use crate::wpt_sub::{Escape, substitute};
@@ -1731,7 +1732,7 @@ impl WptView {
                     sheets.links.insert(n, wanted.clone());
                     let sheet = self
                         .link_sheet_text(dom, document, n, &wanted)
-                        .and_then(|text| self.load_sheet(document, &wanted, Some(&text), 0, faces));
+                        .and_then(|text| self.load_sheet(document, &wanted, Ok(&text), 0, faces));
                     let event = if sheet.is_some() { "load" } else { "error" };
                     sheets.events.push((n, event));
                     match sheet {
@@ -1771,7 +1772,7 @@ impl WptView {
                                 loadtiming::sheet_blocks_rendering(&env, dom, n)
                             }),
                     );
-                    if let Some(sheet) = self.load_sheet(document, &base, Some(&text), 0, faces) {
+                    if let Some(sheet) = self.load_sheet(document, &base, Ok(&text), 0, faces) {
                         self.layout.set_style_element_sheet(&text, Arc::new(sheet));
                     }
                 }
@@ -1924,41 +1925,78 @@ impl WptView {
         }
     }
 
-    /// Parses the stylesheet at `url` (or `text`, an inline sheet with
-    /// base `url`) and attaches its `@import`s; collects its `@font-face`
+    /// The style sheet at `url`, imported with `modifiers`, or `None` if a
+    /// policy blocks it or it fails to load.
+    fn import_text(&self, document: NodeId, url: &str, modifiers: &UrlModifiers) -> Option<String> {
+        use rustomium_script::CorsSetting;
+        let integrity = modifiers.integrity.as_deref().unwrap_or_default();
+        if integrity.is_empty() && modifiers.cross_origin.is_none() {
+            let served = self
+                .serve_allowed(document, Effective::StyleSrcElem, url)
+                .filter(|s| (200..300).contains(&s.status))?;
+            return Some(sheet_text(&served));
+        }
+        let cors = match modifiers.cross_origin {
+            None => CorsSetting::NoCors,
+            Some(false) => CorsSetting::Anonymous,
+            Some(true) => CorsSetting::UseCredentials,
+        };
+        let env = self.env.borrow().upgrade()?;
+        let origin = rustomium_bindings::frames::document_origin(&env, document);
+        let mut url = url.to_owned();
+        let effective = Effective::StyleSrcElem;
+        let guard = self.check_policy(document, None, effective, integrity, &mut url)?;
+        let served = subresource(
+            &self.root,
+            &origin,
+            &url,
+            cors,
+            integrity,
+            guard.as_deref(),
+            "text/css,*/*;q=0.1",
+        );
+        let shared = served.is_some() && cors != CorsSetting::NoCors;
+        self.timed_as(document, "css", true, self.sheet_blocks.get(), shared);
+        Some(sheet_text(&served?))
+    }
+
+    /// Parses the stylesheet imported from `url` with some modifiers (or
+    /// the text of a sheet with base `url`) and attaches its `@import`s; collects its `@font-face`
     /// rules with the URL their sources resolve against.
     fn load_sheet(
         &self,
         document: NodeId,
         url: &str,
-        text: Option<&str>,
+        text: Result<&str, &UrlModifiers>,
         depth: u32,
         faces: &mut Vec<Face>,
     ) -> Option<rustomium_style::stylesheet::Stylesheet> {
         use rustomium_style::stylesheet::{Origin, Stylesheet};
         let owned;
         let text = match text {
-            Some(t) => t,
-            None => {
-                let served = self
-                    .serve_allowed(document, Effective::StyleSrcElem, url)
-                    .filter(|s| (200..300).contains(&s.status))?;
-                owned = sheet_text(&served);
+            Ok(t) => t,
+            Err(modifiers) => {
+                owned = self.import_text(document, url, modifiers)?;
                 &owned
             }
         };
         let base = rustomium_url::Url::parse(url).ok()?;
         let mut sheet = Stylesheet::parse(text, Origin::Author, Some(url));
         if depth < 8 {
-            let imports: Vec<(usize, String)> = sheet
+            let imports: Vec<(usize, String, UrlModifiers)> = sheet
                 .imports
                 .iter()
                 .enumerate()
-                .filter(|(_, i)| i.supports && !i.url.trim().is_empty())
-                .filter_map(|(index, i)| Some((index, base.join(i.url.trim()).ok()?.href())))
+                .filter(|(_, i)| i.supports && !i.source.url.trim().is_empty())
+                .filter_map(|(index, i)| {
+                    let url = base.join(i.source.url.trim()).ok()?.href();
+                    Some((index, url, i.source.modifiers.clone()))
+                })
                 .collect();
-            for (index, u) in imports {
-                if let Some(child) = self.load_sheet(document, &u, None, depth + 1, faces) {
+            for (index, u, modifiers) in imports {
+                if let Some(child) =
+                    self.load_sheet(document, &u, Err(&modifiers), depth + 1, faces)
+                {
                     sheet.set_import(index, Arc::new(child));
                 }
             }

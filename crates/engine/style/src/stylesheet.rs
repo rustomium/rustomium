@@ -61,11 +61,20 @@ pub struct StyleRule {
     pub location: SourceLocation,
 }
 
+/// What an `@import` rule asks for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportSource {
+    /// The URL as written (resolve against [`Stylesheet::base_url`]).
+    pub url: Arc<str>,
+    /// How it is to be requested.
+    pub modifiers: UrlModifiers,
+}
+
 /// An `@import` rule.
 #[derive(Debug, Clone)]
 pub struct ImportRule {
-    /// The URL as written (resolve against [`Stylesheet::base_url`]).
-    pub url: Arc<str>,
+    /// What it imports.
+    pub source: ImportSource,
     /// `layer` / `layer(name)`: `Some(name)` (anonymous layers get a unique name).
     pub layer: Option<LayerName>,
     /// Whether the `supports()` condition (if any) holds.
@@ -79,7 +88,7 @@ pub struct ImportRule {
 /// The request modifiers of a `url()`.
 ///
 /// <https://drafts.csswg.org/css-values-5/#request-url-modifiers>
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
 pub struct UrlModifiers {
     /// `cross-origin()`: whether it is `use-credentials` (else `anonymous`).
     pub cross_origin: Option<bool>,
@@ -719,7 +728,7 @@ fn parse_import(at: &AtRule) -> Option<ImportRule> {
         return None;
     }
     let mut input = Input::new(&at.prelude);
-    let url = url_of(input.next()?)?;
+    let (url, modifiers) = modified_url_of(input.next()?)?;
     let mut layer = None;
     if let Some(v) = input.peek() {
         if v.is_ident("layer") {
@@ -749,7 +758,7 @@ fn parse_import(at: &AtRule) -> Option<ImportRule> {
     }
     let media = MediaQueryList::parse(input.rest());
     Some(ImportRule {
-        url,
+        source: ImportSource { url, modifiers },
         layer,
         supports,
         media,

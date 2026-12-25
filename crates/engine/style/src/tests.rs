@@ -6,7 +6,7 @@ use crate::color::parse_color_str;
 use crate::computed::*;
 use crate::matching::{ElementStateProvider, MatchingContext, NoElementState};
 use crate::selectors::{Specificity, parse_selector_str};
-use crate::stylesheet::{CssRule, FontFaceSource, Origin, Stylesheet, UrlModifiers};
+use crate::stylesheet::{CssRule, FontFaceSource, ImportSource, Origin, Stylesheet, UrlModifiers};
 use crate::{ResolveOptions, Stylist};
 
 const DEVICE: Device = Device {
@@ -772,10 +772,10 @@ fn imports_and_font_faces_are_recorded() {
         Some("https://example.com/"),
     );
     assert_eq!(sheet.imports.len(), 2);
-    assert_eq!(&*sheet.imports[0].url, "a.css");
+    assert_eq!(&*sheet.imports[0].source.url, "a.css");
     assert!(sheet.imports[0].layer.is_some());
     assert!(sheet.imports[0].supports);
-    assert_eq!(&*sheet.imports[1].url, "b.css");
+    assert_eq!(&*sheet.imports[1].source.url, "b.css");
     assert_eq!(sheet.font_faces.len(), 1);
     let ff = &sheet.font_faces[0];
     assert_eq!(ff.family.as_deref(), Some("My Font"));
@@ -881,16 +881,16 @@ fn style_element_imports() {
     ));
     let mut st = Stylist::new();
     let [a, b, c, x] = ["a", "b", "c", "x"].map(|id| by_id(&dom, d, id));
-    let urls = st.style_import_urls(&dom, a).unwrap();
+    let urls = st.style_import_sources(&dom, a).unwrap();
     assert_eq!(
-        urls.iter().map(|u| &*u.0).collect::<Vec<_>>(),
+        urls.iter().map(|u| &*u.0.url).collect::<Vec<_>>(),
         ["c.css", "d.css"]
     );
-    assert_eq!(st.style_import_urls(&dom, x), None);
+    assert_eq!(st.style_import_sources(&dom, x), None);
     let sheet = |css: &str| Arc::new(Stylesheet::parse(css, Origin::Author, None));
     let imports = vec![
-        ("c.css".into(), sheet("p { height: 5px; width: 1px }")),
-        ("d.css".into(), sheet("p { height: 6px }")),
+        (urls[0].0.clone(), sheet("p { height: 5px; width: 1px }")),
+        (urls[1].0.clone(), sheet("p { height: 6px }")),
     ];
     st.set_style_imports(a, imports.clone());
     st.set_style_imports(b, imports);
@@ -911,8 +911,38 @@ fn style_element_imports() {
     let css = "@import 'n.css'; @import 'c.css'; p { width: 3px }";
     dom.replace_data(text, 0, u32::MAX, css).unwrap();
     assert_eq!(size(&mut st, &dom).1, px(5.0));
+    // Not to a rule that asks for it in another way.
+    let css = "@import url('c.css' integrity('sha256-x')); p { width: 3px }";
+    dom.replace_data(text, 0, u32::MAX, css).unwrap();
+    assert_eq!(size(&mut st, &dom).1, Size::Auto);
     st.set_style_imports(a, Vec::new());
     assert_eq!(size(&mut st, &dom).1, Size::Auto);
+}
+
+#[test]
+fn imports_keep_their_request_modifiers() {
+    let sheet = Stylesheet::parse(
+        "@import url('a' integrity('sha256-x') cross-origin(anonymous)) layer(l) print;
+         @import url(b); @import 'c'; @import url('d' integrity('x') integrity('x'));
+         @import url('e' other(x));",
+        Origin::Author,
+        None,
+    );
+    let sources: Vec<_> = sheet.imports.iter().map(|i| i.source.clone()).collect();
+    let plain = |url: &str| ImportSource {
+        url: url.into(),
+        modifiers: UrlModifiers::default(),
+    };
+    let checked = ImportSource {
+        url: "a".into(),
+        modifiers: UrlModifiers {
+            cross_origin: Some(false),
+            integrity: Some("sha256-x".into()),
+            referrer_policy: None,
+        },
+    };
+    assert_eq!(sources, [checked, plain("b"), plain("c")]);
+    assert!(sheet.imports[0].layer.is_some());
 }
 
 // ----- values -----

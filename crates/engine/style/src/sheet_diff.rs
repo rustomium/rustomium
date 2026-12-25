@@ -173,7 +173,7 @@ fn rules_equal(a: &Stylesheet, x: &CssRule, b: &Stylesheet, y: &CssRule) -> bool
         (CssRule::LayerStatement(x), CssRule::LayerStatement(y)) => x == y,
         (CssRule::Import(i), CssRule::Import(j)) => match (a.imports.get(*i), b.imports.get(*j)) {
             (Some(x), Some(y)) => {
-                x.url == y.url
+                x.source == y.source
                     && x.layer == y.layer
                     && x.supports == y.supports
                     && x.media == y.media

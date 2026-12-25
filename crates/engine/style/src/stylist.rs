@@ -36,7 +36,7 @@ use crate::properties::{DeclarationBlock, LonghandId};
 use crate::rule_map::{ElementKeys, RuleEntry, RuleMap};
 use crate::selectors::{Combinator, Component, PseudoElement, RelativeSelector, Selector};
 use crate::stylesheet::{
-    CssRule, FontFaceRule, ImportRule, KeyframesRule, LayerName, Origin, Stylesheet,
+    CssRule, FontFaceRule, ImportRule, ImportSource, KeyframesRule, LayerName, Origin, Stylesheet,
 };
 
 /// The HTML Standard's rendering defaults (`resources/css/ua.css`).
@@ -1880,8 +1880,8 @@ fn hash_str(s: &str) -> u64 {
     h.finish()
 }
 
-/// The loaded `@import`s of a `<style>` element, by their URLs as written.
-pub type StyleImports = Vec<(Arc<str>, Arc<Stylesheet>)>;
+/// The loaded `@import`s of a `<style>` element, by what the rules ask for.
+pub type StyleImports = Vec<(ImportSource, Arc<Stylesheet>)>;
 
 /// The sheet `of` with `imports` attached.
 #[derive(Debug)]
@@ -1985,8 +1985,8 @@ impl Stylist {
     }
 
     /// Sets the loaded `@import`s of the `<style>` element `owner`, by
-    /// their URLs as written: they apply to the rules that import those
-    /// URLs, also when the element's text changes later.
+    /// what the rules ask for: they apply to the rules that ask for the
+    /// same, also when the element's text changes later.
     pub fn set_style_imports(&mut self, owner: NodeId, imports: StyleImports) {
         self.sheet_lists.clear();
         self.owner_sheets.remove(&owner);
@@ -2026,22 +2026,22 @@ impl Stylist {
         }
     }
 
-    /// The URLs, as written, that the sheet of the `<style>` element `n`
-    /// imports, with the media queries of the rules; those whose
+    /// What the sheet of the `<style>` element `n` imports, with the media
+    /// queries of the rules; those whose
     /// `supports()` condition does not hold are left out. `None`: `n` has
     /// no CSS style sheet.
-    pub fn style_import_urls(
+    pub fn style_import_sources(
         &mut self,
         dom: &Dom,
         n: NodeId,
-    ) -> Option<Vec<(Arc<str>, MediaQueryList)>> {
+    ) -> Option<Vec<(ImportSource, MediaQueryList)>> {
         let sheet = self.owner_sheet(dom, n)?.sheet;
         Some(
             sheet
                 .imports
                 .iter()
-                .filter(|i| i.supports && !i.url.trim().is_empty())
-                .map(|i| (i.url.clone(), i.media.clone()))
+                .filter(|i| i.supports && !i.source.url.trim().is_empty())
+                .map(|i| (i.source.clone(), i.media.clone()))
                 .collect(),
         )
     }
@@ -2057,7 +2057,7 @@ impl Stylist {
             .imports
             .iter()
             .map(|i| {
-                let loaded = imports.iter().find(|(url, _)| *url == i.url)?;
+                let loaded = imports.iter().find(|(source, _)| *source == i.source)?;
                 Some(loaded.1.clone())
             })
             .collect();

@@ -132,6 +132,34 @@ const FONT_PAGE: &str = r#"<!doctype html><title>pending</title>
     .then(() => { document.title = faces.map((f) => f.family + ' ' + f.status).join(', '); });
 </script>"#;
 
+/// `@import`s of `<style>` elements and of a sheet, with request modifiers
+/// in their `url()`. The sheet `/sheet?x` gives the class `x` a color.
+const IMPORT_PAGE: &str = r#"<!doctype html><title>pending</title>
+<style>
+  @import url("/sheet?good" integrity("sha256-Y50v15+Ow+7YTOKNkAiVXrsBB5rvHeVpIQ7URr+buJA="));
+  @import url("/sheet?bad" integrity("WRONG"));
+  @import url("http://localhost:PORT/sheet?opaque" integrity("sha256-WwPN01APMgUv80ImJEKyrMuKtfhZ9DwBHhHQXUSlNyE="));
+  @import url("http://localhost:PORT/credentials/sheet?shared" cross-origin(use-credentials) integrity("sha256-qydV2tE2J0GHn7j2oIZcsZEyI+yS2g1t+ttKUW1jWxs="));
+  @import url("http://localhost:PORT/sheet?refused" cross-origin(anonymous));
+  @import url("/sheet?silent" referrer-policy(no-referrer));
+  @import url("/sheet?unknown" other(x));
+  @import url("/sheet?plain");
+</style>
+<style>@import url("/sheet?twice" integrity("WRONG"));</style>
+<style media=print>@import url("/sheet?twice");</style>
+<link rel=stylesheet href=/nested.css>
+<body><script>
+  addEventListener('load', () => {
+    const names = ['good', 'bad', 'opaque', 'shared', 'refused', 'silent', 'unknown', 'plain', 'twice', 'inner', 'outer'];
+    const p = document.body.appendChild(document.createElement('p'));
+    document.title = names.filter((name) => {
+      p.className = name;
+      return getComputedStyle(p).color === 'rgb(1, 2, 3)';
+    }).join(' ');
+  });
+</script>"#;
+const NESTED: &str = "@import url('/sheet?inner' integrity('WRONG')); @import '/sheet?outer';";
+
 /// The headers of the policy tests' responses.
 fn headers(path: &str) -> &'static str {
     match path {
@@ -188,7 +216,7 @@ fn handle(mut stream: TcpStream, port: u16, reports: &Mutex<Vec<String>>) {
             .expect("reports")
             .push(String::from_utf8_lossy(&body).into_owned());
     }
-    if path.ends_with("/font") {
+    if path.ends_with("/font") || path.ends_with("/sheet") {
         let referrer = referrer.replace(&format!("http://127.0.0.1:{port}"), "");
         reports
             .lock()
@@ -198,6 +226,7 @@ fn handle(mut stream: TcpStream, port: u16, reports: &Mutex<Vec<String>>) {
     let page = match path {
         "/policy.html" => POLICY_PAGE,
         "/fonts.html" => FONT_PAGE,
+        "/imports.html" => IMPORT_PAGE,
         _ => PAGE,
     };
     let page = page
@@ -212,9 +241,16 @@ fn handle(mut stream: TcpStream, port: u16, reports: &Mutex<Vec<String>>) {
         .replace("MODULE_DIGEST", MODULE_DIGEST)
         .replace("WRONG", WRONG);
     let js = "text/javascript";
+    let name = target.split('?').nth(1).unwrap_or("");
+    let nested = NESTED.replace("WRONG", WRONG);
+    let sheet = format!(".{name} {{ color: rgb(1, 2, 3) }}");
     let (status, ty, body) = match path {
-        "/page.html" | "/policy.html" | "/fonts.html" => ("200 OK", "text/html", page.as_str()),
+        "/page.html" | "/policy.html" | "/fonts.html" | "/imports.html" => {
+            ("200 OK", "text/html", page.as_str())
+        }
         "/lib.js" | "/cors/lib.js" => ("200 OK", js, LIB),
+        "/sheet" | "/credentials/sheet" => ("200 OK", "text/css", sheet.as_str()),
+        "/nested.css" => ("200 OK", "text/css", nested.as_str()),
         "/good.css" => ("200 OK", "text/css", CSS),
         "/bad.css" => ("200 OK", "text/css", BAD_CSS),
         "/mod.js" | "/map.js" => ("200 OK", js, MODULE),
@@ -253,7 +289,7 @@ fn handle(mut stream: TcpStream, port: u16, reports: &Mutex<Vec<String>>) {
 }
 
 /// Loads the page at `path` and waits for its title to change; also the
-/// bodies posted to `/reports`, or the fonts asked for (each with its
+/// bodies posted to `/reports`, or the fonts and `/sheet`s asked for (each with its
 /// referrer and whether it came with cookies).
 fn run(path: &str) -> (String, Vec<String>) {
     let reports = Arc::new(Mutex::new(Vec::new()));
@@ -402,6 +438,29 @@ fn fonts_follow_the_request_modifiers_of_their_url() {
         format!("/font?script-second {page}"),
         format!("/font?second {page}"),
         "/font?silent none false".to_owned(),
+    ];
+    assert_eq!(asked, expected);
+}
+
+#[test]
+fn imports_follow_the_request_modifiers_of_their_url() {
+    let (title, mut asked) = run("/imports.html");
+    assert_eq!(title, "good shared silent plain outer");
+    asked.sort();
+    let page = "/imports.html false";
+    let expected = [
+        "/credentials/sheet?shared / false".to_owned(),
+        format!("/sheet?bad {page}"),
+        format!("/sheet?good {page}"),
+        "/sheet?inner /nested.css false".to_owned(),
+        "/sheet?opaque / false".to_owned(),
+        "/sheet?outer /nested.css false".to_owned(),
+        format!("/sheet?plain {page}"),
+        "/sheet?refused / false".to_owned(),
+        "/sheet?silent none false".to_owned(),
+        // (One for each way to ask for it.)
+        format!("/sheet?twice {page}"),
+        format!("/sheet?twice {page}"),
     ];
     assert_eq!(asked, expected);
 }

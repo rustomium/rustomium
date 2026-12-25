@@ -30,7 +30,7 @@ use rustomium_net::{Destination, FetchRequest, Initiator, NetClient, Purpose};
 use rustomium_script::{FetchId, Page, PageOptions};
 use rustomium_style::computed::{ColorScheme, Device};
 use rustomium_style::media::{MediaContext, MediaQueryList};
-use rustomium_style::stylesheet::{Origin, Stylesheet};
+use rustomium_style::stylesheet::{ImportSource, Origin, Stylesheet, UrlModifiers};
 use rustomium_text::FontContext;
 use rustomium_url::Url;
 
@@ -83,6 +83,8 @@ struct Import {
     /// The sheet with the rule: its key and URL (`None`: a `<style>`
     /// element's).
     parent: Option<(u64, Url)>,
+    /// How to request it.
+    modifiers: UrlModifiers,
     /// Whether it holds up rendering (for its Resource Timing entry).
     blocks: bool,
 }
@@ -295,9 +297,9 @@ struct SheetEntry {
 struct StyleState {
     /// Of its text (what scripts do through the CSSOM aside).
     text: u64,
-    /// Its imports: the URLs as written and the keys of the loads (`None`:
-    /// refused).
-    imports: Vec<(Arc<str>, Option<u64>)>,
+    /// Its imports: what the rules ask for and the keys of the loads
+    /// (`None`: refused).
+    imports: Vec<(ImportSource, Option<u64>)>,
     /// Its `load` or `error` event is still to come.
     waiting: bool,
 }
@@ -367,8 +369,8 @@ pub(crate) struct Document {
     sheet_counts: HashMap<NodeId, usize>,
     /// The `<style>` elements met by discovery.
     styles: HashMap<NodeId, StyleState>,
-    /// The loads of their imports, by document and URL.
-    style_imports: HashMap<(NodeId, String), u64>,
+    /// The loads of their imports, by document, URL and modifiers.
+    style_imports: HashMap<(NodeId, String, UrlModifiers), u64>,
     /// Those that loaded, with their own imports.
     built_imports: RefCell<HashMap<u64, Arc<Stylesheet>>>,
     /// `<style>` elements the parser may still be adding text to: they
@@ -2118,7 +2120,7 @@ impl Document {
                 blocking: bool,
                 /// As written, resolved in a frame document, and whether
                 /// the rule's media queries match.
-                imports: Vec<(Arc<str>, Option<String>, bool)>,
+                imports: Vec<(ImportSource, Option<String>, bool)>,
             },
             Image {
                 node: NodeId,
@@ -2190,7 +2192,7 @@ impl Document {
                         continue;
                     }
                     let mut engine = self.engine.borrow_mut();
-                    let Some(urls) = engine.stylist.style_import_urls(dom, n) else {
+                    let Some(sources) = engine.stylist.style_import_sources(dom, n) else {
                         continue;
                     };
                     styles_met.insert(n);
@@ -2204,8 +2206,8 @@ impl Document {
                     };
                     let known = self.styles.get(&n).is_some_and(|s| {
                         s.text == text
-                            && s.imports.len() == urls.len()
-                            && s.imports.iter().zip(&urls).all(|(a, b)| a.0 == b.0)
+                            && s.imports.len() == sources.len()
+                            && s.imports.iter().zip(&sources).all(|(a, b)| a.0 == b.0)
                     });
                     if known {
                         continue;
@@ -2218,15 +2220,16 @@ impl Document {
                         blocking: e
                             .attribute("media")
                             .is_none_or(|m| MediaQueryList::parse_str(m).evaluate(&media)),
-                        imports: urls
+                        imports: sources
                             .into_iter()
-                            .map(|(url, queries)| {
+                            .map(|(source, queries)| {
                                 let resolved = in_frame
                                     .then(|| {
-                                        self.resolve_in_frame(dom, n, url.trim(), &mut frame_urls)
+                                        let url = source.url.trim();
+                                        self.resolve_in_frame(dom, n, url, &mut frame_urls)
                                     })
                                     .flatten();
-                                (url, resolved, queries.evaluate(&media))
+                                (source, resolved, queries.evaluate(&media))
                             })
                             .collect(),
                     });
@@ -2547,11 +2550,11 @@ impl Document {
                     for (written, resolved, matches) in imports {
                         let url = self
                             .base
-                            .join(resolved.as_deref().unwrap_or(written.trim()));
+                            .join(resolved.as_deref().unwrap_or(written.url.trim()));
                         let key = url.ok().and_then(|url| {
                             // (Loaded for another element, or before a
                             // change of this one.)
-                            let at = (doc, url.href());
+                            let at = (doc, url.href(), written.modifiers.clone());
                             if let Some(&key) = self.style_imports.get(&at)
                                 && self.resources.contains_key(&key)
                                 && !self.failed_sheets.contains(&key)
@@ -2563,6 +2566,7 @@ impl Document {
                                 doc,
                                 url,
                                 parent: None,
+                                modifiers: written.modifiers.clone(),
                                 blocks: blocking && matches && in_head == Some(true),
                             };
                             let request = self.import_request(import)?;
@@ -2714,19 +2718,27 @@ impl Document {
             doc,
             mut url,
             parent,
+            modifiers,
             blocks,
         } = import;
         if self.sheet_counts.get(&doc).copied().unwrap_or(0) >= MAX_STYLESHEETS {
             return None;
         }
-        let no_cors = rustomium_script::CorsSetting::NoCors;
+        let cors = match modifiers.cross_origin {
+            None => rustomium_script::CorsSetting::NoCors,
+            Some(false) => rustomium_script::CorsSetting::Anonymous,
+            Some(true) => rustomium_script::CorsSetting::UseCredentials,
+        };
+        let integrity = modifiers.integrity.as_deref().unwrap_or_default();
         let guard = self
-            .check_policy(doc, None, Effective::StyleSrcElem, "", &mut url)
+            .check_policy(doc, None, Effective::StyleSrcElem, integrity, &mut url)
             .ok()?;
-        if self.style_blocked(doc, &url, no_cors, "") {
+        if self.style_blocked(doc, &url, cors, integrity) {
             return None;
         }
-        let mut request = self.request_for(&url, Destination::Style)?;
+        let mut request = self
+            .request_for(&url, Destination::Style)?
+            .with_integrity(integrity);
         // The referrer is the sheet with the rule, or the element's
         // document.
         let from = match &parent {
@@ -2737,11 +2749,14 @@ impl Document {
             }),
         };
         if let Some(from) = from.filter(|u| matches!(u.scheme(), "http" | "https")) {
-            request.referrer = referrer_of(&from, &url);
+            request.referrer = match modifiers.referrer_policy {
+                Some(policy) => referrer_with(policy, &from, &url),
+                None => referrer_of(&from, &url),
+            };
         }
         let origin = self.with_page(|p| rustomium_bindings::frames::document_origin(p.env(), doc));
         if let Some(origin) = origin {
-            request = from_origin(request, &origin, no_cors);
+            request = from_origin(request, &origin, cors);
         }
         let key = self.key();
         *self.sheet_counts.entry(doc).or_default() += 1;
@@ -2773,7 +2788,7 @@ impl Document {
             key,
             request: request.with_csp(guard),
             kind: ResourceKind::Stylesheet(self.encoding),
-            integrity: String::new(),
+            integrity: integrity.to_owned(),
         })
     }
 
@@ -3153,10 +3168,10 @@ impl Document {
                 let mut children = Vec::new();
                 if depth < MAX_IMPORT_DEPTH {
                     for (index, import) in sheet.imports.iter().enumerate() {
-                        if !import.supports || import.url.trim().is_empty() {
+                        if !import.supports || import.source.url.trim().is_empty() {
                             continue;
                         }
-                        let Ok(u) = base.join(import.url.trim()) else {
+                        let Ok(u) = base.join(import.source.url.trim()) else {
                             continue;
                         };
                         if u.href() == base.href() || self.imports_itself(key, &u.href()) {
@@ -3168,6 +3183,7 @@ impl Document {
                             doc,
                             url: u,
                             parent: Some((key, base.clone())),
+                            modifiers: import.source.modifiers.clone(),
                             blocks: blocks && matches,
                         };
                         let Some(request) = self.import_request(import) else {
@@ -3419,7 +3435,7 @@ impl Document {
             let gone_keys: HashSet<u64> = images_gone.into_iter().collect();
             self.image_keys.retain(|_, k| !gone_keys.contains(k));
         }
-        self.style_imports.retain(|(d, _), _| !docs.contains(d));
+        self.style_imports.retain(|(d, _, _), _| !docs.contains(d));
         self.built_imports
             .borrow_mut()
             .retain(|k, _| self.resources.contains_key(k));

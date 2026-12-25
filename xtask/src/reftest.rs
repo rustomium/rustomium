@@ -1234,17 +1234,24 @@ impl Ctx {
     ) -> Stylesheet {
         let mut sheet = Stylesheet::parse(text, Origin::Author, Some(&base.href()));
         if depth < MAX_IMPORT_DEPTH {
-            let imports: Vec<(usize, Url)> = sheet
+            let imports: Vec<(usize, Url, Option<Arc<str>>)> = sheet
                 .imports
                 .iter()
                 .enumerate()
                 .filter(|(_, i)| i.supports && i.media.evaluate(media))
-                .filter_map(|(index, i)| Some((index, base.join(i.url.trim()).ok()?)))
+                .filter_map(|(index, i)| {
+                    let url = base.join(i.source.url.trim()).ok()?;
+                    Some((index, url, i.source.modifiers.integrity.clone()))
+                })
                 .collect();
-            for (index, url) in imports {
+            for (index, url, integrity) in imports {
                 let Some((bytes, cs)) = self.fetch(&url) else {
                     continue;
                 };
+                let integrity = integrity.as_deref().unwrap_or_default();
+                if !rustomium_bindings::integrity::matches(integrity, &bytes) {
+                    continue;
+                }
                 let text = encoding::decode_stylesheet(&bytes, cs.as_deref(), Some(env));
                 let child = self.load_sheet(&text, &url, depth + 1, env, media, faces);
                 sheet.set_import(index, Arc::new(child));
