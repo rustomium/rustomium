@@ -76,6 +76,80 @@ pub struct ImportRule {
     pub stylesheet: Option<Arc<Stylesheet>>,
 }
 
+/// The request modifiers of a `url()`.
+///
+/// <https://drafts.csswg.org/css-values-5/#request-url-modifiers>
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct UrlModifiers {
+    /// `cross-origin()`: whether it is `use-credentials` (else `anonymous`).
+    pub cross_origin: Option<bool>,
+    /// `integrity()`: the metadata.
+    pub integrity: Option<Arc<str>>,
+    /// `referrer-policy()`, lowercase.
+    pub referrer_policy: Option<&'static str>,
+}
+
+impl UrlModifiers {
+    /// Those of `input`, up to its end; `None` if one is not valid, not
+    /// known or there twice.
+    fn parse(input: &mut Input<'_>) -> Option<UrlModifiers> {
+        const POLICIES: [&str; 8] = [
+            "no-referrer",
+            "no-referrer-when-downgrade",
+            "same-origin",
+            "origin",
+            "strict-origin",
+            "origin-when-cross-origin",
+            "strict-origin-when-cross-origin",
+            "unsafe-url",
+        ];
+        let mut out = UrlModifiers::default();
+        while let Some(f) = input.function() {
+            let mut a = Input::new(&f.arguments);
+            let repeated = match f.name.to_ascii_lowercase().as_str() {
+                "cross-origin" => {
+                    let word = a.ident()?;
+                    let credentials = word.eq_ignore_ascii_case("use-credentials");
+                    if !credentials && !word.eq_ignore_ascii_case("anonymous") {
+                        return None;
+                    }
+                    out.cross_origin.replace(credentials).is_some()
+                }
+                "integrity" => out.integrity.replace(a.string()?.into()).is_some(),
+                "referrer-policy" => {
+                    let word = a.ident()?;
+                    let policy = POLICIES.iter().find(|p| p.eq_ignore_ascii_case(word))?;
+                    out.referrer_policy.replace(policy).is_some()
+                }
+                _ => return None,
+            };
+            if repeated || !a.is_exhausted() {
+                return None;
+            }
+        }
+        input.is_exhausted().then_some(out)
+    }
+
+    /// Appends them as they are serialized in a `url()`, after its string.
+    pub(crate) fn to_css(&self, out: &mut String) {
+        if let Some(credentials) = self.cross_origin {
+            out.push_str(if credentials {
+                " cross-origin(use-credentials)"
+            } else {
+                " cross-origin(anonymous)"
+            });
+        }
+        if let Some(metadata) = &self.integrity {
+            out.push_str(" integrity(");
+            rustomium_css_parser::serialize_string(metadata, out);
+            out.push(')');
+        }
+        if let Some(policy) = self.referrer_policy {
+            out.push_str(&format!(" referrer-policy({policy})"));
+        }
+    }
+}
+
 /// A source of an `@font-face` rule.
 #[derive(Debug, Clone, PartialEq)]
 pub enum FontFaceSource {
@@ -85,6 +159,8 @@ pub enum FontFaceSource {
         url: Arc<str>,
         /// The `format()` hint, lowercased.
         format: Option<Arc<str>>,
+        /// How it is to be requested.
+        modifiers: UrlModifiers,
     },
     /// `local(…)`
     Local(Arc<str>),
@@ -595,6 +671,21 @@ pub(crate) fn url_of(v: &ComponentValue) -> Option<Arc<str>> {
     }
 }
 
+/// The URL of a `url()` with its request modifiers; `None` if they are not
+/// valid.
+pub(crate) fn modified_url_of(v: &ComponentValue) -> Option<(Arc<str>, UrlModifiers)> {
+    let url = url_of(v)?;
+    let modifiers = match v {
+        ComponentValue::Function(f) => {
+            let mut input = Input::new(&f.arguments);
+            input.string()?;
+            UrlModifiers::parse(&mut input)?
+        }
+        _ => UrlModifiers::default(),
+    };
+    Some((url, modifiers))
+}
+
 fn parse_layer_name(values: &[ComponentValue]) -> Option<LayerName> {
     // `a.b.c`: idents separated by `.` delims (no whitespace).
     let mut parts: Vec<Arc<str>> = Vec::new();
@@ -666,6 +757,49 @@ fn parse_import(at: &AtRule) -> Option<ImportRule> {
     })
 }
 
+/// The sources of the value of a `src` descriptor, without those that are
+/// not valid.
+pub fn font_sources(values: &[ComponentValue]) -> Vec<FontFaceSource> {
+    let mut out = Vec::new();
+    for part in split_commas(values) {
+        let mut input = Input::new(part);
+        let Some(first) = input.next() else { continue };
+        if let Some((url, modifiers)) = modified_url_of(first) {
+            let mut format = None;
+            while let Some(f) = input.function() {
+                if f.name.eq_ignore_ascii_case("format") {
+                    let mut a = Input::new(&f.arguments);
+                    format = a
+                        .string()
+                        .map(str::to_owned)
+                        .or_else(|| a.ident().map(str::to_owned))
+                        .map(|s| Arc::from(s.to_ascii_lowercase()));
+                }
+            }
+            out.push(FontFaceSource::Url {
+                url,
+                format,
+                modifiers,
+            });
+        } else if let Some(f) = first.function()
+            && f.name.eq_ignore_ascii_case("local")
+        {
+            let mut a = Input::new(&f.arguments);
+            let name = a.string().map(str::to_owned).or_else(|| {
+                let mut words = Vec::new();
+                while let Some(w) = a.ident() {
+                    words.push(w.to_owned());
+                }
+                (!words.is_empty()).then(|| words.join(" "))
+            });
+            if let Some(n) = name {
+                out.push(FontFaceSource::Local(n.into()));
+            }
+        }
+    }
+    out
+}
+
 fn parse_font_face(block: Vec<ComponentValue>) -> FontFaceRule {
     let mut rule = FontFaceRule::default();
     for item in parse_block_contents_from(block) {
@@ -689,38 +823,7 @@ fn parse_font_face(block: Vec<ComponentValue>) -> FontFaceRule {
                 }
             }
             "src" => {
-                for part in split_commas(&d.value) {
-                    let mut input = Input::new(part);
-                    let Some(first) = input.next() else { continue };
-                    if let Some(url) = url_of(first) {
-                        let mut format = None;
-                        while let Some(f) = input.function() {
-                            if f.name.eq_ignore_ascii_case("format") {
-                                let mut a = Input::new(&f.arguments);
-                                format = a
-                                    .string()
-                                    .map(str::to_owned)
-                                    .or_else(|| a.ident().map(str::to_owned))
-                                    .map(|s| Arc::from(s.to_ascii_lowercase()));
-                            }
-                        }
-                        rule.sources.push(FontFaceSource::Url { url, format });
-                    } else if let Some(f) = first.function()
-                        && f.name.eq_ignore_ascii_case("local")
-                    {
-                        let mut a = Input::new(&f.arguments);
-                        let name = a.string().map(str::to_owned).or_else(|| {
-                            let mut words = Vec::new();
-                            while let Some(w) = a.ident() {
-                                words.push(w.to_owned());
-                            }
-                            (!words.is_empty()).then(|| words.join(" "))
-                        });
-                        if let Some(n) = name {
-                            rule.sources.push(FontFaceSource::Local(n.into()));
-                        }
-                    }
-                }
+                rule.sources.extend(font_sources(&d.value));
             }
             "unicode-range" => {
                 // Re-tokenize: `U+0025-00FF` needs the original text.

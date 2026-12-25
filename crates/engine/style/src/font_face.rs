@@ -240,12 +240,13 @@ fn source(values: &[ComponentValue]) -> Option<String> {
         out.push(')');
         return i.is_exhausted().then_some(out);
     }
-    let url = crate::stylesheet::url_of(first)?;
+    let (url, modifiers) = crate::stylesheet::modified_url_of(first)?;
     if matches!(first, ComponentValue::Token(Token::String(_), _)) {
         return None;
     }
     let mut out = String::from("url(");
     serialize_string(&url, &mut out);
+    modifiers.to_css(&mut out);
     out.push(')');
     let mut next = i.function();
     if let Some(f) = next

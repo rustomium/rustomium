@@ -6,7 +6,7 @@ use crate::color::parse_color_str;
 use crate::computed::*;
 use crate::matching::{ElementStateProvider, MatchingContext, NoElementState};
 use crate::selectors::{Specificity, parse_selector_str};
-use crate::stylesheet::{CssRule, FontFaceSource, Origin, Stylesheet};
+use crate::stylesheet::{CssRule, FontFaceSource, Origin, Stylesheet, UrlModifiers};
 use crate::{ResolveOptions, Stylist};
 
 const DEVICE: Device = Device {
@@ -781,7 +781,7 @@ fn imports_and_font_faces_are_recorded() {
     assert_eq!(ff.family.as_deref(), Some("My Font"));
     assert_eq!(ff.sources[0], FontFaceSource::Local("Foo".into()));
     assert!(
-        matches!(&ff.sources[1], FontFaceSource::Url { url, format: Some(f) } if &**url == "f.woff2" && &**f == "woff2")
+        matches!(&ff.sources[1], FontFaceSource::Url { url, format: Some(f), .. } if &**url == "f.woff2" && &**f == "woff2")
     );
     assert_eq!(ff.unicode_range, vec![(0, 0x7F), (0x400, 0x4FF)]);
     assert!(
@@ -790,6 +790,56 @@ fn imports_and_font_faces_are_recorded() {
             .iter()
             .any(|r| matches!(r, CssRule::FontFace(_)))
     );
+}
+
+#[test]
+fn font_sources_keep_their_request_modifiers() {
+    let sheet = Stylesheet::parse(
+        "@font-face { font-family: F; src:
+           url('a' integrity('sha256-x') Cross-Origin(USE-credentials)) format('woff2'),
+           url('b' referrer-policy(no-referrer)), url(c),
+           url('d' integrity('x') integrity('x')), url('e' unknown(x)), url('f' integrity(x)),
+           url('g' cross-origin(any)), url('h' cross-origin(anonymous) x) }",
+        Origin::Author,
+        None,
+    );
+    let urls: Vec<_> = sheet.font_faces[0]
+        .sources
+        .iter()
+        .map(|s| match s {
+            FontFaceSource::Url { url, modifiers, .. } => (&**url, modifiers.clone()),
+            FontFaceSource::Local(_) => panic!("a local font"),
+        })
+        .collect();
+    let plain = UrlModifiers::default();
+    assert_eq!(
+        urls,
+        [
+            (
+                "a",
+                UrlModifiers {
+                    cross_origin: Some(true),
+                    integrity: Some("sha256-x".into()),
+                    referrer_policy: None,
+                }
+            ),
+            (
+                "b",
+                UrlModifiers {
+                    referrer_policy: Some("no-referrer"),
+                    ..plain.clone()
+                }
+            ),
+            ("c", plain),
+        ]
+    );
+    // Serialized in one order; a source with bad ones is not valid.
+    let css = |v| crate::font_face::descriptor_to_css("src", v);
+    assert_eq!(
+        css("url('a' integrity('s') cross-origin(anonymous)) format(woff2)").as_deref(),
+        Some(r#"url("a" cross-origin(anonymous) integrity("s")) format("woff2")"#)
+    );
+    assert_eq!(css("url('a' unknown(x))"), None);
 }
 
 #[test]

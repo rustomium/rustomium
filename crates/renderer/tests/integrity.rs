@@ -1,5 +1,5 @@
-//! Subresource Integrity in the renderer: scripts, modules, stylesheets
-//! and `fetch()` responses that do not match their `integrity` metadata are
+//! Subresource Integrity in the renderer: scripts, modules, stylesheets,
+//! fonts and `fetch()` responses that do not match their `integrity` metadata are
 //! never used, nor are cross-origin ones requested without CORS. The page
 //! comes from `127.0.0.1`, "the CDN" is `localhost` (another origin of the
 //! same small HTTP server).
@@ -105,6 +105,33 @@ const POLICY_PAGE: &str = r#"<!doctype html><title>pending</title><p id=p>text</
   });
 </script>"#;
 
+const FONT: &[u8] = include_bytes!("../../engine/text/tests/fixtures/ahem-subset.woff2");
+const FONT_DIGEST: &str = "sha256-NNjTy6e4whl8Gkr3ecQps8iGAV/ml1mcF6D1Q2OA2Y8=";
+
+/// Fonts of rules and of scripts, with request modifiers in their `url()`.
+const FONT_PAGE: &str = r#"<!doctype html><title>pending</title>
+<style>
+  @font-face { font-family: good; src: url("/font?good" integrity("FONT_DIGEST")) }
+  @font-face { font-family: bad; src: url("/font?bad" integrity("WRONG")) }
+  @font-face { font-family: next; src: url("/font?first" integrity("WRONG")), url("/font?second") }
+  @font-face { font-family: unknown; src: url("/font?unknown" integrity("FONT_DIGEST") other(x)), url("/font?known") }
+  @font-face { font-family: credentials; src: url("http://localhost:PORT/credentials/font" cross-origin(use-credentials)) }
+  @font-face { font-family: anonymous; src: url("http://localhost:PORT/credentials/font?2" cross-origin(anonymous)) }
+  @font-face { font-family: silent; src: url("/font?silent" referrer-policy(no-referrer)) }
+  @font-face { font-family: origin; src: url("/font?origin" referrer-policy(origin)) }
+</style>
+<script>
+  const faces = [...document.fonts];
+  const script = (name, src) => faces.push(new FontFace(name, src));
+  script('script-good', 'url("/font?script-good" integrity("FONT_DIGEST"))');
+  script('script-bad', 'url("/font?script-bad" integrity("WRONG"))');
+  script('script-next', 'url("/font?script-first" integrity("WRONG")), url("/font?script-second")');
+  // (Cookies do not depend on the port, nor go to another host.)
+  fetch('http://localhost:PORT/credentials/cookie', { credentials: 'include' })
+    .then(() => Promise.allSettled(faces.map((f) => f.load())))
+    .then(() => { document.title = faces.map((f) => f.family + ' ' + f.status).join(', '); });
+</script>"#;
+
 /// The headers of the policy tests' responses.
 fn headers(path: &str) -> &'static str {
     match path {
@@ -133,16 +160,20 @@ fn handle(mut stream: TcpStream, port: u16, reports: &Mutex<Vec<String>>) {
         return;
     }
     let mut length = 0;
+    let (mut referrer, mut cookie) = (String::from("none"), false);
     loop {
         let mut h = String::new();
         if reader.read_line(&mut h).is_err() || h.trim().is_empty() {
             break;
         }
-        if let Some((_, v)) = h
-            .split_once(':')
-            .filter(|(k, _)| k.eq_ignore_ascii_case("content-length"))
-        {
-            length = v.trim().parse().unwrap_or(0);
+        let Some((k, v)) = h.split_once(':') else {
+            continue;
+        };
+        match k.to_ascii_lowercase().as_str() {
+            "content-length" => length = v.trim().parse().unwrap_or(0),
+            "referer" => v.trim().clone_into(&mut referrer),
+            "cookie" => cookie = true,
+            _ => {}
         }
     }
     let mut body = vec![0; length];
@@ -157,10 +188,17 @@ fn handle(mut stream: TcpStream, port: u16, reports: &Mutex<Vec<String>>) {
             .expect("reports")
             .push(String::from_utf8_lossy(&body).into_owned());
     }
-    let page = if path == "/policy.html" {
-        POLICY_PAGE
-    } else {
-        PAGE
+    if path.ends_with("/font") {
+        let referrer = referrer.replace(&format!("http://127.0.0.1:{port}"), "");
+        reports
+            .lock()
+            .expect("reports")
+            .push(format!("{target} {referrer} {cookie}"));
+    }
+    let page = match path {
+        "/policy.html" => POLICY_PAGE,
+        "/fonts.html" => FONT_PAGE,
+        _ => PAGE,
     };
     let page = page
         .replace(
@@ -168,13 +206,14 @@ fn handle(mut stream: TcpStream, port: u16, reports: &Mutex<Vec<String>>) {
             "ed25519-JrQLj5P/89iXES9+vFgrIy29clF9CC/oPPsw3c5D0bs=",
         )
         .replace("PORT", &port.to_string())
+        .replace("FONT_DIGEST", FONT_DIGEST)
         .replace("LIB_DIGEST", LIB_DIGEST)
         .replace("CSS_DIGEST", CSS_DIGEST)
         .replace("MODULE_DIGEST", MODULE_DIGEST)
         .replace("WRONG", WRONG);
     let js = "text/javascript";
     let (status, ty, body) = match path {
-        "/page.html" | "/policy.html" => ("200 OK", "text/html", page.as_str()),
+        "/page.html" | "/policy.html" | "/fonts.html" => ("200 OK", "text/html", page.as_str()),
         "/lib.js" | "/cors/lib.js" => ("200 OK", js, LIB),
         "/good.css" => ("200 OK", "text/css", CSS),
         "/bad.css" => ("200 OK", "text/css", BAD_CSS),
@@ -188,18 +227,34 @@ fn handle(mut stream: TcpStream, port: u16, reports: &Mutex<Vec<String>>) {
         ),
         "/digest-good" | "/digest-bad" => ("200 OK", "text/plain", "ok"),
         "/reports" => ("200 OK", "text/plain", ""),
+        // (Their body is not text: see below.)
+        "/font" | "/credentials/font" | "/credentials/cookie" => ("200 OK", "font/woff2", ""),
         _ => ("404 Not Found", "text/plain", ""),
     };
-    let headers = headers(path);
+    let body = if path.ends_with("/font") {
+        FONT
+    } else {
+        body.as_bytes()
+    };
+    let headers = if path.starts_with("/credentials/") {
+        format!(
+            "Access-Control-Allow-Origin: http://127.0.0.1:{port}\r\n\
+             Access-Control-Allow-Credentials: true\r\nSet-Cookie: a=b\r\n"
+        )
+    } else {
+        headers(path).to_owned()
+    };
     let _ = write!(
         stream,
-        "HTTP/1.1 {status}\r\nContent-Type: {ty}\r\nContent-Length: {}\r\n{headers}Connection: close\r\n\r\n{body}",
+        "HTTP/1.1 {status}\r\nContent-Type: {ty}\r\nContent-Length: {}\r\n{headers}Connection: close\r\n\r\n",
         body.len()
     );
+    let _ = stream.write_all(body);
 }
 
 /// Loads the page at `path` and waits for its title to change; also the
-/// bodies posted to `/reports`.
+/// bodies posted to `/reports`, or the fonts asked for (each with its
+/// referrer and whether it came with cookies).
 fn run(path: &str) -> (String, Vec<String>) {
     let reports = Arc::new(Mutex::new(Vec::new()));
     let got = reports.clone();
@@ -312,4 +367,41 @@ fn resources_that_do_not_match_their_integrity_are_refused() {
         "rgba(0, 0, 0, 0)",
     ];
     assert_eq!(title, expected.join(" "));
+}
+
+#[test]
+fn fonts_follow_the_request_modifiers_of_their_url() {
+    let (title, mut asked) = run("/fonts.html");
+    let expected = [
+        "good loaded",
+        "bad error",
+        "next loaded",
+        "unknown loaded",
+        "credentials loaded",
+        "anonymous loaded",
+        "silent loaded",
+        "origin loaded",
+        "script-good loaded",
+        "script-bad error",
+        "script-next loaded",
+    ];
+    assert_eq!(title, expected.join(", "));
+    asked.sort();
+    let page = "/fonts.html false";
+    let expected = [
+        "/credentials/font / true".to_owned(),
+        "/credentials/font?2 / false".to_owned(),
+        format!("/font?bad {page}"),
+        format!("/font?first {page}"),
+        format!("/font?good {page}"),
+        format!("/font?known {page}"),
+        "/font?origin / false".to_owned(),
+        format!("/font?script-bad {page}"),
+        format!("/font?script-first {page}"),
+        format!("/font?script-good {page}"),
+        format!("/font?script-second {page}"),
+        format!("/font?second {page}"),
+        "/font?silent none false".to_owned(),
+    ];
+    assert_eq!(asked, expected);
 }

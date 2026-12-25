@@ -9,7 +9,7 @@
 use oxide_js::vm::object::{HostClass, HostData, HostPayload, ObjectKind};
 use oxide_js::vm::{CallCtx, JsResult, Value, Vm};
 use rustomium_style::font_face::{descriptor_to_css, family_to_css, parse_family, rule_descriptor};
-use rustomium_style::stylesheet::{FontFaceRule, FontFaceSource, Origin, Stylesheet};
+use rustomium_style::stylesheet::{FontFaceRule, FontFaceSource, Origin, Stylesheet, font_sources};
 use rustomium_text::{LoadedFont, WebFontFace};
 
 /// The script-facing implementation, in JavaScript.
@@ -306,8 +306,35 @@ fn n_parse_font(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     Ok(Value::Object(vm.new_array(out)))
 }
 
+/// Font sources for the prelude: each as
+/// `[local, name or URL, integrity metadata, with credentials]`.
+fn sources_value(vm: &mut Vm, sources: &[FontFaceSource]) -> Value {
+    let mut out = Vec::with_capacity(sources.len());
+    for s in sources {
+        let items = match s {
+            FontFaceSource::Local(name) => vec![Value::Bool(true), Value::str(name)],
+            FontFaceSource::Url { url, modifiers, .. } => vec![
+                Value::Bool(false),
+                Value::str(url),
+                Value::str(modifiers.integrity.as_deref().unwrap_or_default()),
+                Value::Bool(modifiers.cross_origin == Some(true)),
+            ],
+        };
+        out.push(Value::Object(vm.new_array(items)));
+    }
+    Value::Object(vm.new_array(out))
+}
+
+/// `N.sources(src)`: the sources of a `src` descriptor (see
+/// [`sources_value`]).
+fn n_sources(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let text = string(vm, &c.arg(0))?;
+    let values = rustomium_css_parser::parse_component_values(&text).output;
+    Ok(sources_value(vm, &font_sources(&values)))
+}
+
 /// `N.cssFaces()`: the `@font-face` rules of the document, each as its key,
-/// family, sources (`[local, name or URL]`) and descriptors ([`DESCRIPTORS`],
+/// family, sources (see [`sources_value`]) and descriptors ([`DESCRIPTORS`],
 /// `null` for those it does not have).
 fn n_css_faces(vm: &mut Vm, _c: &CallCtx<'_>) -> JsResult<Value> {
     let env = crate::state::env(vm);
@@ -320,19 +347,11 @@ fn n_css_faces(vm: &mut Vm, _c: &CallCtx<'_>) -> JsResult<Value> {
     };
     let mut out = Vec::with_capacity(rules.len());
     for rule in rules {
-        let mut sources = Vec::new();
-        for s in &rule.sources {
-            let (local, text) = match s {
-                FontFaceSource::Local(name) => (true, name),
-                FontFaceSource::Url { url, .. } => (false, url),
-            };
-            let pair = vm.new_array(vec![Value::Bool(local), Value::str(text)]);
-            sources.push(Value::Object(pair));
-        }
+        let sources = sources_value(vm, &rule.sources);
         let mut items = vec![
             Value::str(&rule_key(&rule)),
             Value::str(rule.family.as_deref().unwrap_or_default()),
-            Value::Object(vm.new_array(sources)),
+            sources,
         ];
         items.extend(
             DESCRIPTORS
@@ -366,6 +385,7 @@ const NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
     ("family", 1, n_family),
     ("unquote", 1, n_unquote),
     ("parseFont", 1, n_parse_font),
+    ("sources", 1, n_sources),
     ("cssFaces", 0, n_css_faces),
     ("loadCss", 1, n_load_css),
     ("setHook", 2, crate::view::n_set_hook),

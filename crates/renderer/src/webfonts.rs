@@ -32,7 +32,7 @@ use rustomium_style::ComputedStyles;
 use rustomium_style::computed::{
     ComputedValues, Content, ContentItem, Display, FontFamily, StyleLookup, TextTransform,
 };
-use rustomium_style::stylesheet::{FontFaceRule, FontFaceSource};
+use rustomium_style::stylesheet::{FontFaceRule, FontFaceSource, UrlModifiers};
 use rustomium_text::{FontContext, FontFormat, WebFontFace};
 use rustomium_url::Url;
 
@@ -95,6 +95,8 @@ pub(crate) struct FontRequest {
     pub(crate) face: usize,
     /// Absolute URL.
     pub(crate) url: Url,
+    /// How to request it.
+    pub(crate) modifiers: UrlModifiers,
 }
 
 /// What [`WebFonts::wanted`] found.
@@ -425,7 +427,11 @@ impl WebFonts {
                         return Some(Err(()));
                     }
                 }
-                FontFaceSource::Url { url, format } => {
+                FontFaceSource::Url {
+                    url,
+                    format,
+                    modifiers,
+                } => {
                     if format
                         .as_deref()
                         .is_some_and(|f| !FontFormat::supported_hint(f))
@@ -441,6 +447,7 @@ impl WebFonts {
                     return Some(Ok(FontRequest {
                         face: i,
                         url: resolved,
+                        modifiers,
                     }));
                 }
             }

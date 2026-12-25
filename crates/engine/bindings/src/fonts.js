@@ -49,25 +49,10 @@
     }
   };
 
-  // The sources of a `src` descriptor: `[{ local }, { url }]`, or `null`
-  // when it does not parse.
-  const parseSources = (text) => {
-    const out = [];
-    const re = /\s*(?:local\(\s*(?:"([^"]*)"|'([^']*)'|([^)]*?))\s*\)|url\(\s*(?:"([^"]*)"|'([^']*)'|([^)]*?))\s*\)(?:\s*(?:format|tech)\([^)]*\))*)\s*(,|$)/y;
-    let i = 0;
-    while (i < text.length) {
-      re.lastIndex = i;
-      const m = re.exec(text);
-      if (!m || m[0].length === 0) return null;
-      if (m[1] !== undefined || m[2] !== undefined || m[3] !== undefined) {
-        out.push({ local: (m[1] ?? m[2] ?? m[3]).trim() });
-      } else {
-        out.push({ url: (m[4] ?? m[5] ?? m[6]).trim() });
-      }
-      i = re.lastIndex;
-    }
-    return out.length ? out : null;
-  };
+  // The sources of a `src` descriptor or a rule, from what the embedder
+  // makes of them: `[{ local }, { url, integrity, credentials }]`.
+  const toSources = (list) => list.map(([local, text, integrity, credentials]) => (local
+    ? { local: text } : { url: text, integrity, credentials: credentials ? 'include' : 'same-origin' }));
 
   // The faces by the number the embedder knows the waiting ones by.
   const waiting = new Map();
@@ -92,8 +77,8 @@
       } else {
         const text = String(source);
         const src = N.descriptor('src', text);
-        s.sources = src && parseSources(src);
-        if (!s.sources) error = fail(`Failed to construct 'FontFace': '${text}' is not a valid source.`, 'SyntaxError');
+        if (src) s.sources = toSources(N.sources(src));
+        else error = fail(`Failed to construct 'FontFace': '${text}' is not a valid source.`, 'SyntaxError');
       }
       // (`width` is the name of `stretch` in CSS Fonts 4, and wins.)
       for (const [attribute, name] of DESCRIPTORS) {
@@ -171,7 +156,7 @@
         return Promise.resolve();
       }
       if (typeof G.fetch !== 'function' || !N.allowed(src.url, 'font-src')) return tryFrom(i + 1);
-      return G.fetch(src.url, { mode: 'cors', credentials: 'same-origin' })
+      return G.fetch(src.url, { mode: 'cors', credentials: src.credentials, integrity: src.integrity })
         .then((r) => {
           if (!r.ok) throw fail('The font could not be fetched (HTTP ' + r.status + ')', 'NetworkError');
           return r.arrayBuffer();
@@ -385,7 +370,7 @@
           face = new FontFace('', TOKEN);
           const f = state.get(face);
           f.name = family;
-          f.sources = sources.map(([local, text]) => (local ? { local: text } : { url: text }));
+          f.sources = toSources(sources);
           f.css = { key };
           values.forEach((v, i) => { if (v !== null) f.values.set(CSS_VALUES[i], v); });
           f.sets.add(set);

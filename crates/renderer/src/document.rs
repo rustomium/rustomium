@@ -100,6 +100,30 @@ fn referrer_of(from: &Url, url: &Url) -> Option<String> {
     (!downgrade).then(|| format!("{}/", from.origin().ascii_serialization()))
 }
 
+/// The `Referer` of a request that `from` makes to `url` with a referrer
+/// policy.
+///
+/// <https://w3c.github.io/webappsec-referrer-policy/#determine-requests-referrer>
+fn referrer_with(policy: &str, from: &Url, url: &Url) -> Option<String> {
+    let origin = || Some(format!("{}/", from.origin().ascii_serialization()));
+    // (What a page sends to itself is the whole URL.)
+    let full = || referrer_of(from, from);
+    let same = url.origin() == from.origin();
+    let downgrade = from.scheme() == "https" && url.scheme() == "http";
+    match policy {
+        "no-referrer" => None,
+        "same-origin" if !same => None,
+        "strict-origin" | "no-referrer-when-downgrade" if downgrade => None,
+        "origin" | "strict-origin" => origin(),
+        "origin-when-cross-origin" if !same => origin(),
+        "same-origin"
+        | "origin-when-cross-origin"
+        | "no-referrer-when-downgrade"
+        | "unsafe-url" => full(),
+        _ => referrer_of(from, url),
+    }
+}
+
 /// Most stylesheets (including imports) loaded per document (the page's
 /// and each frame document's count separately).
 const MAX_STYLESHEETS: usize = 64;
@@ -3642,10 +3666,21 @@ impl Document {
             }
             r = next?;
         };
-        let mut request = self.request_for(&r.url, Destination::Font)?.with_csp(guard);
+        let integrity = r.modifiers.integrity.as_deref().unwrap_or_default();
+        let mut request = self
+            .request_for(&r.url, Destination::Font)?
+            .with_integrity(integrity)
+            .with_csp(guard);
         if request.origin.is_some() {
             request.mode = rustomium_net::RequestMode::Cors;
-            request.credentials = rustomium_net::CredentialsMode::SameOrigin;
+            request.credentials = if r.modifiers.cross_origin == Some(true) {
+                rustomium_net::CredentialsMode::Include
+            } else {
+                rustomium_net::CredentialsMode::SameOrigin
+            };
+            if let Some(policy) = r.modifiers.referrer_policy {
+                request.referrer = referrer_with(policy, &self.url, &r.url);
+            }
         }
         let key = self.key();
         self.webfonts.started(r.face, key);
@@ -3655,7 +3690,7 @@ impl Document {
             key,
             request,
             kind: ResourceKind::Font,
-            integrity: String::new(),
+            integrity: integrity.to_owned(),
         })
     }
 
