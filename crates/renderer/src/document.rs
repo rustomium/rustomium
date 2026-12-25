@@ -819,10 +819,6 @@ impl Document {
         self.end_parser();
     }
 
-    /// Gives back memory the page's scripts can rebuild on demand (see
-    /// [`rustomium_script::Page::trim_memory`]) and, with `full`, the
-    /// layout caches (see [`Engine::trim_memory`]): the approximate bytes
-    /// released and the number of syntax trees kept.
     /// Whether a full [`Document::trim_memory`] should wait: its garbage
     /// collection is running in steps ahead of it (see
     /// [`rustomium_script::Page::collect_before_trim`]).
@@ -830,6 +826,10 @@ impl Document {
         self.with_page(Page::collect_before_trim).unwrap_or(false)
     }
 
+    /// Gives back memory the page's scripts can rebuild on demand (see
+    /// [`rustomium_script::Page::trim_memory`]) and, with `full`, the
+    /// layout caches (see [`Engine::trim_memory`]): the approximate bytes
+    /// released and the number of syntax trees kept.
     pub(crate) fn trim_memory(&mut self, full: bool, keep_code: bool) -> (usize, usize) {
         let (released, kept) = self
             .with_page(|p| p.trim_memory(full, keep_code))
