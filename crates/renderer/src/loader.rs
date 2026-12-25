@@ -219,6 +219,20 @@ pub(crate) fn timing_of(url: &str, started: u64, fetched: &mut Fetched) -> Box<L
     }
 }
 
+/// The MIME type essence and the decoded text of the response for a
+/// stylesheet.
+fn sheet_text(
+    response: &rustomium_net::Response,
+    environment: &'static Encoding,
+) -> (Option<String>, String) {
+    let mime = response.mime_type();
+    let charset = mime
+        .as_ref()
+        .and_then(|m| m.parameter("charset").map(str::to_owned));
+    let text = encoding::decode_stylesheet(&response.body, charset.as_deref(), Some(environment));
+    (mime.as_ref().map(|m| m.essence()), text)
+}
+
 /// A speculative fetch: its request and (once done) its result.
 #[derive(Debug)]
 struct Preload {
@@ -315,7 +329,16 @@ impl Loader {
     /// Starts a speculative fetch of `request` (found by the preload
     /// scanner) unless one for its URL is running. The parser's own
     /// request for the resource takes the result if it is identical.
-    pub(crate) fn preload(&self, generation: u64, request: FetchRequest) {
+    ///
+    /// A stylesheet is parsed at once, for [`Loader::fetch_resource`] to
+    /// find: the page asks for it only when its main thread gets to it
+    /// (`environment`: the encoding of the document).
+    pub(crate) fn preload(
+        &self,
+        generation: u64,
+        request: FetchRequest,
+        environment: &'static Encoding,
+    ) {
         let mut preloads = self
             .preloads
             .lock()
@@ -336,13 +359,31 @@ impl Loader {
         let net = self.net.clone();
         let cancel = self.generation.subscribe();
         let sw = crate::workers::interception();
+        let sheets =
+            (request.destination == rustomium_net::Destination::Style).then(|| self.sheets.clone());
         self.runtime.spawn(async move {
             let work = crate::workers::fetch(&net, sw.as_deref(), generation, request);
             let result = tokio::select! {
                 r = work => r,
                 () = cancelled(cancel, generation) => return,
             };
+            let sheet = match (&result, sheets) {
+                (Ok(r), Some(sheets))
+                    if r.ok() && crate::sheet_cache::worth_keeping(r.body.len()) =>
+                {
+                    Some((r.clone(), sheets))
+                }
+                _ => None,
+            };
             let _ = tx.send(Some(result));
+            if let Some((response, sheets)) = sheet {
+                tokio::task::spawn_blocking(move || {
+                    let (essence, text) = sheet_text(&response, environment);
+                    if essence.as_deref() == Some("text/css") {
+                        sheets.parse(generation, &response.url, &text);
+                    }
+                });
+            }
         });
     }
 
@@ -703,16 +744,7 @@ impl Loader {
                 }
                 match kind {
                     ResourceKind::Stylesheet(environment) => {
-                        let mime = response.mime_type();
-                        let content_type = mime.as_ref().map(|m| m.essence());
-                        let charset = mime
-                            .as_ref()
-                            .and_then(|m| m.parameter("charset").map(str::to_owned));
-                        let text = encoding::decode_stylesheet(
-                            &response.body,
-                            charset.as_deref(),
-                            Some(environment),
-                        );
+                        let (content_type, text) = sheet_text(&response, environment);
                         // Parsed on the blocking pool: a page's sheets
                         // parse in parallel, while the main thread runs
                         // scripts (GitHub: 2.5 MB of CSS, about 45 ms).

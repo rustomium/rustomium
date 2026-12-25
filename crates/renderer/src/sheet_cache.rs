@@ -11,7 +11,7 @@
 //! one came to rest: they share their memory with the document's.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use rustomium_integrity::Algorithm;
 use rustomium_style::stylesheet::{Origin, Stylesheet};
@@ -21,10 +21,16 @@ const MIN_TEXT: usize = 16 * 1024;
 /// Most text whose sheets are kept.
 const MAX_TEXT: usize = 32 * 1024 * 1024;
 
+/// Whether a sheet with `text` bytes of text is kept.
+pub(crate) fn worth_keeping(text: usize) -> bool {
+    text >= MIN_TEXT
+}
+
 #[derive(Debug)]
 struct Entry {
     digest: Vec<u8>,
-    sheet: Arc<Stylesheet>,
+    /// Set once it is parsed.
+    sheet: Arc<OnceLock<Arc<Stylesheet>>>,
     /// The length of its text.
     text: usize,
     /// The load generation that used it last.
@@ -40,39 +46,48 @@ impl SheetCache {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The author sheet `text` from `url`, parsed now or before.
+    /// The author sheet `text` from `url`, parsed now or before (or being
+    /// parsed by another thread, which this one waits for then).
     pub(crate) fn parse(&self, generation: u64, url: &str, text: &str) -> Arc<Stylesheet> {
         let parse = || Arc::new(Stylesheet::parse(text, Origin::Author, Some(url)));
-        if text.len() < MIN_TEXT {
+        if !worth_keeping(text.len()) {
             return parse();
         }
         let digest = Algorithm::Sha256.digest(text.as_bytes());
-        if let Some(e) = self.entries().get_mut(url)
-            && e.digest == digest
-        {
-            e.used = e.used.max(generation);
-            return e.sheet.clone();
-        }
-        let sheet = parse();
+        let sheet = {
+            let mut entries = self.entries();
+            match entries.get_mut(url).filter(|e| e.digest == digest) {
+                Some(e) => {
+                    e.used = e.used.max(generation);
+                    e.sheet.clone()
+                }
+                None => {
+                    entries.remove(url);
+                    if entries.values().map(|e| e.text).sum::<usize>() + text.len() > MAX_TEXT {
+                        drop(entries);
+                        return parse();
+                    }
+                    let sheet = Arc::<OnceLock<Arc<Stylesheet>>>::default();
+                    entries.insert(
+                        url.to_owned(),
+                        Entry {
+                            digest,
+                            sheet: sheet.clone(),
+                            text: text.len(),
+                            used: generation,
+                        },
+                    );
+                    sheet
+                }
+            }
+        };
+        let parsed = sheet.get_or_init(parse);
         // (Each use of a sheet has anonymous layers of its own, named by
         // the parser.)
-        if sheet.has_anonymous_layer() {
-            return sheet;
+        if parsed.has_anonymous_layer() {
+            return Arc::new(parsed.with_new_anonymous_layers());
         }
-        let mut entries = self.entries();
-        entries.remove(url);
-        if entries.values().map(|e| e.text).sum::<usize>() + text.len() <= MAX_TEXT {
-            entries.insert(
-                url.to_owned(),
-                Entry {
-                    digest,
-                    sheet: sheet.clone(),
-                    text: text.len(),
-                    used: generation,
-                },
-            );
-        }
-        sheet
+        parsed.clone()
     }
 
     /// Forgets the sheets that no load since `generation` used.
@@ -84,6 +99,7 @@ impl SheetCache {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rustomium_style::stylesheet::{CssRule, LayerName};
 
     const URL: &str = "https://example.com/a.css";
 
@@ -107,6 +123,18 @@ mod tests {
     }
 
     #[test]
+    fn threads_that_want_the_same_sheet_parse_it_once() {
+        let cache = SheetCache::default();
+        let text = css("p { color: red }");
+        let parse = || cache.parse(1, URL, &text);
+        let (a, b) = std::thread::scope(|s| {
+            let (a, b) = (s.spawn(parse), s.spawn(parse));
+            (a.join().expect("parsed"), b.join().expect("parsed"))
+        });
+        assert!(Arc::ptr_eq(&a, &b));
+    }
+
+    #[test]
     fn sheets_go_once_a_later_page_did_not_use_them() {
         let cache = SheetCache::default();
         let text = css("p { color: red }");
@@ -115,6 +143,28 @@ mod tests {
         assert!(Arc::ptr_eq(&first, &cache.parse(1, URL, &text)));
         cache.forget_before(2);
         assert!(!Arc::ptr_eq(&first, &cache.parse(2, URL, &text)));
+    }
+
+    /// The names of the layers of `sheet`.
+    fn layers(sheet: &Stylesheet) -> Vec<LayerName> {
+        let mut names: Vec<LayerName> = sheet
+            .imports
+            .iter()
+            .filter_map(|i| i.layer.clone())
+            .collect();
+        for r in &sheet.rules {
+            match r {
+                CssRule::LayerBlock(name, _) => names.push(name.clone()),
+                CssRule::Media(_, inner) => {
+                    names.extend(inner.iter().filter_map(|r| match r {
+                        CssRule::LayerBlock(name, _) => Some(name.clone()),
+                        _ => None,
+                    }));
+                }
+                _ => {}
+            }
+        }
+        names
     }
 
     #[test]
@@ -127,7 +177,10 @@ mod tests {
         ] {
             let text = css(rule);
             let first = cache.parse(1, URL, &text);
-            assert!(!Arc::ptr_eq(&first, &cache.parse(1, URL, &text)), "{rule}");
+            let second = cache.parse(1, URL, &text);
+            assert!(second.has_anonymous_layer(), "{rule}");
+            assert_ne!(layers(&first), layers(&second), "{rule}");
+            assert_eq!(first.rules.len(), second.rules.len(), "{rule}");
         }
         let named = css("@layer a { p { color: red } }");
         let first = cache.parse(1, URL, &named);

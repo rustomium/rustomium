@@ -2703,7 +2703,7 @@ impl Renderer {
         // Speculative fetches first: the parser's own requests join them.
         if let Some(doc) = self.doc.as_mut() {
             for r in std::mem::take(&mut doc.preloads) {
-                self.loader.preload(doc.loads, r);
+                self.loader.preload(doc.loads, r, doc.encoding);
             }
         }
         for _ in 0..32 {

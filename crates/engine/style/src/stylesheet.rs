@@ -224,6 +224,40 @@ impl Stylesheet {
             || any(&self.rules)
     }
 
+    /// This sheet with anonymous layers of its own, as if it had been
+    /// parsed again.
+    pub fn with_new_anonymous_layers(&self) -> Stylesheet {
+        fn renew(name: &mut LayerName) {
+            if name.iter().any(|part| part.starts_with('\u{0}')) {
+                *name = anonymous_layer();
+            }
+        }
+        fn all(rules: &mut [CssRule]) {
+            for r in rules {
+                match r {
+                    CssRule::LayerBlock(name, inner) => {
+                        renew(name);
+                        all(inner);
+                    }
+                    CssRule::Style(r) => all(&mut r.children),
+                    CssRule::Media(_, inner)
+                    | CssRule::Container(_, inner)
+                    | CssRule::Supports(_, inner)
+                    | CssRule::Scope(_, inner) => all(inner),
+                    _ => {}
+                }
+            }
+        }
+        let mut out = self.clone();
+        for import in &mut out.imports {
+            if let Some(name) = &mut import.layer {
+                renew(name);
+            }
+        }
+        all(&mut out.rules);
+        out
+    }
+
     /// This sheet with `owner` as the owner of its implicit scopes.
     pub fn with_scope_owner(&self, owner: rustomium_dom::NodeId) -> Stylesheet {
         fn set(rules: &mut [CssRule], owner: rustomium_dom::NodeId) {
