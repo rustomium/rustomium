@@ -641,6 +641,14 @@ pub struct HeapStats {
     /// Nanoseconds the last collection spent cutting and decommitting the
     /// table (part of its sweep).
     pub last_table_ns: u64,
+    /// What the last stop-the-world collection started from, for
+    /// diagnostics: the young cells, the remembered cells, the sticky
+    /// cells and the young cells checked for being roots
+    /// ([`Trace::minor_root`]).
+    pub last_scan: [usize; 4],
+    /// The work of the last collection that did not come from tracing the
+    /// cells found reachable (see `Collection::root_work`).
+    pub last_root_work: usize,
 }
 
 /// A garbage-collected heap of `T` cells.
@@ -2330,6 +2338,14 @@ impl<T: Trace> Heap<T> {
             CollectionKind::Full
         };
         let minor = kind == CollectionKind::Minor;
+        if !verify {
+            self.stats.last_scan = [
+                self.young.len(),
+                self.remembered.len(),
+                self.sticky.len(),
+                self.young_roots.len(),
+            ];
+        }
         let mut tracer = self.tracer(if minor { MARK | OLD } else { MARK }, verify);
         roots(&mut tracer);
         if minor {
@@ -3092,6 +3108,7 @@ impl<T: Trace> Collection<'_, T> {
             // single-generation collector until that changes (the next
             // collection is full, once twice the live heap is allocated).
             heap.full_pacing = heap.fixed_nursery.is_none() && promoted * 4 > young_len * 3;
+            heap.stats.last_root_work = self.root_work;
             if kind == CollectionKind::Minor {
                 heap.minor_work = self.root_work;
             }

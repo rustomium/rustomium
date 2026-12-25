@@ -966,6 +966,9 @@ pub fn end_task(vm: &mut Vm, start: Option<f64>, ran: bool) -> JsResult<()> {
 /// that is still alive (attributed to the top-level window as `self`, to
 /// the others as an ancestor's work).
 pub fn task_ran(vm: &mut Vm, start: f64, end: f64) -> JsResult<()> {
+    if end - start >= 1.0 && oxide_js::vm::evlog::enabled() {
+        oxide_js::vm::evlog::event("task", format_args!("ms={:.3}", end - start));
+    }
     if end - start < LONG_TASK_MS {
         return Ok(());
     }
