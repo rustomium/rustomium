@@ -6,9 +6,7 @@
 //! ([`crate::ViewHost::font_faces`]), which reports their state with the
 //! `fontsUpdated` prelude hook (see [`crate::view::call_hook`]).
 
-use std::collections::HashMap;
-
-use oxide_js::vm::object::ObjectKind;
+use oxide_js::vm::object::{HostClass, HostData, HostPayload, ObjectKind};
 use oxide_js::vm::{CallCtx, JsResult, Value, Vm};
 use rustomium_style::font_face::{descriptor_to_css, family_to_css, parse_family, rule_descriptor};
 use rustomium_style::stylesheet::{FontFaceRule, FontFaceSource, Origin, Stylesheet};
@@ -17,18 +15,43 @@ use rustomium_text::{LoadedFont, WebFontFace};
 /// The script-facing implementation, in JavaScript.
 pub const FONTS_PRELUDE: &str = include_str!("fonts.js");
 
-/// The fonts scripts loaded, by number.
-#[derive(Debug, Default)]
-pub struct LoadedFonts {
-    fonts: HashMap<u32, LoadedFont>,
-    last: u32,
+/// A decoded font a script loaded: it is freed with the `FontFace` that
+/// holds it (text keeps its own share while the face is in use).
+#[derive(Debug)]
+struct FontPayload(LoadedFont);
+
+impl HostPayload for FontPayload {}
+
+#[cfg(test)]
+impl Drop for FontPayload {
+    fn drop(&mut self) {
+        tests::count(-1);
+    }
 }
 
-impl LoadedFonts {
-    fn insert(&mut self, font: LoadedFont) -> Value {
-        self.last += 1;
-        self.fonts.insert(self.last, font);
-        Value::Number(f64::from(self.last))
+static FONT_CLASS: HostClass = HostClass {
+    name: "LoadedFont",
+    parent: None,
+    exotic: None,
+};
+
+/// `font` in an opaque host object (no prototype, no properties).
+fn font_object(vm: &mut Vm, font: LoadedFont) -> Value {
+    #[cfg(test)]
+    tests::count(1);
+    let mut hd = HostData::new(&FONT_CLASS);
+    hd.payload = Some(Box::new(FontPayload(font)));
+    Value::Object(vm.new_object_with(None, ObjectKind::Host(Box::new(hd))))
+}
+
+/// The font in `v`, if it is a [`font_object`].
+fn font_of(vm: &Vm, v: &Value) -> Option<LoadedFont> {
+    let Value::Object(o) = v else { return None };
+    match &vm.obj_for_kind(*o).kind {
+        ObjectKind::Host(hd) if std::ptr::eq(hd.class, &FONT_CLASS) => {
+            hd.payload::<FontPayload>().map(|p| p.0.clone())
+        }
+        _ => None,
     }
 }
 
@@ -124,7 +147,7 @@ fn string(vm: &mut Vm, v: &Value) -> JsResult<String> {
     Ok(vm.to_string(v)?.to_rust_string())
 }
 
-/// `N.decode(buffer)`: the number of the decoded font, or an error message.
+/// `N.decode(buffer)`: the decoded font (an opaque object), or an error message.
 fn n_decode(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     let data = match c.arg(0) {
         Value::Object(o) => match &vm.obj_for_kind(o).kind {
@@ -134,19 +157,19 @@ fn n_decode(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
         _ => Vec::new(),
     };
     Ok(match LoadedFont::decode(&data) {
-        Ok(font) => crate::state::env(vm).loaded_fonts.borrow_mut().insert(font),
+        Ok(font) => font_object(vm, font),
         Err(e) => Value::str(&e.to_string()),
     })
 }
 
-/// `N.loadLocal(name)`: the number of the installed font `name` (a
+/// `N.loadLocal(name)`: the installed font `name` (a
 /// `local()` source); `null` if no such font is installed (or the document
 /// has no system fonts).
 fn n_load_local(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     let name = string(vm, &c.arg(0))?;
     let font = crate::canvas::with_fonts(vm, |fonts| fonts.load_local_font(&name));
     Ok(match font {
-        Some(font) => crate::state::env(vm).loaded_fonts.borrow_mut().insert(font),
+        Some(font) => font_object(vm, font),
         None => Value::Null,
     })
 }
@@ -193,15 +216,8 @@ fn changed(vm: &Vm) {
 /// `N.addFace(font, family, …)`: uses the loaded font for text; returns the
 /// number of the face (0 if it cannot be used).
 fn n_add_face(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
-    let number = vm.to_number(&c.arg(0))? as u32;
     let face = face_arg(vm, c, 1)?;
-    let font = crate::state::env(vm)
-        .loaded_fonts
-        .borrow()
-        .fonts
-        .get(&number)
-        .cloned();
-    let Some(font) = font else {
+    let Some(font) = font_of(vm, &c.arg(0)) else {
         return Ok(Value::Number(0.0));
     };
     let added = crate::canvas::with_fonts(vm, |fonts| fonts.register_loaded_font(&font, &face));
@@ -359,4 +375,52 @@ const NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
 /// Runs [`FONTS_PRELUDE`] in the current realm.
 pub(crate) fn install_fonts_prelude(vm: &mut Vm) {
     crate::view::run_prelude_module(vm, "rustomium:fonts", FONTS_PRELUDE, NATIVES);
+}
+
+#[cfg(test)]
+mod tests {
+
+    thread_local! {
+        /// How many [`FontPayload`]s there are.
+        static LIVE: std::cell::Cell<i32> = const { std::cell::Cell::new(0) };
+    }
+
+    pub(super) fn count(change: i32) {
+        LIVE.set(LIVE.get() + change);
+    }
+
+    #[test]
+    fn dropped_faces_free_their_fonts() {
+        const FONT: &[u8] = include_bytes!("../../text/tests/fixtures/ahem-subset.woff2");
+        let mut rt = oxide_js::Runtime::new_bare();
+        let mut dom = rustomium_dom::Dom::new();
+        let options = rustomium_dom::ParseOptions::default();
+        let doc = rustomium_dom::parse_document(&mut dom, "<!doctype html>", options);
+        let env = crate::install(rt.vm_mut(), dom, "https://example.test/");
+        crate::set_document(rt.vm_mut(), &env, doc);
+        let mut run = |js: &str| {
+            rt.eval_script(js, "test.js").expect("runs");
+            rt.run_jobs().expect("runs");
+            let live = LIVE.get();
+            // (The second one ends the lazy sweep of the first.)
+            rt.collect_garbage();
+            rt.collect_garbage();
+            (live, LIVE.get())
+        };
+        let js = format!(
+            "const data = new Uint8Array({FONT:?}).buffer;
+             var kept = new FontFace('kept', data);
+             (() => {{ for (let i = 0; i < 50; i++) new FontFace('f' + i, data); }})();"
+        );
+        assert_eq!(run(&js), (51, 1), "only the font of the face in use stays");
+        // One in `document.fonts` stays without a reference to it.
+        let js = "for (let i = 0; i < 50; i++) {
+               const f = new FontFace('g' + i, data);
+               document.fonts.add(f);
+               if (i) document.fonts.delete(f);
+             }
+             kept = null;";
+        assert_eq!(run(js), (51, 1));
+        assert_eq!(run("document.fonts.clear()"), (1, 0));
+    }
 }

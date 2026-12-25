@@ -183,7 +183,6 @@ fn install_with(
         undo: std::cell::RefCell::new(Default::default()),
         canvases: std::cell::RefCell::new(Default::default()),
         canvas_dirty: std::cell::Cell::new(false),
-        loaded_fonts: std::cell::RefCell::default(),
         webgl: Default::default(),
         lookups: state::LookupCaches::default(),
         media: std::cell::RefCell::new(Default::default()),

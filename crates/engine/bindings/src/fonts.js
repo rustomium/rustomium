@@ -77,7 +77,7 @@
     constructor(family, source, descriptors = undefined) {
       if (arguments.length < 2) throw new TypeError("Failed to construct 'FontFace': 2 arguments required");
       const s = { name: '', status: 'unloaded', done: deferred(), sources: null, buffer: null, css: null,
-        font: 0, face: 0, number: 0, sets: new Set(), values: new Map() };
+        font: null, face: 0, number: 0, sets: new Set(), values: new Map() };
       if (source === TOKEN) {
         state.set(this, s);
         return;
