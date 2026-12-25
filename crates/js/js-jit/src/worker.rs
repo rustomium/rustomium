@@ -308,6 +308,18 @@ pub(crate) fn ir_size(func: &cranelift_codegen::ir::Function) -> usize {
         .sum()
 }
 
+/// Code bytes of a job up to which a worker keeps its Cranelift contexts
+/// (their buffers) for the next job (`OXJS_JIT_CONTEXT_KEEP=<bytes>`).
+fn context_keep() -> usize {
+    static KEEP: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *KEEP.get_or_init(|| {
+        std::env::var("OXJS_JIT_CONTEXT_KEEP")
+            .ok()
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(32 << 10)
+    })
+}
+
 /// A worker thread: compiles jobs (for the life of the process).
 /// `ir`: the ISA of JSIR jobs compiled without the `opt` backend (`None`
 /// under `OXJS_IR_BACKEND=opt`; JSIR jobs use `isa` then).
@@ -431,8 +443,11 @@ fn work(isa: &OwnedTargetIsa, fast: &OwnedTargetIsa, ir: Option<&OwnedTargetIsa>
             }
         }))
         .unwrap_or(None);
-        if code.is_none() {
+        if code.as_ref().is_none_or(|(b, _)| b.len() > context_keep()) {
             // The contexts may be in any state after a failure or a panic.
+            // After a large function they hold buffers of its size (tens
+            // of megabytes for some hundred kilobytes of code) that the
+            // next jobs seldom need, on every worker of every process.
             ctx = Context::new();
             fctx = FunctionBuilderContext::new();
         }
