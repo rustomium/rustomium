@@ -3066,7 +3066,7 @@ impl Renderer {
         if (!doc.first_paint_done
             && doc.parse_done()
             && (doc.first_paint_gate(now).is_ok() || doc.fonts_blocking()))
-            || doc.fonts_asked()
+            || doc.script_asked_fonts()
         {
             let generation = doc.loads;
             for r in doc.discover_fonts() {

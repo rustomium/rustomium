@@ -3566,7 +3566,7 @@ impl Document {
 
     /// Whether a script asked for the font of an `@font-face` rule since
     /// the fonts were looked for.
-    pub(crate) fn fonts_asked(&self) -> bool {
+    pub(crate) fn script_asked_fonts(&self) -> bool {
         !self.outbox.borrow().font_loads.is_empty()
     }
 
