@@ -810,6 +810,8 @@
 
     // Capture what the worker keeps from the window environment.
     let fontSet = null;
+    // (Its set waits for no document: see fonts.js.)
+    N.shared.worker = true;
     try { fontSet = G.document ? G.document.fonts : null; } catch (e) { /* no fonts */ }
     const nav = G.navigator || {};
     const navValues = {};

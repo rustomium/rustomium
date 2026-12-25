@@ -80,6 +80,20 @@ fn worker_has_url_pattern() {
     );
 }
 
+/// The `FontFaceSet` of a worker has no document to wait for.
+#[test]
+fn worker_fonts_are_ready() {
+    let (mut page, _env) = page_with(&[(
+        "f.js",
+        "self.fonts.ready.then((s) => postMessage([s === self.fonts, s.status, s.size].join()));",
+    )]);
+    let out = run(
+        &mut page,
+        "<script>const w = new Worker('f.js'); w.onmessage = (e) => { console.log(e.data); console.log('DONE'); }; w.onerror = (e) => { console.log(e.message); console.log('DONE'); };</script>",
+    );
+    assert!(out.contains(&"true,loaded,0".to_owned()), "{}", lines(&out));
+}
+
 /// A worker's `performance.timeOrigin` is the Unix time of its creation:
 /// not before its owner's, and `timeOrigin + now()` is about `Date.now()`.
 #[test]

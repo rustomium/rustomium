@@ -265,11 +265,22 @@
   // ------------------------------------------------------------ FontFaceSet
 
   class FontFaceSet extends EventTarget {
-    constructor(token = null) {
+    constructor(token = null, document) {
       if (token !== TOKEN) throw new TypeError('Illegal constructor');
       super();
-      state.set(this, { faces: new Set(), css: new Map(), ready: deferred(), status: 'loaded', embedderLoading: false, done: [], failed: [] });
-      S(this).ready.resolve(this);
+      // "Pending on the environment": `ready` waits for a document that is
+      // still loading, whose text may need fonts nobody asked for yet.
+      const waits = !N.shared.worker && document === G.document && document.readyState !== 'complete';
+      const s = { faces: new Set(), css: new Map(), ready: deferred(), waits, status: 'loaded', embedderLoading: false, done: [], failed: [] };
+      state.set(this, s);
+      if (!waits) {
+        settled(s, this);
+        return;
+      }
+      G.addEventListener('load', () => G.setTimeout(() => {
+        s.waits = false;
+        if (s.status === 'loaded') settled(s, this);
+      }, 0), { once: true });
     }
     get status() { return S(this).status; }
     get ready() { return S(this).ready.promise; }
@@ -468,24 +479,27 @@
     return [...out];
   }
 
+  function settled(s, set) {
+    s.ready.settled = true;
+    s.ready.resolve(set);
+  }
   function update(set) {
     const s = S(set);
     const busy = (f) => state.get(f).status === 'loading';
     const loading = s.embedderLoading || [...s.faces].some(busy) || [...s.css.values()].some((l) => l.some(busy));
     if (loading && s.status === 'loaded') {
       s.status = 'loading';
-      s.ready = deferred();
+      if (s.ready.settled) s.ready = deferred();
       Promise.resolve().then(() => set.dispatchEvent(new FontFaceSetLoadEvent('loading')));
     } else if (!loading && s.status === 'loading') {
       s.status = 'loaded';
-      const ready = s.ready;
       Promise.resolve().then(() => {
         const { done, failed } = s;
         s.done = [];
         s.failed = [];
         set.dispatchEvent(new FontFaceSetLoadEvent('loadingdone', { fontfaces: done }));
         if (failed.length) set.dispatchEvent(new FontFaceSetLoadEvent('loadingerror', { fontfaces: failed }));
-        ready.resolve(set);
+        if (!s.waits && s.status === 'loaded') settled(s, set);
       });
     }
   }
@@ -494,7 +508,7 @@
   const fontsOf = (d) => {
     let set = sets.get(d);
     if (!set) {
-      set = new FontFaceSet(TOKEN);
+      set = new FontFaceSet(TOKEN, d);
       sets.set(d, set);
     }
     return set;

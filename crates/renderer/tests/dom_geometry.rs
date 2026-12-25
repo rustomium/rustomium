@@ -181,3 +181,18 @@ fn script_faces_are_used_while_they_are_in_document_fonts() {
     );
     assert_eq!(title, "done false true false true false true unloaded");
 }
+
+/// `document.fonts.ready` asked for while the document is parsed waits for
+/// the fonts its text turns out to need.
+#[test]
+fn fonts_are_ready_when_the_document_and_its_fonts_are_loaded() {
+    let title = done(
+        &r#"<!doctype html><style>@font-face { font-family: One; src: url(FONT) }</style>
+        <script>document.fonts.ready.then((set) => {
+            const s = document.getElementById('s');
+            document.title = `done ${document.readyState} ${set.check('20px One')} ${s.getBoundingClientRect().width}`;
+        })</script><body><span id=s style="font:20px One">AB</span>"#
+            .replace("FONT", &ahem()),
+    );
+    assert_eq!(title, "done complete true 40");
+}
