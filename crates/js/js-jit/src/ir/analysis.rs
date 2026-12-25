@@ -1342,6 +1342,14 @@ fn named_related() -> (bool, bool) {
     })
 }
 
+/// Whether the arguments of the calls that ask for optimized code say
+/// which argument registers hold Numbers (`OXJS_IR_ARG_HINTS=0`: not; all
+/// of them are speculated then, as far as the code's operators suggest).
+pub(crate) fn arg_hints() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("OXJS_IR_ARG_HINTS").map_or(true, |v| v.trim() != "0"))
+}
+
 /// Whether a failed named site turns off the field operations of the
 /// sites that saw its shapes (`OXJS_IR_NAMED_GROUPS=0`: only its own).
 fn named_groups() -> bool {
@@ -1690,6 +1698,18 @@ pub(crate) fn analyze(
     // failures); arithmetic keeps its operand speculation.
     let generic_spec_off = matches!(soft, Soft::All | Soft::NumbersOnly);
     let no_star = kinds[1] >= 2 || (generic_spec_off && !soft_keeps().0);
+    // Arguments seen with something other than a Number: no Number guard
+    // where they are stored into their registers (`Source::args_not_numbers`).
+    if code.args_not_numbers != 0 {
+        for pc in 1..n {
+            if let (Insn::LdaArg(i), Insn::Star(_)) = (insns[pc - 1], insns[pc])
+                && i < 64
+                && code.args_not_numbers & (1 << i) != 0
+            {
+                failed_pc[pc] = true;
+            }
+        }
+    }
     let loops = in_loop(code);
     let soft_named: Vec<bool> = (0..n)
         .map(|pc| {

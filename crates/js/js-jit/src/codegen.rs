@@ -123,6 +123,11 @@ pub(crate) struct Source {
     /// layout; set by the optimizing tier): JSIR's field operations accept
     /// any shape of those layouts (design-jsir.md §14.17).
     pub(crate) layouts: Vec<(u32, u32)>,
+    /// The arguments (bit `i`: argument `i` of the first 64) that were not
+    /// Numbers in a call that asked for optimized code (set by the
+    /// optimizing tier from [`crate::rt::OptSlot::args_not_numbers`]):
+    /// their registers are not speculated to hold Numbers.
+    pub(crate) args_not_numbers: u64,
     /// Whether compiled code reads and writes compact objects in place
     /// (`docs/design-nursery.md` stage 4b; set from
     /// `Vm::jit_compact_objects` when the code is submitted). Without it,
@@ -195,6 +200,7 @@ impl Source {
             },
             stable: Vec::new(),
             layouts: Vec::new(),
+            args_not_numbers: 0,
             compact: true,
             follow_forwarded: true,
             new_ran: (0..code.insns.len())
@@ -226,6 +232,7 @@ impl Source {
             feedback: None,
             stable: Vec::new(),
             layouts: Vec::new(),
+            args_not_numbers: 0,
             compact: true,
             follow_forwarded: true,
             new_ran: Vec::new(),

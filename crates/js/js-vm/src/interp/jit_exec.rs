@@ -170,6 +170,26 @@ impl Vm {
             .is_none_or(|r| r.detached || r.dead)
     }
 
+    /// Which of the top frame's first 64 arguments are not Numbers now (bit
+    /// `i`: argument `i`; an argument the caller left out counts), for a
+    /// JIT tiering the frame's code up.
+    pub fn jit_top_args_not_numbers(&self) -> u64 {
+        let Some(f) = self.frames.last() else {
+            return 0;
+        };
+        let mut m = !0u64;
+        for i in 0..f.argc.min(64) {
+            if self
+                .stack
+                .get(f.base + i as usize)
+                .is_some_and(RawValue::is_number)
+            {
+                m &= !(1 << i);
+            }
+        }
+        m
+    }
+
     /// The code block of the top frame (for a JIT tiering it up).
     pub fn jit_top_code(&self) -> Option<std::rc::Rc<oxide_js_bytecode::code::CodeBlock>> {
         self.frames.last().map(|f| f.code.clone())

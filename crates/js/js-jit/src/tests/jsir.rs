@@ -1225,3 +1225,32 @@ fn steps_comparable_across_tiers() {
         );
     }
 }
+
+#[test]
+fn arguments_that_are_not_numbers_keep_their_registers_boxed() {
+    // `s` is compared with a Number, so its register looks numeric to the
+    // analysis, but every call passes a string (or leaves it out): the
+    // arguments of the call that asks for optimized code say so, and the
+    // code is compiled without a Number guard on it instead of failing
+    // that guard at its first run and being compiled again.
+    if !crate::opt::arg_hints() {
+        return;
+    }
+    for call in ["f(10, 'abc')", "f(10)"] {
+        let src = format!(
+            "function f(n, s) {{ var t = n * 2; if (s < 5) t += 1; return t; }} \
+             var r = 0; for (var k = 0; k < 3000; k++) r += {call}; r"
+        );
+        let expected = eval(&mut new_vm(), &src);
+        // Thresholds high enough for the interpreter to record what the
+        // comparison saw: only the register's guard is left to fail.
+        let (mut vm, jit) = vm(100, 400);
+        let before = jit.opt_stats().1;
+        assert_eq!(eval(&mut vm, &src), expected);
+        assert!(jit.jsir_stats().0 > 0, "JSIR compiled nothing");
+        if crate::ir::deopt_mode().is_none() {
+            assert_eq!(jit.opt_stats().1 - before, 0, "deopts with {call}");
+        }
+    }
+}
+

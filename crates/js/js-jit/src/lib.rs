@@ -1765,6 +1765,20 @@ impl Inner {
         let mut src = codegen::Source::new(code);
         src.compact = vm.jit_compact_objects();
         src.follow_forwarded = vm.jit_compact_forwarded();
+        // The arguments of the call that asks, when its frame is on top
+        // (not when a compilation is redone for a template): an argument
+        // that is no Number now would fail the Number guard of its register
+        // at the code's first run (most of the code pages threw away after
+        // one deopt was lost this way).
+        if opt::arg_hints()
+            && vm
+                .jit_top_code()
+                .is_some_and(|top| Rc::ptr_eq(&top, code_rc))
+        {
+            slot.args_not_numbers
+                .set(slot.args_not_numbers.get() | vm.jit_top_args_not_numbers());
+        }
+        src.args_not_numbers = slot.args_not_numbers.get();
         let failed = slot.failed.borrow().clone();
         let inline = self.layout.as_deref().is_some_and(|o| o.ic.is_some());
         let math = self.math_calls(i, &src, vm);

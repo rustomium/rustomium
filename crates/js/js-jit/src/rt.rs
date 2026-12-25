@@ -2665,6 +2665,9 @@ pub(crate) struct OptSlot {
     pub(crate) template_retry: std::cell::Cell<u8>,
     pub(crate) template_code: std::cell::RefCell<std::rc::Weak<oxide_js_bytecode::code::CodeBlock>>,
     pub(crate) template_osr: std::cell::Cell<u32>,
+    /// The arguments that were not Numbers in some call that asked for
+    /// optimized code (`Vm::jit_top_args_not_numbers`, accumulated).
+    pub(crate) args_not_numbers: std::cell::Cell<u64>,
 }
 
 /// Marks call site `site` as wanted by `slot`'s function (design-jsir.md
@@ -2724,6 +2727,7 @@ impl OptSlot {
             template_retry: std::cell::Cell::new(TEMPLATE_NONE),
             template_code: std::cell::RefCell::new(std::rc::Weak::new()),
             template_osr: std::cell::Cell::new(0),
+            args_not_numbers: std::cell::Cell::new(0),
         }
     }
 
