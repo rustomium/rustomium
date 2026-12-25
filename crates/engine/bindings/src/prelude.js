@@ -1084,7 +1084,7 @@
     if (N.inert(el)) return false;
     if (el.hasAttribute('disabled') && /^(BUTTON|INPUT|SELECT|TEXTAREA)$/.test(el.tagName)) return false;
     if (el.namespaceURI === SVG_NS && !(SVG_GRAPHIC.test(el.localName) && !el.closest(NEVER_DRAWN))) return false;
-    if (el.hasAttribute('tabindex')) return true;
+    if (/^[\t\n\f\r ]*[-+]?\d/.test(el.getAttribute('tabindex'))) return true;
     if (el.isContentEditable || el.getAttribute('contenteditable') === 'true') return true;
     if (el.tagName === 'A' || el.tagName === 'AREA') return el.hasAttribute('href');
     if (el.localName === 'a' && el.namespaceURI === SVG_NS) {

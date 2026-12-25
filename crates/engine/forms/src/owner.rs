@@ -170,7 +170,7 @@ pub fn is_focusable(dom: &Dom, el: NodeId) -> bool {
     if !dom.contains(el) || dom.element(el).is_none() {
         return false;
     }
-    let tabindex = dom.get_attribute(el, "tabindex").is_some();
+    let tabindex = tab_index(dom, el).is_some();
     match html_name(dom, el) {
         Some("input") => {
             crate::types::input_type(dom, el) != InputType::Hidden && !is_disabled(dom, el)
@@ -196,14 +196,22 @@ pub fn tab_order(dom: &Dom, el: NodeId) -> Option<i32> {
     if !is_focusable(dom, el) {
         return None;
     }
-    match dom.get_attribute(el, "tabindex").map(str::trim) {
-        Some(v) => match v.parse::<i32>() {
-            Ok(n) if n < 0 => None,
-            Ok(n) => Some(n),
-            Err(_) => Some(0),
-        },
+    match tab_index(dom, el) {
+        Some(n) if n < 0 => None,
+        Some(n) => Some(n),
         None => Some(0),
     }
+}
+
+/// The value of the `tabindex` attribute, by the rules for parsing integers
+/// (`None`: absent or not an integer, which counts as absent).
+fn tab_index(dom: &Dom, el: NodeId) -> Option<i32> {
+    let v = dom.get_attribute(el, "tabindex")?;
+    let v = v.trim_start_matches([' ', '\t', '\n', '\r', '\x0c']);
+    let digits = v.strip_prefix(['-', '+']).unwrap_or(v);
+    let end = digits.find(|c: char| !c.is_ascii_digit());
+    let end = v.len() - digits.len() + end.unwrap_or(digits.len());
+    v[..end].parse().ok()
 }
 
 /// The sequential focus navigation order of a document: elements with a

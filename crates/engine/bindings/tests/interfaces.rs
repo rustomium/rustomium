@@ -365,3 +365,16 @@ fn import_rules_keep_the_modifiers_of_their_url() {
         ]
     );
 }
+
+#[test]
+fn only_an_integer_tabindex_makes_elements_focusable() {
+    let out = run(
+        "<svg><a id=a tabindex=x></a><text id=b tabindex=' -1x'></text></svg><p id=c tabindex=no></p><p id=d tabindex=0></p>",
+        "for (const id of ['a', 'b', 'c', 'd']) {
+            const e = document.getElementById(id);
+            e.focus();
+            log(id, document.activeElement === e);
+        }",
+    );
+    assert_eq!(out, ["a false", "b true", "c false", "d true"]);
+}
