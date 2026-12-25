@@ -60022,8 +60022,6 @@ css/css-values/urls/url-request-modifiers-computed.sub.html#Property background-
 css/css-values/urls/url-request-modifiers-computed.sub.html#Property background-image value 'url("http://web-platform.test:8000/css/support/1x1-green.png" referrer-policy(strict-origin))'
 css/css-values/urls/url-request-modifiers-computed.sub.html#Property background-image value 'url("http://web-platform.test:8000/css/support/1x1-green.png" referrer-policy(strict-origin-when-cross-origin))'
 css/css-values/urls/url-request-modifiers-computed.sub.html#Property background-image value 'url("http://web-platform.test:8000/css/support/1x1-green.png" referrer-policy(unsafe-url))'
-css/css-values/urls/url-request-modifiers-font-face-parsing.html#duplicate cross-origin in @font-face src
-css/css-values/urls/url-request-modifiers-font-face-parsing.html#unknown modifier in @font-face src
 css/css-values/urls/url-request-modifiers-import-parsing.sub.html#duplicate cross-origin in @import
 css/css-values/urls/url-request-modifiers-import-parsing.sub.html#duplicate cross-origin in @import between referrer-policy
 css/css-values/urls/url-request-modifiers-import-parsing.sub.html#unquoted url() with cross-origin in @import
