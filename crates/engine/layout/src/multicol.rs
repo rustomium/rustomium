@@ -827,6 +827,7 @@ impl Spanners {
                 found = true;
             } else if b.kind == BoxKind::BlockFlow
                 && !block::establishes_bfc(&b.style)
+                && !b.is_button
                 // (Nor containing blocks of fixed descendants.)
                 && !crate::transform::is_transformed(&b.style)
                 && !b.style.contain.has(Contain::PAINT)

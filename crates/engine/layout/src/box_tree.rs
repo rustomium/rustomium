@@ -271,7 +271,8 @@ pub struct LayoutBox {
     /// `<fieldset>`: its rendered legend (laid out in the top border,
     /// HTML Rendering §15.3.12).
     pub rendered_legend: Option<NodeId>,
-    /// The box of an HTML `<button>` (its `auto` width fits its contents).
+    /// The box of an HTML `<button>` (its `auto` width fits its contents,
+    /// which it centres vertically).
     pub is_button: bool,
 }
 

@@ -804,6 +804,19 @@ fn layout_bfc_root_uncached(
             h.border.horizontal() + h.padding.horizontal(),
         ),
     };
+    if ctx.tree.get(id).is_button {
+        let dy = button_content_offset(&style, content_h - auto_h.max(0.0));
+        if dy > 0.0 {
+            for c in &mut children {
+                c.translate(0.0, dy);
+            }
+            for r in &mut column_rules {
+                r.rect = r.rect.translate(0.0, dy);
+            }
+            offset_pending(&mut pending, 0.0, dy);
+            baseline = baseline.map(|b| b + dy);
+        }
+    }
     let rect = Rect::new(
         0.0,
         0.0,
@@ -832,6 +845,28 @@ fn layout_bfc_root_uncached(
     }
     let pending = positioned::resolve_pending(ctx, &mut frag, pending);
     (frag, pending)
+}
+
+/// How far down the contents of a `<button>` that is a block container go,
+/// with `free` space left in its content box: they are centred, also
+/// without the browser's `align-content: center`, unless `align-content`
+/// says otherwise (HTML Rendering §15.5.2, "button layout"). Contents
+/// taller than the button start at its top.
+fn button_content_offset(style: &ComputedValues, free: f32) -> f32 {
+    use rustomium_style::computed::AlignKeyword as K;
+    let factor = match style.align_content.keyword {
+        K::Start
+        | K::FlexStart
+        | K::SelfStart
+        | K::Baseline
+        | K::Stretch
+        | K::SpaceBetween
+        | K::Left
+        | K::Right => 0.0,
+        K::End | K::FlexEnd | K::SelfEnd | K::LastBaseline => 1.0,
+        _ => 0.5,
+    };
+    free.max(0.0) * factor
 }
 
 /// Flex, grid and table containers: their layout, boxed.
@@ -1508,6 +1543,8 @@ fn is_in_flow_bfc_root(ctx: &LayoutContext<'_>, id: BoxId) -> bool {
         || establishes_bfc(&b.style)
         || !b.is_block_container()
         || b.rendered_legend.is_some()
+        // (HTML Rendering §15.5.2.)
+        || b.is_button
 }
 
 /// An in-flow block-level box that establishes a new BFC (or is replaced):
