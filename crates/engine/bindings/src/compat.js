@@ -240,6 +240,18 @@
         return s && s[0] ? Math.round(s[idx]) : 0;
       }, function (v) { this.setAttribute(dim, String(Number(v) >>> 0)); });
     }
+    // https://drafts.csswg.org/cssom-view/#dom-htmlimageelement-x
+    // (Transforms do not count, the scrolling of its ancestors does.)
+    const corner = (img, axis, scroll) => {
+      const g = N.shared.origin(img);
+      if (!g) return 0;
+      let at = g[axis];
+      const root = img.ownerDocument.scrollingElement;
+      for (let p = img.parentElement; p; p = p.parentElement) if (p !== root) at -= p[scroll];
+      return Math.round(at);
+    };
+    getter(IP, 'x', function () { return corner(this, 0, 'scrollLeft'); });
+    getter(IP, 'y', function () { return corner(this, 1, 'scrollTop'); });
     getter(IP, 'complete', function () { return !hasSource(this) || status(this) !== undefined; });
     getter(IP, 'currentSrc', function () {
       const s = status(this);
@@ -276,6 +288,10 @@
   const eventClass = (name, Base, fields) => {
     if (!missing(name) || !Base) return;
     const C = class extends Base {
+      #values = [];
+      static {
+        fields.forEach(([k], i) => getter(this.prototype, k, function () { return this.#values[i]; }));
+      }
       constructor(type, init = {}) {
         if (arguments.length < 1) throw new TypeError(`Failed to construct '${name}': 1 argument required, but only 0 present.`);
         super(type, init);
@@ -289,11 +305,12 @@
             value = Number(value);
             if (!Number.isFinite(value)) throw new TypeError(`Failed to construct '${name}': '${k}' is not a finite number.`);
           }
-          Object.defineProperty(this, k, { value, enumerable: true });
+          this.#values.push(value);
         }
       }
     };
     Object.defineProperty(C, 'name', { value: name });
+    Object.defineProperty(C.prototype, Symbol.toStringTag, { value: name, configurable: true });
     global(name, C);
   };
   // https://drafts.csswg.org/css-animations/#interface-animationevent
@@ -801,22 +818,79 @@
   // https://drafts.csswg.org/cssom-view/#the-visualviewport-interface (no pinch zoom)
   if (missing('visualViewport')) {
     class VisualViewport extends EventTarget {
-      constructor(token) { if (token !== illegal) illegal(); super(); }
-      get offsetLeft() { return 0; }
-      get offsetTop() { return 0; }
-      get pageLeft() { return G.scrollX; }
-      get pageTop() { return G.scrollY; }
-      get width() { return G.document && G.document.documentElement ? G.document.documentElement.clientWidth || G.innerWidth : G.innerWidth; }
-      get height() { return G.innerHeight; }
-      get scale() { return 1; }
+      #offset = 0;
+      constructor(token = null) { if (token !== illegal) illegal(); super(); }
+      get offsetLeft() { return this.#offset; }
+      get offsetTop() { return this.#offset; }
+      get pageLeft() { return this.#offset + G.scrollX; }
+      get pageTop() { return this.#offset + G.scrollY; }
+      get width() { return this.#offset + this.#width(); }
+      get height() { return this.#offset + G.innerHeight; }
+      get scale() { return this.#offset + 1; }
+      #width() { return G.document && G.document.documentElement ? G.document.documentElement.clientWidth || G.innerWidth : G.innerWidth; }
     }
+    Object.defineProperty(VisualViewport.prototype, Symbol.toStringTag, { value: 'VisualViewport', configurable: true });
     handlerProp(VisualViewport.prototype, 'resize');
     handlerProp(VisualViewport.prototype, 'scroll');
+    // (Never fired: this viewport does not scroll in the layout viewport.)
+    handlerProp(VisualViewport.prototype, 'scrollend');
     const vv = new VisualViewport(illegal);
     G.addEventListener('resize', () => vv.dispatchEvent(new Event('resize')));
     G.addEventListener('scroll', () => vv.dispatchEvent(new Event('scroll')), { passive: true });
     global('VisualViewport', VisualViewport);
     global('visualViewport', vv);
+  }
+
+  // ------------------------------------------------------------ CSSOM View: zoom, scroll container
+  if (G.Element) {
+    // The parent in the flat tree.
+    const flatParent = (el) => {
+      if (el.assignedSlot) return el.assignedSlot;
+      const p = el.parentNode;
+      return p && p.nodeType === 11 ? p.host || null : p && p.nodeType === 1 ? p : null;
+    };
+    const hasBox = (el) => el.isConnected && !['none', 'contents'].includes(G.getComputedStyle(el).display) && !!el.getClientRects().length;
+    // https://drafts.csswg.org/cssom-view/#dom-element-currentcsszoom
+    getter(Element.prototype, 'currentCSSZoom', function () {
+      if (!(this instanceof Element)) throw new TypeError('Illegal invocation');
+      let zoom = this.isConnected ? 1 : 0;
+      for (let el = this; el && zoom; el = flatParent(el)) {
+        const cs = G.getComputedStyle(el);
+        if (cs.display === 'none') return 1;
+        zoom *= parseFloat(cs.zoom) || 1;
+      }
+      return zoom || 1;
+    });
+    // Whether `el` is in the tree of `from` or in one around it.
+    const inScope = (from, el) => {
+      const root = el.getRootNode();
+      for (let n = from; n; n = n.host) if ((n = n.getRootNode()) === root) return true;
+      return false;
+    };
+    // https://drafts.csswg.org/cssom-view/#dom-htmlelement-scrollparent
+    const holdsFixed = (cs) => ['transform', 'translate', 'rotate', 'scale', 'perspective', 'filter', 'backdropFilter']
+      .some((k) => cs[k] && cs[k] !== 'none') || /paint|layout|strict|content/.test(cs.contain) || cs.contentVisibility === 'auto'
+      || /(^|,\s*)(transform|translate|rotate|scale|perspective|filter|backdrop-filter|contain)(,|$)/.test(cs.willChange);
+    method(HTMLElement.prototype, 'scrollParent', function scrollParent() {
+      const doc = this.ownerDocument, root = doc.documentElement, scrolling = doc.scrollingElement;
+      if (this === root || this === scrolling || !hasBox(this)) return null;
+      let { position } = G.getComputedStyle(this);
+      // (`el` is what contains the box looked at last.)
+      for (let el = flatParent(this); el; el = flatParent(el)) {
+        const cs = G.getComputedStyle(el);
+        if (cs.display === 'contents') continue;
+        const fixed = holdsFixed(cs);
+        if (position === 'fixed' && !fixed) continue;
+        if (position === 'absolute' && !fixed && cs.position === 'static') continue;
+        if (el === root) break;
+        // (The overflow of the body goes to the viewport if the root's is visible.)
+        const scrolls = !/visible|clip/.test(cs.overflowX) && !(el === doc.body && G.getComputedStyle(root).overflowX === 'visible');
+        // Those in shadow trees `this` is not in stay hidden from it.
+        if (scrolls && inScope(this, el)) return el;
+        position = cs.position;
+      }
+      return position === 'fixed' ? null : scrolling;
+    });
   }
 
   // ------------------------------------------------------------ Element.checkVisibility()

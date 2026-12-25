@@ -32,6 +32,17 @@ fn run(body: &str, js: &str) -> Vec<String> {
 }
 
 #[test]
+fn preludes_run_without_errors() {
+    // (Each global loads its prelude.)
+    let out = run(
+        "<svg id=s></svg>",
+        "void DOMMatrix; void SVGLength; void XPathResult; void document.body.ariaLabel; void document.fonts;
+         log(typeof fetch, typeof getComputedStyle);",
+    );
+    assert_eq!(out, ["function function"]);
+}
+
+#[test]
 fn matrices_points_and_quads_compute() {
     let out = run(
         "",
@@ -313,3 +324,24 @@ fn form_associated_custom_elements_take_part_in_forms() {
     );
 }
 
+#[test]
+fn window_and_element_views() {
+    let out = run(
+        "",
+        "log(document.createElement('p').currentCSSZoom, thrown(() => moveTo(1)), moveTo(1, 2));
+         log(String(screen), String(visualViewport), String(matchMedia('all')), typeof NodeFilter, NodeFilter.SHOW_TEXT);
+         const e = new TransitionEvent('t', { propertyName: 'x', elapsedTime: 2 });
+         log(e.propertyName, e.elapsedTime, Object.keys(e).join(), thrown(() => TransitionEvent.prototype.propertyName));
+         let n = 0; const l = { handleEvent() { n++; } };
+         matchMedia('all').addListener(l); log(n);",
+    );
+    assert_eq!(
+        out,
+        [
+            "1 TypeError ",
+            "[object Screen] [object VisualViewport] [object MediaQueryList] function 4",
+            "x 2 isTrusted TypeError",
+            "0",
+        ]
+    );
+}

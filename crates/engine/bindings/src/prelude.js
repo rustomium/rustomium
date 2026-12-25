@@ -190,6 +190,9 @@
     if (!p || p === el.ownerDocument.body) return [0, 0];
     return N.geometry(p, G_ORIGIN, 'offsetTop/offsetLeft') || [0, 0];
   }
+  // The document coordinates of an element's first border box, transforms
+  // aside.
+  N.shared.origin = (el) => N.geometry(el, G_OFFSET, 'x/y');
   getter(HP, 'offsetParent', function () {
     return offsetParentOf(this, N.geometry(this, G_OFFSET, 'offsetParent'));
   });
@@ -515,19 +518,30 @@
   global('scrollTo', windowScrollTo);
   global('scroll', windowScrollTo);
   global('scrollBy', windowScrollBy);
-  class Screen {
-    constructor(token) { if (token !== TOKEN) illegal(); }
-    get width() { return screenAt(2); }
-    get height() { return screenAt(3); }
-    get availWidth() { return screenAt(6); }
-    get availHeight() { return screenAt(7); }
-    get availLeft() { return screenAt(4); }
-    get availTop() { return screenAt(5); }
-    get colorDepth() { return screenAt(8); }
-    get pixelDepth() { return screenAt(8); }
-    // Window Management API: one screen.
-    get isExtended() { return false; }
+  // https://drafts.csswg.org/cssom-view/#dom-window-moveto: for windows a
+  // script opened as popups. Every window is a tab here, which these leave
+  // where it is.
+  for (const name of ['moveTo', 'moveBy', 'resizeTo', 'resizeBy']) {
+    N.shared.def(G, name, { writable: true, value: { [name](x, y) {
+      if (arguments.length < 2) throw new TypeError(`Failed to execute '${name}' on 'Window': 2 arguments required, but only ${arguments.length} present.`);
+      x | 0; y | 0;
+    } }[name] });
   }
+  class Screen {
+    #offset = 0;
+    constructor(token = null) { if (token !== TOKEN) illegal(); }
+    get width() { return this.#offset + screenAt(2); }
+    get height() { return this.#offset + screenAt(3); }
+    get availWidth() { return this.#offset + screenAt(6); }
+    get availHeight() { return this.#offset + screenAt(7); }
+    get availLeft() { return this.#offset + screenAt(4); }
+    get availTop() { return this.#offset + screenAt(5); }
+    get colorDepth() { return this.#offset + screenAt(8); }
+    get pixelDepth() { return this.#offset + screenAt(8); }
+    // Window Management API: one screen.
+    get isExtended() { return this.#offset > 0; }
+  }
+  Object.defineProperty(Screen.prototype, Symbol.toStringTag, { value: 'Screen', configurable: true });
   global('Screen', Screen);
   const screenObject = new Screen(TOKEN);
   replaceable('screen', () => screenObject);
@@ -1021,7 +1035,7 @@
 
   const watchedQueries = new Set();
   class MediaQueryList extends EventTarget {
-    constructor(token, query) {
+    constructor(token = null, query) {
       if (token !== TOKEN) illegal();
       super();
       hidden.set(this, { query, last: N.media(query), onchange: null });
@@ -1029,12 +1043,15 @@
     get media() { return hidden.get(this).query; }
     get matches() { return N.media(hidden.get(this).query); }
     addListener(cb) {
-      if (typeof cb === 'function') {
+      if (typeof cb === 'function' || typeof cb === 'object' && cb !== null) {
         watchedQueries.add(this);
         this.addEventListener('change', cb);
       }
     }
-    removeListener(cb) { this.removeEventListener('change', cb); }
+    removeListener(cb) {
+      if (arguments.length < 1) throw new TypeError("Failed to execute 'removeListener' on 'MediaQueryList': 1 argument required, but only 0 present.");
+      this.removeEventListener('change', cb);
+    }
     addEventListener(type, cb, opts) {
       if (type === 'change') watchedQueries.add(this);
       return super.addEventListener(type, cb, opts);
@@ -1049,6 +1066,7 @@
       st.onchange = typeof v === 'function' ? v : null;
     }
   }
+  Object.defineProperty(MediaQueryList.prototype, Symbol.toStringTag, { value: 'MediaQueryList', configurable: true });
   global('MediaQueryList', MediaQueryList);
   global('matchMedia', function matchMedia(query) {
     return new MediaQueryList(TOKEN, String(query).trim());
@@ -4617,13 +4635,16 @@
   // NodeFilter, TreeWalker and NodeIterator (DOM §6).
 
   if (!G.NodeFilter) {
-    const NodeFilter = {
+    // (The object of a callback interface: a function that throws.)
+    const NodeFilter = Object.defineProperty(() => illegal(), 'name', { value: 'NodeFilter' });
+    const CONSTANTS = {
       FILTER_ACCEPT: 1, FILTER_REJECT: 2, FILTER_SKIP: 3,
       SHOW_ALL: 0xFFFFFFFF, SHOW_ELEMENT: 0x1, SHOW_ATTRIBUTE: 0x2, SHOW_TEXT: 0x4,
       SHOW_CDATA_SECTION: 0x8, SHOW_ENTITY_REFERENCE: 0x10, SHOW_ENTITY: 0x20,
       SHOW_PROCESSING_INSTRUCTION: 0x40, SHOW_COMMENT: 0x80, SHOW_DOCUMENT: 0x100,
       SHOW_DOCUMENT_TYPE: 0x200, SHOW_DOCUMENT_FRAGMENT: 0x400, SHOW_NOTATION: 0x800,
     };
+    for (const k in CONSTANTS) Object.defineProperty(NodeFilter, k, { value: CONSTANTS[k], enumerable: true });
     global('NodeFilter', NodeFilter);
     const travState = new WeakMap();
     // "Filter" a node: whatToShow, then the callback (re-entrancy guarded).

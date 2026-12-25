@@ -1568,7 +1568,7 @@
 
   const scroll = () => [G.scrollX || 0, G.scrollY || 0];
   class CaretPosition {
-    constructor(token, node, offset) {
+    constructor(token = null, node, offset) {
       if (token !== TOKEN) throw new TypeError('Illegal constructor');
       hidden.set(this, [node, offset]);
     }
@@ -1582,6 +1582,7 @@
       return rects.length ? rects[0] : null;
     }
   }
+  Object.defineProperty(CaretPosition.prototype, Symbol.toStringTag, { value: 'CaretPosition', configurable: true });
   global('CaretPosition', CaretPosition);
   method(DP, 'caretPositionFromPoint', function caretPositionFromPoint(x, y, options) {
     if (arguments.length < 2) throw new TypeError("Failed to execute 'caretPositionFromPoint' on 'Document': 2 arguments required.");
