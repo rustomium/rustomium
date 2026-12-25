@@ -11,8 +11,7 @@
   const illegal = () => {
     throw new TypeError('Illegal constructor');
   };
-  const def = (o, name, desc) =>
-    Object.defineProperty(o, name, Object.assign({ configurable: true, enumerable: true }, desc));
+  const { def } = N.shared;
 
   // ------------------------------------------------------------ Lock
   const L = new WeakMap();

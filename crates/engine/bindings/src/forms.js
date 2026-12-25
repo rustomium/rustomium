@@ -7,8 +7,7 @@
   'use strict';
   const G = globalThis;
   const TOKEN = {};
-  const def = (o, name, desc) =>
-    Object.defineProperty(o, name, Object.assign({ configurable: true, enumerable: true }, desc));
+  const { def } = N.shared;
   const global = (name, value) =>
     Object.defineProperty(G, name, { value, writable: true, configurable: true, enumerable: false });
 
@@ -17,23 +16,28 @@
   const FLAGS = ['valueMissing', 'typeMismatch', 'patternMismatch', 'tooLong', 'tooShort',
     'rangeUnderflow', 'rangeOverflow', 'stepMismatch', 'badInput', 'customError'];
   const owners = new WeakMap();
+  const ownerOf = (state) => {
+    const el = owners.get(state);
+    if (!el) throw new TypeError('Illegal invocation');
+    return el;
+  };
   class ValidityState {
-    constructor(token, el) {
+    constructor(token = null, el) {
       if (token !== TOKEN) throw new TypeError('Illegal constructor');
       owners.set(this, el);
     }
     get valid() {
-      const f = N.validity(owners.get(this));
+      const f = N.validity(ownerOf(this));
       return !f || !f.some(Boolean);
     }
   }
   FLAGS.forEach((name, i) => {
-    def(ValidityState.prototype, name, {
-      get() {
-        const f = N.validity(owners.get(this));
+    def(ValidityState.prototype, name, Object.getOwnPropertyDescriptor({
+      get [name]() {
+        const f = N.validity(ownerOf(this));
         return !!(f && f[i]);
       },
-    });
+    }, name));
   });
   def(ValidityState.prototype, Symbol.toStringTag, { value: 'ValidityState', enumerable: false });
   global('ValidityState', ValidityState);
@@ -46,6 +50,7 @@
       get() {
         let s = states.get(this);
         if (!s) {
+          if (!(this instanceof C) || !this.nodeType) throw new TypeError('Illegal invocation');
           s = new ValidityState(TOKEN, this);
           states.set(this, s);
         }
@@ -60,7 +65,7 @@
     const elementRemove = Element.prototype.remove;
     def(HTMLSelectElement.prototype, 'remove', {
       writable: true,
-      value: function remove(index) {
+      value: function remove(index = undefined) {
         if (arguments.length === 0) return elementRemove.call(this);
         this.options.remove(index);
       },
@@ -87,7 +92,7 @@
     const MODES = ['select', 'start', 'end', 'preserve'];
     def(P, 'setRangeText', {
       writable: true,
-      value: function setRangeText(replacement, start, end, selectionMode) {
+      value: function setRangeText(replacement, start = undefined, end, selectionMode) {
         if (arguments.length < 1) throw new TypeError("Failed to execute 'setRangeText': 1 argument required.");
         if (arguments.length === 2) throw new TypeError("Failed to execute 'setRangeText': 3 arguments required.");
         let mode;

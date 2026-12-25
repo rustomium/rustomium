@@ -12,14 +12,8 @@
   const G = globalThis;
   const TOKEN = {};
   const hidden = new WeakMap();
-  const def = (o, name, desc) =>
-    Object.defineProperty(o, name, Object.assign({ configurable: true, enumerable: true }, desc));
-  // Accessors named as WebIDL names them (`get x` / `set x`).
-  const named = (f, n) => {
-    if (typeof f === 'function') Object.defineProperty(f, 'name', { value: n, configurable: true });
-    return f;
-  };
-  const getter = (o, name, get, set) => def(o, name, { get: named(get, `get ${name}`), set: named(set, `set ${name}`) });
+  const { def } = N.shared;
+  const getter = (o, name, get, set) => def(o, name, { get, set });
   const method = (o, name, value) => def(o, name, { value, writable: true });
   const global = (name, value) =>
     Object.defineProperty(G, name, { value, writable: true, configurable: true, enumerable: false });
@@ -237,8 +231,13 @@
     return typeof f === 'function' && f !== self ? f : null;
   }
 
+  const command = (d, args, name) => {
+    if (!d || d.nodeType !== 9) throw new TypeError('Illegal invocation');
+    if (args.length < 1) throw new TypeError(`Failed to execute '${name}' on 'Document': 1 argument required, but only 0 present.`);
+  };
   let execDepth = 0;
-  method(DP, 'execCommand', function execCommand(commandId, showUI, value) {
+  method(DP, 'execCommand', function execCommand(commandId, showUI = false, value) {
+    command(this, arguments, 'execCommand');
     const other = foreign(this, 'execCommand', execCommand);
     if (other) return other.apply(this, arguments);
     const l = String(commandId).toLowerCase();
@@ -291,12 +290,14 @@
     }
   }
   method(DP, 'queryCommandSupported', function queryCommandSupported(commandId) {
+    command(this, arguments, 'queryCommandSupported');
     const other = foreign(this, 'queryCommandSupported', queryCommandSupported);
     if (other) return other.call(this, commandId);
     const l = String(commandId).toLowerCase();
     return SPEC_COMMANDS.has(l) || NATIVE_COMMANDS.has(l);
   });
   method(DP, 'queryCommandEnabled', function queryCommandEnabled(commandId) {
+    command(this, arguments, 'queryCommandEnabled');
     const other = foreign(this, 'queryCommandEnabled', queryCommandEnabled);
     if (other) return other.call(this, commandId);
     const l = String(commandId).toLowerCase();
@@ -308,16 +309,19 @@
     return engineQuery('enabled', l, false);
   });
   method(DP, 'queryCommandState', function queryCommandState(commandId) {
+    command(this, arguments, 'queryCommandState');
     const other = foreign(this, 'queryCommandState', queryCommandState);
     if (other) return other.call(this, commandId);
     return engineQuery('state', String(commandId).toLowerCase(), false);
   });
   method(DP, 'queryCommandIndeterm', function queryCommandIndeterm(commandId) {
+    command(this, arguments, 'queryCommandIndeterm');
     const other = foreign(this, 'queryCommandIndeterm', queryCommandIndeterm);
     if (other) return other.call(this, commandId);
     return engineQuery('indeterm', String(commandId).toLowerCase(), false);
   });
   method(DP, 'queryCommandValue', function queryCommandValue(commandId) {
+    command(this, arguments, 'queryCommandValue');
     const other = foreign(this, 'queryCommandValue', queryCommandValue);
     if (other) return other.call(this, commandId);
     const v = engineQuery('value', String(commandId).toLowerCase(), '');
@@ -469,7 +473,7 @@
       st.data.set(f, String(data));
       if (st.items) itemsSync(st.items);
     }
-    clearData(format) {
+    clearData(format = undefined) {
       const st = hidden.get(this);
       if (st.readOnly) return;
       if (format === undefined) {
@@ -482,7 +486,9 @@
       }
       if (st.items) itemsSync(st.items);
     }
-    setDragImage() {}
+    setDragImage(image, x, y) {
+      if (arguments.length < 3) throw new TypeError(`Failed to execute 'setDragImage' on 'DataTransfer': 3 arguments required, but only ${arguments.length} present.`);
+    }
   }
   global('DataTransfer', DataTransfer);
   global('DataTransferItemList', DataTransferItemList);

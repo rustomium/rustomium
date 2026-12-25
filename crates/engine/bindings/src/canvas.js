@@ -8,8 +8,7 @@
 (function (N) {
   'use strict';
   const G = globalThis;
-  const def = (o, name, desc) =>
-    Object.defineProperty(o, name, Object.assign({ configurable: true, enumerable: true }, desc));
+  const { def } = N.shared;
   const global = (name, value) =>
     Object.defineProperty(G, name, { value, writable: true, configurable: true, enumerable: false });
   const KEY = Symbol('canvas');
@@ -34,13 +33,24 @@
   const toLong = (v) => { const n = +v; return Number.isFinite(n) ? Math.trunc(n) | 0 : 0; };
   // Makes every own member of a prototype enumerable (WebIDL operations
   // and attributes are), and names the interface.
+  // How many arguments operations need where their functions have more
+  // parameters (their `length`).
+  const LENGTHS = {
+    arc: 5, arcTo: 5, bezierCurveTo: 6, clip: 0, closePath: 0, createImageData: 1, drawFocusIfNeeded: 1, drawImage: 3,
+    ellipse: 7, fill: 0, fillText: 3, getImageData: 4, isPointInPath: 2, isPointInStroke: 2, lineTo: 2, moveTo: 2,
+    putImageData: 3, quadraticCurveTo: 4, rect: 4, setTransform: 0, stroke: 0, strokeText: 3,
+  };
   const finish = (C, name) => {
     const P = C.prototype;
+    const rename = (f, value) => { if (f && f.name !== value) Object.defineProperty(f, 'name', { value, configurable: true }); };
     for (const k of Object.getOwnPropertyNames(P)) {
       if (k === 'constructor') continue;
       const d = Object.getOwnPropertyDescriptor(P, k);
       d.enumerable = true;
       Object.defineProperty(P, k, d);
+      rename(d.get, `get ${k}`);
+      rename(d.set, `set ${k}`);
+      if (Object.hasOwn(LENGTHS, k)) Object.defineProperty(d.value, 'length', { value: LENGTHS[k], configurable: true });
     }
     Object.defineProperty(P, Symbol.toStringTag, { value: name, configurable: true });
     Object.defineProperty(C, 'name', { value: name });
@@ -442,7 +452,7 @@
     'emHeightDescent', 'hangingBaseline', 'alphabeticBaseline', 'ideographicBaseline'];
   const METRICS = new WeakMap();
   class TextMetrics {
-    constructor(key, values) {
+    constructor(key = null, values) {
       if (key !== KEY) illegal();
       METRICS.set(this, values);
     }
@@ -653,7 +663,7 @@
       else if (path !== undefined) src = String(path);
       PATHS.set(this, N.newPath(src));
     }
-    addPath(path, transform) {
+    addPath(path, transform = undefined) {
       const h = PATHS.get(this);
       if (!h) throw new TypeError('Illegal invocation');
       need(arguments, 1, 'addPath', 'Path2D');
@@ -1233,7 +1243,7 @@
       const r = OFFSCREEN.get(this); if (!r) throw new TypeError('Illegal invocation');
       offscreenResize(r, r.w, enforce(v, 'The height', true));
     }
-    getContext(contextId, options) {
+    getContext(contextId, options = undefined) {
       const r = OFFSCREEN.get(this); if (!r) throw new TypeError('Illegal invocation');
       need(arguments, 1, 'getContext', 'OffscreenCanvas');
       const id = String(contextId);
@@ -1288,7 +1298,7 @@
       if (CTX.has(r.ctx)) resetJsState(CTX.get(r.ctx));
       return new ImageBitmap(KEY, h, r.w, r.hgt, recordClean(r));
     }
-    convertToBlob(options) {
+    convertToBlob(options = undefined) {
       const r = OFFSCREEN.get(this);
       return new Promise((resolve, reject) => {
         if (!r) throw new TypeError('Illegal invocation');
@@ -1345,7 +1355,7 @@
     }
     def(CP, 'getContext', {
       writable: true,
-      value: function getContext(contextId, options) {
+      value: function getContext(contextId, options = undefined) {
         const e = el(this);
         if (arguments.length < 1) throw new TypeError("Failed to execute 'getContext' on 'HTMLCanvasElement': 1 argument required, but only 0 present.");
         const id = String(contextId);
@@ -1389,7 +1399,7 @@
     });
     def(CP, 'toDataURL', {
       writable: true,
-      value: function toDataURL(type, quality) {
+      value: function toDataURL(type = undefined, quality) {
         const e = el(this);
         const r = elementRecord(e);
         if (!recordClean(r)) throw securityError();
@@ -1402,7 +1412,7 @@
     });
     def(CP, 'toBlob', {
       writable: true,
-      value: function toBlob(callback, type, quality) {
+      value: function toBlob(callback, type = undefined, quality) {
         const e = el(this);
         if (arguments.length < 1) throw new TypeError("Failed to execute 'toBlob' on 'HTMLCanvasElement': 1 argument required, but only 0 present.");
         if (typeof callback !== 'function') throw new TypeError("Failed to execute 'toBlob' on 'HTMLCanvasElement': The callback provided as parameter 1 is not a function.");

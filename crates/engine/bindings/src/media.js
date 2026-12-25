@@ -6,8 +6,7 @@
   'use strict';
   const G = globalThis;
   if (!G.HTMLMediaElement) return;
-  const def = (o, name, desc) =>
-    Object.defineProperty(o, name, Object.assign({ configurable: true, enumerable: true }, desc));
+  const { def } = N.shared;
   const getter = (o, name, get, set) => def(o, name, { get, set });
   const method = (o, name, value) => def(o, name, { value, writable: true });
   const global = (name, value) =>

@@ -6,8 +6,7 @@
   'use strict';
   const G = globalThis;
   const fail = (msg, name) => new DOMException(msg, name);
-  const def = (o, name, desc) =>
-    Object.defineProperty(o, name, Object.assign({ configurable: true, enumerable: true }, desc));
+  const { def } = N.shared;
   const global = (name, value) =>
     Object.defineProperty(G, name, { value, writable: true, configurable: true, enumerable: false });
   const setTimeoutOrig = G.setTimeout;
@@ -222,7 +221,7 @@
     get lastEventId() { return this.__messageFields.lastEventId; }
     get source() { return this.__messageFields.source; }
     get ports() { return this.__messageFields.ports; }
-    initMessageEvent(type, bubbles, cancelable, data, origin, lastEventId, source, ports) {
+    initMessageEvent(type, bubbles = undefined, cancelable, data, origin, lastEventId, source, ports) {
       this.initEvent(type, bubbles, cancelable);
       Object.assign(this.__messageFields, {
         data: data === undefined ? null : data,
@@ -286,7 +285,7 @@
 
   // Window is a [Global] interface: its operations live on the global.
   def(G, 'postMessage', {
-    value: function postMessage(message, options, transfer) {
+    value: function postMessage(message, options = undefined, transfer) {
       if (arguments.length < 1) throw new TypeError("Failed to execute 'postMessage' on 'Window': 1 argument required");
       // (A bare `postMessage(…)` has no `this`.)
       postMessageTo(this ?? G, message, options, transfer);
@@ -392,7 +391,7 @@
     const at = follow(win);
     const loc = locationWrapper(at);
     const fns = {
-      postMessage: function postMessage(message, options, transfer) {
+      postMessage: function postMessage(message, options = undefined, transfer) {
         if (arguments.length < 1) throw new TypeError("Failed to execute 'postMessage' on 'Window': 1 argument required");
         postMessageTo(at(), message, options, transfer);
       },

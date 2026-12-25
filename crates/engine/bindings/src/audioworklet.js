@@ -7,8 +7,7 @@
 (function (N) {
   'use strict';
   const G = globalThis;
-  const def = (o, name, desc) =>
-    Object.defineProperty(o, name, Object.assign({ configurable: true, enumerable: true }, desc));
+  const { def } = N.shared;
   const fail = (msg, name) => new DOMException(msg, name);
   const clone = G.__rustomiumClone;
   const QUANTUM = 128;

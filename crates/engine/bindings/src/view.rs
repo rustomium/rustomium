@@ -2870,6 +2870,7 @@ pub(crate) fn install_prelude(vm: &mut Vm) {
 pub(crate) fn run_main_prelude(vm: &mut Vm) {
     let natives = vm.new_object();
     vm.root(&Value::Object(natives));
+    share(vm, natives);
     for &(name, len, f) in NATIVES
         .iter()
         .chain(crate::encoding::NATIVES)
@@ -2915,6 +2916,95 @@ pub(crate) fn run_main_prelude(vm: &mut Vm) {
     enumerable_members(vm, global, before);
 }
 
+/// `N.shared.def(o, name, desc)`: `Object.defineProperty`, for the members
+/// of interfaces: enumerable and configurable unless `desc` says otherwise,
+/// and functions without a name of their own (`desc` is an object literal:
+/// `get() {}`, `value: () => {}`) get the one WebIDL gives them (`get x`,
+/// `set x`, `x`). Returns `o`.
+fn n_def(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let Value::Object(o) = c.arg(0) else {
+        return Err(vm.type_error("not an object"));
+    };
+    let key = vm.to_property_key(&c.arg(1))?;
+    let mut desc = vm.to_property_descriptor(&c.arg(2))?;
+    desc.enumerable.get_or_insert(true);
+    desc.configurable.get_or_insert(true);
+    for (f, prefix) in [
+        (&desc.get, Some("get")),
+        (&desc.set, Some("set")),
+        (&desc.value, None),
+    ] {
+        let Some(Value::Object(f)) = f else { continue };
+        let name = vm.ordinary_get_own(*f, &PropertyKey::from_static("name"));
+        let literal = match name.and_then(|d| d.value) {
+            Some(Value::String(n)) => {
+                let n = n.to_rust_string();
+                n.is_empty() || n == prefix.unwrap_or("value")
+            }
+            _ => false,
+        };
+        if literal && vm.is_callable(&Value::Object(*f)) {
+            vm.set_function_name(*f, &key, prefix);
+        }
+    }
+    vm.define_property_or_throw(o, key, desc)?;
+    Ok(Value::Object(o))
+}
+
+/// The intrinsic that holds a realm's `N.shared`.
+const SHARED: &str = "%rustomium.shared%";
+
+/// `N.shared.realmOf(object)`: the `N.shared` of the realm whose interface
+/// `object` is of (by its constructor), or `undefined`.
+fn n_realm_of(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let Value::Object(o) = c.arg(0) else {
+        return Ok(Value::Undefined);
+    };
+    let Value::Object(ctor) = vm.get_prop(o, "constructor")? else {
+        return Ok(Value::Undefined);
+    };
+    let realm = vm.get_function_realm(ctor)?;
+    let saved = std::mem::replace(&mut vm.realm, realm);
+    let shared = vm.intrinsic(SHARED);
+    vm.realm = saved;
+    Ok(shared.map_or(Value::Undefined, Value::Object))
+}
+
+/// Defines `N.shared` on a prelude's natives `n`: one object per realm
+/// that the preludes hand each other functions through (pages cannot reach
+/// it, unlike a global property).
+fn share(vm: &mut Vm, n: ObjRef) {
+    const KEY: &str = SHARED;
+    let shared = match vm.intrinsic(KEY) {
+        Some(o) => o,
+        None => {
+            let o = vm.new_object();
+            vm.intrinsics_mut().extra.insert(KEY, o);
+            let def = vm.new_native(PropertyKey::from_static("def"), 3, n_def, false);
+            vm.define_value(
+                o,
+                PropertyKey::from_static("def"),
+                Value::Object(def),
+                attrs::WEC,
+            );
+            let of = vm.new_native(PropertyKey::from_static("realmOf"), 1, n_realm_of, false);
+            vm.define_value(
+                o,
+                PropertyKey::from_static("realmOf"),
+                Value::Object(of),
+                attrs::WEC,
+            );
+            o
+        }
+    };
+    vm.define_value(
+        n,
+        PropertyKey::from_static("shared"),
+        Value::Object(shared),
+        attrs::WEC,
+    );
+}
+
 /// Runs a prelude module (`(function (N) { ... })`) with its natives in
 /// the current realm; failures are reported to the console.
 pub(crate) fn run_prelude_module(
@@ -2925,6 +3015,7 @@ pub(crate) fn run_prelude_module(
 ) {
     let obj = vm.new_object();
     vm.root(&Value::Object(obj));
+    share(vm, obj);
     for &(name, len, f) in natives {
         let func = vm.new_native(PropertyKey::from_static(name), len, f, false);
         vm.define_value(
@@ -2986,7 +3077,8 @@ pub(crate) fn enumerable_members(vm: &mut Vm, global: ObjRef, before: usize) {
 
 /// The part of [`enumerable_members`] for one global value `c`: if it is
 /// a class (callable, with a non-writable `prototype` object), its
-/// prototype's members become enumerable.
+/// prototype's and static members become enumerable, and its prototype gets
+/// the `@@toStringTag` of an interface if it has none.
 pub(crate) fn members_enumerable(vm: &mut Vm, c: ObjRef) {
     if !vm.is_callable(&Value::Object(c)) {
         return;
@@ -2999,12 +3091,22 @@ pub(crate) fn members_enumerable(vm: &mut Vm, c: ObjRef) {
         return;
     };
     // In one pass, keeping a shaped prototype shaped.
-    vm.make_enumerable(p, |k, _| match k {
+    let member = |k: &PropertyKey, own: &[&str]| match k {
         PropertyKey::String(name) => {
-            !name.eq_str("constructor") && name.units().first() != Some(&u16::from(b'_'))
+            !own.iter().any(|n| name.eq_str(n)) && name.units().first() != Some(&u16::from(b'_'))
         }
         _ => false,
-    });
+    };
+    vm.make_enumerable(p, |k, _| member(k, &["constructor"]));
+    vm.make_enumerable(c, |k, _| member(k, &["name", "length", "prototype"]));
+    let tag = PropertyKey::Symbol(vm.symbols.to_string_tag.clone());
+    if vm.ordinary_get_own(p, &tag).is_none()
+        && let Some(name @ Value::String(_)) = vm
+            .ordinary_get_own(c, &PropertyKey::from_static("name"))
+            .and_then(|d| d.value)
+    {
+        vm.define_value(p, tag, name, attrs::CONFIGURABLE);
+    }
 }
 
 // Slots of the natives of `N.lazyGlobal`: the global's name, its value,

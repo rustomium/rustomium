@@ -2461,36 +2461,5 @@ const NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
 
 /// Runs [`FORMS_PRELUDE`] in the current realm.
 pub fn install_forms_prelude(vm: &mut Vm) {
-    use oxide_js::vm::PropertyKey;
-    use oxide_js::vm::shape::attrs;
-    let natives = vm.new_object();
-    vm.root(&Value::Object(natives));
-    for &(name, len, f) in NATIVES {
-        let func = vm.new_native(PropertyKey::from_static(name), len, f, false);
-        vm.define_value(
-            natives,
-            PropertyKey::from_static(name),
-            Value::Object(func),
-            attrs::WEC,
-        );
-    }
-    let saved_path = std::mem::replace(&mut vm.script_path, "rustomium:forms".into());
-    let realm = vm.realm;
-    let global = vm.realms[realm as usize].global;
-    let before = vm.ordinary_string_key_count(global);
-    let f = crate::images::eval(vm, FORMS_PRELUDE, realm);
-    vm.script_path = saved_path;
-    let failure = match f {
-        Ok(f) => match vm.call(&f, Value::Undefined, &[Value::Object(natives)]) {
-            Ok(_) => None,
-            Err(oxide_js::vm::Throw::Value(v)) => Some(crate::dom::events::describe(vm, &v)),
-            Err(oxide_js::vm::Throw::Halt(h)) => Some(format!("{h:?}")),
-        },
-        Err(oxide_js::vm::eval::ScriptError::Syntax(m)) => Some(m),
-        Err(oxide_js::vm::eval::ScriptError::Throw(_)) => Some("exception".into()),
-    };
-    if let Some(msg) = failure {
-        crate::dom::window::console_message(vm, "error", &format!("forms prelude failed: {msg}"));
-    }
-    crate::view::enumerable_members(vm, global, before);
+    crate::view::run_prelude_module(vm, "rustomium:forms", FORMS_PRELUDE, NATIVES);
 }

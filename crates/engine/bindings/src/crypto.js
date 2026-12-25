@@ -9,8 +9,7 @@
   const G = globalThis;
   const TOKEN = {};
   const keys = new WeakMap();
-  const def = (o, name, desc) =>
-    Object.defineProperty(o, name, Object.assign({ configurable: true, enumerable: true }, desc));
+  const { def } = N.shared;
   const global = (name, value) =>
     Object.defineProperty(G, name, { value, writable: true, configurable: true, enumerable: false });
   const fail = (name, msg) => new DOMException(msg, name);

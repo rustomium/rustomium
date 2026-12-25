@@ -7,8 +7,7 @@
 (function (N) {
   'use strict';
   const G = globalThis;
-  const def = (o, name, desc) =>
-    Object.defineProperty(o, name, Object.assign({ configurable: true, enumerable: true }, desc));
+  const { def } = N.shared;
   const global = (name, value) =>
     Object.defineProperty(G, name, { value, writable: true, configurable: true, enumerable: false });
   const tag = (C, name) =>
@@ -1228,7 +1227,7 @@
     constructor(token) {
       if (token !== TOKEN) illegal();
     }
-    addModule(moduleURL, options) {
+    addModule(moduleURL, options = undefined) {
       let ws;
       try { ws = state(this); } catch (e) { return Promise.reject(e); }
       const where = "Failed to execute 'addModule' on 'Worklet'";

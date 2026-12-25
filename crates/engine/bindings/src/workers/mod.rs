@@ -1792,7 +1792,7 @@ const NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
     ("setDeliver", 1, n_set_deliver),
     ("origin", 0, n_origin),
     ("spawn", 4, n_spawn),
-    ("shared", 4, n_shared),
+    ("connectShared", 4, n_shared),
     ("workerPost", 3, n_worker_post),
     ("terminate", 1, n_terminate),
     ("parentPost", 2, n_parent_post),

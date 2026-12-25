@@ -9,8 +9,7 @@
 (function (N) {
   'use strict';
   const G = globalThis;
-  const def = (o, name, desc) =>
-    Object.defineProperty(o, name, Object.assign({ configurable: true, enumerable: true }, desc));
+  const { def } = N.shared;
   const global = (name, value) =>
     Object.defineProperty(G, name, { value, writable: true, configurable: true, enumerable: false });
   const tag = (C, name) =>

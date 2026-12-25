@@ -14,8 +14,7 @@
 (function (N) {
   'use strict';
   const G = globalThis;
-  const def = (o, name, desc) =>
-    Object.defineProperty(o, name, Object.assign({ configurable: true, enumerable: true }, desc));
+  const { def } = N.shared;
   const getter = (o, name, get, set) => def(o, name, { get, set });
   const method = (o, name, value) => def(o, name, { value, writable: true });
   const global = (name, value) =>
@@ -613,7 +612,7 @@
         queueMicrotask(() => fire(this, new Event('error')));
         return;
       }
-      const id = N.shared(href, name, type, credentials);
+      const id = N.connectShared(href, name, type, credentials);
       SHARED.set(this, { port: new MessagePort(KEY, id) });
       sharedByPort.set(id, this);
     }
