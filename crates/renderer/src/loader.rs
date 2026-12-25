@@ -59,7 +59,7 @@ pub(crate) enum Payload {
         /// The MIME type essence of the response, if it had one.
         content_type: Option<String>,
         /// The sheet parsed off the main thread (`text/css` responses).
-        parsed: Option<Box<rustomium_style::stylesheet::Stylesheet>>,
+        parsed: Option<Arc<rustomium_style::stylesheet::Stylesheet>>,
     },
     /// A decoded image, with the natural aspect ratio of an SVG image that
     /// has no natural size, and whether it is CORS-same-origin (not an
@@ -172,6 +172,8 @@ pub(crate) struct Loader {
     /// documents, `fetch()` / XHR responses) sent so far: the page's run of
     /// tasks ends early once it moves on (see [`Loader::task_results`]).
     task_results: Arc<std::sync::atomic::AtomicU64>,
+    /// The parsed stylesheets of the last documents.
+    sheets: Arc<crate::sheet_cache::SheetCache>,
 }
 
 /// Checks a response against the integrity metadata of its request (empty:
@@ -282,7 +284,14 @@ impl Loader {
             permits: Arc::new(Semaphore::new(MAX_CONCURRENT_SUBRESOURCES)),
             preloads: std::sync::Mutex::default(),
             task_results: Arc::default(),
+            sheets: Arc::default(),
         })
+    }
+
+    /// The document of `generation` came to rest: the parsed stylesheets
+    /// of earlier ones that it did not use go.
+    pub(crate) fn forget_sheets_before(&self, generation: u64) {
+        self.sheets.forget_before(generation);
     }
 
     /// The count of results sent that become page tasks (incremented after
@@ -654,6 +663,7 @@ impl Loader {
         };
         let here = pre.as_ref().is_some_and(|rx| rx.borrow().is_some());
         let (url, started) = (request.url.clone(), unix_us());
+        let sheets = self.sheets.clone();
         self.runtime.spawn(async move {
             let work = async {
                 // Images take turns; stylesheets and fonts (render-blocking,
@@ -710,12 +720,8 @@ impl Loader {
                             Some("text/css") => {
                                 let url = response.url.clone();
                                 let parse = tokio::task::spawn_blocking(move || {
-                                    let sheet = rustomium_style::stylesheet::Stylesheet::parse(
-                                        &text,
-                                        rustomium_style::stylesheet::Origin::Author,
-                                        Some(&url),
-                                    );
-                                    (text, Box::new(sheet))
+                                    let sheet = sheets.parse(generation, &url, &text);
+                                    (text, sheet)
                                 });
                                 match parse.await {
                                     Ok((text, sheet)) => (text, Some(sheet)),

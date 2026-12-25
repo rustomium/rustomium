@@ -201,6 +201,29 @@ impl Stylesheet {
         any(&self.rules)
     }
 
+    /// Whether the sheet has an anonymous layer (`@layer { … }`, an import
+    /// with `layer`): it is another one each time the sheet is parsed.
+    pub fn has_anonymous_layer(&self) -> bool {
+        fn anonymous(name: &LayerName) -> bool {
+            name.iter().any(|part| part.starts_with('\u{0}'))
+        }
+        fn any(rules: &[CssRule]) -> bool {
+            rules.iter().any(|r| match r {
+                CssRule::LayerBlock(name, inner) => anonymous(name) || any(inner),
+                CssRule::Style(r) => any(&r.children),
+                CssRule::Media(_, inner)
+                | CssRule::Container(_, inner)
+                | CssRule::Supports(_, inner)
+                | CssRule::Scope(_, inner) => any(inner),
+                _ => false,
+            })
+        }
+        self.imports
+            .iter()
+            .any(|i| i.layer.as_ref().is_some_and(anonymous))
+            || any(&self.rules)
+    }
+
     /// This sheet with `owner` as the owner of its implicit scopes.
     pub fn with_scope_owner(&self, owner: rustomium_dom::NodeId) -> Stylesheet {
         fn set(rules: &mut [CssRule], owner: rustomium_dom::NodeId) {

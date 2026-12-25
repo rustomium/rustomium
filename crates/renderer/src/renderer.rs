@@ -3279,6 +3279,7 @@ impl Renderer {
         let Some(doc) = self.doc.as_mut() else { return };
         if settled {
             doc.settled_sent = true;
+            self.loader.forget_sheets_before(doc.loads);
             crate::stats::print_complete();
             if crate::memstats::enabled() {
                 eprintln!(

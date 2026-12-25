@@ -261,7 +261,7 @@ struct SheetEntry {
     /// imports.
     blocks: bool,
     depth: u32,
-    sheet: Option<Stylesheet>,
+    sheet: Option<Arc<Stylesheet>>,
     /// `(import index, child key)`.
     children: Vec<(usize, u64)>,
 }
@@ -3097,8 +3097,8 @@ impl Document {
                 let (root, depth, owner, doc) = (entry.root, entry.depth, entry.owner, entry.doc);
                 let (inline, blocks) = (entry.inline, entry.blocks);
                 let sheet = match parsed {
-                    Some(sheet) => *sheet,
-                    None => Stylesheet::parse(&text, Origin::Author, Some(&url)),
+                    Some(sheet) => sheet,
+                    None => Arc::new(Stylesheet::parse(&text, Origin::Author, Some(&url))),
                 };
                 if key == root && !inline {
                     // What the `<link>`'s CSSOM shows (its own rules; the
@@ -3410,14 +3410,15 @@ impl Document {
             return None;
         };
         let mut sheet = entry.sheet.clone()?;
-        if depth <= MAX_IMPORT_DEPTH {
+        if depth <= MAX_IMPORT_DEPTH && !entry.children.is_empty() {
+            let sheet = Arc::make_mut(&mut sheet);
             for &(index, child) in &entry.children {
                 if let Some(c) = self.build_sheet(child, depth + 1) {
                     sheet.set_import(index, c);
                 }
             }
         }
-        Some(Arc::new(sheet))
+        Some(sheet)
     }
 
     /// Before the first layout: starts loading the `@font-face` faces the

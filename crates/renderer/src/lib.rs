@@ -101,6 +101,7 @@ pub mod remote;
 mod renderer;
 mod scroll_timelines;
 mod selection;
+mod sheet_cache;
 mod snap;
 pub mod srcset;
 mod stats;
