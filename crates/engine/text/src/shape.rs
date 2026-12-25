@@ -134,6 +134,35 @@ impl ShapedText {
         if last.rtl { last.x0 } else { last.x1 }
     }
 
+    /// [`ShapedText::caret_x`] of each of `offsets`, which ascend: one walk
+    /// over the clusters for all of them.
+    pub fn carets(&self, offsets: impl IntoIterator<Item = usize>) -> Vec<f32> {
+        let mut clusters: Vec<_> = self.clusters.iter().collect();
+        clusters.sort_by_key(|c| c.start);
+        clusters.dedup_by_key(|c| c.start);
+        let end = self.caret_x(usize::MAX);
+        let mut at = 0;
+        offsets
+            .into_iter()
+            .map(|offset| {
+                while clusters.get(at + 1).is_some_and(|c| c.start <= offset) {
+                    at += 1;
+                }
+                match clusters.get(at) {
+                    Some(c) if offset == c.start || (offset > c.start && offset < c.end) => {
+                        let t = (offset - c.start) as f32 / (c.end - c.start).max(1) as f32;
+                        if c.rtl {
+                            c.x1 - t * (c.x1 - c.x0)
+                        } else {
+                            c.x0 + t * (c.x1 - c.x0)
+                        }
+                    }
+                    _ => end,
+                }
+            })
+            .collect()
+    }
+
     /// Byte offset of the caret position closest to `x`.
     pub fn hit_test(&self, x: f32) -> usize {
         if self.clusters.is_empty() {

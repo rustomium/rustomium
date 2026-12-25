@@ -66,6 +66,7 @@ use rustomium_text::FontContext;
 pub use geometry::{CharGeometry, ElementGeometry, TextGeometry, element_geometry, outermost_svg};
 pub use image::{SvgImage, sniff};
 pub use path::parse_path;
+pub use text::TextCache;
 
 /// Most elements rendered for one root (all `<use>` instances included).
 pub const MAX_ELEMENTS: usize = 100_000;

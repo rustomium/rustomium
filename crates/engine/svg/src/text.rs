@@ -11,6 +11,8 @@
 //! direction at its middle). `dominant-baseline` shifts by font metrics.
 //! Only fills are drawn.
 
+use std::rc::Rc;
+
 use rustomium_dom::{Namespace, NodeData, NodeId};
 use rustomium_gfx::{Affine, Brush, Color, FillRule, Glyph, GlyphRun, Path, PathEl, Point, Rect};
 use rustomium_style::computed::Display;
@@ -870,6 +872,44 @@ pub(crate) fn text_bbox(
         .reduce(|a, b| a.union(&b))
 }
 
+/// A character of a laid-out text element.
+#[derive(Debug, Clone, Copy)]
+struct Cell {
+    /// Its place in the text.
+    at: usize,
+    /// Whether it is two UTF-16 code units.
+    pair: bool,
+    advance: f32,
+    /// Where it is and its box, rotation applied; `None` past the end of
+    /// its `<textPath>`.
+    placed: Option<(CharGeometry, Rect)>,
+}
+
+/// The characters of an element of the text, once asked for.
+#[derive(Debug)]
+struct Part {
+    node: NodeId,
+    geometry: Rc<TextGeometry>,
+    bbox: Option<Rect>,
+}
+
+/// Where the characters of a text element are, in its user space.
+#[derive(Debug)]
+struct Cells {
+    text: NodeId,
+    cells: Vec<Cell>,
+    elements: Vec<(NodeId, std::ops::Range<usize>)>,
+    /// The `textLength`s: the element, the length.
+    lengths: Vec<(NodeId, f32)>,
+    last: Option<Part>,
+}
+
+/// The characters of the text element asked about last: scripts ask for
+/// one character, or one `<tspan>`, after the other. It is good for one
+/// document as it is styled and laid out: empty it when that changes.
+#[derive(Debug, Default)]
+pub struct TextCache(Option<Cells>);
+
 /// The characters of `part` (the text element `node` or an element in it)
 /// and their bounding box, in the user space of `node`.
 pub(crate) fn text_geometry(
@@ -878,17 +918,69 @@ pub(crate) fn text_geometry(
     style: &Style,
     st: &State,
     part: NodeId,
-) -> Option<(TextGeometry, Option<Rect>)> {
-    let Some(layout) = layout(r, node, style, st) else {
-        return Some((TextGeometry::default(), None));
-    };
-    let range = layout
-        .elements
-        .iter()
-        .find(|(n, _)| *n == part)
-        .map(|(_, r)| r.start..r.end.min(layout.chars.len()))?;
-    let mut out = TextGeometry::default();
-    let mut bbox: Option<Rect> = None;
+    cache: &mut TextCache,
+) -> Option<(Rc<TextGeometry>, Option<Rect>)> {
+    if cache.0.as_ref().is_none_or(|c| c.text != node) {
+        cache.0 = layout(r, node, style, st).map(|l| cells(node, l));
+    }
+    match &mut cache.0 {
+        Some(c) => c.part(part),
+        None => Some((Rc::default(), None)),
+    }
+}
+
+impl Cells {
+    fn part(&mut self, node: NodeId) -> Option<(Rc<TextGeometry>, Option<Rect>)> {
+        if let Some(p) = &self.last
+            && p.node == node
+        {
+            return Some((p.geometry.clone(), p.bbox));
+        }
+        let range = self.elements.iter().find(|(n, _)| *n == node)?.1.clone();
+        let from = self.cells.partition_point(|c| c.at < range.start);
+        let to = self.cells.partition_point(|c| c.at < range.end).max(from);
+        let mut out = TextGeometry::default();
+        let mut bbox: Option<Rect> = None;
+        for cell in &self.cells[from..to] {
+            let c = if let Some((c, rect)) = cell.placed {
+                bbox = crate::path::union(bbox, Some(rect));
+                c
+            } else {
+                // Past the end of the path: it counts, but is nowhere.
+                let at = out.chars.last().map_or(Point::ZERO, |c| c.end);
+                CharGeometry {
+                    start: at,
+                    end: at,
+                    extent: Rect::new(at.x, at.y, at.x, at.y),
+                    rotation: 0.0,
+                    advance: cell.advance,
+                }
+            };
+            out.length += cell.advance;
+            out.chars.push(c);
+            if cell.pair {
+                out.chars.push(CharGeometry { advance: 0.0, ..c });
+            }
+        }
+        if let Some((_, length)) = self
+            .lengths
+            .iter()
+            .find(|(n, _)| *n == node && !range.is_empty())
+        {
+            out.length = *length;
+        }
+        let geometry = Rc::new(out);
+        self.last = Some(Part {
+            node,
+            geometry: geometry.clone(),
+            bbox,
+        });
+        Some((geometry, bbox))
+    }
+}
+
+fn cells(text: NodeId, layout: Layout) -> Cells {
+    let mut out = Vec::with_capacity(layout.chars.len());
     for (k, run) in layout.runs.iter().enumerate() {
         let end = layout
             .runs
@@ -896,19 +988,20 @@ pub(crate) fn text_geometry(
             .map_or(layout.chars.len(), |next| next.first);
         let spacing = layout.styles[run.style].cv.letter_spacing;
         let mut offset = 0;
+        let ends = layout.chars[run.first..end].iter().map(|c| {
+            offset += c.len_utf8();
+            offset
+        });
+        let carets = run.shaped.carets(std::iter::once(0).chain(ends));
         for (i, at) in (run.first..end).enumerate() {
             let ch = layout.chars[at];
-            let x0 = run.shaped.caret_x(offset) + spacing * i as f32;
-            offset += ch.len_utf8();
-            let x1 = run.shaped.caret_x(offset) + spacing * (i + 1) as f32;
-            if !range.contains(&at) {
-                continue;
-            }
+            let x0 = carets[i] + spacing * i as f32;
+            let x1 = carets[i + 1] + spacing * (i + 1) as f32;
             let (left, right) = (x0.min(x1) * run.scale_x, x0.max(x1) * run.scale_x);
             let advance = right - left;
             // (Positions do not follow `dominant-baseline`, the glyphs do.)
             let y = run.origin.y - layout.base_shift;
-            let cell = |x: f32, y: f32| {
+            let extent = |x: f32, y: f32| {
                 let y = y + layout.base_shift;
                 Rect::new(
                     x,
@@ -919,69 +1012,55 @@ pub(crate) fn text_geometry(
             };
             let c = if let Some(tp) = run.path.map(|k| &layout.paths[k]) {
                 let along = tp.start + run.origin.x + left;
-                let Some((p, angle)) = tp.measure.at(along + advance / 2.0) else {
-                    // Past the end of the path: it counts, but is nowhere.
-                    let at = out.chars.last().map_or(Point::ZERO, |c| c.end);
-                    let c = CharGeometry {
-                        start: at,
-                        end: at,
-                        extent: Rect::new(at.x, at.y, at.x, at.y),
-                        rotation: 0.0,
-                        advance,
+                tp.measure.at(along + advance / 2.0).map(|(p, angle)| {
+                    let (sin, cos) = angle.sin_cos();
+                    let on_line = |d: f32, up: f32| {
+                        Point::new(p.x + d * cos - up * sin, p.y + d * sin + up * cos)
                     };
-                    out.length += advance;
-                    out.chars.push(c);
-                    if ch.len_utf16() == 2 {
-                        out.chars.push(CharGeometry { advance: 0.0, ..c });
+                    let start = on_line(-advance / 2.0, y);
+                    CharGeometry {
+                        start,
+                        end: on_line(advance / 2.0, y),
+                        extent: extent(start.x, start.y),
+                        rotation: angle.to_degrees(),
+                        advance,
                     }
-                    continue;
-                };
-                let (sin, cos) = angle.sin_cos();
-                let on_line = |d: f32, up: f32| {
-                    Point::new(p.x + d * cos - up * sin, p.y + d * sin + up * cos)
-                };
-                let start = on_line(-advance / 2.0, y);
-                CharGeometry {
-                    start,
-                    end: on_line(advance / 2.0, y),
-                    extent: cell(start.x, start.y),
-                    rotation: angle.to_degrees(),
-                    advance,
-                }
+                })
             } else {
                 let x = run.origin.x;
-                CharGeometry {
+                Some(CharGeometry {
                     start: Point::new(x + x0 * run.scale_x, y),
                     end: Point::new(x + x1 * run.scale_x, y),
-                    extent: cell(x + left, y),
+                    extent: extent(x + left, y),
                     rotation: 0.0,
                     advance,
-                }
+                })
             };
-            out.length += advance;
-            let turned = if c.rotation == 0.0 {
-                c.extent
-            } else {
-                crate::path::map_rect(
-                    Affine::translate(c.start.x, c.start.y)
-                        * Affine::rotate(c.rotation.to_radians())
-                        * Affine::translate(-c.start.x, -c.start.y),
-                    c.extent,
-                )
-            };
-            bbox = crate::path::union(bbox, Some(turned));
-            out.chars.push(c);
-            if ch.len_utf16() == 2 {
-                out.chars.push(CharGeometry { advance: 0.0, ..c });
-            }
+            out.push(Cell {
+                at,
+                pair: ch.len_utf16() == 2,
+                advance,
+                placed: c.map(|c| {
+                    let turned = if c.rotation == 0.0 {
+                        c.extent
+                    } else {
+                        crate::path::map_rect(
+                            Affine::translate(c.start.x, c.start.y)
+                                * Affine::rotate(c.rotation.to_radians())
+                                * Affine::translate(-c.start.x, -c.start.y),
+                            c.extent,
+                        )
+                    };
+                    (c, turned)
+                }),
+            });
         }
     }
-    if let Some(adj) = layout
-        .lengths
-        .iter()
-        .find(|a| a.of == part && !range.is_empty())
-    {
-        out.length = adj.length;
+    Cells {
+        text,
+        cells: out,
+        elements: layout.elements,
+        lengths: layout.lengths.iter().map(|l| (l.of, l.length)).collect(),
+        last: None,
     }
-    Some((out, bbox))
 }

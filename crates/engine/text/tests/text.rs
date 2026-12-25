@@ -300,6 +300,27 @@ fn caret_and_hit_testing() {
 }
 
 #[test]
+fn carets_are_those_asked_for_one_by_one() {
+    let mut cx = ctx();
+    for text in [
+        "",
+        "abc",
+        "office \u{1F600} e\u{301}x",
+        "ab \u{5D0}\u{5D1}\u{5D2} cd",
+        "\u{5D0}\u{5D1} 12",
+    ] {
+        let shaped = cx.shape(text, &style(16.0));
+        let offsets = 0..=text.len() + 1;
+        let single: Vec<f32> = offsets.clone().map(|o| shaped.caret_x(o)).collect();
+        let together = shaped.carets(offsets);
+        assert_eq!(together.len(), single.len());
+        for (a, b) in together.iter().zip(&single) {
+            assert!((a - b).abs() < 1e-3, "{text}: {together:?} {single:?}");
+        }
+    }
+}
+
+#[test]
 fn rtl_runs_are_reversed() {
     let mut cx = ctx();
     // Hebrew is not covered by the bundled font, but bidi and run order still apply.

@@ -6,6 +6,8 @@
 //! It walks from the root to the element with the state the renderer
 //! would have there, so the answers are what is drawn.
 
+use std::rc::Rc;
+
 use rustomium_dom::{Dom, Namespace, NodeId};
 use rustomium_gfx::{Affine, Point, Rect};
 use rustomium_style::computed::{Display, StyleLookup};
@@ -50,7 +52,7 @@ pub struct ElementGeometry {
     /// User space to the box the root is drawn in.
     pub to_root: Affine,
     /// The characters, for text content elements.
-    pub text: Option<TextGeometry>,
+    pub text: Option<Rc<TextGeometry>>,
     /// Whether it is drawn where it is in the tree: not `display: none`
     /// or part of a `<defs>`, a `<clipPath>` and the like.
     pub rendered: bool,
@@ -82,6 +84,7 @@ pub fn outermost_svg(dom: &Dom, node: NodeId) -> Option<NodeId> {
 /// The geometry of `node`, an element of the inline `<svg>` `root`
 /// ([`outermost_svg`]) which is drawn in a `width` × `height` box: what it
 /// has or would have if it were rendered. `None` if it is not in `root`.
+/// `texts` keeps the last text element between calls.
 #[allow(clippy::too_many_arguments)]
 pub fn element_geometry(
     dom: &Dom,
@@ -92,6 +95,7 @@ pub fn element_geometry(
     height: f32,
     options: &RenderOptions<'_>,
     node: NodeId,
+    texts: &mut text::TextCache,
 ) -> Option<ElementGeometry> {
     let mut path = Vec::new();
     let mut cur = node;
@@ -166,7 +170,7 @@ pub fn element_geometry(
         to_viewport = outer * to_viewport;
     }
     let text = in_text.and_then(|(t, s)| {
-        let g = text::text_geometry(&mut r, t, &s, &st, node)?;
+        let g = text::text_geometry(&mut r, t, &s, &st, node, texts)?;
         bbox = g.1;
         Some(g.0)
     });

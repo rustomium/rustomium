@@ -283,6 +283,8 @@ pub(crate) struct Engine {
     /// [`Engine::ensure_styles`]), with their inputs.
     style_only: Option<(LayoutKey, ComputedStyles)>,
     layout: Option<FragmentTree>,
+    /// The characters of the SVG text scripts measured last in `layout`.
+    svg_texts: crate::svg::TextCache,
     /// Where each node's fragments are in `layout` (built on the first
     /// element-geometry query after a layout; see [`MetricsIndex`]).
     metrics_index: Option<MetricsIndex>,
@@ -522,7 +524,7 @@ impl Engine {
         });
         step(o, "query_caches");
         self.for_each_engine(&mut |e| {
-            e.metrics_index = None;
+            e.reset_metrics();
             e.layout = None;
         });
         step(o, "fragments");
@@ -612,6 +614,7 @@ impl Engine {
             styles: None,
             style_only: None,
             layout: None,
+            svg_texts: crate::svg::TextCache::default(),
             metrics_index: None,
             metrics_walked: false,
             scroll_sizes: RefCell::default(),
@@ -723,7 +726,7 @@ impl Engine {
     /// display items), to be dropped when there is time: only memory, that
     /// takes a few milliseconds to free on a large page.
     pub(crate) fn retire(&mut self) -> RetiredEngine {
-        self.metrics_index = None;
+        self.reset_metrics();
         self.key = None;
         RetiredEngine {
             _styles: [
@@ -2274,6 +2277,7 @@ impl Engine {
             &self.fonts,
             content,
             transform,
+            &mut self.svg_texts,
         )
     }
 
@@ -2919,6 +2923,7 @@ impl Engine {
     fn reset_metrics(&mut self) {
         self.metrics_index = None;
         self.metrics_walked = false;
+        self.svg_texts = crate::svg::TextCache::default();
         self.scroll_sizes.get_mut().clear();
     }
 

@@ -1187,11 +1187,18 @@
   // the start, its height, its rotation].
   const chars = (el) => N.svgGeometry(on(el, 'SVGTextContentElement'), 3) || [0];
   const count = (c) => (c.length - 1) / 9;
+  // Without the others: how many there are, and one of them.
+  const countOf = (el) => N.svgGeometry(on(el, 'SVGTextContentElement'), 6) || 0;
+  const charOf = (el, i, what) => {
+    i >>>= 0;
+    return N.svgGeometry(on(el, 'SVGTextContentElement'), 8, i) || outside(i, countOf(el), what);
+  };
+  const outside = (i, n, what) => {
+    throw new DOMException(`Failed to execute '${what}' on 'SVGTextContentElement': The charnum provided (${i}) is greater than or equal to the maximum bound (${n}).`, 'IndexSizeError');
+  };
   const char = (c, i, what) => {
     i >>>= 0;
-    if (i >= count(c)) {
-      throw new DOMException(`Failed to execute '${what}' on 'SVGTextContentElement': The charnum provided (${i}) is greater than or equal to the maximum bound (${count(c)}).`, 'IndexSizeError');
-    }
+    if (i >= count(c)) outside(i, count(c), what);
     return c.slice(1 + i * 9, 10 + i * 9);
   };
   // The [text node, offset] of each character: those of the text nodes
@@ -1245,35 +1252,32 @@
     return out;
   };
   members('SVGTextContentElement', {
-    getNumberOfChars() { return count(chars(this)); },
-    getComputedTextLength() { return chars(this)[0]; },
+    getNumberOfChars() { return countOf(this); },
+    getComputedTextLength() { return N.svgGeometry(on(this, 'SVGTextContentElement'), 7) || 0; },
     getSubStringLength(charnum, nchars) {
       const el = on(this, 'SVGTextContentElement');
       need(arguments, 2, 'getSubStringLength');
-      const c = chars(el);
-      char(c, charnum, 'getSubStringLength');
       charnum >>>= 0;
-      const end = min(count(c), charnum + (nchars >>> 0));
-      let sum = 0;
-      for (let i = charnum; i < end; i++) sum += c[1 + i * 9 + 8];
-      return sum;
+      const n = countOf(el);
+      if (charnum >= n) outside(charnum, n, 'getSubStringLength');
+      return N.svgGeometry(el, 9, charnum, min(n, charnum + (nchars >>> 0)));
     },
     getStartPositionOfChar(charnum) {
       on(this, 'SVGTextContentElement');
       need(arguments, 1, 'getStartPositionOfChar');
-      const c = char(chars(this), charnum, 'getStartPositionOfChar');
+      const c = charOf(this, charnum, 'getStartPositionOfChar');
       return new DOMPoint(c[0], c[1]);
     },
     getEndPositionOfChar(charnum) {
       on(this, 'SVGTextContentElement');
       need(arguments, 1, 'getEndPositionOfChar');
-      const c = char(chars(this), charnum, 'getEndPositionOfChar');
+      const c = charOf(this, charnum, 'getEndPositionOfChar');
       return new DOMPoint(c[2], c[3]);
     },
     getExtentOfChar(charnum) {
       on(this, 'SVGTextContentElement');
       need(arguments, 1, 'getExtentOfChar');
-      const [x, y, , , w, top, h, angle] = char(chars(this), charnum, 'getExtentOfChar');
+      const [x, y, , , w, top, h, angle] = charOf(this, charnum, 'getExtentOfChar');
       if (angle === 0) return new DOMRect(x, y + top, w, h);
       // The box around the rotated glyph cell.
       const { m } = T.rotate(angle, x, y);
@@ -1285,7 +1289,7 @@
     getRotationOfChar(charnum) {
       on(this, 'SVGTextContentElement');
       need(arguments, 1, 'getRotationOfChar');
-      return char(chars(this), charnum, 'getRotationOfChar')[7];
+      return charOf(this, charnum, 'getRotationOfChar')[7];
     },
     getCharNumAtPosition(point = {}) {
       const c = chars(this);

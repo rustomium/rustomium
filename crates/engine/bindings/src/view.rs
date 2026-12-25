@@ -108,7 +108,7 @@ pub struct SvgGeometry {
     /// Its user space to document coordinates, CSS transforms applied.
     pub to_document: [f64; 6],
     /// The characters of a text content element.
-    pub text: Option<SvgTextGeometry>,
+    pub text: Option<Rc<SvgTextGeometry>>,
     /// Whether it is drawn there (else, the box is what it would be).
     pub rendered: bool,
 }
@@ -1702,7 +1702,10 @@ fn svg_box(h: &dyn ViewHost, dom: &Dom, doc: NodeId, node: NodeId) -> Option<Rec
 /// the nearest viewport (1) or to the document (2), or the characters of
 /// text (3): the computed length, then 9 numbers per character
 /// ([`SvgTextGeometry::chars`]); or its bounding box if it is drawn where it
-/// is (4).
+/// is (4); its zoom (5); or, of its characters, how many there are (6), the
+/// computed length (7), the numbers of the one at the next argument (8), or
+/// the sum of the advances from the one at the next argument to before the
+/// one at that after it (9).
 pub(crate) fn n_svg_geometry(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     let Some(node) = node_arg(vm, &c.arg(0)) else {
         return Ok(Value::Null);
@@ -1727,7 +1730,23 @@ pub(crate) fn n_svg_geometry(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     Ok(match what as u32 {
         0 => numbers(vm, &g.bbox.unwrap_or_default()),
         // (Only drawn characters have positions.)
-        3 if !g.rendered => return Ok(Value::Null),
+        3 | 6..=9 if !g.rendered => return Ok(Value::Null),
+        n @ 6..=9 => {
+            let (from, to) = (num(vm, &c.arg(2))? as usize, num(vm, &c.arg(3))? as usize);
+            let t = g.text.unwrap_or_default();
+            match n {
+                6 => Value::Number(t.chars.len() as f64),
+                7 => Value::Number(t.length),
+                8 => match t.chars.get(from) {
+                    Some(ch) => numbers(vm, ch),
+                    None => Value::Null,
+                },
+                _ => {
+                    let part = t.chars.get(from..to.min(t.chars.len()));
+                    Value::Number(part.unwrap_or_default().iter().map(|c| c[8]).sum())
+                }
+            }
+        }
         4 => match g.bbox.filter(|_| g.rendered) {
             Some(b) => numbers(vm, &b),
             None => return Ok(Value::Null),

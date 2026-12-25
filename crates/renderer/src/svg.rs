@@ -421,6 +421,18 @@ impl ImageLoader for InlineImages<'_> {
     }
 }
 
+/// The characters of the text element scripts asked about last (see
+/// [`rustomium_svg::TextCache`]), and those of its last part as scripts
+/// see them.
+#[derive(Debug, Default)]
+pub(crate) struct TextCache {
+    texts: rustomium_svg::TextCache,
+    part: Option<(
+        Rc<rustomium_svg::TextGeometry>,
+        Rc<rustomium_script::SvgTextGeometry>,
+    )>,
+}
+
 /// Where `node` is in the inline `<svg>` `root`, whose content box is
 /// `content` in the document, under `transform`.
 #[allow(clippy::too_many_arguments)]
@@ -433,6 +445,7 @@ pub(crate) fn element_geometry(
     fonts: &Rc<RefCell<FontContext>>,
     content: rustomium_layout::Rect,
     transform: Option<[f32; 6]>,
+    cache: &mut TextCache,
 ) -> Option<rustomium_script::SvgGeometry> {
     use rustomium_gfx::Affine;
     let ids = IdMap::lazy(document);
@@ -449,6 +462,7 @@ pub(crate) fn element_geometry(
         content.height,
         &options,
         node,
+        &mut cache.texts,
     )?;
     let outer = transform.map_or(Affine::IDENTITY, |m| Affine(m.map(f64::from)));
     let to_document = outer * Affine::translate(content.x, content.y) * g.to_root;
@@ -471,28 +485,43 @@ pub(crate) fn element_geometry(
         to_viewport: g.to_viewport.0,
         to_document: to_document.0,
         rendered: g.rendered,
-        text: g.text.map(|t| rustomium_script::SvgTextGeometry {
-            length: f(t.length),
-            chars: t
-                .chars
-                .iter()
-                .map(|c| {
-                    let e = c.extent;
-                    [
-                        f(c.start.x),
-                        f(c.start.y),
-                        f(c.end.x),
-                        f(c.end.y),
-                        f(e.width()),
-                        f(e.y0) - f(c.start.y),
-                        f(e.height()),
-                        f(c.rotation),
-                        f(c.advance),
-                    ]
-                })
-                .collect(),
+        text: g.text.map(|t| {
+            if let Some((from, part)) = &cache.part
+                && Rc::ptr_eq(from, &t)
+            {
+                return part.clone();
+            }
+            let part = Rc::new(script_text(&t));
+            cache.part = Some((t, part.clone()));
+            part
         }),
     })
+}
+
+/// The characters of a text, as scripts see them.
+fn script_text(t: &rustomium_svg::TextGeometry) -> rustomium_script::SvgTextGeometry {
+    let f = f64::from;
+    rustomium_script::SvgTextGeometry {
+        length: f(t.length),
+        chars: t
+            .chars
+            .iter()
+            .map(|c| {
+                let e = c.extent;
+                [
+                    f(c.start.x),
+                    f(c.start.y),
+                    f(c.end.x),
+                    f(c.end.y),
+                    f(e.width()),
+                    f(e.y0) - f(c.start.y),
+                    f(e.height()),
+                    f(c.rotation),
+                    f(c.advance),
+                ]
+            })
+            .collect(),
+    }
 }
 
 /// The `href`s of `<image>` elements in inline SVG that need fetching

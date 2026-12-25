@@ -123,6 +123,40 @@ fn ahem() -> String {
     out
 }
 
+/// The characters of a text are kept between questions, until something
+/// changes.
+#[test]
+fn svg_text_positions_follow_changes() {
+    let title = done(
+        &r#"<!doctype html><style>@font-face { font-family: A; src: url(FONT) format("woff2") }
+        text { font: 10px A } .big { font-size: 20px }</style><body>
+        <svg width=400 height=100><text id=t x=0 y=20>ABC<tspan id=s dx=5>DE</tspan>F</text>
+        <text id=u x=100 y=50>AB</text></svg><script>(async () => {
+        await document.fonts.load('10px A', 'ABCDEF');
+        const [t, s, u] = ['t', 's', 'u'].map((i) => document.getElementById(i));
+        const x = (e) => Array.from({ length: e.getNumberOfChars() }, (_, i) => +e.getStartPositionOfChar(i).x.toFixed(1)).join(',');
+        const all = () => [x(t), x(s), x(u), t.getComputedTextLength().toFixed(0), s.getComputedTextLength().toFixed(0),
+          t.getSubStringLength(2, 2).toFixed(0), s.getBBox().x, t.getEndPositionOfChar(5).x, s.getExtentOfChar(1).width].join(' ');
+        const out = [all(), all()];
+        s.firstChild.data = 'D'; out.push(x(t) + ' ' + x(s));
+        t.setAttribute('x', 7); out.push(x(t) + ' ' + x(s));
+        u.classList.add('big'); out.push(x(u) + ' ' + x(t));
+        t.style.display = 'none'; out.push(t.getNumberOfChars() + ' ' + x(u));
+        t.style.display = ''; s.remove(); out.push(x(t) + ' ' + s.getNumberOfChars());
+        for (const i of [2, -1]) try { u.getStartPositionOfChar(i); } catch (e) { out.push(e.name); }
+        document.title = 'done | ' + out.join(' | ');
+        })().catch((e) => { document.title = 'done ' + e; });</script>"#
+            .replace("FONT", &ahem()),
+    );
+    assert_eq!(
+        title,
+        "done | 0,10,20,35,45,55 35,45 100,110 60 20 20 35 65 10 | \
+         0,10,20,35,45,55 35,45 100,110 60 20 20 35 65 10 | 0,10,20,35,45 35 | \
+         7,17,27,42,52 42 | 100,120 7,17,27,42,52 | 0 100,120 | 7,17,27,37 0 | \
+         IndexSizeError | IndexSizeError"
+    );
+}
+
 /// `document.fonts` has the faces of the `@font-face` rules; `load()` loads
 /// one no text uses.
 #[test]
