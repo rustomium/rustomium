@@ -9875,6 +9875,7 @@ css/css-cascade/layer-property-override.html#@property unlayered overrides layer
 css/css-cascade/layer-rule-invalid-name.html#@layer with lone dash (-) name is dropped
 css/css-cascade/layer-rule-invalid-name.html#@layer with numeric name (123) is dropped
 css/css-cascade/layer-rule-invalid-name.html#@layer with numeric segment (foo.123) is dropped
+css/css-cascade/layer-rules-cssom.html
 css/css-cascade/layer-rules-cssom.html#Import into anonymous layer
 css/css-cascade/layer-rules-cssom.html#Import into named layer
 css/css-cascade/layer-rules-cssom.html#Import without layer
@@ -14417,6 +14418,7 @@ css/css-fonts/fallback-url-to-local.html#We should use the local font to render 
 css/css-fonts/font-display/font-display-optional-stylesheet-change.html
 css/css-fonts/font-display/font-display-optional-stylesheet-change.html#An optional font must keep its painted fallback after adding an unused font face
 css/css-fonts/font-face-style-normal.html#CSS Fonts: parsing 'normal' in the font-style descriptor 1
+css/css-fonts/font-face-unicode-range-no-match-no-download.html#Font with non-matching unicode-range must not be downloaded
 css/css-fonts/font-family-comma.html#Comma in between
 css/css-fonts/font-feature-values-serialization-order.html#Block types serialize in a fixed order rather than source order
 css/css-fonts/font-feature-values-serialization-order.html#Empty blocks are omitted without changing the order of nonempty blocks
@@ -33653,6 +33655,90 @@ css/css-pseudo/parsing/highlight-pseudos.html#"::selection:hover" should be an i
 css/css-pseudo/parsing/highlight-pseudos.html#"::spelling-error:hover" should be an invalid selector
 css/css-pseudo/parsing/highlight-pseudos.html#"::target-text:hover" should be an invalid selector
 css/css-pseudo/parsing/marker-supported-properties-in-animation.html
+css/css-pseudo/parsing/marker-supported-properties-in-animation.html#Animation of color in ::marker
+css/css-pseudo/parsing/marker-supported-properties-in-animation.html#Animation of content in ::marker
+css/css-pseudo/parsing/marker-supported-properties-in-animation.html#Animation of cursor in ::marker
+css/css-pseudo/parsing/marker-supported-properties-in-animation.html#Animation of display in ::marker
+css/css-pseudo/parsing/marker-supported-properties-in-animation.html#Animation of font in ::marker
+css/css-pseudo/parsing/marker-supported-properties-in-animation.html#Animation of font-family in ::marker
+css/css-pseudo/parsing/marker-supported-properties-in-animation.html#Animation of font-feature-settings in ::marker
+css/css-pseudo/parsing/marker-supported-properties-in-animation.html#Animation of font-kerning in ::marker
+css/css-pseudo/parsing/marker-supported-properties-in-animation.html#Animation of font-size in ::marker
+css/css-pseudo/parsing/marker-supported-properties-in-animation.html#Animation of font-size-adjust in ::marker
+css/css-pseudo/parsing/marker-supported-properties-in-animation.html#Animation of font-stretch in ::marker
+css/css-pseudo/parsing/marker-supported-properties-in-animation.html#Animation of font-style in ::marker
+css/css-pseudo/parsing/marker-supported-properties-in-animation.html#Animation of font-synthesis in ::marker
+css/css-pseudo/parsing/marker-supported-properties-in-animation.html#Animation of font-synthesis-small-caps in ::marker
+css/css-pseudo/parsing/marker-supported-properties-in-animation.html#Animation of font-synthesis-style in ::marker
+css/css-pseudo/parsing/marker-supported-properties-in-animation.html#Animation of font-synthesis-weight in ::marker
+css/css-pseudo/parsing/marker-supported-properties-in-animation.html#Animation of font-variant in ::marker
+css/css-pseudo/parsing/marker-supported-properties-in-animation.html#Animation of font-variant-caps in ::marker
+css/css-pseudo/parsing/marker-supported-properties-in-animation.html#Animation of font-variant-east-asian in ::marker
+css/css-pseudo/parsing/marker-supported-properties-in-animation.html#Animation of font-variant-ligatures in ::marker
+css/css-pseudo/parsing/marker-supported-properties-in-animation.html#Animation of font-variant-numeric in ::marker
+css/css-pseudo/parsing/marker-supported-properties-in-animation.html#Animation of font-variant-position in ::marker
+css/css-pseudo/parsing/marker-supported-properties-in-animation.html#Animation of font-weight in ::marker
+css/css-pseudo/parsing/marker-supported-properties-in-animation.html#Animation of hyphens in ::marker
+css/css-pseudo/parsing/marker-supported-properties-in-animation.html#Animation of letter-spacing in ::marker
+css/css-pseudo/parsing/marker-supported-properties-in-animation.html#Animation of line-break in ::marker
+css/css-pseudo/parsing/marker-supported-properties-in-animation.html#Animation of line-height in ::marker
+css/css-pseudo/parsing/marker-supported-properties-in-animation.html#Animation of overflow-wrap in ::marker
+css/css-pseudo/parsing/marker-supported-properties-in-animation.html#Animation of quotes in ::marker
+css/css-pseudo/parsing/marker-supported-properties-in-animation.html#Animation of tab-size in ::marker
+css/css-pseudo/parsing/marker-supported-properties-in-animation.html#Animation of text-decoration-skip-ink in ::marker
+css/css-pseudo/parsing/marker-supported-properties-in-animation.html#Animation of text-emphasis in ::marker
+css/css-pseudo/parsing/marker-supported-properties-in-animation.html#Animation of text-emphasis-color in ::marker
+css/css-pseudo/parsing/marker-supported-properties-in-animation.html#Animation of text-emphasis-position in ::marker
+css/css-pseudo/parsing/marker-supported-properties-in-animation.html#Animation of text-emphasis-style in ::marker
+css/css-pseudo/parsing/marker-supported-properties-in-animation.html#Animation of text-shadow in ::marker
+css/css-pseudo/parsing/marker-supported-properties-in-animation.html#Animation of text-transform in ::marker
+css/css-pseudo/parsing/marker-supported-properties-in-animation.html#Animation of unicode-bidi in ::marker
+css/css-pseudo/parsing/marker-supported-properties-in-animation.html#Animation of white-space in ::marker
+css/css-pseudo/parsing/marker-supported-properties-in-animation.html#Animation of word-break in ::marker
+css/css-pseudo/parsing/marker-supported-properties-in-animation.html#Animation of word-spacing in ::marker
+css/css-pseudo/parsing/marker-supported-properties-in-animation.html#Transition of color in ::marker
+css/css-pseudo/parsing/marker-supported-properties-in-animation.html#Transition of content in ::marker
+css/css-pseudo/parsing/marker-supported-properties-in-animation.html#Transition of cursor in ::marker
+css/css-pseudo/parsing/marker-supported-properties-in-animation.html#Transition of direction in ::marker
+css/css-pseudo/parsing/marker-supported-properties-in-animation.html#Transition of display in ::marker
+css/css-pseudo/parsing/marker-supported-properties-in-animation.html#Transition of font in ::marker
+css/css-pseudo/parsing/marker-supported-properties-in-animation.html#Transition of font-family in ::marker
+css/css-pseudo/parsing/marker-supported-properties-in-animation.html#Transition of font-feature-settings in ::marker
+css/css-pseudo/parsing/marker-supported-properties-in-animation.html#Transition of font-kerning in ::marker
+css/css-pseudo/parsing/marker-supported-properties-in-animation.html#Transition of font-size in ::marker
+css/css-pseudo/parsing/marker-supported-properties-in-animation.html#Transition of font-size-adjust in ::marker
+css/css-pseudo/parsing/marker-supported-properties-in-animation.html#Transition of font-stretch in ::marker
+css/css-pseudo/parsing/marker-supported-properties-in-animation.html#Transition of font-style in ::marker
+css/css-pseudo/parsing/marker-supported-properties-in-animation.html#Transition of font-synthesis in ::marker
+css/css-pseudo/parsing/marker-supported-properties-in-animation.html#Transition of font-synthesis-small-caps in ::marker
+css/css-pseudo/parsing/marker-supported-properties-in-animation.html#Transition of font-synthesis-style in ::marker
+css/css-pseudo/parsing/marker-supported-properties-in-animation.html#Transition of font-synthesis-weight in ::marker
+css/css-pseudo/parsing/marker-supported-properties-in-animation.html#Transition of font-variant in ::marker
+css/css-pseudo/parsing/marker-supported-properties-in-animation.html#Transition of font-variant-caps in ::marker
+css/css-pseudo/parsing/marker-supported-properties-in-animation.html#Transition of font-variant-east-asian in ::marker
+css/css-pseudo/parsing/marker-supported-properties-in-animation.html#Transition of font-variant-ligatures in ::marker
+css/css-pseudo/parsing/marker-supported-properties-in-animation.html#Transition of font-variant-numeric in ::marker
+css/css-pseudo/parsing/marker-supported-properties-in-animation.html#Transition of font-variant-position in ::marker
+css/css-pseudo/parsing/marker-supported-properties-in-animation.html#Transition of font-weight in ::marker
+css/css-pseudo/parsing/marker-supported-properties-in-animation.html#Transition of hyphens in ::marker
+css/css-pseudo/parsing/marker-supported-properties-in-animation.html#Transition of letter-spacing in ::marker
+css/css-pseudo/parsing/marker-supported-properties-in-animation.html#Transition of line-break in ::marker
+css/css-pseudo/parsing/marker-supported-properties-in-animation.html#Transition of line-height in ::marker
+css/css-pseudo/parsing/marker-supported-properties-in-animation.html#Transition of overflow-wrap in ::marker
+css/css-pseudo/parsing/marker-supported-properties-in-animation.html#Transition of quotes in ::marker
+css/css-pseudo/parsing/marker-supported-properties-in-animation.html#Transition of tab-size in ::marker
+css/css-pseudo/parsing/marker-supported-properties-in-animation.html#Transition of text-combine-upright in ::marker
+css/css-pseudo/parsing/marker-supported-properties-in-animation.html#Transition of text-decoration-skip-ink in ::marker
+css/css-pseudo/parsing/marker-supported-properties-in-animation.html#Transition of text-emphasis in ::marker
+css/css-pseudo/parsing/marker-supported-properties-in-animation.html#Transition of text-emphasis-color in ::marker
+css/css-pseudo/parsing/marker-supported-properties-in-animation.html#Transition of text-emphasis-position in ::marker
+css/css-pseudo/parsing/marker-supported-properties-in-animation.html#Transition of text-emphasis-style in ::marker
+css/css-pseudo/parsing/marker-supported-properties-in-animation.html#Transition of text-shadow in ::marker
+css/css-pseudo/parsing/marker-supported-properties-in-animation.html#Transition of text-transform in ::marker
+css/css-pseudo/parsing/marker-supported-properties-in-animation.html#Transition of unicode-bidi in ::marker
+css/css-pseudo/parsing/marker-supported-properties-in-animation.html#Transition of white-space in ::marker
+css/css-pseudo/parsing/marker-supported-properties-in-animation.html#Transition of word-break in ::marker
+css/css-pseudo/parsing/marker-supported-properties-in-animation.html#Transition of word-spacing in ::marker
 css/css-pseudo/parsing/marker-supported-properties.html#Property animation value '1s linear 2s infinite alternate forwards paused anim' in ::marker
 css/css-pseudo/parsing/marker-supported-properties.html#Property animation-composition value 'add' in ::marker
 css/css-pseudo/parsing/marker-supported-properties.html#Property animation-delay value '1s' in ::marker
@@ -52450,6 +52536,7 @@ css/css-typed-om/the-stylepropertymap/properties/transform-style.html#Can set 't
 css/css-typed-om/the-stylepropertymap/properties/transform.html
 css/css-typed-om/the-stylepropertymap/properties/transform.html#'transform' does not support 'matrix(sibling-index(), 2, 3, 4, 5 ,6)'
 css/css-typed-om/the-stylepropertymap/properties/transform.html#Can set 'transform' to a transform: translate3d(0px, 1px, 2px) translate(0px, 1px) rotate3d(1, 2, 3, 45deg) rotate(45deg) scale3d(1, 2, 3) scale(1, 2) skew(1deg, 1deg) skewX(1deg) skewY(45deg) perspective(1px) matrix(1, 2, 5, 6, 13, 14) matrix(1, 2, 3, 4, 5, 6)
+css/css-typed-om/the-stylepropertymap/properties/transform.html#Can set 'transform' to a transform: translate3d(0px, 1px, 2px) translate(0px, 1px) rotate3d(1, 2, 3, 45deg) rotate(45deg) scale3d(1, 2, 3) scale(1, 2) skew(1deg, 1deg) skewX(1deg) skewY(45deg) perspective(1px) matrix3d(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16) matrix(1, 2, 3, 4, 5, 6)
 css/css-typed-om/the-stylepropertymap/properties/transition-delay.html
 css/css-typed-om/the-stylepropertymap/properties/transition-delay.html#Can set 'transition-delay' to a time: -3.14ms
 css/css-typed-om/the-stylepropertymap/properties/transition-duration.html
@@ -59894,6 +59981,8 @@ css/css-values/typed_arithmetic.html#sign(-0em / 1px) should be used-value-equiv
 css/css-values/typed_arithmetic.html#sign(atan2(-0cap / 1px, 0em / 1px)) should be used-value-equivalent to 0
 css/css-values/typed_arithmetic.html#sign(exp(-1vh / 0px)) should be used-value-equivalent to 0
 css/css-values/typed_arithmetic.html#subtraction of angle unit: deg minus turn
+css/css-values/urls/cross-origin/url-font-cross-origin-anonymous.sub.html#cross-origin(anonymous) allows cross-origin font loading with CORS headers
+css/css-values/urls/cross-origin/url-font-cross-origin-use-credentials.sub.html#cross-origin(use-credentials) allows cross-origin font loading with ACAO+ACAC
 css/css-values/urls/empty.html#empty URL: external-quoted
 css/css-values/urls/empty.html#empty URL: external-unquoted
 css/css-values/urls/empty.html#empty URL: inline-quoted
@@ -59903,6 +59992,8 @@ css/css-values/urls/fragment-only.html#empty URL: external-unquoted
 css/css-values/urls/fragment-only.html#empty URL: external-variable
 css/css-values/urls/fragment-only.html#empty URL: inline-quoted
 css/css-values/urls/fragment-only.html#empty URL: inline-unquoted
+css/css-values/urls/integrity/url-font-integrity.sub.html#integrity() with correct hash allows font loading
+css/css-values/urls/referrer-policy/no-referrer/url-font-referrer-policy.sub.html#referrer-policy(no-referrer) sends no referrer for @font-face
 css/css-values/urls/referrer-policy/no-referrer/url-import-referrer-policy.html
 css/css-values/urls/referrer-policy/no-referrer/url-import-referrer-policy.html#referrer-policy(no-referrer) sends no referrer for @import
 css/css-values/urls/resolve-relative-to-base.sub.html#base-relative URL: relative-image-url
@@ -94310,6 +94401,7 @@ sanitizer-api/sanitizer-parseHTML.html#parseHTML full document testcase 0, "<!DO
 sanitizer-api/sanitizer-parseHTML.html#parseHTML testcase 14, "<div>a<!-- xx -->b"
 sanitizer-api/sanitizer-parseHTML.html#parseHTMLUnsafe testcase 18, "a<template>x</template>b"
 sanitizer-api/sanitizer-parseHTML.html#parseHTMLUnsafe testcase 23, "<div></div><frameset>"
+sanitizer-api/sanitizer-svg-animate.html
 sanitizer-api/sanitizer-svg-animate.html#setHTML testcase should not retain attributeName and should not animate: "<svg ><a href="about:blank"><set attributeName="xlink:href" to="https://example.org/" begin="0s">".
 sanitizer-api/sanitizer-svg-animate.html#setHTML testcase should not retain attributeName and should not animate: "<svg xmlns:zlink="https://www.w3.org/1999/xlink"><a href="about:blank"><set attributeName="zlink:href" to="https://example.org/" begin="0s">".
 sanitizer-api/sanitizer-svg-animate.html#setHTML testcase should not retain attributeName and should not animate: "<svg xmlns:zlink="https://www.w3.org/1999/xlink"><a xlink:href="about:blank"><set attributeName="zlink:href" to="https://example.org/" begin="0s">".
@@ -98242,6 +98334,7 @@ svg/animations/beginelement-instance-time-1.html#beginElement() timing
 svg/animations/beginevents-1.html
 svg/animations/beginevents-1.html#beginEvent dispatching
 svg/animations/change-target-while-animating-SVG-property.html#This changes the target of an animation while its running
+svg/animations/conditional-processing-02.html
 svg/animations/conditional-processing-02.html#beginEvent does not fire when ancestor fails conditional processing
 svg/animations/correct-events-for-short-animations-with-syncbases.html
 svg/animations/correct-events-for-short-animations-with-syncbases.html#Correct events for short animations with syncbases
@@ -98258,6 +98351,7 @@ svg/animations/cyclic-syncbase-events.html#Cyclic syncbase dependency with syncb
 svg/animations/cyclic-syncbase.html#Test cyclic for svg animations for syncbases
 svg/animations/dependent-begin-on-syncbase.html#Dependent timed element begin (restart) on syncbase
 svg/animations/dependent-end-on-syncbase.html#Dependent timed element end on syncbase
+svg/animations/end-event.svg
 svg/animations/end-event.svg#Animation triggers on 'endEvent'
 svg/animations/event-listeners.html
 svg/animations/event-listeners.html#When the animation ends, only the 'onend' attribute + IDL listeners and the 'endEvent' listener should be called
@@ -98279,15 +98373,24 @@ svg/animations/multiple-animations-fill-freeze.html#This checks the effect on mu
 svg/animations/multiple-begin-additive-animation.html#This tests additive='sum' support on animate elements with multiple begin times
 svg/animations/onbegin.svg
 svg/animations/onbegin.svg#'onbegin' event handler content attribute
+svg/animations/onend.svg
 svg/animations/onend.svg#'onend' event handler content attribute
+svg/animations/onrepeat.svg
 svg/animations/onrepeat.svg#'onrepeat' event handler content attribute
 svg/animations/pause-and-seek-before-begin.html
+svg/animations/pause-and-seek-before-begin.html#pauseThenSeek: paused timeline seeked before begin keeps its time and resumes from it
+svg/animations/pause-and-seek-before-begin.html#seekThenPause: paused timeline seeked before begin keeps its time and resumes from it
 svg/animations/reinserting-svg-into-document.html#Reinserting SVG animation into document should continue the animation
 svg/animations/remove-animation-element-while-animation-is-running.html#This removes an animation element while the animation is running
+svg/animations/repeat-event.svg
 svg/animations/repeat-event.svg#Animation triggers on 'repeatEvent'
+svg/animations/repeat-iteration-event-002.svg
 svg/animations/repeat-iteration-event-002.svg#Animation triggers on 'repeat(1)'
+svg/animations/repeat-iteration-event-003.svg
 svg/animations/repeat-iteration-event-003.svg#Animation triggers on 'repeat(2)'
+svg/animations/repeat-iteration-event-004.svg
 svg/animations/repeat-iteration-event-004.svg#Animation triggers on 'repeat(3)'
+svg/animations/repeat-iteration-event-005.svg
 svg/animations/repeat-iteration-event-005.svg#No repeat iteration at interval end
 svg/animations/repeat-iteration-event-006.svg
 svg/animations/repeat-iteration-event-006.svg#Animation triggers on 'repeatEvent' iteration
@@ -98319,14 +98422,23 @@ svg/animations/scripted/smil-values-empty-segments.html#Trailing semicolon in va
 svg/animations/scripted/smil-values-empty-segments.html#Trailing semicolon in values attribute is ignored for length animation
 svg/animations/scripted/syncbase-after-removal.html
 svg/animations/scripted/syncbase-after-removal.html#Sync base 'begin' after removal from the document
+svg/animations/seek-repeat-event-condition.html
 svg/animations/seek-repeat-event-condition.html#repeat(3) begins after seeking into the third repeat iteration
+svg/animations/seeking-events-1.html
 svg/animations/seeking-events-1.html#Seeking forwards does not dispatch events for skipped elements
+svg/animations/seeking-events-2.html
 svg/animations/seeking-events-2.html#Seeking backwards dispatches 'endEvent' if the element is not active at the seeked-to time
+svg/animations/seeking-events-3.html
 svg/animations/seeking-events-3.html#Seeking backwards does not dispatch events for skipped elements
+svg/animations/seeking-events-4.html
 svg/animations/seeking-events-4.html#Seeking forwards dispatches 'endEvent' if the element is not active at the seeked-to time
+svg/animations/seeking-events-5.html
 svg/animations/seeking-events-5.html#Seeking forwards does not dispatch 'repeatEvent'
+svg/animations/seeking-events-6.html
 svg/animations/seeking-events-6.html#Seeking backwards does not dispatch 'repeatEvent'
+svg/animations/seeking-events-7.html
 svg/animations/seeking-events-7.html#Seeking forwards to a new interval dispatches both 'endEvent' and 'beginEvent'
+svg/animations/seeking-events-8.html
 svg/animations/seeking-events-8.html#Seeking backwards to a new interval dispatches both 'endEvent' and 'beginEvent'
 svg/animations/set-dynamic-attributeName-css-property-cleanup.html#Changing attributeName on set element clears old animated CSS property
 svg/animations/single-values-animation.html#This tests values animation with just a single entry
@@ -103707,6 +103819,7 @@ svg/linking/scripted/a.target-dynamic-update.html#Clicking the original <a> uses
 svg/linking/scripted/a.type-getter-01.svg#Test anchor's type getter when type attribute missing
 svg/linking/scripted/a.type-getter-02.svg#Test anchor's type getter
 svg/linking/scripted/a.type-setter-01.svg#Test anchor's type setter
+svg/linking/scripted/href-animate-element.html
 svg/linking/scripted/href-animate-element.html#Test for animate element when removing href but we still have xlink:href
 svg/linking/scripted/href-animate-element.html#Test for animate element when removing xlink:href but we still have href
 svg/linking/scripted/href-animate-element.html#Test for animate element when setting both href and xlink:href
@@ -104383,10 +104496,13 @@ svg/types/SameObject-identity.html
 svg/types/scripted/SVGAnimatedEnumeration-initial-values.html
 svg/types/scripted/SVGGeometryElement.getTotalLength-01.svg#, getTotalLength - path modified with setPathData
 svg/types/scripted/SVGGraphicsElement-clone.svg#check clone does not copy the animated value
+svg/types/scripted/SVGGraphicsElement-padding.svg#getScreenCTM with border-width and rotation
 svg/types/scripted/SVGGraphicsElement-padding.svg#getScreenCTM with padding and rotation
+svg/types/scripted/SVGGraphicsElement-padding.svg#getScreenCTM with padding-left and rotation
 svg/types/scripted/SVGGraphicsElement-padding.svg#getScreenCTM with padding-left, rotation and content-box
 svg/types/scripted/SVGGraphicsElement-padding.svg#getScreenCTM with padding-left, scale
 svg/types/scripted/SVGGraphicsElement-padding.svg#getScreenCTM with padding-right and rotation
+svg/types/scripted/SVGGraphicsElement-padding.svg#getScreenCTM with padding-top and rotation
 svg/types/scripted/SVGGraphicsElement.getBBox-03.html#SVGGraphicsElement.prototype.getBBox for elements with negative sizes
 svg/types/scripted/SVGGraphicsElement.getBBox-05.html#foreignObject with fill, stroke, markers and clipping
 svg/types/scripted/SVGGraphicsElement.getBBox-05.html#image with fill, stroke, markers and clipping
@@ -104401,12 +104517,15 @@ svg/types/scripted/SVGGraphicsElement.getBBox-09.html#stroked horizontal line: s
 svg/types/scripted/SVGGraphicsElement.getBBox-09.html#stroked horizontal path with butt linecap: stroke-width wide
 svg/types/scripted/SVGGraphicsElement.getBBox-09.html#stroked vertical line: stroke-width wide
 svg/types/scripted/SVGGraphicsElement.getBBox-09.html#stroked zero-length path segment with round linecap: stroke-width wide
+svg/types/scripted/SVGGraphicsElement.getBBox-09.html#zero-length line with fill:false stroke:false returns empty bbox
+svg/types/scripted/SVGGraphicsElement.getBBox-10.html#text with zoom
 svg/types/scripted/SVGLength-cap.html
 svg/types/scripted/SVGLength-ch.html
 svg/types/scripted/SVGLength-convertToSpecifiedUnits-font-change.html
 svg/types/scripted/SVGLength-convertToSpecifiedUnits-non-px-source.html
 svg/types/scripted/SVGLength-convertToSpecifiedUnits-percentage-directionality.html
 svg/types/scripted/SVGLength-ex.html
+svg/types/scripted/SVGLength-ex.html#ex unit resolves against the fractional x-height
 svg/types/scripted/SVGLength-ic.html
 svg/types/scripted/SVGLength-lh.html
 svg/types/scripted/SVGLength-px-with-context.html
@@ -104414,6 +104533,11 @@ svg/types/scripted/SVGLength-rem.html
 svg/types/scripted/SVGLength-rlh.html
 svg/types/scripted/SVGLength-viewport.html
 svg/types/scripted/SVGPoint.html#SVGPoint interface, 'x' and 'y' attributes
+svg/types/scripted/SVGRect-negative-dimensions.html#A rectangle's height accepts negatives and rejects non-finite numbers
+svg/types/scripted/SVGRect-negative-dimensions.html#A rectangle's width accepts negatives and rejects non-finite numbers
+svg/types/scripted/SVGRect-negative-dimensions.html#A rectangle's x accepts negatives and rejects non-finite numbers
+svg/types/scripted/SVGRect-negative-dimensions.html#A rectangle's y accepts negatives and rejects non-finite numbers
+svg/types/scripted/SVGRect.html#SVGRect interface, assignment, invalid values
 touch-events/hover-state-caused-by-compatibility-mouse-events.tentative.html#The compatibility mouse events should set :hover, but shouldn't be preserved after the target is replaced
 touch-events/idlharness.window.html#Document interface: attribute ontouchcancel
 touch-events/idlharness.window.html#Document interface: attribute ontouchend
