@@ -962,7 +962,7 @@ fn subsystem(frames: &[String]) -> &'static str {
     // leaves are generic (memcpy, hash maps).
     for f in frames {
         let c = crate_of(f);
-        if c == "oxide_js_gc" || f.contains("::gc::") || f.contains("collect_garbage") {
+        if in_collection(f) {
             return "JS: garbage collection";
         }
         if c.starts_with("cranelift") || c == "regalloc2" || c == "oxide_js_jit" {
@@ -1001,6 +1001,14 @@ fn subsystem(frames: &[String]) -> &'static str {
                 }
             }
             "oxide_js_vm" | "oxide_js" => vm_subsystem(f),
+            // The heap's own code outside collections.
+            "oxide_js_gc" => {
+                if f.contains("alloc") || f.contains("push_slot") || f.contains("refill") {
+                    "JS VM: allocation"
+                } else {
+                    "JS VM: cell access, barriers, roots"
+                }
+            }
             "rustomium_bindings" | "rustomium_webidl_codegen" => "DOM bindings (JS<->DOM)",
             "rustomium_dom" => "DOM",
             "rustomium_style" | "rustomium_css_parser" => "style",
@@ -1022,6 +1030,31 @@ fn subsystem(frames: &[String]) -> &'static str {
         };
     }
     "other (OS/runtime only)"
+}
+
+/// Whether frame `f` is an entry point of the JS collector: a collection,
+/// a step of an incremental one, a sweep of the primitive table, the
+/// release of dead code, or the DOM side of a collection. The heap's
+/// crate alone does not tell: allocation, the liveness check of every
+/// cell access (inlined into its callers) and the root stack live there
+/// too, and counted as collection they doubled its share on page loads.
+fn in_collection(f: &str) -> bool {
+    const ENTRIES: [&str; 13] = [
+        "Vm::gc_pass",
+        "collect_garbage",
+        "Vm::gc_lazy_step",
+        "Vm::gc_mark_step",
+        "Vm::gc_idle_step",
+        "Vm::start_incremental",
+        "Vm::finish_lazy_sweep",
+        "Vm::sweep_prims",
+        "Vm::release_dead_code",
+        "::marking_debt",
+        "::sweep_step",
+        "::shrink_table",
+        "::gc::",
+    ];
+    ENTRIES.iter().any(|e| f.contains(e))
 }
 
 fn vm_subsystem(f: &str) -> &'static str {
@@ -1506,5 +1539,52 @@ junk
             "JS: JIT-compiled code"
         );
         assert!(!is_library("[jit opt] f #1.0 12i"));
+    }
+
+    /// The heap's crate is not the collector: only stacks under one of its
+    /// entry points count as garbage collection.
+    #[test]
+    fn collections_are_told_by_their_entry_points() {
+        let stack =
+            |frames: &[&str]| -> Vec<String> { frames.iter().map(|f| (*f).into()).collect() };
+        assert_eq!(
+            subsystem(&stack(&[
+                "oxide_js_gc::Heap::alloc_with",
+                "oxide_js_vm::vm::Vm::alloc",
+                "oxide_js_vm::interp::impl$0::step",
+            ])),
+            "JS VM: allocation"
+        );
+        assert_eq!(
+            subsystem(&stack(&[
+                "oxide_js_gc::Heap::get",
+                "oxide_js_vm::props::impl$0::get_v",
+            ])),
+            "JS VM: cell access, barriers, roots"
+        );
+        for entry in [
+            "oxide_js_vm::vm::Vm::gc_pass",
+            "oxide_js_vm::vm::Vm::gc_lazy_step",
+            "oxide_js_vm::vm::Vm::sweep_prims",
+            "rustomium_script::Page::collect_garbage",
+        ] {
+            assert_eq!(
+                subsystem(&stack(&[
+                    "core::ptr::drop_in_place",
+                    "oxide_js_gc::Sweep::free",
+                    entry,
+                    "oxide_js_vm::vm::Vm::maybe_gc",
+                ])),
+                "JS: garbage collection",
+                "{entry}"
+            );
+        }
+        assert_eq!(
+            subsystem(&stack(&[
+                "rustomium_dom::Dom::trace_node",
+                "rustomium_bindings::rt::gc::impl$1::roots",
+            ])),
+            "JS: garbage collection"
+        );
     }
 }
