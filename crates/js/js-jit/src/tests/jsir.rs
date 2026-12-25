@@ -1254,3 +1254,49 @@ fn arguments_that_are_not_numbers_keep_their_registers_boxed() {
     }
 }
 
+#[test]
+fn larger_functions_need_more_heat_for_the_optimizing_tier() {
+    use crate::DEFAULT_OPT_THRESHOLD as T;
+    use crate::opt::size_threshold;
+    assert_eq!(size_threshold(T, 9, 10), T);
+    assert_eq!(size_threshold(T, 19, 10), T);
+    assert_eq!(size_threshold(T, 20, 10), 2 * T);
+    assert_eq!(size_threshold(T, 400, 10), 40 * T);
+    // One threshold for every size, thresholds of tests, forced
+    // compilation.
+    assert_eq!(size_threshold(T, 400, 0), T);
+    assert_eq!(size_threshold(T - 1, 400, 10), T - 1);
+    assert_eq!(size_threshold(0, 400, 10), 0);
+
+    // A function of some sixty instructions of which a call runs a few.
+    let src = "function f(k, a) {
+                 if (k === 1) { return a + 1; }
+                 if (k === 2) { return a + 2; }
+                 if (k === 3) { return a + 3; }
+                 if (k === 4) { return a + 4; }
+                 if (k === 5) { return a + 5; }
+                 if (k === 6) { return a + 6; }
+                 if (k === 7) { return a + 7; }
+                 if (k === 8) { return a + 8; }
+                 return a;
+               }
+               function run(n) { for (var i = 0; i < n; i++) { f(1, i); } return 0; }";
+    let compiled = |step: usize, calls: u32| {
+        let mut vm = new_vm();
+        let jit = Rc::new(Jit::new().expect("JIT supported on this host"));
+        jit.set_opt(Some(T));
+        jit.set_opt_size_step(step);
+        jit.set_background(false);
+        vm.set_jit(Some(jit.clone() as Rc<dyn JitBackend>), 2);
+        eval(&mut vm, src);
+        eval(&mut vm, "run(5)");
+        let before = jit.opt_stats().0;
+        eval(&mut vm, &format!("run({calls})"));
+        jit.opt_stats().0 - before
+    };
+    let all = compiled(0, 3000);
+    assert!(all >= 2, "{all}");
+    let fewer = compiled(10, 3000);
+    assert!(fewer < all, "{fewer} < {all}");
+    assert!(compiled(10, 30_000) >= all);
+}

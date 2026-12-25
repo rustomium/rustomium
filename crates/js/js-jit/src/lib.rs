@@ -179,6 +179,8 @@ struct Inner {
     slots: Vec<Box<rt::OptSlot>>,
     /// The optimizing tier's tier-up threshold (`None`: tier off).
     opt_threshold: Option<u32>,
+    /// Instructions per unit of that threshold (`opt::size_threshold`).
+    opt_size_step: usize,
     /// Optimized compilations so far.
     opt_compiles: usize,
     /// Calls inlined by the optimized compilations so far.
@@ -1004,6 +1006,7 @@ impl Jit {
                 stats: stats_enabled().then(Vec::new),
                 slots: Vec::new(),
                 opt_threshold: None,
+                opt_size_step: opt::size_step(),
                 opt_compiles: 0,
                 opt_inlined: 0,
                 inline_root: 0,
@@ -1100,6 +1103,15 @@ impl Jit {
     pub fn set_opt(&self, threshold: Option<u32>) {
         if let Some(i) = self.inner.borrow_mut().as_mut() {
             i.opt_threshold = threshold;
+        }
+    }
+
+    /// Sets the instructions per unit of the optimizing tier's threshold
+    /// (`opt::size_threshold`; 0: one threshold for every size). Applies to
+    /// functions compiled from now on.
+    pub fn set_opt_size_step(&self, step: usize) {
+        if let Some(i) = self.inner.borrow_mut().as_mut() {
+            i.opt_size_step = step;
         }
     }
 
@@ -1513,10 +1525,14 @@ impl Inner {
             }
         }
         if opt {
-            // Larger functions need more heat (compile time grows faster
-            // than linearly with the size), like the baseline's tier-up.
-            let t = self.opt_threshold.unwrap_or(0);
+            // Larger functions need more heat before their first
+            // compilation (`opt::size_threshold`), not after a deopt.
+            let base = self.opt_threshold.unwrap_or(0);
+            let t = opt::size_threshold(base, code.insns.len(), self.opt_size_step);
             **slot = rt::OptSlot::new(index, t);
+            if !opt::size_retry() {
+                slot.retry = rt::OptSlot::new(index, base).retry;
+            }
             slot.max_recompiles = opt::max_recompiles(code.insns.len());
         } else {
             slot.state.set(rt::OPT_DISABLED);

@@ -136,6 +136,9 @@ fn opt_vm(threshold: u32, opt: u32) -> (Vm, Rc<Jit>) {
     let jit = Rc::new(Jit::new().expect("JIT supported on this host"));
     assert!(jit.enable_inline_objects(&vm));
     jit.set_opt(Some(opt));
+    // The threshold as given, whatever the size of the code: the scripts
+    // of the tests run for a few thousand iterations.
+    jit.set_opt_size_step(0);
     // An odd optimizing threshold also compiles in the background.
     jit.set_background(opt % 2 == 1 && threshold > 0);
     vm.set_jit(Some(jit.clone() as Rc<dyn JitBackend>), threshold);

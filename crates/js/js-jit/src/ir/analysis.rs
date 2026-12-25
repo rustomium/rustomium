@@ -174,6 +174,56 @@ pub(crate) fn max_recompiles(insns: usize) -> u32 {
     }
     (2_000 / insns.max(1)).clamp(2, MAX_RECOMPILES as usize) as u32
 }
+
+/// Instructions per unit of the optimizing tier's threshold (see
+/// [`size_threshold`]; `OXJS_OPT_SIZE_STEP`, 0: one threshold for every
+/// size).
+pub(crate) const OPT_SIZE_STEP: usize = 10;
+
+/// [`OPT_SIZE_STEP`] or its override.
+pub(crate) fn size_step() -> usize {
+    static STEP: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *STEP.get_or_init(|| {
+        std::env::var("OXJS_OPT_SIZE_STEP")
+            .ok()
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(OPT_SIZE_STEP)
+    })
+}
+
+/// The optimizing tier's threshold for code of `insns` instructions, given
+/// the configured `threshold` (calls plus loop iterations of the baseline
+/// code): `threshold` for each `step` instructions of the code, so in
+/// proportion to what compiling it costs.
+///
+/// A compilation costs a worker 65-115 us per instruction of the code
+/// (design-jsir.md §14.20; more for the largest) and some hundred bytes of
+/// machine code, whatever the code gains from it afterwards. With one
+/// threshold for every size, the functions of 100 instructions and more
+/// took 83 % of the workers' time on pages (a third of the browser's CPU
+/// time while they load) and were seldom seen running afterwards: a large
+/// function of a page is a dispatcher or a renderer of which one call runs
+/// a small part. Only the first compilation waits this long: after a deopt
+/// the code has shown that it runs, and it is compiled again after
+/// [`crate::rt::OptSlot::retry`], which follows `threshold` alone (a
+/// hashing loop of 278 instructions that deopts five times while its types
+/// settle ran 2.2 times as long with retries in proportion to its size).
+/// Thresholds below the default (tests, forced compilation) and a `step`
+/// of 0 are left as they are.
+pub(crate) fn size_threshold(threshold: u32, insns: usize, step: usize) -> u32 {
+    if step == 0 || threshold < crate::DEFAULT_OPT_THRESHOLD {
+        return threshold;
+    }
+    threshold.saturating_mul(u32::try_from(insns / step).unwrap_or(u32::MAX).max(1))
+}
+
+/// Whether the wait after a deopt grows with the size of the code as well
+/// (`OXJS_OPT_SIZE_RETRY=1`; measurements).
+pub(crate) fn size_retry() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("OXJS_OPT_SIZE_RETRY").is_ok_and(|v| v.trim() == "1"))
+}
+
 /// The weight of an inlined call in [`Plan::useful`] (a generic call
 /// weighs 3).
 const INLINE_WEIGHT: usize = 6;
