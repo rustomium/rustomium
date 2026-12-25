@@ -542,6 +542,12 @@ pub struct Stylist {
     compiled: HashMap<usize, CachedSheet>,
     /// The text and sheet of each `<style>` element as last collected.
     owner_sheets: HashMap<NodeId, (String, Arc<Stylesheet>)>,
+    /// The loaded `@import`s of `<style>` elements, by their URLs as
+    /// written (see [`Stylist::set_style_imports`]).
+    style_imports: HashMap<NodeId, StyleImports>,
+    /// The sheets made of a text and its imports: elements with the same
+    /// ones (the shadow trees of a component) share them.
+    imported_sheets: Vec<ImportedSheet>,
     /// The size of `owner_sheets` after its last clean-up (see
     /// [`Stylist::document_stylesheets`]).
     owner_sheets_floor: usize,
@@ -1874,6 +1880,17 @@ fn hash_str(s: &str) -> u64 {
     h.finish()
 }
 
+/// The loaded `@import`s of a `<style>` element, by their URLs as written.
+pub type StyleImports = Vec<(Arc<str>, Arc<Stylesheet>)>;
+
+/// The sheet `of` with `imports` attached.
+#[derive(Debug)]
+struct ImportedSheet {
+    of: Arc<Stylesheet>,
+    imports: Vec<Option<Arc<Stylesheet>>>,
+    sheet: Arc<Stylesheet>,
+}
+
 impl Stylist {
     /// A stylist with the built-in UA stylesheet.
     pub fn new() -> Self {
@@ -1902,6 +1919,8 @@ impl Stylist {
             owner_removals: None,
             compiled: HashMap::new(),
             owner_sheets: HashMap::new(),
+            style_imports: HashMap::new(),
+            imported_sheets: Vec::new(),
             owner_sheets_floor: 0,
         }
     }
@@ -1962,6 +1981,117 @@ impl Stylist {
         if self.external.len() != before {
             self.sheet_lists.clear();
         }
+        self.style_imports.retain(|n, _| keep(*n));
+    }
+
+    /// Sets the loaded `@import`s of the `<style>` element `owner`, by
+    /// their URLs as written: they apply to the rules that import those
+    /// URLs, also when the element's text changes later.
+    pub fn set_style_imports(&mut self, owner: NodeId, imports: StyleImports) {
+        self.sheet_lists.clear();
+        self.owner_sheets.remove(&owner);
+        if imports.is_empty() {
+            self.style_imports.remove(&owner);
+        } else {
+            self.style_imports.insert(owner, imports);
+        }
+    }
+
+    /// Takes over the loaded sheets (of `<link>` elements, and the imports
+    /// of `<style>` ones) of `from` whose owners `wanted` returns true for.
+    pub fn copy_loaded_sheets(&mut self, from: &Stylist, wanted: impl Fn(NodeId) -> bool) {
+        for e in from.external.iter().filter(|e| wanted(e.owner)) {
+            self.set_external_stylesheet_parsed(e.owner, e.sheet.clone());
+        }
+        let gone: Vec<NodeId> = self
+            .style_imports
+            .keys()
+            .copied()
+            .filter(|n| !from.style_imports.contains_key(n))
+            .collect();
+        for n in gone {
+            self.set_style_imports(n, Vec::new());
+        }
+        for (&n, imports) in from.style_imports.iter().filter(|(n, _)| wanted(**n)) {
+            let same = self.style_imports.get(&n).is_some_and(|have| {
+                have.len() == imports.len()
+                    && have
+                        .iter()
+                        .zip(imports)
+                        .all(|(a, b)| a.0 == b.0 && Arc::ptr_eq(&a.1, &b.1))
+            });
+            if !same {
+                self.set_style_imports(n, imports.clone());
+            }
+        }
+    }
+
+    /// The URLs, as written, that the sheet of the `<style>` element `n`
+    /// imports, with the media queries of the rules; those whose
+    /// `supports()` condition does not hold are left out. `None`: `n` has
+    /// no CSS style sheet.
+    pub fn style_import_urls(
+        &mut self,
+        dom: &Dom,
+        n: NodeId,
+    ) -> Option<Vec<(Arc<str>, MediaQueryList)>> {
+        let sheet = self.owner_sheet(dom, n)?.sheet;
+        Some(
+            sheet
+                .imports
+                .iter()
+                .filter(|i| i.supports && !i.url.trim().is_empty())
+                .map(|i| (i.url.clone(), i.media.clone()))
+                .collect(),
+        )
+    }
+
+    /// `sheet` with its imports among `imports` attached.
+    fn attach_imports(
+        &mut self,
+        sheet: Arc<Stylesheet>,
+        imports: &StyleImports,
+    ) -> Arc<Stylesheet> {
+        const MAX_KEPT: usize = 64;
+        let found: Vec<Option<Arc<Stylesheet>>> = sheet
+            .imports
+            .iter()
+            .map(|i| {
+                let loaded = imports.iter().find(|(url, _)| *url == i.url)?;
+                Some(loaded.1.clone())
+            })
+            .collect();
+        if found.iter().all(Option::is_none) {
+            return sheet;
+        }
+        let same = |a: &Option<Arc<Stylesheet>>, b: &Option<Arc<Stylesheet>>| match (a, b) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        if let Some(s) = self.imported_sheets.iter().find(|s| {
+            Arc::ptr_eq(&s.of, &sheet)
+                && s.imports.len() == found.len()
+                && s.imports.iter().zip(&found).all(|(a, b)| same(a, b))
+        }) {
+            return s.sheet.clone();
+        }
+        let mut whole = Stylesheet::clone(&sheet);
+        for (i, import) in found.iter().enumerate() {
+            if let Some(import) = import {
+                whole.set_import(i, import.clone());
+            }
+        }
+        let whole = Arc::new(whole);
+        if self.imported_sheets.len() >= MAX_KEPT {
+            self.imported_sheets.remove(0);
+        }
+        self.imported_sheets.push(ImportedSheet {
+            of: sheet,
+            imports: found,
+            sheet: whole.clone(),
+        });
+        whole
     }
 
     /// Replaces the parsed sheet of a `<style>` element (e.g. after its
@@ -2188,7 +2318,12 @@ impl Stylist {
         let sheet = match self.owner_sheets.get(&n) {
             Some((t, sheet)) if t.as_str() == text => sheet.clone(),
             _ => {
-                let sheet = self.style_sheet_for_text(text);
+                let mut sheet = self.style_sheet_for_text(text);
+                if !sheet.imports.is_empty()
+                    && let Some(imports) = self.style_imports.get(&n).cloned()
+                {
+                    sheet = self.attach_imports(sheet, &imports);
+                }
                 // (A sheet with implicit scopes is the owner's own.)
                 let sheet = if sheet.has_implicit_scope() {
                     Arc::new(sheet.with_scope_owner(n))

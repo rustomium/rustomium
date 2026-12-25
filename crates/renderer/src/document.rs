@@ -36,6 +36,7 @@ use rustomium_url::Url;
 
 use crate::encoding::{self, PRESCAN_BYTES, StreamDecoder};
 use crate::engine::{Engine, Rendered};
+use crate::forms::with_shadow_trees;
 use crate::loader::{Payload, ResourceKind};
 use crate::protocol::{NavigationId, Viewport};
 use crate::srcset;
@@ -74,11 +75,36 @@ pub(crate) fn with_cors(
     request
 }
 
+/// An `@import` to load.
+struct Import {
+    owner: NodeId,
+    doc: NodeId,
+    url: Url,
+    /// The sheet with the rule: its key and URL (`None`: a `<style>`
+    /// element's).
+    parent: Option<(u64, Url)>,
+    /// Whether it holds up rendering (for its Resource Timing entry).
+    blocks: bool,
+}
+
+/// The `Referer` of a request that `from` makes to `url`
+/// (`strict-origin-when-cross-origin`).
+fn referrer_of(from: &Url, url: &Url) -> Option<String> {
+    if url.origin() == from.origin() {
+        let mut r = from.without_fragment();
+        r.set_username("");
+        r.set_password("");
+        return Some(r.href());
+    }
+    let downgrade = from.scheme() == "https" && url.scheme() == "http";
+    (!downgrade).then(|| format!("{}/", from.origin().ascii_serialization()))
+}
+
 /// Most stylesheets (including imports) loaded per document (the page's
 /// and each frame document's count separately).
 const MAX_STYLESHEETS: usize = 64;
 /// Deepest `@import` chain followed.
-const MAX_IMPORT_DEPTH: u32 = 4;
+const MAX_IMPORT_DEPTH: u32 = 8;
 /// Most images loaded per document (the page's and each frame
 /// document's count separately; CSS images count apart).
 const MAX_IMAGES: usize = 512;
@@ -219,10 +245,32 @@ struct SheetEntry {
     doc: NodeId,
     /// Root sheet key (itself for `<link>` sheets).
     root: u64,
+    /// The sheet that imports it (`None` for `<link>` sheets and the
+    /// imports of `<style>` elements, which are roots too).
+    parent: Option<u64>,
+    /// Whether it is an import of `<style>` elements: `owner` is the first
+    /// that asked, the others are in [`Document::styles`].
+    inline: bool,
+    /// The requested URL.
+    url: String,
+    /// Whether it holds up rendering, for the timing entries of its
+    /// imports.
+    blocks: bool,
     depth: u32,
     sheet: Option<Stylesheet>,
     /// `(import index, child key)`.
     children: Vec<(usize, u64)>,
+}
+
+/// A `<style>` element discovery handled.
+struct StyleState {
+    /// Of its text (what scripts do through the CSSOM aside).
+    text: u64,
+    /// Its imports: the URLs as written and the keys of the loads (`None`:
+    /// refused).
+    imports: Vec<(Arc<str>, Option<u64>)>,
+    /// Its `load` or `error` event is still to come.
+    waiting: bool,
 }
 
 enum Resource {
@@ -288,6 +336,15 @@ pub(crate) struct Document {
     css: crate::css_images::CssImageLoader,
     /// Stylesheets requested per document (see [`MAX_STYLESHEETS`]).
     sheet_counts: HashMap<NodeId, usize>,
+    /// The `<style>` elements met by discovery.
+    styles: HashMap<NodeId, StyleState>,
+    /// The loads of their imports, by document and URL.
+    style_imports: HashMap<(NodeId, String), u64>,
+    /// Those that loaded, with their own imports.
+    built_imports: RefCell<HashMap<u64, Arc<Stylesheet>>>,
+    /// `<style>` elements the parser may still be adding text to: they
+    /// wait for the next discovery.
+    styles_open: bool,
     /// Images requested per document (see [`MAX_IMAGES`]).
     image_counts: HashMap<NodeId, usize>,
     /// The documents whose subresources were discovered last time (the
@@ -428,18 +485,19 @@ fn discovery_changes(dom: &Dom, since: (u64, usize)) -> bool {
     }
     let read = |n: NodeId| {
         dom.element(n).is_some_and(|e| {
-            e.namespace == Some(Namespace::Html)
+            (e.namespace == Some(Namespace::Html)
                 && matches!(
                     &*e.local_name,
                     "title" | "base" | "link" | "style" | "img" | "picture" | "source" | "video"
-                )
+                ))
+                || is_style(dom, n)
         })
     };
-    let in_title = |n: NodeId| {
-        dom.parent(n)
-            .is_some_and(|p| dom.is_html_element(p, "title"))
-    };
-    let subtree_read = |n: NodeId| !dom.contains(n) || read(n) || dom.descendants(n).any(read);
+    // (Elements whose text is read.)
+    let texts = |p: NodeId| dom.is_html_element(p, "title") || is_style(dom, p);
+    let in_title = |n: NodeId| dom.parent(n).is_some_and(texts);
+    let subtree_read =
+        |n: NodeId| !dom.contains(n) || read(n) || with_shadow_trees(dom, n).any(read);
     changes.iter().any(|&(v, c)| match c {
         // (Discovery does not read `style` attributes: a script animating
         // images' styles discovers nothing.)
@@ -449,10 +507,24 @@ fn discovery_changes(dom: &Dom, since: (u64, usize)) -> bool {
         }
         DomChange::Inserted(n) => subtree_read(n) || (dom.contains(n) && in_title(n)),
         DomChange::Removed { node, parent, .. } => {
-            subtree_read(node) || (dom.contains(parent) && dom.is_html_element(parent, "title"))
+            subtree_read(node) || (dom.contains(parent) && texts(parent))
         }
-        DomChange::Children(p) => !dom.contains(p) || dom.is_html_element(p, "title"),
+        DomChange::Children(p) => !dom.contains(p) || texts(p),
     })
+}
+
+/// Whether `n` is an HTML or SVG `style` element.
+fn is_style(dom: &Dom, n: NodeId) -> bool {
+    dom.element(n).is_some_and(|e| {
+        matches!(e.namespace, Some(Namespace::Html | Namespace::Svg)) && &*e.local_name == "style"
+    })
+}
+
+/// Whether the parser may still be adding text to `n`: nothing follows it.
+fn is_last_in_document(dom: &Dom, n: NodeId) -> bool {
+    std::iter::once(n)
+        .chain(dom.ancestors(n))
+        .all(|a| dom.next_sibling(a).is_none())
 }
 
 fn is_html(dom: &Dom, n: NodeId, name: &str) -> bool {
@@ -574,6 +646,10 @@ impl Document {
             ratio_only: HashMap::new(),
             css: crate::css_images::CssImageLoader::default(),
             sheet_counts: HashMap::new(),
+            styles: HashMap::new(),
+            style_imports: HashMap::new(),
+            built_imports: RefCell::default(),
+            styles_open: false,
             image_counts: HashMap::new(),
             discovered_docs: Vec::new(),
             pending: HashSet::new(),
@@ -1953,7 +2029,7 @@ impl Document {
             return true;
         };
         let dom = &*dom;
-        if discovery_changes(dom, since) {
+        if self.styles_open || discovery_changes(dom, since) {
             return true;
         }
         // Frame documents that came or went.
@@ -1982,6 +2058,17 @@ impl Document {
                 cors: rustomium_script::CorsSetting,
                 integrity: String,
             },
+            Style {
+                node: NodeId,
+                doc: NodeId,
+                /// Of its text.
+                text: u64,
+                /// Whether its `media` matches.
+                blocking: bool,
+                /// As written, resolved in a frame document, and whether
+                /// the rule's media queries match.
+                imports: Vec<(Arc<str>, Option<String>, bool)>,
+            },
             Image {
                 node: NodeId,
                 doc: NodeId,
@@ -2001,6 +2088,9 @@ impl Document {
         let mut lazy_now = Vec::new();
         let scripted = matches!(self.tree, Tree::Scripted(_));
         let mut style_elements = 0;
+        let mut styles_met = HashSet::new();
+        let mut styles_open = false;
+        let parsed = self.parse_done();
         let mut icon_links = Vec::new();
         // HTML `img` elements met walking the documents.
         let mut images = 0;
@@ -2038,20 +2128,74 @@ impl Document {
             }
             let nodes = std::iter::once(document)
                 .chain(frame_docs.iter().copied().filter(|&d| dom.contains(d)))
-                .flat_map(|d| dom.descendants(d));
+                .flat_map(|d| with_shadow_trees(dom, d));
             for n in nodes {
                 let Some(e) = dom.element(n) else { continue };
+                if is_style(dom, n) {
+                    style_elements += 1;
+                    if !parsed && dom.node_document(n) == document && is_last_in_document(dom, n) {
+                        styles_open = true;
+                        styles_met.insert(n);
+                        continue;
+                    }
+                    let mut engine = self.engine.borrow_mut();
+                    let Some(urls) = engine.stylist.style_import_urls(dom, n) else {
+                        continue;
+                    };
+                    styles_met.insert(n);
+                    let text = {
+                        use std::hash::{Hash, Hasher};
+                        let mut h = std::collections::hash_map::DefaultHasher::new();
+                        for c in dom.children(n) {
+                            dom.character_data(c).hash(&mut h);
+                        }
+                        h.finish()
+                    };
+                    let known = self.styles.get(&n).is_some_and(|s| {
+                        s.text == text
+                            && s.imports.len() == urls.len()
+                            && s.imports.iter().zip(&urls).all(|(a, b)| a.0 == b.0)
+                    });
+                    if known {
+                        continue;
+                    }
+                    let in_frame = dom.node_document(n) != document;
+                    found.push(Found::Style {
+                        node: n,
+                        doc: dom.node_document(n),
+                        text,
+                        blocking: e
+                            .attribute("media")
+                            .is_none_or(|m| MediaQueryList::parse_str(m).evaluate(&media)),
+                        imports: urls
+                            .into_iter()
+                            .map(|(url, queries)| {
+                                let resolved = in_frame
+                                    .then(|| {
+                                        self.resolve_in_frame(dom, n, url.trim(), &mut frame_urls)
+                                    })
+                                    .flatten();
+                                (url, resolved, queries.evaluate(&media))
+                            })
+                            .collect(),
+                    });
+                    continue;
+                }
                 if e.namespace != Some(Namespace::Html) {
                     continue;
                 }
-                if title.is_none() && &*e.local_name == "title" && dom.node_document(n) == document
+                if title.is_none()
+                    && &*e.local_name == "title"
+                    && dom.node_document(n) == document
+                    && dom.containing_shadow_root(n).is_none()
                 {
                     title = Some(collapse_whitespace(&text_of_children(dom, n)));
                 }
                 let previous = self.seen.get(&n);
                 match &*e.local_name {
-                    "style" => style_elements += 1,
-                    "base" if dom.node_document(n) != document => {}
+                    "base"
+                        if dom.node_document(n) != document
+                            || dom.containing_shadow_root(n).is_some() => {}
                     "base" => {
                         if previous.is_none()
                             && let Some(href) = e.attribute("href")
@@ -2239,6 +2383,8 @@ impl Document {
         }
         self.lazy_pending.extend(lazy_now);
         self.style_elements = style_elements;
+        self.styles_open = styles_open;
+        self.forget_styles(&styles_met);
         self.icon_links = icon_links;
         if let Some(t) = title {
             self.title = t;
@@ -2290,6 +2436,7 @@ impl Document {
                         image_events.push((node, "error"));
                         continue;
                     };
+                    let href = url.href();
                     let origin = self
                         .with_page(|p| rustomium_bindings::frames::document_origin(p.env(), doc));
                     let request = match origin {
@@ -2312,21 +2459,18 @@ impl Document {
                             owner: node,
                             doc,
                             root: key,
+                            parent: None,
+                            inline: false,
+                            url: href,
+                            blocks,
                             depth: 0,
                             sheet: None,
                             children: Vec::new(),
                         }),
                     );
                     self.pending.insert(key);
-                    if blocking && !self.first_paint_done {
-                        self.blocking.insert(key);
-                    }
-                    if blocking && Some(doc) != top && !self.frames_rendered.contains(&doc) {
-                        self.frame_blocking
-                            .entry(doc)
-                            .or_insert_with(|| (HashSet::new(), Instant::now()))
-                            .0
-                            .insert(key);
+                    if blocking {
+                        self.block_rendering(key, doc, top);
                     }
                     requests.push(ResourceRequest {
                         key,
@@ -2334,6 +2478,70 @@ impl Document {
                         kind: ResourceKind::Stylesheet(self.encoding),
                         integrity,
                     });
+                }
+                Found::Style {
+                    node,
+                    doc,
+                    text,
+                    blocking,
+                    imports,
+                } => {
+                    let changed = self.styles.get(&node).is_none_or(|s| s.text != text);
+                    let waited = self.styles.get(&node).is_some_and(|s| s.waiting);
+                    let in_head = self.with_page(|p| {
+                        let dom = p.env().dom.borrow();
+                        rustomium_bindings::loadtiming::sheet_blocks_rendering(p.env(), &dom, node)
+                    });
+                    let mut keys = Vec::with_capacity(imports.len());
+                    for (written, resolved, matches) in imports {
+                        let url = self
+                            .base
+                            .join(resolved.as_deref().unwrap_or(written.trim()));
+                        let key = url.ok().and_then(|url| {
+                            // (Loaded for another element, or before a
+                            // change of this one.)
+                            let at = (doc, url.href());
+                            if let Some(&key) = self.style_imports.get(&at)
+                                && self.resources.contains_key(&key)
+                                && !self.failed_sheets.contains(&key)
+                            {
+                                return Some(key);
+                            }
+                            let import = Import {
+                                owner: node,
+                                doc,
+                                url,
+                                parent: None,
+                                blocks: blocking && matches && in_head == Some(true),
+                            };
+                            let request = self.import_request(import)?;
+                            let key = request.key;
+                            self.style_imports.insert(at, key);
+                            if blocking && matches {
+                                self.block_rendering(key, doc, top);
+                            }
+                            requests.push(request);
+                            Some(key)
+                        });
+                        keys.push((written, key));
+                    }
+                    let attach = !keys.is_empty()
+                        || self
+                            .styles
+                            .get(&node)
+                            .is_some_and(|s| !s.imports.is_empty());
+                    self.styles.insert(
+                        node,
+                        StyleState {
+                            text,
+                            imports: keys,
+                            waiting: changed || waited,
+                        },
+                    );
+                    if attach {
+                        self.attach_style_imports(node);
+                    }
+                    image_events.extend(self.style_event(node));
                 }
                 Found::Image {
                     node,
@@ -2431,6 +2639,170 @@ impl Document {
         }
         self.fire_image_events(image_events);
         requests
+    }
+
+    /// The first paint, or that of the frame document `doc`, waits for the
+    /// stylesheet `key` (`top`: the page's document).
+    fn block_rendering(&mut self, key: u64, doc: NodeId, top: Option<NodeId>) {
+        if !self.first_paint_done {
+            self.blocking.insert(key);
+        }
+        if Some(doc) != top && !self.frames_rendered.contains(&doc) {
+            self.frame_blocking
+                .entry(doc)
+                .or_insert_with(|| (HashSet::new(), Instant::now()))
+                .0
+                .insert(key);
+        }
+    }
+
+    /// Starts loading an `@import`; `None` when it may not.
+    fn import_request(&mut self, import: Import) -> Option<ResourceRequest> {
+        let Import {
+            owner,
+            doc,
+            mut url,
+            parent,
+            blocks,
+        } = import;
+        if self.sheet_counts.get(&doc).copied().unwrap_or(0) >= MAX_STYLESHEETS {
+            return None;
+        }
+        let no_cors = rustomium_script::CorsSetting::NoCors;
+        let guard = self
+            .check_policy(doc, None, Effective::StyleSrcElem, "", &mut url)
+            .ok()?;
+        if self.style_blocked(doc, &url, no_cors, "") {
+            return None;
+        }
+        let mut request = self.request_for(&url, Destination::Style)?;
+        // The referrer is the sheet with the rule, or the element's
+        // document.
+        let from = match &parent {
+            Some((_, base)) => Some(base.clone()),
+            None => self.dom().and_then(|(dom, _)| {
+                let data = dom.document_data(doc)?;
+                Url::parse(data.url.as_deref()?).ok()
+            }),
+        };
+        if let Some(from) = from.filter(|u| matches!(u.scheme(), "http" | "https")) {
+            request.referrer = referrer_of(&from, &url);
+        }
+        let origin = self.with_page(|p| rustomium_bindings::frames::document_origin(p.env(), doc));
+        if let Some(origin) = origin {
+            request = from_origin(request, &origin, no_cors);
+        }
+        let key = self.key();
+        *self.sheet_counts.entry(doc).or_default() += 1;
+        let (parent, root, depth, inline) = match parent {
+            Some((parent, _)) => match self.resources.get(&parent) {
+                Some(Resource::Sheet(e)) => (Some(parent), e.root, e.depth + 1, e.inline),
+                _ => return None,
+            },
+            None => (None, key, 1, true),
+        };
+        self.resources.insert(
+            key,
+            Resource::Sheet(SheetEntry {
+                owner,
+                doc,
+                root,
+                parent,
+                inline,
+                url: url.href(),
+                blocks,
+                depth,
+                sheet: None,
+                children: Vec::new(),
+            }),
+        );
+        self.pending.insert(key);
+        self.timed.insert(key, (doc, "css", blocks));
+        Some(ResourceRequest {
+            key,
+            request: request.with_csp(guard),
+            kind: ResourceKind::Stylesheet(self.encoding),
+            integrity: String::new(),
+        })
+    }
+
+    /// Whether `url` is the sheet `key` or one that imports it.
+    fn imports_itself(&self, key: u64, url: &str) -> bool {
+        let mut at = Some(key);
+        while let Some(Resource::Sheet(e)) = at.and_then(|k| self.resources.get(&k)) {
+            let sheet = e.sheet.as_ref().and_then(|s| s.base_url.as_deref());
+            if e.url == url || sheet == Some(url) {
+                return true;
+            }
+            at = e.parent;
+        }
+        false
+    }
+
+    /// Gives the stylist the loaded imports of the `<style>` element `node`.
+    fn attach_style_imports(&mut self, node: NodeId) {
+        let Some(state) = self.styles.get(&node) else {
+            return;
+        };
+        let loaded = state
+            .imports
+            .iter()
+            .filter_map(|(url, key)| Some((url.clone(), self.built_import((*key)?)?)))
+            .collect();
+        let mut engine = self.engine.borrow_mut();
+        engine.stylist.set_style_imports(node, loaded);
+        engine.invalidate_rules();
+        self.dirty = true;
+    }
+
+    /// The import `key` of `<style>` elements, with its own: the same one
+    /// for each.
+    fn built_import(&self, key: u64) -> Option<Arc<Stylesheet>> {
+        if let Some(sheet) = self.built_imports.borrow().get(&key) {
+            return Some(sheet.clone());
+        }
+        let sheet = self.build_sheet(key, 0)?;
+        self.built_imports.borrow_mut().insert(key, sheet.clone());
+        Some(sheet)
+    }
+
+    /// The event the `<style>` element `node` waits for, once it and its
+    /// imports are done (HTML "update a style block").
+    fn style_event(&mut self, node: NodeId) -> Option<(NodeId, &'static str)> {
+        let state = self.styles.get(&node).filter(|s| s.waiting)?;
+        let mut failed = false;
+        for (_, key) in &state.imports {
+            match key {
+                Some(key) if !self.sheet_tree_done(*key, 0) => return None,
+                Some(key) => failed |= self.sheet_tree_failed(*key),
+                None => failed = true,
+            }
+        }
+        self.styles.get_mut(&node)?.waiting = false;
+        Some((node, if failed { "error" } else { "load" }))
+    }
+
+    /// Whether the sheet `key` or one of its imports failed to load.
+    fn sheet_tree_failed(&self, key: u64) -> bool {
+        self.failed_sheets.contains(&key)
+            || matches!(self.resources.get(&key), Some(Resource::Sheet(e))
+                if e.children.iter().any(|&(_, c)| self.sheet_tree_failed(c)))
+    }
+
+    /// Forgets the `<style>` elements that are not in `met`: they went
+    /// away (inserted again, they start over).
+    fn forget_styles(&mut self, met: &HashSet<NodeId>) {
+        if self.styles.len() <= met.len() && self.styles.keys().all(|n| met.contains(n)) {
+            return;
+        }
+        let mut engine = self.engine.borrow_mut();
+        self.styles.retain(|n, s| {
+            let keep = met.contains(n);
+            if !keep && !s.imports.is_empty() {
+                engine.stylist.set_style_imports(*n, Vec::new());
+            }
+            keep
+        });
     }
 
     /// Whether the policy forbids `url` as the base URL that the `base`
@@ -2603,15 +2975,7 @@ impl Document {
         let doc_origin = self.url.origin();
         if matches!(self.url.scheme(), "http" | "https") {
             request.origin = Some(doc_origin.ascii_serialization());
-            let downgrade = self.url.scheme() == "https" && url.scheme() == "http";
-            if url.origin() == doc_origin {
-                let mut r = self.url.without_fragment();
-                r.set_username("");
-                r.set_password("");
-                request.referrer = Some(r.href());
-            } else if !downgrade {
-                request.referrer = Some(format!("{}/", doc_origin.ascii_serialization()));
-            }
+            request.referrer = referrer_of(&self.url, url);
         }
         Some(request)
     }
@@ -2646,10 +3010,14 @@ impl Document {
         if !self.pending.remove(&key) {
             return Vec::new();
         }
-        self.blocking.remove(&key);
+        // (What it blocks waits for its imports too.)
+        let blocked = self.blocking.remove(&key);
+        let mut frame_blocked = Vec::new();
         if !self.frame_blocking.is_empty() {
-            for (keys, _) in self.frame_blocking.values_mut() {
-                keys.remove(&key);
+            for (&doc, (keys, since)) in &mut self.frame_blocking {
+                if keys.remove(&key) {
+                    frame_blocked.push((doc, *since));
+                }
             }
             let before = self.frame_blocking.len();
             self.frame_blocking.retain(|_, (keys, _)| !keys.is_empty());
@@ -2705,78 +3073,71 @@ impl Document {
                 }
                 self.sheets_loaded += 1;
                 let (root, depth, owner, doc) = (entry.root, entry.depth, entry.owner, entry.doc);
+                let (inline, blocks) = (entry.inline, entry.blocks);
                 let sheet = match parsed {
                     Some(sheet) => *sheet,
                     None => Stylesheet::parse(&text, Origin::Author, Some(&url)),
                 };
-                if key == root {
+                if key == root && !inline {
                     // What the `<link>`'s CSSOM shows (its own rules; the
                     // imports are rules of it).
                     self.with_page(|p| p.set_link_sheet_text(owner, Some(text.clone())));
                 }
                 let base = Url::parse(&url).unwrap_or_else(|_| self.url.clone());
+                let media = {
+                    let viewport = self.engine.borrow().viewport;
+                    self.media_context(viewport)
+                };
                 let mut children = Vec::new();
                 if depth < MAX_IMPORT_DEPTH {
                     for (index, import) in sheet.imports.iter().enumerate() {
-                        if !import.supports
-                            || import.url.trim().is_empty()
-                            || self.sheet_counts.get(&doc).copied().unwrap_or(0) >= MAX_STYLESHEETS
-                        {
+                        if !import.supports || import.url.trim().is_empty() {
                             continue;
                         }
-                        let Ok(mut u) = base.join(import.url.trim()) else {
+                        let Ok(u) = base.join(import.url.trim()) else {
                             continue;
                         };
-                        let Ok(guard) =
-                            self.check_policy(doc, None, Effective::StyleSrcElem, "", &mut u)
-                        else {
-                            continue;
-                        };
-                        if self.style_blocked(doc, &u, rustomium_script::CorsSetting::NoCors, "") {
+                        if u.href() == base.href() || self.imports_itself(key, &u.href()) {
                             continue;
                         }
-                        let Some(request) = self.request_for(&u, Destination::Style) else {
+                        let matches = import.media.evaluate(&media);
+                        let import = Import {
+                            owner,
+                            doc,
+                            url: u,
+                            parent: Some((key, base.clone())),
+                            blocks: blocks && matches,
+                        };
+                        let Some(request) = self.import_request(import) else {
                             continue;
                         };
-                        let request = request.with_csp(guard);
-                        let child = self.key();
-                        *self.sheet_counts.entry(doc).or_default() += 1;
-                        self.resources.insert(
-                            child,
-                            Resource::Sheet(SheetEntry {
-                                owner,
-                                doc,
-                                root,
-                                depth: depth + 1,
-                                sheet: None,
-                                children: Vec::new(),
-                            }),
-                        );
-                        self.pending.insert(child);
-                        let blocking = self.blocking.contains(&root);
-                        self.timed.insert(child, (doc, "css", blocking));
-                        if self.blocking.contains(&root) || (!self.first_paint_done && depth == 0) {
+                        let child = request.key;
+                        if matches && blocked {
                             self.blocking.insert(child);
                         }
-                        for (keys, _) in self.frame_blocking.values_mut() {
-                            if keys.contains(&root) {
-                                keys.insert(child);
+                        if matches {
+                            for &(doc, since) in &frame_blocked {
+                                self.frame_blocking
+                                    .entry(doc)
+                                    .or_insert_with(|| (HashSet::new(), since))
+                                    .0
+                                    .insert(child);
                             }
                         }
                         children.push((index, child));
-                        requests.push(ResourceRequest {
-                            key: child,
-                            request,
-                            kind: ResourceKind::Stylesheet(self.encoding),
-                            integrity: String::new(),
-                        });
+                        requests.push(request);
                     }
                 }
                 if let Some(Resource::Sheet(entry)) = self.resources.get_mut(&key) {
                     entry.sheet = Some(sheet);
                     entry.children = children;
                 }
-                if let Some(built) = self.build_sheet(root, 0) {
+                if inline {
+                    self.built_imports.borrow_mut().remove(&root);
+                    for node in self.styles_importing(root) {
+                        self.attach_style_imports(node);
+                    }
+                } else if let Some(built) = self.build_sheet(root, 0) {
                     let mut engine = self.engine.borrow_mut();
                     engine.stylist.set_external_stylesheet_parsed(owner, built);
                     engine.invalidate_rules();
@@ -2836,6 +3197,7 @@ impl Document {
                     self.failed_sheets.insert(key);
                     if root == key
                         && let Some(Resource::Sheet(e)) = self.resources.get(&key)
+                        && !e.inline
                     {
                         let owner = e.owner;
                         self.with_page(|p| p.set_link_sheet_text(owner, None));
@@ -2907,6 +3269,13 @@ impl Document {
         let Some(Resource::Sheet(entry)) = self.resources.get(&root) else {
             return;
         };
+        if entry.inline {
+            let nodes = self.styles_importing(root);
+            let events = nodes.into_iter().filter_map(|n| self.style_event(n));
+            let events = events.collect();
+            self.fire_image_events(events);
+            return;
+        }
         let owner = entry.owner;
         let event = if self.failed_sheets.contains(&root) {
             "error"
@@ -2916,6 +3285,15 @@ impl Document {
             return;
         };
         self.fire_image_events(vec![(owner, event)]);
+    }
+
+    /// The `<style>` elements that import the sheet `root`.
+    fn styles_importing(&self, root: u64) -> Vec<NodeId> {
+        self.styles
+            .iter()
+            .filter(|(_, s)| s.imports.iter().any(|&(_, k)| k == Some(root)))
+            .map(|(&n, _)| n)
+            .collect()
     }
 
     /// Whether the sheet `key` and its imports finished loading (failed
@@ -2979,6 +3357,10 @@ impl Document {
             let gone_keys: HashSet<u64> = images_gone.into_iter().collect();
             self.image_keys.retain(|_, k| !gone_keys.contains(k));
         }
+        self.style_imports.retain(|(d, _), _| !docs.contains(d));
+        self.built_imports
+            .borrow_mut()
+            .retain(|k, _| self.resources.contains_key(k));
         for d in docs {
             self.sheet_counts.remove(d);
             self.image_counts.remove(d);

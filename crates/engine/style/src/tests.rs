@@ -820,6 +820,51 @@ fn import_attachment_and_link_sheets() {
     assert_eq!(st.document_stylesheets(&dom, d).len(), 3);
 }
 
+/// The loaded imports of a `<style>` element apply by their URL, stay when
+/// its text changes, and are shared by elements with the same text.
+#[test]
+fn style_element_imports() {
+    let (mut dom, d) = doc(&format!(
+        "{STD}<style id=a>@import 'c.css'; @import 'd.css' print; p {{ width: 2px }}</style>\
+         <style id=b>@import 'c.css'; @import 'd.css' print; p {{ width: 2px }}</style>\
+         <style id=c>@import 'c.css'; @import 'd.css' print; p {{ width: 2px }}</style><p id=x></p>"
+    ));
+    let mut st = Stylist::new();
+    let [a, b, c, x] = ["a", "b", "c", "x"].map(|id| by_id(&dom, d, id));
+    let urls = st.style_import_urls(&dom, a).unwrap();
+    assert_eq!(
+        urls.iter().map(|u| &*u.0).collect::<Vec<_>>(),
+        ["c.css", "d.css"]
+    );
+    assert_eq!(st.style_import_urls(&dom, x), None);
+    let sheet = |css: &str| Arc::new(Stylesheet::parse(css, Origin::Author, None));
+    let imports = vec![
+        ("c.css".into(), sheet("p { height: 5px; width: 1px }")),
+        ("d.css".into(), sheet("p { height: 6px }")),
+    ];
+    st.set_style_imports(a, imports.clone());
+    st.set_style_imports(b, imports);
+    let size = |st: &mut Stylist, dom: &Dom| {
+        let styles = st.resolve(dom, d, &DEVICE);
+        let p = &styles.element_styles(x).unwrap().primary;
+        (p.width, p.height)
+    };
+    let px = |v| Size::LengthPercentage(LengthPercentage::px(v));
+    assert_eq!(size(&mut st, &dom), (px(2.0), px(5.0)));
+    let sheets = st.document_stylesheets(&dom, d);
+    assert!(Arc::ptr_eq(&sheets[0].sheet, &sheets[1].sheet));
+    assert_eq!(sheets[2].owner, c);
+    assert!(!Arc::ptr_eq(&sheets[0].sheet, &sheets[2].sheet));
+    // The rule moves in a new text: what loaded still applies.
+    st.set_style_imports(b, Vec::new());
+    let text = dom.first_child(a).unwrap();
+    let css = "@import 'n.css'; @import 'c.css'; p { width: 3px }";
+    dom.replace_data(text, 0, u32::MAX, css).unwrap();
+    assert_eq!(size(&mut st, &dom).1, px(5.0));
+    st.set_style_imports(a, Vec::new());
+    assert_eq!(size(&mut st, &dom).1, Size::Auto);
+}
+
 // ----- values -----
 
 #[test]

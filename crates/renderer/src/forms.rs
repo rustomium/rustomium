@@ -259,7 +259,7 @@ fn measure_widget(
 }
 
 /// `root` and its descendants, those in shadow trees too.
-fn with_shadow_trees(dom: &Dom, root: NodeId) -> Box<dyn Iterator<Item = NodeId> + '_> {
+pub(crate) fn with_shadow_trees(dom: &Dom, root: NodeId) -> Box<dyn Iterator<Item = NodeId> + '_> {
     if dom.has_shadow_roots() {
         Box::new(dom.shadow_including_descendants(root).into_iter())
     } else {

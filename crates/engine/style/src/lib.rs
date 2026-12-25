@@ -68,5 +68,6 @@ mod tests;
 
 pub use dependencies::FocusReach;
 pub use stylist::{
-    ComputedStyles, DocumentStylesheet, QUIRKS_STYLESHEET, ResolveOptions, Stylist, UA_STYLESHEET,
+    ComputedStyles, DocumentStylesheet, QUIRKS_STYLESHEET, ResolveOptions, StyleImports, Stylist,
+    UA_STYLESHEET,
 };

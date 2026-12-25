@@ -1803,7 +1803,7 @@ impl Engine {
                 child.parent_layout_generation = self.layout_generation;
                 child.parent_structure_generation = self.structure_generation;
                 child.parent_rules_generation = self.rules_generation;
-                copy_link_sheets(&mut self.stylist, &mut child.engine.stylist, dom, &docs);
+                copy_loaded_sheets(&self.stylist, &mut child.engine.stylist, dom, &docs);
                 child.engine.images.clone_from(&self.images);
                 child.engine.ratio_only.clone_from(&self.ratio_only);
                 child.engine.css_images.clone_from(&self.css_images);
@@ -1812,7 +1812,7 @@ impl Engine {
                 // A stylesheet of the parent's loads finished (the frame's
                 // own `<link>`s are among them): incremental restyle.
                 child.parent_rules_generation = self.rules_generation;
-                copy_link_sheets(&mut self.stylist, &mut child.engine.stylist, dom, &docs);
+                copy_loaded_sheets(&self.stylist, &mut child.engine.stylist, dom, &docs);
                 child.engine.invalidate_rules();
             }
             if child.parent_layout_generation != self.layout_generation {
@@ -3330,19 +3330,13 @@ fn nested_frame_documents(dom: &Dom, doc: NodeId, frames: &[(NodeId, NodeId)]) -
     out
 }
 
-/// Copies the `<link>` stylesheets of `docs` from `from` (the parent
+/// Copies the `<link>` stylesheets and the imports of the `<style>`
+/// elements of `docs`, in shadow trees too, from `from` (the parent
 /// engine's stylist) to `to` (a frame engine's).
-fn copy_link_sheets(from: &mut Stylist, to: &mut Stylist, dom: &Dom, docs: &[NodeId]) {
-    for &d in docs {
-        if !dom.contains(d) {
-            continue;
-        }
-        for ds in from.document_stylesheets(dom, d) {
-            if dom.is_html_element(ds.owner, "link") {
-                to.set_external_stylesheet_parsed(ds.owner, ds.sheet);
-            }
-        }
-    }
+fn copy_loaded_sheets(from: &Stylist, to: &mut Stylist, dom: &Dom, docs: &[NodeId]) {
+    to.copy_loaded_sheets(from, |owner| {
+        dom.contains(owner) && docs.contains(&dom.node_document(owner))
+    });
 }
 
 /// Whether an ancestor of `node` is a size container (its styles depend
