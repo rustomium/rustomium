@@ -966,7 +966,7 @@ fn run_test(v8_root: &Path, id: &str, jit: JitOpts) -> TestResult {
     } else {
         Vec::new()
     };
-    let unhandled = unhandled.into_iter().next().map(|(_, reason)| {
+    let unhandled = unhandled.into_iter().next().map(|(_, reason, _)| {
         let err = rt.describe_throw(oxide_js::vm::Throw::Value(reason));
         format!("unhandled promise rejection: {err}")
     });

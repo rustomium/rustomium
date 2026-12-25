@@ -1662,6 +1662,7 @@ fn n_import_script(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     let origin = realm_origin(vm);
     let muted = response.url.starts_with("http")
         && crate::frames::origin_of_url(&response.url, None) != origin;
+    crate::rejections::set_muted(&env(vm), &response.url, muted);
     let saved = std::mem::replace(&mut vm.script_path, response.url.clone());
     let realm = vm.realm;
     let r = vm.eval_script_in(&response.body, realm);

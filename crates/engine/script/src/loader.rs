@@ -1989,13 +1989,8 @@ fn execute_module(
     };
     match result {
         Ok(promise) => {
+            rustomium_bindings::rejections::report_evaluation(vm, &promise);
             microtask_checkpoint(vm, s)?;
-            if let Value::Object(p) = promise
-                && let oxide_js::vm::object::ObjectKind::Promise(d) = &vm.obj_for_kind(p).kind
-                && let oxide_js::vm::object::PromiseState::Rejected(e) = d.state.clone()
-            {
-                events::report_exception(vm, Throw::Value(e))?;
-            }
             Ok(true)
         }
         Err(Throw::Halt(h)) => Err(Throw::Halt(h)),
@@ -2032,11 +2027,30 @@ fn run_pending(
     }
     match p.source {
         Some(src) => {
+            mute_errors(s, p.element, &p.url);
             execute_script(vm, s, p.element, &src, &p.url, insertion_point)?;
             fire_element_event(vm, p.element, "load")
         }
         None => fire_element_event(vm, p.element, "error"),
     }
+}
+
+/// Notes whether the errors of the external classic script `el` at `url`
+/// are muted.
+/// <https://html.spec.whatwg.org/#muted-errors>
+fn mute_errors(s: &Rc<Shared>, el: NodeId, url: &str) {
+    let (cors, doc) = {
+        let dom = s.env.dom.borrow();
+        (
+            crate::CorsSetting::from_attribute(dom.get_attribute(el, "crossorigin")),
+            dom.node_document(el),
+        )
+    };
+    let muted = cors == crate::CorsSetting::NoCors
+        && url.starts_with("http")
+        && rustomium_bindings::frames::origin_of_url(url, None)
+            != rustomium_bindings::frames::document_origin(&s.env, doc);
+    rustomium_bindings::rejections::set_muted(&s.env, url, muted);
 }
 
 /// Executes a classic script for `el`.
@@ -2130,7 +2144,7 @@ pub(crate) fn microtask_checkpoint(vm: &mut Vm, _s: &Rc<Shared>) -> JsResult<()>
     loop {
         match vm.run_jobs() {
             Ok(()) => {
-                events::report_unhandled_rejections(vm);
+                rustomium_bindings::rejections::notify(vm);
                 return Ok(());
             }
             Err(Throw::Halt(h)) => return Err(Throw::Halt(h)),

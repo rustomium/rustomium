@@ -65,6 +65,7 @@ pub mod observers;
 pub mod oopif;
 pub mod pip;
 pub mod policies;
+pub mod rejections;
 pub mod reporting;
 pub mod rt;
 pub mod scheduler;
@@ -190,9 +191,7 @@ fn install_with(
     vm.code_generation_hook = Some(csp::code_generation);
     vm.code_like_hook = Some(trusted_types::code_like);
     vm.gc_hooks = Some(Box::new(rt::gc::DomGc::new(&env)));
-    // Unhandled rejections are reported after microtask checkpoints
-    // (`dom::events::report_unhandled_rejections`).
-    vm.track_rejections = true;
+    rejections::install(vm);
     let realm = vm.realm;
     let global = setup(vm, realm);
     env.global.set(Some(global));

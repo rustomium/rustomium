@@ -1,11 +1,21 @@
 //! Promise abstract operations ([§27.2.1](https://tc39.es/ecma262/#sec-promise-abstract-operations)).
 
-use crate::object::{JsObject, ObjectKind, PromiseData, PromiseState, Reaction, tags};
+use crate::object::{JsObject, ObjectKind, PromiseData, PromiseState, Reaction, RealmId, tags};
 use crate::value::{ObjRef, PropertyKey, Value};
 use crate::vm::{Job, JsResult, Throw, Vm};
 
 /// A PromiseCapability record: (promise, resolve, reject).
 pub type Capability = (Value, Value, Value);
+
+/// What a host is told about a rejected promise
+/// ([HostPromiseRejectionTracker](https://tc39.es/ecma262/#sec-host-promise-rejection-tracker)).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RejectionOperation {
+    /// It was rejected and has no handler.
+    Reject,
+    /// It got its first handler after it was rejected.
+    Handle,
+}
 
 fn resolve_fn(vm: &mut Vm, ctx: &crate::object::CallCtx<'_>) -> JsResult<Value> {
     let slots = vm.native_slots(ctx.callee).to_vec();
@@ -76,6 +86,7 @@ impl Vm {
                 state: PromiseState::Pending,
                 reactions: Vec::new(),
                 handled: false,
+                reported: false,
             })),
         ))
     }
@@ -182,7 +193,12 @@ impl Vm {
             && matches!(&self.obj_for_kind(p).kind, ObjectKind::Promise(d) if !d.handled)
         {
             // HostPromiseRejectionTracker(promise, "reject").
-            self.unhandled_rejections.push(Value::Object(p));
+            let track = self
+                .rejection_hook
+                .is_none_or(|hook| hook(self, p, RejectionOperation::Reject));
+            if track {
+                self.note_unhandled_rejection(p);
+            }
         }
         let arg = match state {
             PromiseState::Fulfilled(v) | PromiseState::Rejected(v) => v,
@@ -250,33 +266,97 @@ impl Vm {
                 argument: v,
             }),
         }
-        let was_handled = match &mut self.obj_mut(p).kind {
-            ObjectKind::Promise(d) => std::mem::replace(&mut d.handled, true),
-            _ => true,
+        self.mark_promise_handled(p);
+    }
+
+    /// Sets `[[PromiseIsHandled]]` of `p`.
+    pub fn mark_promise_handled(&mut self, p: ObjRef) {
+        let (was_handled, reported) = match &mut self.obj_mut(p).kind {
+            ObjectKind::Promise(d) => (
+                std::mem::replace(&mut d.handled, true),
+                std::mem::take(&mut d.reported),
+            ),
+            _ => return,
         };
-        if !was_handled && self.track_rejections {
-            // HostPromiseRejectionTracker(promise, "handle").
-            self.unhandled_rejections
-                .retain(|v| v.as_object() != Some(p));
+        if was_handled {
+            return;
+        }
+        // HostPromiseRejectionTracker(promise, "handle"). (One that waits
+        // to be reported is left out then: only the last is dropped here,
+        // which `Promise.reject(…).catch(…)` and `await` add and take.)
+        if reported {
+            if let Some(hook) = self.rejection_hook {
+                hook(self, p, RejectionOperation::Handle);
+            }
+        } else if matches!(self.unhandled_rejections.last(), Some((v, _)) if v.as_object() == Some(p))
+        {
+            self.unhandled_rejections.pop();
+        }
+    }
+
+    fn note_unhandled_rejection(&mut self, p: ObjRef) {
+        // (Those handled since go before the list grows: a long run of
+        // microtasks does not keep them alive.)
+        if self.unhandled_rejections.len() == self.unhandled_rejections.capacity() {
+            let mut list = std::mem::take(&mut self.unhandled_rejections);
+            list.retain(|(v, _)| {
+                v.as_object()
+                    .is_some_and(|p| self.unhandled_rejection(p).is_some())
+            });
+            // (Room for as many again: looking through them is paid for.)
+            list.reserve(list.len().max(16));
+            self.unhandled_rejections = list;
+        }
+        self.unhandled_rejections
+            .push((Value::Object(p), self.realm));
+    }
+
+    /// The reason `p` was rejected with, if it was.
+    pub fn rejection_reason(&self, p: ObjRef) -> Option<Value> {
+        match &self.try_obj(p)?.kind {
+            ObjectKind::Promise(d) => match &d.state {
+                PromiseState::Rejected(r) => Some(r.clone()),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// The reason `p` was rejected with, if it was and has no handler.
+    pub fn unhandled_rejection(&self, p: ObjRef) -> Option<Value> {
+        let handled = matches!(&self.try_obj(p)?.kind, ObjectKind::Promise(d) if d.handled);
+        if handled {
+            None
+        } else {
+            self.rejection_reason(p)
+        }
+    }
+
+    /// Notes that the host reported `p` as rejected without a handler:
+    /// [`Vm::rejection_hook`] is told if it gets one. (The promise knows
+    /// it: nothing keeps it alive for that.)
+    pub fn mark_rejection_reported(&mut self, p: ObjRef) {
+        if let ObjectKind::Promise(d) = &mut self.obj_mut(p).kind
+            && !d.handled
+        {
+            d.reported = true;
         }
     }
 
     /// Takes the promises rejected without a handler since the last call
     /// that still have none (with [`Vm::track_rejections`] on), with their
-    /// rejection reasons: HTML's "about-to-be-notified rejected promises
-    /// list", reported by the host after a microtask checkpoint.
-    pub fn take_unhandled_rejections(&mut self) -> Vec<(ObjRef, Value)> {
+    /// rejection reasons and the realms that were running: HTML's
+    /// "about-to-be-notified rejected promises list", reported by the host
+    /// after a microtask checkpoint.
+    pub fn take_unhandled_rejections(&mut self) -> Vec<(ObjRef, Value, RealmId)> {
+        if self.unhandled_rejections.is_empty() {
+            return Vec::new();
+        }
         std::mem::take(&mut self.unhandled_rejections)
             .into_iter()
-            .filter_map(|v| {
+            .filter_map(|(v, realm)| {
                 let p = v.as_object()?;
-                match &self.try_obj(p)?.kind {
-                    ObjectKind::Promise(d) if !d.handled => match &d.state {
-                        PromiseState::Rejected(r) => Some((p, r.clone())),
-                        _ => None,
-                    },
-                    _ => None,
-                }
+                Some((p, self.unhandled_rejection(p)?, realm))
             })
             .collect()
     }

@@ -235,6 +235,9 @@ pub struct LoopState {
     /// The `<link>` and `<style>` elements that scripts inserted: they do
     /// not block rendering unless they ask to.
     pub scripted_sheets: std::collections::HashSet<NodeId>,
+    /// The classic scripts of other origins loaded without CORS (see
+    /// [`crate::rejections::set_muted`]).
+    pub muted_scripts: std::collections::HashSet<String>,
     /// A frame is being navigated by the attributes of its element: the
     /// document around it gets a Resource Timing entry.
     pub frame_attributes: bool,

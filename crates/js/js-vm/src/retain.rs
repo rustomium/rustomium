@@ -299,7 +299,7 @@ impl Vm {
             }
         });
         w.root("unhandled rejections", |t| {
-            for v in vm.unhandled_rejections.iter() {
+            for (v, _) in vm.unhandled_rejections.iter() {
                 trace_value(v, t);
             }
         });

@@ -420,15 +420,9 @@ fn run_module(
     };
     match linked.and_then(|m| vm.evaluate_module(m)) {
         Ok(promise) => {
-            vm.root(&promise);
+            rustomium_bindings::rejections::report_evaluation(vm, &promise);
             if let Err(t) = vm.run_jobs() {
                 events::report_exception(vm, t)?;
-            }
-            if let Value::Object(p) = promise
-                && let oxide_js::vm::object::ObjectKind::Promise(d) = &vm.obj_for_kind(p).kind
-                && let oxide_js::vm::object::PromiseState::Rejected(e) = d.state.clone()
-            {
-                events::report_exception(vm, Throw::Value(e))?;
             }
         }
         Err(Throw::Halt(h)) => return Err(Throw::Halt(h)),

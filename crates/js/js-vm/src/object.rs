@@ -392,6 +392,9 @@ pub struct PromiseData {
     pub reactions: Vec<Reaction>,
     /// `[[PromiseIsHandled]]`.
     pub handled: bool,
+    /// The host reported that it was rejected without a handler (see
+    /// [`crate::vm::Vm::mark_rejection_reported`]).
+    pub reported: bool,
 }
 
 /// Proxy internal slots (`None` after revocation).

@@ -1421,26 +1421,6 @@ pub(crate) fn report_error_message(vm: &mut Vm, message: &str) -> JsResult<()> {
     Ok(())
 }
 
-/// Reports the promises rejected without a handler since the last call as
-/// console errors (`Uncaught (in promise) …`, HTML "notify about rejected
-/// promises"; the `unhandledrejection` event is not implemented). Call
-/// after a microtask checkpoint.
-pub fn report_unhandled_rejections(vm: &mut Vm) {
-    for (_, reason) in vm.take_unhandled_rejections() {
-        vm.root(&reason);
-        let message = describe(vm, &reason);
-        let frames = vm.thrown_value_frames(&reason);
-        crate::inspector::exception_thrown(vm, &reason, "Uncaught (in promise)");
-        crate::inspector::in_console_call(vm, || {
-            crate::dom::window::console_message(
-                vm,
-                "error",
-                &format!("Uncaught (in promise) {message}{frames}"),
-            );
-        });
-    }
-}
-
 /// Script URL, line and column where thrown value `v` was created (error
 /// objects) or thrown.
 pub(crate) fn top_frame_location(vm: &Vm, v: &Value) -> (String, u32, u32) {

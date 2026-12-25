@@ -3816,6 +3816,9 @@
         doc, update, phase: 'pending-capture',
         types: new ViewTransitionTypeSet(TOKEN, types),
         done: settle(), ready: settle(), finished: settle(),
+        // Settles like `done`: `finished` follows it, which must not count
+        // as a handler of the page's promise (`unhandledrejection`).
+        updated: settle(),
       };
       hidden.set(this, st);
     }
@@ -3864,10 +3867,12 @@
     p.then(() => {
       vtClearTimeout(timer);
       st.done.resolve();
+      st.updated.resolve();
       activate(t);
     }, (reason) => {
       vtClearTimeout(timer);
       st.done.reject(reason);
+      st.updated.reject(reason);
       if (st.phase === 'done') return;
       skipTransition(t, reason);
     });
@@ -3886,7 +3891,7 @@
     if (activeTransitions.get(st.doc) === t) activeTransitions.delete(st.doc);
     st.phase = 'done';
     st.ready.reject(reason);
-    st.finished.resolve(st.done.promise.then(() => undefined));
+    st.finished.resolve(st.updated.promise.then(() => undefined));
   }
   function startViewTransition(options = undefined) {
     const doc = this;

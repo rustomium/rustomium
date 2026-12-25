@@ -242,6 +242,15 @@ impl Vm {
         }
     }
 
+    /// The path of the script or module whose code is running, not counting
+    /// built-in scripts (see [`Vm::script_location`]), if any.
+    pub fn running_script_path(&self) -> Option<Rc<str>> {
+        self.frames_top_down()
+            .filter_map(|fr| fr.script_or_module)
+            .find(|&sm| !self.is_builtin_script(sm))
+            .map(|sm| self.script_or_module_path(sm))
+    }
+
     /// Whether a built-in script (see [`Vm::script_location`]) called the
     /// native function that is running, or no script at all did.
     pub fn called_by_builtin(&self) -> bool {

@@ -12,6 +12,7 @@ use crate::compact::ObjView;
 use crate::heap::{Cell, DeclEnv, Env, EnvKind, trace_active_frame, trace_raw, trace_value};
 use crate::interp::ActiveFrame;
 use crate::object::{CallCtx, JsObject, NativeData, NativeFn, ObjectKind, Reaction, RealmId};
+use crate::promise::RejectionOperation;
 use crate::realm::{Intrinsics, Realm, WellKnownSymbols};
 use crate::shape::{ShapeId, Shapes, Slot, attrs};
 use crate::value::{EnvRef, JsStr, ObjRef, PropertyKey, RawValue, Symbol, Value};
@@ -650,8 +651,13 @@ pub struct Vm {
     /// Whether promises rejected without a handler are recorded (see
     /// [`Vm::take_unhandled_rejections`]). Off by default.
     pub track_rejections: bool,
-    /// Rejected promises without a handler, not yet taken by the host.
-    pub(crate) unhandled_rejections: Vec<Value>,
+    /// Rejected promises without a handler, not yet taken by the host, with
+    /// the realm that was running.
+    pub(crate) unhandled_rejections: Vec<(Value, RealmId)>,
+    /// Asked, with [`Vm::track_rejections`] on, whether to record a promise
+    /// that is rejected without a handler, and told of a promise reported
+    /// to be so ([`Vm::mark_rejection_reported`]) that gets one.
+    pub rejection_hook: Option<fn(&mut Vm, ObjRef, RejectionOperation) -> bool>,
     /// `OXJS_GC_RETAIN`: the detached realms whose retaining path was
     /// printed (see [`crate::retain`]).
     pub(crate) retain_seen: Vec<RealmId>,
@@ -831,6 +837,7 @@ impl Vm {
             stack_private: Symbol::new_private(JsStr::from("stack")),
             track_rejections: false,
             unhandled_rejections: Vec::new(),
+            rejection_hook: None,
             retain_seen: Vec::new(),
             jit: None,
             jit_threshold: crate::jit::DEFAULT_THRESHOLD,
@@ -1743,7 +1750,7 @@ impl Vm {
             }
             for v in host_data
                 .values()
-                .chain(unhandled_rejections.iter())
+                .chain(unhandled_rejections.iter().map(|(p, _)| p))
                 .chain(kept_objects.iter())
             {
                 trace_value(v, t);
