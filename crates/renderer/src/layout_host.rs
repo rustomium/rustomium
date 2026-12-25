@@ -288,6 +288,15 @@ impl ViewHost for LayoutHost {
             .geometry(dom, document, node, query)
     }
 
+    fn svg_geometry(
+        &self,
+        dom: &Dom,
+        document: NodeId,
+        node: NodeId,
+    ) -> Option<rustomium_script::SvgGeometry> {
+        self.engine.borrow_mut().svg_geometry(dom, document, node)
+    }
+
     fn frames_changed(&self, frames: Vec<(NodeId, NodeId)>) {
         self.set_frames(frames);
     }

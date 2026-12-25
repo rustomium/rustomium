@@ -47,16 +47,8 @@ pub const WORKER_INTERFACES: &[&str] = &[
 ];
 
 /// Globals of the compatibility prelude a worker keeps (`Blob`, `File`,
-/// `FileReader`, geometry); their first use loads it.
-pub const COMPAT_GLOBALS: &[&str] = &[
-    "Blob",
-    "File",
-    "FileReader",
-    "DOMMatrix",
-    "DOMMatrixReadOnly",
-    "DOMPoint",
-    "DOMPointReadOnly",
-];
+/// `FileReader`); their first use loads it.
+pub const COMPAT_GLOBALS: &[&str] = &["Blob", "File", "FileReader"];
 
 /// Globals of the storage prelude in a worker (its first use loads it).
 pub const STORAGE_GLOBALS: &[&str] = &[
@@ -170,6 +162,7 @@ pub(crate) fn setup_worker_realm(vm: &mut Vm, realm: RealmId) -> ObjRef {
     crate::timeline::install_performance_prelude(vm, true);
     crate::locks::install_locks_prelude(vm);
     super::lazy::install(vm, super::lazy::Lazy::Compat);
+    super::lazy::install(vm, super::lazy::Lazy::Geometry);
     super::lazy::install(vm, super::lazy::Lazy::Storage);
     super::lazy::install(vm, super::lazy::Lazy::WorkerFs);
     super::lazy::install(vm, super::lazy::Lazy::Canvas);

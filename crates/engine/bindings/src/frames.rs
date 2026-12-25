@@ -66,6 +66,7 @@ pub(crate) fn setup_window_realm(vm: &mut Vm, realm: RealmId) -> ObjRef {
         rustomium_base::trace::span(rustomium_base::trace::Category::Js, "Install interfaces");
     crate::rt::install::install_all(vm, global, crate::generated::INTERFACES);
     crate::rt::install::install_all(vm, global, crate::dom::svg::INTERFACES);
+    crate::dom::svg::install_shared_members(vm);
     drop(span);
     let proto = crate::rt::interface_proto(vm, &crate::generated::WINDOW_SPEC);
     let mut hd = HostData::new(&crate::generated::WINDOW_CLASS);

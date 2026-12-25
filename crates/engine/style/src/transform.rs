@@ -493,6 +493,18 @@ pub(crate) fn copy_field(id: LonghandId, src: &ComputedValues, dst: &mut Compute
     true
 }
 
+/// Parses the text of a `transform` value (`none` or a transform list) and
+/// computes it with the initial values of what relative lengths refer to.
+pub fn parse_transform_text(text: &str) -> Option<Vec<TransformFunction>> {
+    let values = rustomium_css_parser::parse_component_values(text).output;
+    let mut input = Input::new(&values);
+    let list = parse_transform_list(&mut input)?;
+    let ctx = Context::default();
+    input
+        .is_exhausted()
+        .then(|| list.iter().map(|f| compute_function(f, &ctx)).collect())
+}
+
 // ------------------------------------------------------------------ serialization
 
 fn num(v: f32) -> String {

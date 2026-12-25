@@ -303,6 +303,15 @@ impl Parser<'_> {
                 self.string()?;
                 Node::Other
             }
+            // A point, rectangle, quad or matrix: its interface's name and
+            // its numbers.
+            0x26 => {
+                self.string()?;
+                for _ in 0..self.count(8)? {
+                    self.f64()?;
+                }
+                Node::Other
+            }
             // `FileList`: its files.
             0x23 => {
                 let n = self.count(1)?;

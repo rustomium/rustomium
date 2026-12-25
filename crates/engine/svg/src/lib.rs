@@ -47,6 +47,7 @@
 #![forbid(unsafe_code)]
 
 mod filter;
+mod geometry;
 mod image;
 mod paint;
 mod parse;
@@ -62,6 +63,7 @@ use rustomium_gfx::{DisplayList, Image};
 use rustomium_style::computed::StyleLookup;
 use rustomium_text::FontContext;
 
+pub use geometry::{CharGeometry, ElementGeometry, TextGeometry, element_geometry, outermost_svg};
 pub use image::{SvgImage, sniff};
 pub use path::parse_path;
 

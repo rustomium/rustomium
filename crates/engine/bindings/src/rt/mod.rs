@@ -434,6 +434,13 @@ pub fn replaceable_set(vm: &mut Vm, this: &Value, attr: &str, v: &Value) -> JsRe
 
 /// The host object behind `this` for event handler attributes.
 fn event_target_object(vm: &mut Vm, this: &Value, class: &'static HostClass) -> JsResult<ObjRef> {
+    // `SVGElement` and `MathMLElement` have the functions of `HTMLElement`
+    // (`dom::svg::copy_html_members`).
+    let class = if std::ptr::eq(class, &crate::generated::HTML_ELEMENT_CLASS) {
+        &crate::generated::ELEMENT_CLASS
+    } else {
+        class
+    };
     this_global(vm, this, class)
 }
 

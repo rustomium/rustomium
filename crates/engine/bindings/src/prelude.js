@@ -34,14 +34,18 @@
 
   // ------------------------------------------------------------ geometry
 
+  const rectInit = (o) => {
+    if (o === null) o = {};
+    if (typeof o !== 'object' && typeof o !== 'function') throw new TypeError("The provided value is not of type 'DOMRectInit'.");
+    // (Read in lexicographical order, as Web IDL asks.)
+    const { height = 0, width = 0, x = 0, y = 0 } = o;
+    return [x, y, width, height];
+  };
   class DOMRectReadOnly {
     constructor(x = 0, y = 0, width = 0, height = 0) {
       hidden.set(this, [+x, +y, +width, +height]);
     }
-    static fromRect(o) {
-      o = o || {};
-      return new this(o.x || 0, o.y || 0, o.width || 0, o.height || 0);
-    }
+    static fromRect(other = {}) { return new DOMRectReadOnly(...rectInit(other)); }
     get x() { return hidden.get(this)[0]; }
     get y() { return hidden.get(this)[1]; }
     get width() { return hidden.get(this)[2]; }
@@ -51,6 +55,7 @@
     get bottom() { const r = hidden.get(this); return Math.max(r[1], r[1] + r[3]); }
     get left() { const r = hidden.get(this); return Math.min(r[0], r[0] + r[2]); }
     toJSON() {
+      if (!hidden.has(this)) throw new TypeError('Illegal invocation');
       const { x, y, width, height, top, right, bottom, left } = this;
       return { x, y, width, height, top, right, bottom, left };
     }
@@ -58,6 +63,7 @@
   class DOMRect extends DOMRectReadOnly {
     // (Written out: the implicit one goes through an array.)
     constructor(x = 0, y = 0, width = 0, height = 0) { super(x, y, width, height); }
+    static fromRect(other = {}) { return new DOMRect(...rectInit(other)); }
     get x() { return hidden.get(this)[0]; }
     set x(v) { hidden.get(this)[0] = +v; }
     get y() { return hidden.get(this)[1]; }
@@ -68,15 +74,21 @@
     set height(v) { hidden.get(this)[3] = +v; }
   }
   class DOMRectList {
-    constructor(token, rects) {
+    constructor(token = null, rects) {
       if (token !== TOKEN) illegal();
       hidden.set(this, rects);
       rects.forEach((r, i) => Object.defineProperty(this, i, { value: r, enumerable: true, configurable: true }));
     }
     get length() { return hidden.get(this).length; }
-    item(i) { const r = hidden.get(this)[i >>> 0]; return r === undefined ? null : r; }
+    item(index) {
+      const rects = hidden.get(this);
+      if (arguments.length < 1) throw new TypeError("Failed to execute 'item' on 'DOMRectList': 1 argument required, but only 0 present.");
+      const r = rects[index >>> 0];
+      return r === undefined ? null : r;
+    }
     [Symbol.iterator]() { return hidden.get(this)[Symbol.iterator](); }
   }
+  N.shared.rectList = (rects) => new DOMRectList(TOKEN, rects);
   // `new DOMRect(x, y, width, height)` of four numbers.
   const { create } = Object;
   const DRP = DOMRect.prototype;
@@ -85,8 +97,36 @@
     hidden.set(r, [x, y, width, height]);
     return r;
   };
+  // What the other preludes do with the interfaces of the Geometry module
+  // (geometry.js adds the points, matrices and quads when it is loaded):
+  // the structured-clone steps ([interface name, numbers…] and back), and
+  // rectangles kept in an object that reflects something else.
+  N.shared.geometry = {
+    others: null,
+    make: null,
+    serialize(v, here = false) {
+      const r = hidden.get(v);
+      if (r === undefined || r.length !== 4 || !(v instanceof DOMRectReadOnly)) {
+        const own = this.others && this.others(v);
+        if (own || here) return own;
+        // (An object of another window: its own preludes know it.)
+        const other = N.shared.realmOf(v);
+        return other && other.geometry ? other.geometry.serialize(v, true) : null;
+      }
+      return [v instanceof DOMRect ? 'DOMRect' : 'DOMRectReadOnly', r[0], r[1], r[2], r[3]];
+    },
+    deserialize(name, n) {
+      if (name === 'DOMRect') return newRect(n[0], n[1], n[2], n[3]);
+      if (name === 'DOMRectReadOnly') return new DOMRectReadOnly(n[0], n[1], n[2], n[3]);
+      if (!this.make) void G.DOMPoint; // Loads geometry.js.
+      return this.make && this.make(name, n);
+    },
+    // A DOMRect whose x, y, width and height are elements 0 to 3 of `v`.
+    rect(v) { const r = create(DRP); hidden.set(r, v); return r; },
+  };
   global('DOMRectReadOnly', DOMRectReadOnly);
   global('DOMRect', DOMRect);
+  if (G.SVGElement) global('SVGRect', DOMRect);
   global('DOMRectList', DOMRectList);
 
   const scroll = () => N.scroll();
@@ -1017,13 +1057,21 @@
   // ------------------------------------------------------------ focus
 
   const FOCUSABLE = /^(A|AREA|BUTTON|INPUT|SELECT|TEXTAREA|IFRAME|SUMMARY)$/;
+  const SVG_NS = 'http://www.w3.org/2000/svg';
+  const SVG_GRAPHIC = /^(a|circle|ellipse|foreignObject|g|image|line|path|polygon|polyline|rect|svg|switch|text|textPath|tspan|use)$/;
+  // SVG elements whose content is not drawn where it is.
+  const NEVER_DRAWN = 'defs, symbol, clipPath, mask, marker, pattern, linearGradient, radialGradient, filter';
   function isFocusable(el) {
     if (!el || el.nodeType !== 1 || !el.isConnected) return false;
     if (N.inert(el)) return false;
     if (el.hasAttribute('disabled') && /^(BUTTON|INPUT|SELECT|TEXTAREA)$/.test(el.tagName)) return false;
+    if (el.namespaceURI === SVG_NS && !(SVG_GRAPHIC.test(el.localName) && !el.closest(NEVER_DRAWN))) return false;
     if (el.hasAttribute('tabindex')) return true;
     if (el.isContentEditable || el.getAttribute('contenteditable') === 'true') return true;
     if (el.tagName === 'A' || el.tagName === 'AREA') return el.hasAttribute('href');
+    if (el.localName === 'a' && el.namespaceURI === SVG_NS) {
+      return el.hasAttribute('href') || el.hasAttributeNS('http://www.w3.org/1999/xlink', 'href');
+    }
     if (el.tagName === 'INPUT' && (el.getAttribute('type') || '').toLowerCase() === 'hidden') return false;
     // Media elements with the UA's controls (as rustomium_forms::owner).
     if (el.tagName === 'AUDIO' || el.tagName === 'VIDEO') return el.hasAttribute('controls');
@@ -1298,7 +1346,7 @@
     if (touchExposed || !(N.touchPoints() > 0)) return;
     touchExposed = true;
     const targets = [G, G.HTMLElement && HTMLElement.prototype, G.SVGElement && SVGElement.prototype,
-      G.Document && Document.prototype];
+      G.MathMLElement && MathMLElement.prototype, G.Document && Document.prototype];
     for (const type of ['touchstart', 'touchend', 'touchmove', 'touchcancel']) {
       for (const t of targets) {
         if (!t) continue;
@@ -4285,7 +4333,7 @@
         if (!t.isConnected) continue;
         let b;
         try { b = t.getBBox(); } catch (e) { continue; }
-        const dpr = N.viewport()[2] || 1;
+        const dpr = (N.viewport()[2] || 1) * (N.svgGeometry(t, 5) || 1);
         out[i] = { border: [b.width, b.height], content: [0, 0, b.width, b.height], device: [b.width * dpr, b.height * dpr], svg: true };
       } else {
         boxes.push(t);

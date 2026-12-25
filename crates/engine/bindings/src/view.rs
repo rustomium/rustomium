@@ -94,6 +94,57 @@ pub struct ElementMetrics {
     pub zoom: f64,
 }
 
+/// Where an element inside an inline `<svg>` is ([`ViewHost::svg_geometry`]).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct SvgGeometry {
+    /// Its object bounding box in its user space (x, y, width, height);
+    /// `None` if it has none.
+    pub bbox: Option<[f64; 4]>,
+    /// The effective CSS zoom.
+    pub zoom: f64,
+    /// Its user space to the coordinate system of the nearest viewport
+    /// element (`getCTM()`).
+    pub to_viewport: [f64; 6],
+    /// Its user space to document coordinates, CSS transforms applied.
+    pub to_document: [f64; 6],
+    /// The characters of a text content element.
+    pub text: Option<SvgTextGeometry>,
+    /// Whether it is drawn there (else, the box is what it would be).
+    pub rendered: bool,
+}
+
+impl SvgGeometry {
+    /// The bounding box in document coordinates, as
+    /// `getBoundingClientRect()` reports it.
+    pub fn document_box(&self) -> Option<RectF> {
+        let [x, y, w, h] = self.bbox?;
+        let [a, b, c, d, e, f] = self.to_document;
+        let xs = [(x, y), (x + w, y), (x, y + h), (x + w, y + h)]
+            .map(|(x, y)| (a * x + c * y + e, b * x + d * y + f));
+        let min = |g: fn(&(f64, f64)) -> f64| xs.iter().map(g).fold(f64::INFINITY, f64::min);
+        let max = |g: fn(&(f64, f64)) -> f64| xs.iter().map(g).fold(f64::NEG_INFINITY, f64::max);
+        let (x0, y0) = (min(|p| p.0), min(|p| p.1));
+        Some(RectF {
+            x: x0,
+            y: y0,
+            width: max(|p| p.0) - x0,
+            height: max(|p| p.1) - y0,
+        })
+    }
+}
+
+/// The characters of an SVG text content element.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct SvgTextGeometry {
+    /// Its computed text length.
+    pub length: f64,
+    /// Per UTF-16 code unit: the start and end positions (x, y, x, y),
+    /// the width of its glyph cell, its top relative to the start, its
+    /// height, its rotation in degrees, and its advance (0 for the second
+    /// unit of a surrogate pair).
+    pub chars: Vec<[f64; 9]>,
+}
+
 /// How a script's scroll snaps (CSS Scroll Snap 1 §6.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScrollSnap {
@@ -681,6 +732,11 @@ pub trait ViewHost: std::fmt::Debug {
         query: GeometryQuery,
     ) -> Option<Geometry> {
         self.element_metrics(dom, document, node)?.geometry(query)
+    }
+    /// Where `node`, an element inside an inline `<svg>` (or the `<svg>`
+    /// itself), is (forces layout); `None` if it is not rendered.
+    fn svg_geometry(&self, _dom: &Dom, _document: NodeId, _node: NodeId) -> Option<SvgGeometry> {
+        None
     }
     /// The node at a document position (forces layout).
     fn hit_test(&self, _dom: &Dom, _document: NodeId, _x: f64, _y: f64) -> Option<NodeId> {
@@ -1434,7 +1490,7 @@ fn n_handler_set(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     Ok(Value::Undefined)
 }
 
-fn n_scroll(vm: &mut Vm, _c: &CallCtx<'_>) -> JsResult<Value> {
+pub(crate) fn n_scroll(vm: &mut Vm, _c: &CallCtx<'_>) -> JsResult<Value> {
     let (x, y) = host(vm).map_or((0.0, 0.0), |h| h.scroll_offset());
     Ok(numbers(vm, &[x, y]))
 }
@@ -1569,7 +1625,13 @@ fn n_metrics(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
             let env = env(vm);
             let dom = env.dom.borrow();
             if dom.contains(node) && dom.is_connected(node) && in_page(&env, &dom, node, doc) {
-                h.element_metrics(&dom, doc, node)
+                h.element_metrics(&dom, doc, node).or_else(|| {
+                    let b = svg_box(&*h, &dom, doc, node)?;
+                    Some(ElementMetrics {
+                        border_boxes: vec![b],
+                        ..ElementMetrics::default()
+                    })
+                })
             } else {
                 None
             }
@@ -1612,6 +1674,65 @@ fn n_metrics(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     Ok(Value::Object(o))
 }
 
+/// The bounding box of an element inside an inline `<svg>`, which has no
+/// CSS box: its object bounding box in document coordinates.
+fn svg_box(h: &dyn ViewHost, dom: &Dom, doc: NodeId, node: NodeId) -> Option<RectF> {
+    let e = dom.element(node)?;
+    if e.namespace != Some(rustomium_dom::Namespace::Svg) || &*e.local_name == "svg" {
+        return None;
+    }
+    h.svg_geometry(dom, doc, node)
+        .filter(|g| g.rendered)?
+        .document_box()
+}
+
+/// `N.svgGeometry(node, what)`: where an SVG element is, or `null` if it
+/// is not rendered: its bounding box (0; empty without one), the matrix to
+/// the nearest viewport (1) or to the document (2), or the characters of
+/// text (3): the computed length, then 9 numbers per character
+/// ([`SvgTextGeometry::chars`]); or its bounding box if it is drawn where it
+/// is (4).
+pub(crate) fn n_svg_geometry(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let Some(node) = node_arg(vm, &c.arg(0)) else {
+        return Ok(Value::Null);
+    };
+    let what = num(vm, &c.arg(1))?;
+    let _forced = rustomium_base::trace::forced_by(|| "SVG geometry".into());
+    let g = match (host(vm), document(vm)) {
+        (Some(h), Some(doc)) => {
+            let env = env(vm);
+            let dom = env.dom.borrow();
+            if dom.contains(node) && dom.is_connected(node) && in_page(&env, &dom, node, doc) {
+                h.svg_geometry(&dom, doc, node)
+            } else {
+                None
+            }
+        }
+        _ => None,
+    };
+    let Some(g) = g else {
+        return Ok(Value::Null);
+    };
+    Ok(match what as u32 {
+        0 => numbers(vm, &g.bbox.unwrap_or_default()),
+        // (Only drawn characters have positions.)
+        3 if !g.rendered => return Ok(Value::Null),
+        4 => match g.bbox.filter(|_| g.rendered) {
+            Some(b) => numbers(vm, &b),
+            None => return Ok(Value::Null),
+        },
+        5 => return Ok(Value::Number(g.zoom)),
+        1 => numbers(vm, &g.to_viewport),
+        2 => numbers(vm, &g.to_document),
+        _ => {
+            let t = g.text.unwrap_or_default();
+            let mut all = vec![t.length];
+            all.extend(t.chars.iter().flatten());
+            numbers(vm, &all)
+        }
+    })
+}
+
 /// `N.geometry(node, query, name)`: the numbers of one
 /// [`GeometryQuery`] (by its code) as an array, or `null` when it has no
 /// answer; `name` is the web API asking (for traces). For
@@ -1633,7 +1754,16 @@ fn n_geometry(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
             let env = env(vm);
             let dom = env.dom.borrow();
             if dom.contains(node) && dom.is_connected(node) && in_page(&env, &dom, node, doc) {
-                h.element_geometry(&dom, doc, node, query)
+                h.element_geometry(&dom, doc, node, query).or_else(|| {
+                    if query != GeometryQuery::ClientBounds {
+                        return None;
+                    }
+                    let b = svg_box(&*h, &dom, doc, node)?;
+                    Some(Geometry {
+                        values: [b.x, b.y, b.width, b.height],
+                        ..Geometry::default()
+                    })
+                })
             } else {
                 None
             }
@@ -2861,6 +2991,7 @@ pub(crate) fn install_prelude(vm: &mut Vm) {
     crate::workers::lazy::install(vm, crate::workers::lazy::Lazy::Animations);
     crate::workers::lazy::install(vm, crate::workers::lazy::Lazy::TypedOm);
     crate::workers::lazy::install(vm, crate::workers::lazy::Lazy::Observable);
+    crate::workers::lazy::install(vm, crate::workers::lazy::Lazy::Geometry);
     crate::speech::offer(vm);
     crate::desktop::offer(vm);
 }

@@ -44,6 +44,10 @@ pub const TYPED_ARRAYS: &[&str] = &[
     "Float16Array",
 ];
 
+/// The most numbers a [`SerializedValue::Geometry`] has (a 4×4 matrix, a
+/// quad).
+const MAX_GEOMETRY: u32 = 16;
+
 /// A serialized value.
 #[derive(Debug, Clone, PartialEq)]
 pub enum SerializedValue {
@@ -176,6 +180,9 @@ pub enum SerializedValue {
     /// fs.js serializes them (checked there when deserialized, and by the
     /// storage service on every use).
     FsHandle(String),
+    /// A `DOMPoint`, `DOMRect`, `DOMQuad` or `DOMMatrix` (or the read-only
+    /// form of one): the interface's name and the numbers it is made of.
+    Geometry(String, Vec<f64>),
     /// A transferred `OffscreenCanvas`: its size and the placeholder
     /// `<canvas>` it presents to (`link`, see
     /// [`crate::canvas::placeholder_slot`]; 0 for none).
@@ -260,6 +267,7 @@ impl SerializedValue {
             S::ImageData { data, .. } | S::ImageBitmap { data, .. } => 48 + data.len(),
             S::CryptoKey(k) => 48 + k.algorithm.len() + k.data.len(),
             S::FsHandle(t) => 16 + t.len(),
+            S::Geometry(n, v) => 16 + n.len() + 8 * v.len(),
             _ => 16,
         }
     }
@@ -569,6 +577,17 @@ impl Reader {
                     None => return Err(clone_error(vm, "Invalid serialized data.")),
                 }
             }
+            "geo" => {
+                let name = a(vm, 2)?;
+                let list = a(vm, 3)?;
+                let list = obj(vm, &list)?;
+                let mut numbers = Vec::new();
+                for i in 0..length(vm, list)?.min(MAX_GEOMETRY) {
+                    let v = elem(vm, list, i)?;
+                    numbers.push(num(vm, &v)?);
+                }
+                S::Geometry(rstr(vm, &name)?, numbers)
+            }
             "fsh" => {
                 let text = a(vm, 2)?;
                 S::FsHandle(rstr(vm, &text)?)
@@ -835,6 +854,11 @@ impl Writer {
                 vec![tag("cryptokey"), id, sealed]
             }
             S::FsHandle(t) => vec![tag("fsh"), id, Value::str(t)],
+            S::Geometry(name, numbers) => {
+                let list = numbers.iter().map(|n| Value::Number(*n)).collect();
+                let list = Value::Object(vm.new_array(list));
+                vec![tag("geo"), id, Value::str(name), list]
+            }
             S::OffscreenCanvas {
                 width,
                 height,
@@ -1126,6 +1150,12 @@ fn put_value(out: &mut Vec<u8>, v: &SerializedValue, depth: usize) {
             out.push(32);
             put_bytes(out, t.as_bytes());
         }
+        S::Geometry(name, numbers) => {
+            out.push(34);
+            put_bytes(out, name.as_bytes());
+            let bytes: Vec<u8> = numbers.iter().flat_map(|n| n.to_le_bytes()).collect();
+            put_bytes(out, &bytes);
+        }
     }
 }
 
@@ -1354,6 +1384,18 @@ impl WireReader<'_> {
             }
             31 => S::CryptoKey(crate::crypto::SealedKey::decode(self.bytes()?)?),
             32 => S::FsHandle(String::from_utf8(self.bytes()?.to_vec()).ok()?),
+            34 => {
+                let name = String::from_utf8(self.bytes()?.to_vec()).ok()?;
+                let numbers = self
+                    .bytes()?
+                    .as_chunks::<8>()
+                    .0
+                    .iter()
+                    .take(MAX_GEOMETRY as usize)
+                    .map(|b| f64::from_le_bytes(*b))
+                    .collect();
+                S::Geometry(name, numbers)
+            }
             _ => return None,
         })
     }
@@ -1464,6 +1506,10 @@ mod tests {
             (
                 w("handle"),
                 S::FsHandle(r#"["file","a",0,["a"],"https://a.test"]"#.into()),
+            ),
+            (
+                w("point"),
+                S::Geometry("DOMPoint".into(), vec![1.0, -0.0, f64::INFINITY, 0.5]),
             ),
             (w("self"), S::Ref(0)),
             (w("port"), S::Port(0)),

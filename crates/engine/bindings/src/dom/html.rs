@@ -113,6 +113,7 @@ pub fn spec_for_node(dom: &Dom, id: NodeId) -> &'static InterfaceSpec {
             }
             Some(Namespace::Html) => html_spec(&e.local_name),
             Some(Namespace::Svg) => crate::dom::svg::spec_for_local_name(&e.local_name),
+            Some(Namespace::MathMl) => &crate::dom::svg::MATH_ML_ELEMENT_SPEC,
             _ => &g::ELEMENT_SPEC,
         },
         NodeData::Text(_) => &g::TEXT_SPEC,

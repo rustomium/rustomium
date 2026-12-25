@@ -48,6 +48,7 @@ pub mod frames;
 pub mod fs;
 pub mod gamepad;
 pub mod geolocation;
+mod geometry;
 pub mod host_bridge;
 mod images;
 pub mod inspector;
@@ -99,7 +100,8 @@ pub use state::{ConsoleMessage, Env, FrameLoad, Sandbox, ScriptHooks, Timer};
 pub use view::{
     BoxSizes, CookieInfo, ElementMetrics, Geometry, GeometryQuery, IntersectionGeometry,
     IntersectionQuery, IntersectionRoot, MarginLength, NavigationRequest, NetRequest, NetResponse,
-    RectF, ScreenInfo, ScrollSnap, ScrollStyle, ViewHost, ViewportInfo,
+    RectF, ScreenInfo, ScrollSnap, ScrollStyle, SvgGeometry, SvgTextGeometry, ViewHost,
+    ViewportInfo,
 };
 
 /// The generated glue.

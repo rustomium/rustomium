@@ -421,6 +421,80 @@ impl ImageLoader for InlineImages<'_> {
     }
 }
 
+/// Where `node` is in the inline `<svg>` `root`, whose content box is
+/// `content` in the document, under `transform`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn element_geometry(
+    dom: &Dom,
+    document: NodeId,
+    root: NodeId,
+    node: NodeId,
+    styles: &ComputedStyles,
+    fonts: &Rc<RefCell<FontContext>>,
+    content: rustomium_layout::Rect,
+    transform: Option<[f32; 6]>,
+) -> Option<rustomium_script::SvgGeometry> {
+    use rustomium_gfx::Affine;
+    let ids = IdMap::lazy(document);
+    let options = RenderOptions {
+        fonts: Some(&**fonts),
+        ..RenderOptions::default()
+    };
+    let g = rustomium_svg::element_geometry(
+        dom,
+        root,
+        styles,
+        &ids,
+        content.width,
+        content.height,
+        &options,
+        node,
+    )?;
+    let outer = transform.map_or(Affine::IDENTITY, |m| Affine(m.map(f64::from)));
+    let to_document = outer * Affine::translate(content.x, content.y) * g.to_root;
+    let f = f64::from;
+    let zoom = primary(styles, node).map_or(1.0, |s| f(s.effective_zoom));
+    // The geometry properties of these are computed with the zoom.
+    let zoomed = zoom > 0.0
+        && dom.element(node).is_some_and(|e| {
+            matches!(
+                &*e.local_name,
+                "rect" | "circle" | "ellipse" | "image" | "foreignObject"
+            )
+        });
+    let unzoom = if zoomed { zoom } else { 1.0 };
+    Some(rustomium_script::SvgGeometry {
+        bbox: g
+            .bbox
+            .map(|b| [f(b.x0), f(b.y0), f(b.width()), f(b.height())].map(|v| v / unzoom)),
+        zoom,
+        to_viewport: g.to_viewport.0,
+        to_document: to_document.0,
+        rendered: g.rendered,
+        text: g.text.map(|t| rustomium_script::SvgTextGeometry {
+            length: f(t.length),
+            chars: t
+                .chars
+                .iter()
+                .map(|c| {
+                    let e = c.extent;
+                    [
+                        f(c.start.x),
+                        f(c.start.y),
+                        f(c.end.x),
+                        f(c.end.y),
+                        f(e.width()),
+                        f(e.y0) - f(c.start.y),
+                        f(e.height()),
+                        f(c.rotation),
+                        f(c.advance),
+                    ]
+                })
+                .collect(),
+        }),
+    })
+}
+
 /// The `href`s of `<image>` elements in inline SVG that need fetching
 /// (not `data:` URLs), to load with the CSS image loader.
 pub(crate) fn image_hrefs(dom: &Dom, document: NodeId) -> Vec<Arc<str>> {

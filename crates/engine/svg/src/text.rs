@@ -17,6 +17,7 @@ use rustomium_style::computed::Display;
 use rustomium_style::svg::{DominantBaseline, TextAnchor};
 use rustomium_text::ShapedText;
 
+use crate::geometry::{CharGeometry, TextGeometry};
 use crate::paint::Painter;
 use crate::parse::{self, Length};
 use crate::render::{Renderer, State, Style};
@@ -63,6 +64,8 @@ struct TextPath {
 
 /// A `textLength` adjustment over a range of characters.
 struct LengthAdjust {
+    /// The element with the attribute.
+    of: NodeId,
     chars: std::ops::Range<usize>,
     length: f32,
     glyphs: bool,
@@ -73,6 +76,14 @@ pub(crate) struct Layout {
     styles: Vec<Style>,
     runs: Vec<Run>,
     paths: Vec<TextPath>,
+    /// How far `dominant-baseline` moves the glyphs down.
+    base_shift: f32,
+    /// The characters laid out.
+    chars: Vec<char>,
+    /// The characters of each element of the text, in tree order.
+    elements: Vec<(NodeId, std::ops::Range<usize>)>,
+    /// The `textLength` adjustments.
+    lengths: Vec<LengthAdjust>,
 }
 
 struct Collector<'r, 'a> {
@@ -86,6 +97,7 @@ struct Collector<'r, 'a> {
     paths: Vec<TextPath>,
     path: Option<usize>,
     lengths: Vec<LengthAdjust>,
+    elements: Vec<(NodeId, std::ops::Range<usize>)>,
 }
 
 /// Position lists of an element, resolved to user units.
@@ -132,7 +144,7 @@ impl Collector<'_, '_> {
         let inline = e
             .attribute_ns(None, "path")
             .map(crate::path::parse_path)
-            .filter(|p| PathMeasure::new(p).length > 0.0);
+            .filter(|p| !p.is_empty());
         let (path, ratio) = if let Some(p) = inline {
             (p, 1.0)
         } else {
@@ -226,6 +238,8 @@ impl Collector<'_, '_> {
             self.preserve = sp == "preserve";
         }
         let first = self.chars.len();
+        let entry = self.elements.len();
+        self.elements.push((node, first..first));
         let idx = self.styles.len();
         self.styles.push(style.clone());
         let dom = self.r.dom;
@@ -250,6 +264,7 @@ impl Collector<'_, '_> {
                 _ => {}
             }
         }
+        self.elements[entry].1.end = self.chars.len();
         // `textLength` over this element's characters.
         let length = self.r.dom.element(node).and_then(|e| {
             let l = e.attribute_ns(None, "textLength").and_then(parse::length)?;
@@ -265,6 +280,7 @@ impl Collector<'_, '_> {
                 c.adjusted = true;
             }
             self.lengths.push(LengthAdjust {
+                of: node,
                 chars: first..self.chars.len(),
                 length,
                 glyphs,
@@ -347,6 +363,7 @@ fn layout(r: &mut Renderer<'_>, node: NodeId, style: &Style, st: &State) -> Opti
         paths: Vec::new(),
         path: None,
         lengths: Vec::new(),
+        elements: Vec::new(),
     };
     c.element(node, style.clone(), 0);
     let Collector {
@@ -355,6 +372,7 @@ fn layout(r: &mut Renderer<'_>, node: NodeId, style: &Style, st: &State) -> Opti
         preserve,
         paths,
         lengths,
+        elements,
         ..
     } = c;
     if !preserve {
@@ -543,6 +561,10 @@ fn layout(r: &mut Renderer<'_>, node: NodeId, style: &Style, st: &State) -> Opti
         styles,
         runs,
         paths,
+        base_shift,
+        chars: chars.iter().map(|c| c.ch).collect(),
+        elements,
+        lengths,
     })
 }
 
@@ -846,4 +868,120 @@ pub(crate) fn text_bbox(
         .iter()
         .map(|run| run_rect(&layout, run))
         .reduce(|a, b| a.union(&b))
+}
+
+/// The characters of `part` (the text element `node` or an element in it)
+/// and their bounding box, in the user space of `node`.
+pub(crate) fn text_geometry(
+    r: &mut Renderer<'_>,
+    node: NodeId,
+    style: &Style,
+    st: &State,
+    part: NodeId,
+) -> Option<(TextGeometry, Option<Rect>)> {
+    let Some(layout) = layout(r, node, style, st) else {
+        return Some((TextGeometry::default(), None));
+    };
+    let range = layout
+        .elements
+        .iter()
+        .find(|(n, _)| *n == part)
+        .map(|(_, r)| r.start..r.end.min(layout.chars.len()))?;
+    let mut out = TextGeometry::default();
+    let mut bbox: Option<Rect> = None;
+    for (k, run) in layout.runs.iter().enumerate() {
+        let end = layout
+            .runs
+            .get(k + 1)
+            .map_or(layout.chars.len(), |next| next.first);
+        let spacing = layout.styles[run.style].cv.letter_spacing;
+        let mut offset = 0;
+        for (i, at) in (run.first..end).enumerate() {
+            let ch = layout.chars[at];
+            let x0 = run.shaped.caret_x(offset) + spacing * i as f32;
+            offset += ch.len_utf8();
+            let x1 = run.shaped.caret_x(offset) + spacing * (i + 1) as f32;
+            if !range.contains(&at) {
+                continue;
+            }
+            let (left, right) = (x0.min(x1) * run.scale_x, x0.max(x1) * run.scale_x);
+            let advance = right - left;
+            // (Positions do not follow `dominant-baseline`, the glyphs do.)
+            let y = run.origin.y - layout.base_shift;
+            let cell = |x: f32, y: f32| {
+                let y = y + layout.base_shift;
+                Rect::new(
+                    x,
+                    y - run.shaped.ascent,
+                    x + advance,
+                    y + run.shaped.descent,
+                )
+            };
+            let c = if let Some(tp) = run.path.map(|k| &layout.paths[k]) {
+                let along = tp.start + run.origin.x + left;
+                let Some((p, angle)) = tp.measure.at(along + advance / 2.0) else {
+                    // Past the end of the path: it counts, but is nowhere.
+                    let at = out.chars.last().map_or(Point::ZERO, |c| c.end);
+                    let c = CharGeometry {
+                        start: at,
+                        end: at,
+                        extent: Rect::new(at.x, at.y, at.x, at.y),
+                        rotation: 0.0,
+                        advance,
+                    };
+                    out.length += advance;
+                    out.chars.push(c);
+                    if ch.len_utf16() == 2 {
+                        out.chars.push(CharGeometry { advance: 0.0, ..c });
+                    }
+                    continue;
+                };
+                let (sin, cos) = angle.sin_cos();
+                let on_line = |d: f32, up: f32| {
+                    Point::new(p.x + d * cos - up * sin, p.y + d * sin + up * cos)
+                };
+                let start = on_line(-advance / 2.0, y);
+                CharGeometry {
+                    start,
+                    end: on_line(advance / 2.0, y),
+                    extent: cell(start.x, start.y),
+                    rotation: angle.to_degrees(),
+                    advance,
+                }
+            } else {
+                let x = run.origin.x;
+                CharGeometry {
+                    start: Point::new(x + x0 * run.scale_x, y),
+                    end: Point::new(x + x1 * run.scale_x, y),
+                    extent: cell(x + left, y),
+                    rotation: 0.0,
+                    advance,
+                }
+            };
+            out.length += advance;
+            let turned = if c.rotation == 0.0 {
+                c.extent
+            } else {
+                crate::path::map_rect(
+                    Affine::translate(c.start.x, c.start.y)
+                        * Affine::rotate(c.rotation.to_radians())
+                        * Affine::translate(-c.start.x, -c.start.y),
+                    c.extent,
+                )
+            };
+            bbox = crate::path::union(bbox, Some(turned));
+            out.chars.push(c);
+            if ch.len_utf16() == 2 {
+                out.chars.push(CharGeometry { advance: 0.0, ..c });
+            }
+        }
+    }
+    if let Some(adj) = layout
+        .lengths
+        .iter()
+        .find(|a| a.of == part && !range.is_empty())
+    {
+        out.length = adj.length;
+    }
+    Some((out, bbox))
 }

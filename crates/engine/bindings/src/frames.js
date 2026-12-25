@@ -89,6 +89,8 @@
       }
       default: {
         if (N.isDOMException(value)) return ['x', id, value.message, value.name, stackOf(value)];
+        const geo = N.shared.geometry.serialize(value);
+        if (geo) return ['geo', id, geo[0], geo.slice(1)];
         const sealed = G.__rustomiumCryptoClone && G.__rustomiumCryptoClone.serialize(value);
         if (sealed) return ['cryptokey', id, sealed];
         // FileSystemHandle (fs.js's clone hook; none exists before it ran).
@@ -148,6 +150,9 @@
       case 'x':
         out = new DOMException(rec[2], rec[3]);
         N.setErrorStack(out, rec[4]);
+        break;
+      case 'geo':
+        out = N.shared.geometry.deserialize(rec[2], rec[3]);
         break;
       case 'cryptokey':
         out = G.__rustomiumCryptoClone.deserialize(rec[2]);

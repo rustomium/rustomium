@@ -657,8 +657,9 @@ fn svg_animated_attributes_load_in_place() {
         const ifaces = Object.getOwnPropertyNames(globalThis).filter((n) => /^SVG.*Element$/.test(n));
         const snap = () => JSON.stringify([Reflect.ownKeys(globalThis).filter((k) => typeof k === 'string'),
           ...ifaces.flatMap((n) => [Reflect.ownKeys(globalThis[n]), Reflect.ownKeys(globalThis[n].prototype)])]);
-        // (Enumerating an element loads these, which define their names anew.)
-        void [ScrollTimeline, CSSStyleValue, Observable];
+        // (Enumerating an element, and the SVG interfaces, load these, which
+        // define their names anew.)
+        void [ScrollTimeline, CSSStyleValue, Observable, DOMPoint];
         const before = snap();
         log('x' in SVGRectElement.prototype, 'SVGLength' in globalThis);
         const keys = [];
@@ -679,10 +680,10 @@ fn svg_animated_attributes_load_in_place() {
         out,
         [
             "true true",
-            "mode,SVG_FEBLEND_MODE_SCREEN",
+            "SVG_FEBLEND_MODE_SCREEN,mode",
             "4 true function 5",
             "true",
-            "function true true ",
+            "function true true get r",
             "3 true false false",
             "baseVal,animVal",
         ]

@@ -725,7 +725,7 @@ fn svg_transform_lists_reflect_their_attributes() {
     );
     assert_eq!(
         title_of(&msgs).as_deref(),
-        Some("rotate(30 0 0)|2|2|2"),
+        Some("rotate(30)|2|2|2"),
         "{msgs:?}"
     );
     let _ = r.shutdown();

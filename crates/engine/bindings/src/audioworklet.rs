@@ -569,6 +569,7 @@ fn deserializable(v: &crate::workers::SerializedValue) -> bool {
         | V::ImageBitmap { .. }
         | V::CryptoKey(_)
         | V::FsHandle(_)
+        | V::Geometry(..)
         | V::OffscreenCanvas { .. } => false,
         _ => true,
     }

@@ -2219,6 +2219,52 @@ impl Engine {
         crate::frames::frame_boxes(tree, &[frame]).remove(&frame)
     }
 
+    /// Where `node`, an element inside an inline `<svg>`, is (forces
+    /// layout); `None` if it is not rendered.
+    pub(crate) fn svg_geometry(
+        &mut self,
+        dom: &Dom,
+        document: NodeId,
+        node: NodeId,
+    ) -> Option<rustomium_script::SvgGeometry> {
+        if !dom.contains(node) {
+            return None;
+        }
+        let doc = dom.node_document(node);
+        if doc != document {
+            let (engine, _) = self.frame_engine(dom, document, doc)?;
+            return engine.svg_geometry(dom, doc, node);
+        }
+        let root = rustomium_svg::outermost_svg(dom, node)?;
+        // The content box of the root and the transform of its boxes.
+        let (content, transform) = self
+            .with_fragments(dom, document, root, |engine, entry| {
+                let tree = engine.layout.as_ref()?;
+                let (path, abs) = entry.first.as_ref()?;
+                let b = MetricsIndex::box_at(tree, path)?;
+                let p = padding_box(b, *abs);
+                let e = b.padding;
+                let content = Rect::new(
+                    p.x + e.left,
+                    p.y + e.top,
+                    (p.width - e.left - e.right).max(0.0),
+                    (p.height - e.top - e.bottom).max(0.0),
+                );
+                Some((content, MetricsIndex::transform_at(tree, path)))
+            })
+            .flatten()?;
+        crate::svg::element_geometry(
+            dom,
+            document,
+            root,
+            node,
+            self.styles.as_ref()?,
+            &self.fonts,
+            content,
+            transform,
+        )
+    }
+
     pub(crate) fn contains_document(&self, doc: NodeId) -> bool {
         self.children
             .values()
@@ -3628,6 +3674,24 @@ impl MetricsIndex {
                 stack.push((c, abs.origin(), depth + 1, ci as u32, acc));
             }
         }
+    }
+
+    /// The transform of the box at `path` and its ancestors (document
+    /// coordinates to transformed ones).
+    fn transform_at(tree: &FragmentTree, path: &[u32]) -> Option<[f32; 6]> {
+        let mut children = &tree.root.children[..];
+        let mut origin = Point::ZERO;
+        let mut acc = None;
+        for &i in path {
+            let f = children.get(i as usize)?;
+            let abs = f.rect().translate(origin.x, origin.y);
+            if let Fragment::Box(b) = f {
+                acc = rustomium_layout::accumulate_transform(acc, b, abs.origin());
+            }
+            origin = abs.origin();
+            children = f.children();
+        }
+        acc
     }
 
     fn box_at<'a>(tree: &'a FragmentTree, path: &[u32]) -> Option<&'a BoxFragment> {

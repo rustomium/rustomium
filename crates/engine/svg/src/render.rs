@@ -146,6 +146,34 @@ fn passes_conditions(e: &ElementData) -> bool {
     true
 }
 
+/// Whether conditional processing leaves `node` in the picture: it passes
+/// its own conditions, and is the child a `<switch>` takes.
+pub(crate) fn is_active(dom: &Dom, node: NodeId) -> bool {
+    let Some(e) = dom.element(node) else {
+        return false;
+    };
+    if !passes_conditions(e) {
+        return false;
+    }
+    let is_switch = |p: &NodeId| {
+        dom.element(*p)
+            .is_some_and(|p| p.namespace == Some(Namespace::Svg) && &*p.local_name == "switch")
+    };
+    let Some(parent) = dom.parent(node).filter(is_switch) else {
+        return true;
+    };
+    switch_child(dom, parent) == Some(node)
+}
+
+/// The child a `<switch>` draws.
+fn switch_child(dom: &Dom, node: NodeId) -> Option<NodeId> {
+    dom.children(node).find(|c| {
+        dom.element(*c).is_some_and(|e| {
+            e.namespace == Some(Namespace::Svg) && is_graphic(&e.local_name) && passes_conditions(e)
+        })
+    })
+}
+
 /// The boxes of an SVG element (see `Renderer::reference_box`).
 #[derive(Clone, Copy)]
 enum SvgBox {
@@ -472,15 +500,8 @@ impl<'a> Renderer<'a> {
                     }
                 }
                 "switch" => {
-                    for c in dom.children(node) {
-                        let Some(ce) = dom.element(c) else { continue };
-                        if ce.namespace == Some(Namespace::Svg)
-                            && is_graphic(&ce.local_name)
-                            && passes_conditions(ce)
-                        {
-                            r.render_node(c, &style, st);
-                            break;
-                        }
+                    if let Some(c) = switch_child(dom, node) {
+                        r.render_node(c, &style, st);
                     }
                 }
                 "svg" => r.nested_svg(node, e, &style, st),
@@ -988,7 +1009,11 @@ impl<'a> Renderer<'a> {
                 (p, false)
             }
             name @ ("polyline" | "polygon") => {
-                let pts = parse::numbers(e.attribute_ns(None, "points")?, 2_000_000);
+                let points = e.attribute_ns(None, "points")?;
+                if points.trim_start().starts_with(',') {
+                    return None;
+                }
+                let pts = parse::numbers(points, 2_000_000);
                 let mut p = Path::new();
                 for (i, xy) in pts.as_chunks::<2>().0.iter().enumerate() {
                     if i == 0 {
@@ -1868,7 +1893,10 @@ impl<'a> Renderer<'a> {
                 let mut out = None;
                 for c in dom.children(node) {
                     let Some(ce) = dom.element(c) else { continue };
-                    if ce.namespace != Some(Namespace::Svg) || !is_graphic(&ce.local_name) {
+                    if ce.namespace != Some(Namespace::Svg)
+                        || !is_graphic(&ce.local_name)
+                        || !is_active(dom, c)
+                    {
                         continue;
                     }
                     let cs = self.style_for(c, Some(style), st.instance);

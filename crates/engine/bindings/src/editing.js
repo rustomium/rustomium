@@ -1600,18 +1600,22 @@
   });
   if (G.Range) {
     const RP = Range.prototype;
+    // The layout's boxes, and those of SVG text (svg.js).
+    const rangeRects = (range) => {
+      const rects = N.rangeRects(range);
+      let root = range.commonAncestorContainer;
+      if (root.nodeType !== 1) root = root.parentElement;
+      if (!root || !(root.namespaceURI === 'http://www.w3.org/2000/svg' || rects.length === 0 && root.querySelector('svg'))) return rects;
+      void G.SVGLength; // (Loads svg.js.)
+      return rects.concat(N.shared.svgRangeRects(range));
+    };
     method(RP, 'getClientRects', function getClientRects() {
       const [sx, sy] = scroll();
-      const list = N.rangeRects(this).map((b) => new DOMRect(b[0] - sx, b[1] - sy, b[2], b[3]));
-      const o = Object.create(DOMRectList.prototype);
-      list.forEach((r, i) => Object.defineProperty(o, i, { value: r, enumerable: true }));
-      Object.defineProperty(o, 'length', { value: list.length });
-      Object.defineProperty(o, 'item', { value: (i) => list[i >>> 0] || null });
-      o[Symbol.iterator] = () => list[Symbol.iterator]();
-      return o;
+      const list = rangeRects(this).map((b) => new DOMRect(b[0] - sx, b[1] - sy, b[2], b[3]));
+      return N.shared.rectList(list);
     });
     method(RP, 'getBoundingClientRect', function getBoundingClientRect() {
-      const rects = N.rangeRects(this);
+      const rects = rangeRects(this);
       if (rects.length === 0) return new DOMRect(0, 0, 0, 0);
       const [sx, sy] = scroll();
       let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;

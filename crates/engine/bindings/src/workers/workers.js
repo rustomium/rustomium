@@ -238,6 +238,8 @@
       if (N.isDOMException(v)) {
         return ['x', id, String(v.message), String(v.name), stackOf(v)];
       }
+      const geo = N.shared.geometry.serialize(v);
+      if (geo) return ['geo', id, geo[0], geo.slice(1)];
       const sealed = cryptoSeal(v);
       if (sealed) return ['cryptokey', id, sealed];
       // FileSystemHandle (fs.js's clone hook; none exists before it ran).
@@ -315,6 +317,7 @@
           if (typeof G.WebAssembly !== 'object') throw fail('WebAssembly.Module could not be cloned.', 'DataCloneError');
           out = N.wasmModule(rec[2]);
           break;
+        case 'geo': out = N.shared.geometry.deserialize(rec[2], rec[3]); break;
         case 'cryptokey': out = cryptoUnseal(rec[2]); break;
         case 'fsh':
           void G.FileSystemHandle; // Loads fs.js.

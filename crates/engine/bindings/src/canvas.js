@@ -285,7 +285,7 @@
     }
     const pick = (short, long, dflt) => {
       const a = o[short], b = o[long];
-      if (a !== undefined && b !== undefined && !Object.is(+a, +b) && !(Number.isNaN(+a) && Number.isNaN(+b))) {
+      if (a !== undefined && b !== undefined && +a !== +b && !(Number.isNaN(+a) && Number.isNaN(+b))) {
         throw new TypeError(`Failed to execute '${method}' on '${iface}': The '${short}' and '${long}' members disagree.`);
       }
       return a !== undefined ? +a : b !== undefined ? +b : dflt;

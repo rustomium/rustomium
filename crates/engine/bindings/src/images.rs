@@ -43,6 +43,8 @@ mod tests {
             crate::editing::EDITING_PRELUDE,
             crate::compat::COMPAT_PRELUDE,
             crate::media::MEDIA_PRELUDE,
+            crate::geometry::GEOMETRY_PRELUDE,
+            crate::workers::lazy::SVG_PRELUDE,
             crate::browser::BROWSER_PRELUDE,
             crate::cookies::COOKIES_PRELUDE,
             crate::streams::STREAMS_PRELUDE,

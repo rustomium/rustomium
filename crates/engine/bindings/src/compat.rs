@@ -80,7 +80,7 @@ fn n_link_sheet_text(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
 
 /// `N.svgPath(d, distance, what)`: of SVG path data, the length (`what` 0)
 /// or the x (1) or y (2) of the point at `distance` (`null`: no path).
-fn n_svg_path(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+pub(crate) fn n_svg_path(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     let d = vm.to_string(&c.arg(0))?.to_rust_string();
     let distance = vm.to_number(&c.arg(1))?;
     let what = vm.to_number(&c.arg(2))?;
@@ -95,7 +95,7 @@ fn n_svg_path(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
 
 /// `N.domVersion()`: the DOM version (changes with every mutation), for
 /// caches in the compat layer.
-fn n_dom_version(vm: &mut Vm, _c: &CallCtx<'_>) -> JsResult<Value> {
+pub(crate) fn n_dom_version(vm: &mut Vm, _c: &CallCtx<'_>) -> JsResult<Value> {
     let v = crate::state::env(vm).dom.borrow().version();
     Ok(Value::Number((v % (1 << 52)) as f64))
 }
@@ -431,11 +431,8 @@ const NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
     ("nonce", 1, crate::csp::n_nonce),
     ("setNonce", 2, crate::csp::n_set_nonce),
     ("styleRefused", 1, crate::csp::n_style_refused),
-    (
-        "lazySvgAnimated",
-        0,
-        crate::workers::lazy::n_lazy_svg_animated,
-    ),
+    ("lazySvg", 0, crate::workers::lazy::n_lazy_svg),
+    ("htmlMembers", 0, crate::dom::svg::n_html_members),
 ];
 
 /// Runs [`COMPAT_PRELUDE`] in the current realm.

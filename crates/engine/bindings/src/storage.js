@@ -395,6 +395,16 @@
       w.u8(0x22); w.u32(cf[1]); w.u32(cf[2]);
       return w.bytes(new Uint8Array(cf[3]));
     }
+    // Points, rectangles, quads and matrices: their name and numbers.
+    const geo = N.shared.geometry.serialize(v);
+    if (geo) {
+      remember();
+      w.u8(0x26);
+      w.str(geo[0]);
+      w.u32(geo.length - 1);
+      for (let i = 1; i < geo.length; i++) w.f64(geo[i]);
+      return;
+    }
     // CryptoKey: its sealed slots (crypto.js), as opaque bytes.
     const sealed = G.__rustomiumCryptoClone && G.__rustomiumCryptoClone.serialize(v);
     if (sealed) {
@@ -624,6 +634,14 @@
         const sealed = N.sealedFromBytes(r.bytes().buffer);
         if (!sealed || !G.__rustomiumCryptoClone) throw fail('DataCloneError', 'Invalid serialized data.');
         out = G.__rustomiumCryptoClone.deserialize(sealed);
+        break;
+      }
+      case 0x26: {
+        const name = r.str();
+        const numbers = [];
+        for (let n = Math.min(r.u32(), 16); n > 0; n--) numbers.push(r.f64());
+        out = N.shared.geometry.deserialize(name, numbers);
+        if (!out) throw fail('DataCloneError', 'Invalid serialized data.');
         break;
       }
       case 0x25: {

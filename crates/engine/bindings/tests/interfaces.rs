@@ -1,0 +1,131 @@
+//! Interfaces of the geometry, SVG, XPath, ARIA, CSSOM and font loading
+//! preludes: behaviour the web platform tests here do not cover.
+
+use oxide_js::Runtime;
+use rustomium_dom::{Dom, ParseOptions, parse_document};
+
+/// Runs `js` in a document of `body`; `log(…)` lines and errors come back.
+fn run(body: &str, js: &str) -> Vec<String> {
+    let mut rt = Runtime::new_bare();
+    let mut dom = Dom::new();
+    let html = format!("<!doctype html><body>{body}");
+    let doc = parse_document(&mut dom, &html, ParseOptions::default());
+    let env = rustomium_bindings::install(rt.vm_mut(), dom, "https://example.test/");
+    rustomium_bindings::set_document(rt.vm_mut(), &env, doc);
+    rt.set_step_limit(Some(50_000_000));
+    let js = format!(
+        "const log = (...a) => console.log(a.join(' '));
+         const thrown = (f) => {{ try {{ f(); return 'nothing'; }} catch (e) {{ return e.name; }} }};
+         {js}"
+    );
+    let failed = rt.eval_script(&js, "test.js").err();
+    let _ = rt.run_jobs();
+    let mut out: Vec<String> = env
+        .state
+        .borrow()
+        .console
+        .iter()
+        .map(|m| m.text.clone())
+        .collect();
+    out.extend(failed.map(|e| format!("ERROR: {e}")));
+    out
+}
+
+#[test]
+fn matrices_points_and_quads_compute() {
+    let out = run(
+        "",
+        "const m = new DOMMatrix('translate(10px, 20px) scale(2)');
+         const p = new DOMPoint(3, 4).matrixTransform(m);
+         log(m.a, m.e, m.f, m.is2D, p.x, p.y);
+         const i = m.inverse().transformPoint(p);
+         log(i.x, i.y, String(DOMMatrix.fromMatrix({ a: 2 })));
+         log(new DOMMatrix([1, 0, 0, 1, 5, 6]).multiply(new DOMMatrix().rotate(90)).transformPoint({ x: 1 }).y.toFixed(3));
+         const q = DOMQuad.fromRect({ x: 1, y: 2, width: 3, height: 4 });
+         q.p1.x = -5;
+         const b = q.getBounds();
+         log(b.x, b.y, b.width, b.height, q.p3.x);
+         log(thrown(() => new DOMMatrix('rotate(1em)')), thrown(() => new DOMMatrix([1, 2])), new DOMMatrix([0, 0, 0, 0, 0, 0]).inverse().a);
+         const c = structuredClone({ m, q: new DOMPointReadOnly(1, 2, 3, 4) });
+         log(c.m instanceof DOMMatrix, c.m.e, c.q.w, JSON.stringify(new DOMRect(1, 2, 3, 4)));",
+    );
+    assert_eq!(
+        out,
+        [
+            "2 10 20 true 16 28",
+            "3 4 matrix(2, 0, 0, 1, 0, 0)",
+            "7.000",
+            "-5 2 9 4 4",
+            "SyntaxError TypeError NaN",
+            "true 10 4 {\"x\":1,\"y\":2,\"width\":3,\"height\":4,\"top\":2,\"right\":4,\"bottom\":6,\"left\":1}",
+        ]
+    );
+}
+
+#[test]
+fn svg_attributes_reflect_as_objects() {
+    let out = run(
+        "<svg id=s viewBox='0 0 10 20'><rect id=r x=5 width='2in' transform='translate(3 4) rotate(90)'/>\
+         <polyline id=p points='1,2 3,4'/><path id=d d='M0 0L3 4'/></svg>",
+        "const $ = (i) => document.getElementById(i);
+         const r = $('r');
+         log(r.x.baseVal.value, r.width.baseVal.unitType === SVGLength.SVG_LENGTHTYPE_IN, r.width.baseVal.value, r.width.animVal.valueAsString);
+         r.x.baseVal.value = 7; r.width.baseVal.convertToSpecifiedUnits(SVGLength.SVG_LENGTHTYPE_PX);
+         log(r.getAttribute('x'), r.getAttribute('width'), r.x === r.x);
+         const t = r.transform.baseVal;
+         log(t.numberOfItems, t[1].type === SVGTransform.SVG_TRANSFORM_ROTATE, t[1].angle);
+         t.getItem(0).setTranslate(8, 9);
+         log(r.getAttribute('transform'), t.consolidate().matrix.e, t.length);
+         const s = $('s');
+         log(s.viewBox.baseVal.height); s.viewBox.baseVal.width = 50; log(s.getAttribute('viewBox'));
+         const pts = $('p').points;
+         const q = s.createSVGPoint(); q.x = 5; q.y = 6;
+         pts.appendItem(q); pts[0].x = 9;
+         log($('p').getAttribute('points'), pts.length, [...pts].length);
+         q.x = 1; log(pts[2].x, thrown(() => pts.getItem(3)), thrown(() => { r.x.animVal.value = 1; }));
+         $('p').setAttribute('points', ''); log(pts.length);
+         log($('d').getTotalLength(), $('d').getPointAtLength(2.5).x, $('d').isPointInFill !== undefined);
+         log(Object.prototype.toString.call(r.transform), r.ownerSVGElement === s, s.ownerSVGElement);",
+    );
+    assert_eq!(
+        out,
+        [
+            "5 true 192 2in",
+            "7 192px true",
+            "2 true 90",
+            "translate(8 9) rotate(90) 8 1",
+            "20",
+            "0 0 50 20",
+            "9 2 3 4 5 6 3 3",
+            "1 IndexSizeError NoModificationAllowedError",
+            "0",
+            "5 1.5 true",
+            "[object SVGAnimatedTransformList] true ",
+        ]
+    );
+}
+
+/// Every member the SVG prelude is loaded for exists once it is loaded (a
+/// stub that stays would call itself), and none of its globals is missing.
+#[test]
+fn the_svg_prelude_replaces_its_stubs() {
+    let out = run(
+        "",
+        "const names = Object.getOwnPropertyNames(window).filter((n) => /^SVG/.test(n));
+         void SVGLength.prototype;
+         // (Event handler attributes and `nonce` are natives of another kind.)
+         const native = /^on|^nonce$|^sheet$/;
+         let members = 0;
+         for (const n of names) {
+           const P = window[n].prototype;
+           if (typeof window[n] !== 'function') { log(n); continue; }
+           for (const [k, d] of Object.entries(Object.getOwnPropertyDescriptors(P))) {
+             members++;
+             if (d.get && !native.test(k) && d.get.name !== `get ${k}`) log(n, k, d.get.name);
+           }
+         }
+         log(names.length > 80, members > 300);",
+    );
+    assert_eq!(out, ["true true"]);
+}
+
