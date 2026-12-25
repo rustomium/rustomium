@@ -22,7 +22,7 @@ use std::collections::{HashMap, VecDeque};
 use oxide_js::vm::GcMarker;
 use oxide_js::vm::vm::Job;
 use rustomium_dom::{
-    CustomElementState, FormDatum, FormValue, Namespace, NodeId, is_valid_custom_element_name,
+    CustomElementState, Dom, FormDatum, FormValue, Namespace, NodeId, is_valid_custom_element_name,
 };
 
 use crate::Imp;
@@ -130,6 +130,8 @@ pub struct CeState {
     internals: std::collections::HashSet<NodeId>,
     /// The form-associated custom elements (not a root either).
     form_elements: Vec<NodeId>,
+    /// The ids they name in `form` attributes (or did).
+    form_names: std::collections::HashSet<String>,
     /// Slots with a pending `slotchange` ("signal slots").
     pub(crate) signal_slots: Vec<NodeId>,
     /// A microtask to fire `slotchange` events is queued.
@@ -593,7 +595,7 @@ fn upgrade(vm: &mut Vm, el: NodeId, def: u32) -> JsResult<()> {
     with_dom_mut(vm, |d| {
         d.set_custom_element_state(el, CustomElementState::Custom)
     });
-    sync_forms(vm, |_, e| e == el);
+    sync_forms(vm, &[el]);
     Ok(())
 }
 
@@ -965,6 +967,7 @@ pub fn upgrade_parsed(vm: &mut Vm, root: NodeId) {
             .filter(|&x| d.custom_element_state(x) == CustomElementState::Undefined)
             .collect()
     });
+    // (The form an element names may have been parsed after it.)
     let forms = !env(vm).custom.borrow().form_elements.is_empty();
     if candidates.is_empty() && !forms {
         return;
@@ -973,8 +976,14 @@ pub fn upgrade_parsed(vm: &mut Vm, root: NodeId) {
         for el in candidates {
             try_upgrade(vm, el);
         }
-        // (The form an element names may have been parsed after it.)
-        sync_forms(vm, |d, e| d.has_attribute(e, "form"));
+        let env = env(vm);
+        let named: Vec<NodeId> = {
+            let (st, d) = (env.custom.borrow(), env.dom.borrow());
+            let all = st.form_elements.iter().copied();
+            all.filter(|&e| d.contains(e) && d.has_attribute(e, "form"))
+                .collect()
+        };
+        sync_forms(vm, &named);
         Ok(())
     });
 }
@@ -1559,7 +1568,13 @@ fn make_form_associated(vm: &mut Vm, el: NodeId, def: u32) {
         st.form_elements.push(el);
         if st.form_elements.len() >= 256 && st.form_elements.len().is_power_of_two() {
             let dom = env.dom.borrow();
+            let st = &mut *st;
             st.form_elements.retain(|n| dom.contains(*n));
+            let names = st
+                .form_elements
+                .iter()
+                .filter_map(|&n| dom.get_attribute(n, "form"));
+            st.form_names = names.map(str::to_owned).collect();
         }
     }
     with_dom_mut(vm, |d| {
@@ -1569,44 +1584,117 @@ fn make_form_associated(vm: &mut Vm, el: NodeId, def: u32) {
 
 /// `nodes` (with their descendants) were inserted or removed: tells the
 /// form-associated custom elements whose form owner or disabled state is
-/// another one now.
+/// another one now. Those are among the ones in them, the ones that name an
+/// id in them, and where a `legend` came or went, the ones of its fieldset.
 pub fn forms_changed(vm: &mut Vm, nodes: &[NodeId]) {
-    sync_forms(vm, |d, el| {
-        d.has_attribute(el, "form")
-            || nodes.contains(&el)
-            || d.ancestors(el).any(|a| nodes.contains(&a))
-            // (Another first legend of a disabled fieldset.)
-            || nodes
-                .iter()
-                .any(|&n| d.contains(n) && d.is_html_element(n, "legend"))
-    });
-}
-
-/// The attribute `local` of `el` changed (see [`forms_changed`]).
-pub fn form_attribute_changed(vm: &mut Vm, el: NodeId, local: &str) {
-    match local {
-        "id" => sync_forms(vm, |d, e| d.has_attribute(e, "form")),
-        "form" => sync_forms(vm, |_, e| e == el),
-        "disabled" => sync_forms(vm, |d, e| e == el || d.ancestors(e).any(|a| a == el)),
-        _ => {}
-    }
-}
-
-/// Calls `formAssociatedCallback` and `formDisabledCallback` of the
-/// form-associated custom elements `affected` picks, where something
-/// changed since they were called last.
-fn sync_forms(vm: &mut Vm, affected: impl Fn(&rustomium_dom::Dom, NodeId) -> bool) {
     let env = env(vm);
-    if env.custom.borrow().form_elements.is_empty() {
+    let els = {
+        let st = env.custom.borrow();
+        if st.form_elements.is_empty() {
+            return;
+        }
+        let d = env.dom.borrow();
+        let mut els = Vec::new();
+        let mut ids: Vec<&str> = Vec::new();
+        for &top in nodes.iter().filter(|&&n| d.contains(n)) {
+            for n in std::iter::once(top).chain(d.descendants(top)) {
+                if d.element(n).is_none() {
+                    continue;
+                }
+                if d.form_associated(n).is_some() {
+                    els.push(n);
+                }
+                if !st.form_names.is_empty()
+                    && let Some(id) = d.get_attribute(n, "id")
+                    && st.form_names.contains(id)
+                {
+                    ids.push(id);
+                }
+            }
+            if d.is_html_element(top, "legend") {
+                // (Another first legend of a disabled fieldset. A removed
+                // one does not know its fieldset any more.)
+                match d.parent(top) {
+                    Some(p) if d.is_html_element(p, "fieldset") => {
+                        els.extend(form_associated_in(&d, p));
+                    }
+                    Some(_) => {}
+                    None => els.extend(&st.form_elements),
+                }
+            }
+        }
+        els.extend(naming(&d, &st, &ids));
+        els
+    };
+    sync_forms(vm, &els);
+}
+
+/// The form-associated custom elements whose `form` attribute is one of
+/// `ids`.
+fn naming<'a>(d: &'a Dom, st: &'a CeState, ids: &'a [&str]) -> impl Iterator<Item = NodeId> + 'a {
+    let all: &[NodeId] = if ids.is_empty() {
+        &[]
+    } else {
+        &st.form_elements
+    };
+    all.iter().copied().filter(|&e| {
+        d.contains(e)
+            && d.get_attribute(e, "form")
+                .is_some_and(|name| ids.contains(&name))
+    })
+}
+
+/// The form-associated custom elements below `root`.
+fn form_associated_in(d: &Dom, root: NodeId) -> impl Iterator<Item = NodeId> + '_ {
+    d.descendants(root)
+        .filter(|&n| d.form_associated(n).is_some())
+}
+
+/// The attribute `local` of `el`, which was `old`, changed (see
+/// [`forms_changed`]).
+pub fn form_attribute_changed(vm: &mut Vm, el: NodeId, local: &str, old: Option<&str>) {
+    if !matches!(local, "id" | "form" | "disabled") {
         return;
     }
-    let els = env.custom.borrow().form_elements.clone();
-    for el in els {
+    let env = env(vm);
+    let els: Vec<NodeId> = {
+        let st = env.custom.borrow();
+        if st.form_elements.is_empty() {
+            return;
+        }
+        let d = env.dom.borrow();
+        if local == "id" {
+            let ids: Vec<&str> = [old, d.get_attribute(el, "id")]
+                .into_iter()
+                .flatten()
+                .filter(|id| st.form_names.contains(*id))
+                .collect();
+            naming(&d, &st, &ids).collect()
+        } else if d.form_associated(el).is_some() {
+            vec![el]
+        } else if local == "disabled" && d.is_html_element(el, "fieldset") {
+            form_associated_in(&d, el).collect()
+        } else {
+            return;
+        }
+    };
+    sync_forms(vm, &els);
+}
+
+/// Calls `formAssociatedCallback` and `formDisabledCallback` of those of
+/// the form-associated custom elements `els` where something changed since
+/// they were called last.
+fn sync_forms(vm: &mut Vm, els: &[NodeId]) {
+    let env = env(vm);
+    for &el in els {
+        if let Some(name) = with_dom(vm, |d| {
+            let named = d.contains(el) && d.form_associated(el).is_some();
+            Some(d.get_attribute(el, "form").filter(|_| named)?.to_owned())
+        }) {
+            env.custom.borrow_mut().form_names.insert(name);
+        }
         let change = with_dom(vm, |d| {
-            if !d.contains(el)
-                || d.custom_element_state(el) != CustomElementState::Custom
-                || !affected(d, el)
-            {
+            if !d.contains(el) || d.custom_element_state(el) != CustomElementState::Custom {
                 return None;
             }
             let old = d.form_associated(el)?;

@@ -325,6 +325,64 @@ fn form_associated_custom_elements_take_part_in_forms() {
 }
 
 #[test]
+fn form_associated_custom_elements_follow_changes_around_them() {
+    let out = run(
+        "<form id=f><fieldset id=fs disabled><legend id=l1><x-field id=a></x-field></legend>\
+         <p id=p><x-field id=b></x-field></p></fieldset></form><div id=out><x-field id=c form=late></x-field></div>",
+        "const calls = [];
+         customElements.define('x-field', class extends HTMLElement {
+           static formAssociated = true;
+           formAssociatedCallback(f) { calls.push(this.id + ' form ' + (f && f.id)); }
+           formDisabledCallback(d) { calls.push(this.id + ' disabled ' + d); }
+         });
+         const flush = (what) => log(what + ': ' + calls.splice(0).sort().join(', '));
+         const $ = (i) => document.getElementById(i);
+         const [a, b, c, p, l1, fs, f] = ['a', 'b', 'c', 'p', 'l1', 'fs', 'f'].map($);
+         flush('defined');
+         out.append(p); flush('subtree out');
+         fs.append(p); flush('subtree in');
+         const l0 = document.createElement('legend'); fs.prepend(l0); flush('legend in');
+         l0.remove(); flush('legend out');
+         const l2 = document.createElement('legend'); out.append(l2); l2.append(p); flush('other legend');
+         fs.disabled = false; flush('enabled');
+         const wrap = document.createElement('div'); wrap.innerHTML = '<form id=late></form>';
+         out.append(wrap); flush('named form in');
+         wrap.remove(); flush('named form out');
+         out.append(wrap); wrap.firstChild.id = 'other'; flush('in, id changed');
+         wrap.firstChild.id = 'late'; flush('id back');
+         c.setAttribute('form', 'other'); flush('names another');
+         wrap.firstChild.id = 'other'; flush('its id');
+         out.replaceChildren(); flush('all out');
+         f.replaceChild(c, fs); c.removeAttribute('form'); flush('replaced');
+         c.toggleAttribute('disabled'); flush('itself');
+         for (let i = 0; i < 9; i++) document.body.append(document.createElement('legend'), 'x');
+         document.body.lastChild.remove(); flush('elsewhere');",
+    );
+    assert_eq!(
+        out,
+        [
+            "defined: a form f, b disabled true, b form f",
+            "subtree out: b disabled false, b form null",
+            "subtree in: b disabled true, b form f",
+            "legend in: a disabled true",
+            "legend out: a disabled false",
+            "other legend: b disabled false, b form null",
+            "enabled: ",
+            "named form in: c form late",
+            "named form out: c form null",
+            "in, id changed: c form late, c form null",
+            "id back: c form late",
+            "names another: c form null",
+            "its id: c form other",
+            "all out: c form null",
+            "replaced: a form null, c form f",
+            "itself: c disabled true",
+            "elsewhere: ",
+        ]
+    );
+}
+
+#[test]
 fn window_and_element_views() {
     let out = run(
         "",
