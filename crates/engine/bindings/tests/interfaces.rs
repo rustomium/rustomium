@@ -345,3 +345,23 @@ fn window_and_element_views() {
         ]
     );
 }
+
+#[test]
+fn import_rules_keep_the_modifiers_of_their_url() {
+    let out = run(
+        "",
+        r#"const s = document.createElement('style');
+        s.textContent = '@import url("a.css" referrer-policy(no-referrer) cross-origin(anonymous)) layer(x) print;';
+        document.head.append(s);
+        const r = s.sheet.cssRules[0];
+        log(r.href, r.layerName, r.media.mediaText);
+        log(r.cssText);"#,
+    );
+    assert_eq!(
+        out,
+        [
+            "a.css x print",
+            r#"@import url("a.css" cross-origin(anonymous) referrer-policy(no-referrer)) layer(x) print;"#
+        ]
+    );
+}

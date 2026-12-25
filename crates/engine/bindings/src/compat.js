@@ -1630,11 +1630,16 @@
       }
       return t.length;
     };
+    // `url("..." cross-origin(...) integrity(...) referrer-policy(...))`: the
+    // string and the request modifiers (serialized in this order).
+    const MODIFIER = /[-a-z]+\((?:[^()"']|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')*\)/gi;
+    const MODIFIED_URL = new RegExp(`^url\\(\\s*("(?:[^"\\\\]|\\\\.)*"|'(?:[^'\\\\]|\\\\.)*')\\s*((?:${MODIFIER.source}\\s*)+)\\)$`, 'i');
     const importParts = (t) => {
-      const m = /^@import\s*(url\((?:[^)"']|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')*\)|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')\s*/i.exec(t);
-      if (!m) return { head: t.replace(/;\s*$/, ''), href: '', layer: null, supports: null, media: '' };
+      const m = /^@import\s*(url\((?:[^()"']|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\([^)]*\))*\)|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')\s*/i.exec(t);
+      if (!m) return { head: t.replace(/;\s*$/, ''), href: '', modifiers: [], layer: null, supports: null, media: '' };
       let rest = t.slice(m[0].length).replace(/;\s*$/, '').trim();
-      const out = { head: m[0].trim(), href: cssUrl(m[1]), layer: null, supports: null, media: '' };
+      const u = MODIFIED_URL.exec(m[1]);
+      const out = { head: m[0].trim(), href: cssUrl(u ? u[1] : m[1]), modifiers: u ? u[2].match(MODIFIER).sort() : [], layer: null, supports: null, media: '' };
       const l = /^layer(?![-\w\u0080-￿])/i.exec(rest);
       if (l) {
         const end = rest[5] === '(' ? parenEnd(rest, 5) : 5;
@@ -1965,9 +1970,9 @@
       get layerName() { return importParts(srcText(this)).layer; }
       get supportsText() { return importParts(srcText(this)).supports; }
       get cssText() {
-        const { href, layer, supports } = importParts(srcText(this));
+        const { href, modifiers, layer, supports } = importParts(srcText(this));
         const media = this.media.mediaText;
-        return `@import url(${serializeString(href)})${layer === null ? '' : layer ? ` layer(${layer})` : ' layer'}` +
+        return `@import url(${[serializeString(href), ...modifiers].join(' ')})${layer === null ? '' : layer ? ` layer(${layer})` : ' layer'}` +
           `${supports === null ? '' : ` supports(${supports})`}${media ? ` ${media}` : ''};`;
       }
     }
