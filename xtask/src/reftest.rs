@@ -1295,7 +1295,11 @@ pub(crate) fn register_font_face(
     });
     for source in &face.sources {
         let data = match source {
-            FontFaceSource::Url { url, format } => {
+            FontFaceSource::Url {
+                url,
+                format,
+                modifiers,
+            } => {
                 // WOFF/WOFF2 cannot be decoded yet.
                 if format
                     .as_deref()
@@ -1306,6 +1310,10 @@ pub(crate) fn register_font_face(
                 let Some(bytes) = base.join(url.trim()).ok().and_then(|u| fetch(&u)) else {
                     continue;
                 };
+                let integrity = modifiers.integrity.as_deref().unwrap_or_default();
+                if !rustomium_bindings::integrity::matches(integrity, &bytes) {
+                    continue;
+                }
                 bytes
             }
             // Ahem is the only "system" font.
