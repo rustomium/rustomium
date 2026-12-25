@@ -24,6 +24,7 @@
 
 pub mod accessibility;
 pub mod animations;
+mod aria;
 pub mod audioworklet;
 pub mod bfcache;
 pub mod browser;

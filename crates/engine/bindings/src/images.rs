@@ -45,6 +45,7 @@ mod tests {
             crate::media::MEDIA_PRELUDE,
             crate::geometry::GEOMETRY_PRELUDE,
             crate::xpath::XPATH_PRELUDE,
+            crate::aria::ARIA_PRELUDE,
             crate::workers::lazy::SVG_PRELUDE,
             crate::browser::BROWSER_PRELUDE,
             crate::cookies::COOKIES_PRELUDE,

@@ -247,6 +247,7 @@ const PRELUDES: &[&str] = &[
     "geometry.js",
     "svg.js",
     "xpath.js",
+    "aria.js",
 ];
 
 /// Writes the code image of every prelude and the table `images.rs`
@@ -319,6 +320,7 @@ fn main() {
         "console",
         "hr-time",
         "selection-api",
+        "aria",
     ];
     let mut texts = Vec::new();
     for f in files {

@@ -2993,6 +2993,7 @@ pub(crate) fn install_prelude(vm: &mut Vm) {
     crate::workers::lazy::install(vm, crate::workers::lazy::Lazy::Observable);
     crate::workers::lazy::install(vm, crate::workers::lazy::Lazy::Geometry);
     crate::workers::lazy::install(vm, crate::workers::lazy::Lazy::XPath);
+    crate::workers::lazy::install(vm, crate::workers::lazy::Lazy::Aria);
     crate::speech::offer(vm);
     crate::desktop::offer(vm);
 }

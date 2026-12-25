@@ -78,6 +78,8 @@ pub enum Lazy {
     Geometry,
     /// `xpath.js` (window realms).
     XPath,
+    /// `aria.js` (window realms).
+    Aria,
 }
 
 impl Lazy {
@@ -108,6 +110,7 @@ impl Lazy {
             Lazy::Observable => "observable",
             Lazy::Geometry => "geometry",
             Lazy::XPath => "xpath",
+            Lazy::Aria => "aria",
         }
     }
 
@@ -118,7 +121,7 @@ impl Lazy {
     /// stubbed only where missing, its members are enumerable (as it
     /// defines them) and take assignments (loading first).
     fn in_place(self) -> bool {
-        self == Lazy::Svg
+        matches!(self, Lazy::Svg | Lazy::Aria)
     }
 
     fn from_name(s: &str) -> Option<Lazy> {
@@ -148,6 +151,7 @@ impl Lazy {
             "observable" => Lazy::Observable,
             "geometry" => Lazy::Geometry,
             "xpath" => Lazy::XPath,
+            "aria" => Lazy::Aria,
             _ => return None,
         })
     }
@@ -189,6 +193,7 @@ impl Lazy {
             Lazy::Observable => &["Subscriber", "Observable"],
             Lazy::Geometry => crate::geometry::GLOBALS,
             Lazy::XPath => crate::xpath::GLOBALS,
+            Lazy::Aria => &[],
         }
     }
 
@@ -217,6 +222,7 @@ impl Lazy {
             Lazy::Speech | Lazy::Desktop | Lazy::Geometry => &[],
             Lazy::Observable => OBSERVABLE_MEMBERS,
             Lazy::XPath => XPATH_MEMBERS,
+            Lazy::Aria => ARIA_MEMBERS,
         }
     }
 
@@ -263,6 +269,7 @@ impl Lazy {
             Lazy::Observable => crate::observable::install_observable_prelude(vm),
             Lazy::Geometry => crate::geometry::install_geometry_prelude(vm),
             Lazy::XPath => crate::xpath::install_xpath_prelude(vm),
+            Lazy::Aria => crate::aria::install_aria_prelude(vm),
             Lazy::WebCodecs => crate::webcodecs::install_webcodecs_prelude(vm),
             Lazy::Svg => {
                 crate::view::run_prelude_module(vm, "rustomium:svg", SVG_PRELUDE, SVG_NATIVES)

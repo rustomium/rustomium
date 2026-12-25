@@ -164,3 +164,30 @@ fn xpath_expressions_are_evaluated() {
     );
 }
 
+#[test]
+fn aria_attributes_reflect() {
+    let out = run(
+        "<div id=d aria-label=x></div><span id=l></span>",
+        "const d = document.getElementById('d'), l = document.getElementById('l');
+         log(d.ariaLabel, d.role, d.ariaChecked);
+         d.ariaChecked = 'mixed'; d.role = 'checkbox'; d.ariaLabel = null;
+         log(d.getAttribute('aria-checked'), d.getAttribute('role'), d.hasAttribute('aria-label'));
+         d.setAttribute('aria-labelledby', 'l nope');
+         log(d.ariaLabelledByElements.length, d.ariaLabelledByElements[0] === l);
+         d.ariaActiveDescendantElement = l;
+         log(d.getAttribute('aria-activedescendant') === '', d.ariaActiveDescendantElement === l);
+         d.setAttribute('aria-activedescendant', 'nope');
+         log(d.ariaActiveDescendantElement, thrown(() => { d.ariaControlsElements = [1]; }));",
+    );
+    assert_eq!(
+        out,
+        [
+            "x  ",
+            "mixed checkbox false",
+            "1 true",
+            "true true",
+            " TypeError"
+        ]
+    );
+}
+
