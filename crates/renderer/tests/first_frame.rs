@@ -1,7 +1,8 @@
 //! What the first frame does not wait for: a start-up script when the frame
 //! is about to be ready (here it waits for a stylesheet that arrived and is
-//! being parsed off the main thread when a long `async` script arrives), and
-//! stylesheets that a script inserted or that belong to a frame.
+//! being parsed off the main thread when a long `async` script arrives), the
+//! deferred scripts that are left once it is, and stylesheets that a script
+//! inserted or that belong to a frame.
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
@@ -22,6 +23,18 @@ setTimeout(() => {
   const paint = performance.getEntriesByName('first-contentful-paint')[0];
   document.title = !paint ? 'no paint' : paint.startTime < ran ? 'painted first'
     : 'painted ' + Math.round(paint.startTime - ran) + ' ms after the script began';
+}, 300);";
+
+/// Three deferred scripts of 150 ms each.
+const DEFERRED: &str = "<!doctype html><title>waiting</title><p>Text</p>
+<script defer src=/work.js?1></script><script defer src=/work.js?2></script>
+<script defer src=/work.js?3></script>";
+
+const WORK: &str = "(globalThis.runs ??= []).push(performance.now());
+while (performance.now() < runs.at(-1) + 150) {}
+if (runs.length === 3) setTimeout(() => {
+  const paint = performance.getEntriesByName('first-contentful-paint')[0];
+  document.title = !paint ? 'no paint' : paint.startTime < runs[2] ? 'painted between' : 'painted last';
 }, 300);";
 
 /// Stylesheets that take 1.5 s: one a script inserted, one of a frame, and
@@ -66,8 +79,10 @@ fn handle(mut stream: TcpStream, css: &str) {
     }
     let (kind, body) = match path.as_str() {
         "/" => ("text/html", PAGE.to_owned()),
+        "/deferred" => ("text/html", DEFERRED.to_owned()),
         "/scripted" => ("text/html", SCRIPTED.to_owned()),
         "/parsed" => ("text/html", format!("{SCRIPTED}{PARSED}")),
+        p if p.starts_with("/work.js") => ("text/javascript", WORK.to_owned()),
         p if p.starts_with("/slow.css") => {
             std::thread::sleep(Duration::from_millis(1500));
             ("text/css", "p { color: green }".to_owned())
@@ -139,6 +154,11 @@ fn title_of(path: &str) -> String {
 #[test]
 fn a_first_frame_whose_stylesheet_arrived_goes_before_a_long_script() {
     assert_eq!(title_of("/"), "painted first");
+}
+
+#[test]
+fn a_first_frame_goes_between_deferred_scripts() {
+    assert_eq!(title_of("/deferred"), "painted between");
 }
 
 #[test]

@@ -77,6 +77,9 @@ enum Task {
     FrameCommit(FetchId, Box<crate::FrameDocument>),
     /// Deliver a `fetch()` / XHR response.
     Net(u64, Result<rustomium_bindings::NetResponse, String>),
+    /// Go on with "the end" of parsing: the next deferred script (see
+    /// [`LoaderState::unpainted`]).
+    TheEnd,
 }
 
 /// A frame's document was asked for.
@@ -101,6 +104,9 @@ struct LoaderState {
     input_ended: bool,
     parsing_done: bool,
     dcl_fired: bool,
+    /// No content of the page was painted yet, and the embedder may do so
+    /// between two tasks: deferred scripts are tasks of their own.
+    unpainted: bool,
     next_fetch: u64,
     /// The `load` event waits while this is set (subresources loading).
     load_delayed: bool,
@@ -137,6 +143,13 @@ pub(crate) struct FrameLoadGate {
 const FRAME_LOAD_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 
 impl LoaderState {
+    /// Queues the task that goes on with "the end" of parsing.
+    fn queue_the_end(&mut self) {
+        if !self.dcl_fired && !self.tasks.iter().any(|t| matches!(t, Task::TheEnd)) {
+            self.tasks.push_back(Task::TheEnd);
+        }
+    }
+
     /// Whether the `load` of frame document `doc`, queued at `since`, may
     /// fire now.
     fn frame_doc_ready(&self, doc: NodeId, since: std::time::Instant) -> bool {
@@ -220,6 +233,7 @@ impl Shared {
                 input_ended: false,
                 parsing_done: false,
                 dcl_fired: false,
+                unpainted: false,
                 next_fetch: 0,
                 load_delayed: false,
                 module_fetches: Vec::new(),
@@ -314,6 +328,11 @@ impl Shared {
             .borrow_mut()
             .tasks
             .push_back(Task::Net(id, result));
+    }
+
+    /// See [`crate::Page::set_unpainted`].
+    pub(crate) fn set_unpainted(&self, unpainted: bool) {
+        self.state.borrow_mut().unpainted = unpainted;
     }
 
     /// Whether the `load` event has fired.
@@ -973,7 +992,7 @@ impl rustomium_bindings::ScriptHooks for PageHooks {
             match t {
                 Task::Script(p) => report(p.element),
                 Task::FrameLoad(n) | Task::FrameDocLoad(n, _, _) => report(*n),
-                Task::Load | Task::Net(..) | Task::FrameCommit(..) => {}
+                Task::Load | Task::Net(..) | Task::FrameCommit(..) | Task::TheEnd => {}
             }
         }
         for &n in &st.current_script {
@@ -2276,6 +2295,22 @@ fn fire_document_event(vm: &mut Vm, s: &Rc<Shared>, ty: &str, bubbles: bool) -> 
 }
 
 fn continue_the_end(vm: &mut Vm, s: &Rc<Shared>) -> JsResult<()> {
+    // The event loop spins before each deferred script, and
+    // `DOMContentLoaded` is a task: frames may come between them, and the
+    // first ones should (<https://html.spec.whatwg.org/#the-end>).
+    {
+        let mut st = s.state.borrow_mut();
+        if st.unpainted {
+            st.queue_the_end();
+            return Ok(());
+        }
+    }
+    the_end(vm, s)
+}
+
+/// The rest of "the end": deferred scripts that are ready (only one while
+/// no content was painted), then `DOMContentLoaded`.
+fn the_end(vm: &mut Vm, s: &Rc<Shared>) -> JsResult<()> {
     loop {
         let next = {
             let mut st = s.state.borrow_mut();
@@ -2289,6 +2324,11 @@ fn continue_the_end(vm: &mut Vm, s: &Rc<Shared>) -> JsResult<()> {
         match next {
             Some(p) => run_pending(vm, s, p, false)?,
             None => break,
+        }
+        let mut st = s.state.borrow_mut();
+        if st.unpainted {
+            st.queue_the_end();
+            return Ok(());
         }
     }
     let fire_dcl = {
@@ -2486,6 +2526,7 @@ pub(crate) fn run_one_task(vm: &mut Vm, s: &Rc<Shared>) -> JsResult<bool> {
                 Task::FrameCommit(..) => "Task: frame document",
                 Task::Net(..) => "Task: network response",
                 Task::Load => "Task: load event",
+                Task::TheEnd => "Task: end of parsing",
             },
         );
         if let Task::Script(p) = &task {
@@ -2507,6 +2548,7 @@ pub(crate) fn run_one_task(vm: &mut Vm, s: &Rc<Shared>) -> JsResult<bool> {
             Task::FrameCommit(id, doc) => {
                 frame_complete(vm, s, id, Some(*doc))?;
             }
+            Task::TheEnd => the_end(vm, s)?,
             Task::Load => {
                 s.state.borrow_mut().ready_state = "complete";
                 fire_document_event(vm, s, "readystatechange", false)?;

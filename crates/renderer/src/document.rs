@@ -628,6 +628,7 @@ impl Document {
                     .map(|n| rustomium_script::SlowScriptNotice { after, ..n.clone() })
             }));
             page.set_time_budget(Some(limits.hard));
+            page.set_unpainted(true);
             page.set_heap_limit(Some(SCRIPT_HEAP_LIMIT));
             if let Some(global) = &ctx.embedder.host_bridge {
                 page.install_host_bridge(global);
@@ -1582,10 +1583,13 @@ impl Document {
     /// become tasks: a script, a frame document, a `fetch()` response) or
     /// a task asked for a fetch: the run ends between two tasks so the
     /// renderer starts the request and queues what arrived, instead of
-    /// keeping them waiting behind the rest of the run).
+    /// keeping them waiting behind the rest of the run). Until the page has
+    /// painted content, a run is one task if it is `shown`: the first frames
+    /// go out as soon as they may, however many scripts are ready.
     pub(crate) fn run_event_loop(
         &mut self,
         now: Instant,
+        shown: bool,
         input_arrived: &dyn Fn() -> bool,
         results_arrived: &dyn Fn() -> bool,
     ) {
@@ -1600,6 +1604,8 @@ impl Document {
         crate::stats::script(|| {
             self.with_page(|p| {
                 p.set_time_at(t, now);
+                let unpainted = shown && !p.painted_content();
+                p.set_unpainted(unpainted);
                 // Bounded: a page that keeps queueing tasks must not starve
                 // rendering, input and the browser's liveness probes (the loop
                 // comes back at once while tasks are ready). User input
@@ -1615,7 +1621,7 @@ impl Document {
                     if first.replace(false) {
                         return false;
                     }
-                    results_arrived() || outbox.borrow().has_fetches()
+                    unpainted || results_arrived() || outbox.borrow().has_fetches()
                 });
             })
         });

@@ -309,6 +309,17 @@ fn rect_value(vm: &mut Vm, r: &RectF) -> Value {
     Value::Object(vm.new_array(v))
 }
 
+/// Whether content of `document` was painted (its window has had its first
+/// contentful paint).
+pub fn painted_content(env: &Env, document: NodeId) -> bool {
+    env.state
+        .borrow()
+        .timeline
+        .windows
+        .iter()
+        .any(|w| w.document == Some(document) && w.first_contentful_paint)
+}
+
 /// Whether the timeline wants a rendering opportunity even if nothing
 /// else needs one: a window has not had its first contentful paint and
 /// the DOM changed, or input events wait for the frame that ends them.

@@ -2906,6 +2906,7 @@ impl Renderer {
             let (results, results_seen) = (self.task_results.clone(), self.results_seen);
             doc.run_event_loop(
                 Instant::now(),
+                !hidden,
                 &move || epoch.load(std::sync::atomic::Ordering::Acquire) != seen,
                 &move || results.load(std::sync::atomic::Ordering::Acquire) != results_seen,
             );

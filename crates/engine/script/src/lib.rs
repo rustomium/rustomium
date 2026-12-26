@@ -1251,6 +1251,20 @@ impl Page {
         !self.gc_idle_stuck && (vm.gc_idle_work() || vm.gc_marking_done())
     }
 
+    /// Tells whether no content of the page was painted yet although the
+    /// embedder means to: what follows the parser (deferred scripts,
+    /// `DOMContentLoaded`) then runs in tasks of its own, one per script, so
+    /// that a frame may come between them.
+    pub fn set_unpainted(&mut self, unpainted: bool) {
+        self.shared.set_unpainted(unpainted);
+    }
+
+    /// Whether content of the page was painted (its first contentful paint
+    /// was; see [`Page::update_timeline`]).
+    pub fn painted_content(&self) -> bool {
+        rustomium_bindings::timeline::painted_content(&self.env, self.shared.document)
+    }
+
     /// Runs queued tasks and due timers (with a microtask checkpoint after
     /// each) until there is nothing runnable at the current time.
     pub fn run_until_idle(&mut self) {

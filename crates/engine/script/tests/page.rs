@@ -139,6 +139,45 @@ fn parser_blocking_script_delivered_later() {
     assert_eq!(p.ready_state(), "complete");
 }
 
+/// While nothing was painted, each deferred script and `DOMContentLoaded`
+/// are tasks of their own, in the same order.
+#[test]
+fn deferred_scripts_are_tasks_of_their_own_before_the_first_paint() {
+    let files = [
+        ("a.js", "console.log('a')"),
+        ("b.js", "console.log('b', document.readyState)"),
+    ];
+    let html =
+        "<script>document.addEventListener('DOMContentLoaded', () => console.log('dcl'));</script>
+        <script defer src=a.js></script><script defer src=b.js></script>
+        <script type=module>console.log('module')</script>";
+    let mut p = page_with(&files);
+    p.set_unpainted(true);
+    p.feed(html);
+    p.finish();
+    let mut steps = vec![log(&mut p)];
+    for _ in 0..4 {
+        let first = std::cell::Cell::new(true);
+        p.run_for_unless(std::time::Duration::from_secs(5), &|| !first.replace(false));
+        steps.push(log(&mut p));
+    }
+    assert_eq!(
+        steps,
+        [
+            vec![],
+            vec!["a"],
+            vec!["b interactive"],
+            vec!["module"],
+            vec!["dcl"]
+        ]
+    );
+    // Painted: all in one go.
+    let mut p = page_with(&files);
+    p.feed(html);
+    p.finish();
+    assert_eq!(log(&mut p), ["a", "b interactive", "module", "dcl"]);
+}
+
 /// All the scripts of a frame's document keep the thread in one go: they
 /// make one long task, although each is short.
 #[test]
