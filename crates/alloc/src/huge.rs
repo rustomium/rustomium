@@ -9,6 +9,12 @@
 //! (so the header is `align` bytes before the block, and `dealloc` relies
 //! on the layout's alignment to find it).
 //!
+//! A block that `realloc` grows takes more address space than it needs
+//! ([`growth_room`]): only its first `len` bytes are committed, and growing
+//! it again commits more of the range instead of copying the block into a
+//! new mapping. A block that shrinks gives the memory after it back and
+//! stays where it is, too.
+//!
 //! Freed mappings of up to [`CACHE_MAX_ENTRY`] bytes are kept in a small
 //! cache (at most [`CACHE_MAX_TOTAL`] bytes), as growing vectors and
 //! strings allocate them over and over.
@@ -37,26 +43,56 @@ struct Header {
     kind: u8,
     /// Bytes from the mapping's start to the block.
     offset: usize,
-    /// Bytes of the mapping.
+    /// Usable (committed) bytes from the mapping's start.
     len: usize,
+    /// Bytes of the mapping, `len` or more: address space the block can
+    /// grow into.
+    reserved: usize,
 }
 
 const HEADER_SIZE: usize = std::mem::size_of::<Header>().next_multiple_of(16);
 
-/// Freed mappings: `(base, len)`.
+/// A mapping: its base, its committed bytes from there on, and all its
+/// bytes.
+#[derive(Clone, Copy)]
+struct Mapping {
+    base: usize,
+    len: usize,
+    reserved: usize,
+}
+
+impl Mapping {
+    const NONE: Mapping = Mapping {
+        base: 0,
+        len: 0,
+        reserved: 0,
+    };
+
+    /// Unmaps it.
+    ///
+    /// # Safety
+    ///
+    /// A live huge mapping that nothing uses any more.
+    unsafe fn unmap(self) {
+        // SAFETY: forwarded from the caller; a mapping's base is not null.
+        unsafe { os::unmap(NonNull::new_unchecked(self.base as *mut u8), self.reserved) };
+    }
+}
+
+/// Freed mappings.
 struct Cache {
-    entries: [(usize, usize); CACHE_ENTRIES],
+    entries: [Mapping; CACHE_ENTRIES],
     count: usize,
     total: usize,
 }
 
 static CACHE: Lock<Cache> = Lock::new(Cache {
-    entries: [(0, 0); CACHE_ENTRIES],
+    entries: [Mapping::NONE; CACHE_ENTRIES],
     count: 0,
     total: 0,
 });
 
-/// Bytes mapped for live huge blocks.
+/// Committed bytes of live huge blocks.
 pub(crate) static LIVE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// Bytes in the cache.
@@ -69,10 +105,10 @@ pub(crate) fn trim_cache() {
     let mut c = lock();
     while c.count > 0 {
         c.count -= 1;
-        let (b, l) = c.entries[c.count];
-        c.total -= l;
+        let m = c.entries[c.count];
+        c.total -= m.len;
         // SAFETY: cached mappings are unused huge mappings of ours.
-        unsafe { os::unmap(NonNull::new_unchecked(b as *mut u8), l) };
+        unsafe { m.unmap() };
     }
 }
 
@@ -80,9 +116,22 @@ fn lock() -> Guard<'static, Cache> {
     CACHE.lock()
 }
 
-/// A mapping of at least `len` bytes aligned to [`SEG_SIZE`]: from the
-/// cache (`(base, len, false)`) or the OS (`(base, len, true)`, zeroed).
-fn get(len: usize, align: usize) -> Option<(usize, usize, bool)> {
+/// Address space to take for a block of `len` bytes (with its header) that
+/// is growing: seven times its size more, at most 1 GiB. A block then moves
+/// at most once each time it has grown eightfold. Address space alone costs
+/// next to nothing (it is not committed), where there is enough of it.
+fn growth_room(len: usize) -> usize {
+    const MAX_ROOM: u64 = 1 << 30;
+    if usize::BITS < 64 {
+        return 0;
+    }
+    len.saturating_mul(7).min(MAX_ROOM as usize)
+}
+
+/// A mapping of at least `len` usable bytes aligned to [`SEG_SIZE`], and
+/// whether they are zeroed: from the cache (not zeroed) or the OS (zeroed),
+/// then with `room` more bytes of address space if the system gives them.
+fn get(len: usize, align: usize, room: usize) -> Option<(Mapping, bool)> {
     // (Not at process exit: an ended thread may hold the cache's lock.)
     if align <= SEG_SIZE
         && len <= CACHE_MAX_ENTRY
@@ -91,8 +140,8 @@ fn get(len: usize, align: usize) -> Option<(usize, usize, bool)> {
         // Best fit, but not more than twice the request.
         let mut best: Option<usize> = None;
         for i in 0..c.count {
-            let l = c.entries[i].1;
-            if l >= len && l / 2 <= len && best.is_none_or(|b| l < c.entries[b].1) {
+            let l = c.entries[i].len;
+            if l >= len && l / 2 <= len && best.is_none_or(|b| l < c.entries[b].len) {
                 best = Some(i);
             }
         }
@@ -100,46 +149,69 @@ fn get(len: usize, align: usize) -> Option<(usize, usize, bool)> {
             let e = c.entries[i];
             c.count -= 1;
             c.entries[i] = c.entries[c.count];
-            c.total -= e.1;
-            return Some((e.0, e.1, false));
+            c.total -= e.len;
+            return Some((e, false));
         }
     }
-    let p = os::map(len, align.max(SEG_SIZE))?;
-    Some((p.as_ptr() as usize, len, true))
+    let align = align.max(SEG_SIZE);
+    if room > 0
+        && let Some(reserved) = len.checked_add(room)
+        && let Some(p) = os::reserve(reserved, align)
+    {
+        let m = Mapping {
+            base: p.as_ptr() as usize,
+            len,
+            reserved,
+        };
+        // SAFETY: the start of the mapping just made, in whole pages.
+        if unsafe { os::commit(p, len) } {
+            return Some((m, true));
+        }
+        // SAFETY: as above; nothing uses it yet.
+        unsafe { m.unmap() };
+    }
+    let p = os::map(len, align)?;
+    let m = Mapping {
+        base: p.as_ptr() as usize,
+        len,
+        reserved: len,
+    };
+    Some((m, true))
 }
 
 /// Frees a mapping (into the cache if it fits).
 ///
 /// # Safety
 ///
-/// `(base, len)` must be a live huge mapping that nothing uses any more.
-unsafe fn put(base: usize, len: usize) {
-    if len <= CACHE_MAX_ENTRY
-        && base.is_multiple_of(SEG_SIZE)
+/// `m` must be a live huge mapping that nothing uses any more.
+unsafe fn put(m: Mapping) {
+    if m.len <= CACHE_MAX_ENTRY
+        && m.base.is_multiple_of(SEG_SIZE)
         && let Some(mut c) = CACHE.lock_or_skip()
     {
         // Make room: drop the oldest entries while over budget.
-        while c.count > 0 && (c.count == CACHE_ENTRIES || c.total + len > CACHE_MAX_TOTAL) {
-            let (b, l) = c.entries[0];
+        while c.count > 0 && (c.count == CACHE_ENTRIES || c.total + m.len > CACHE_MAX_TOTAL) {
+            let old = c.entries[0];
             c.count -= 1;
             c.entries[0] = c.entries[c.count];
-            c.total -= l;
+            c.total -= old.len;
             // SAFETY: cached mappings are unused huge mappings of ours.
-            unsafe { os::unmap(NonNull::new_unchecked(b as *mut u8), l) };
+            unsafe { old.unmap() };
         }
         let n = c.count;
-        c.entries[n] = (base, len);
+        c.entries[n] = m;
         c.count += 1;
-        c.total += len;
+        c.total += m.len;
         return;
     }
-    // SAFETY: forwarded from the caller (a mapping of `len` bytes at `base`).
-    unsafe { os::unmap(NonNull::new_unchecked(base as *mut u8), len) };
+    // SAFETY: forwarded from the caller.
+    unsafe { m.unmap() };
 }
 
 /// Allocates a huge block: the pointer and whether its memory is known to
-/// be zeroed.
-pub(crate) fn alloc(size: usize, align: usize) -> Option<(NonNull<u8>, bool)> {
+/// be zeroed. `growing`: a block that is being grown and may well grow again
+/// (see [`growth_room`]).
+pub(crate) fn alloc(size: usize, align: usize, growing: bool) -> Option<(NonNull<u8>, bool)> {
     let offset = if align <= MAX_ALIGN {
         align.max(HEADER_SIZE)
     } else {
@@ -148,7 +220,15 @@ pub(crate) fn alloc(size: usize, align: usize) -> Option<(NonNull<u8>, bool)> {
     let len = offset
         .checked_add(size)?
         .checked_next_multiple_of(os::GRANULARITY)?;
-    let (base, len, zeroed) = get(len, align)?;
+    let room = if growing { growth_room(len) } else { 0 };
+    let (
+        Mapping {
+            base,
+            len,
+            reserved,
+        },
+        zeroed,
+    ) = get(len, align, room)?;
     LIVE.fetch_add(len, std::sync::atomic::Ordering::Relaxed);
     let header = base as *mut Header;
     // SAFETY: `base` starts a mapping of `len >= offset + size` bytes that
@@ -158,6 +238,7 @@ pub(crate) fn alloc(size: usize, align: usize) -> Option<(NonNull<u8>, bool)> {
             kind: KIND_HUGE,
             offset,
             len,
+            reserved,
         })
     };
     let p = (base + offset) as *mut u8;
@@ -204,36 +285,55 @@ pub(crate) unsafe fn free(p: *mut u8, size: usize, align: usize) {
         checks::check_huge_guard(p, size, (*h).len - (*h).offset);
         (*h).kind = KIND_FREED;
         LIVE.fetch_sub((*h).len, std::sync::atomic::Ordering::Relaxed);
-        put(h as usize, (*h).len);
+        put(Mapping {
+            base: h as usize,
+            len: (*h).len,
+            reserved: (*h).reserved,
+        });
     }
 }
 
-/// Bytes usable from a huge block.
-///
-/// # Safety
-///
-/// `p` must be a live huge block allocated with alignment `align`.
-pub(crate) unsafe fn capacity(p: *mut u8, align: usize) -> usize {
-    // SAFETY: forwarded from the caller.
-    unsafe {
-        let h = header(p, align);
-        (*h).len - (*h).offset
-    }
-}
-
-/// Updates the checks' guard bytes of a block resized in place
-/// (`new <= capacity`).
+/// Resizes a block of `old` requested bytes to `new` where it is: commits
+/// more of its mapping, or gives back the memory after it once that is more
+/// than half. `false` (nothing changed) when its mapping is too small or the
+/// system is out of memory.
 ///
 /// # Safety
 ///
 /// `p` must be a live huge block of `old` requested bytes allocated with
 /// alignment `align`, used only by the current thread.
-pub(crate) unsafe fn resize(p: *mut u8, old: usize, new: usize, align: usize) {
-    // SAFETY: forwarded from the caller.
+pub(crate) unsafe fn resize(p: *mut u8, old: usize, new: usize, align: usize) -> bool {
+    use std::sync::atomic::Ordering::Relaxed;
+    // SAFETY: forwarded from the caller: the header is this thread's. The
+    // ranges committed and decommitted lie in the block's mapping, after its
+    // usable bytes and after the bytes it keeps, in whole pages (every
+    // length is a multiple of the granularity).
     unsafe {
         let h = header(p, align);
-        let cap = (*h).len - (*h).offset;
-        checks::check_huge_guard(p, old, cap);
-        checks::set_huge_guard(p, new, cap);
+        let (offset, len) = ((*h).offset, (*h).len);
+        let Some(need) = offset
+            .checked_add(new)
+            .and_then(|n| n.checked_next_multiple_of(os::GRANULARITY))
+        else {
+            return false;
+        };
+        if need > (*h).reserved {
+            return false;
+        }
+        checks::check_huge_guard(p, old, len - offset);
+        let base = h.cast::<u8>();
+        if need > len {
+            if !os::commit(NonNull::new_unchecked(base.add(len)), need - len) {
+                return false;
+            }
+            (*h).len = need;
+            LIVE.fetch_add(need - len, Relaxed);
+        } else if need < len / 2 {
+            os::decommit(NonNull::new_unchecked(base.add(need)), len - need);
+            (*h).len = need;
+            LIVE.fetch_sub(len - need, Relaxed);
+        }
+        checks::set_huge_guard(p, new, (*h).len - offset);
+        true
     }
 }

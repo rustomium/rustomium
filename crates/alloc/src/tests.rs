@@ -172,6 +172,38 @@ fn in_place_realloc() {
 }
 
 #[test]
+fn growing_huge_block_stays_in_place() {
+    // Grown by a quarter each time, as a large table is, from the first huge
+    // size to 64 times that: it moves when it becomes huge and each time it
+    // has grown eightfold.
+    for align in [8, 64, 8192] {
+        let mut b = alloc(600 << 10, align, 1);
+        let mut size = 600 << 10;
+        let (mut moves, mut steps) = (0, 0);
+        while size < 38 << 20 {
+            size += size / 4;
+            let p = b.0;
+            realloc(&mut b, size, steps);
+            moves += u32::from(b.0 != p);
+            steps += 1;
+        }
+        assert!(moves <= 3, "moved {moves} times in {steps} steps");
+        // Shrinking gives the memory back without moving the block, and it
+        // can grow into the same range again.
+        let p = b.0;
+        realloc(&mut b, 5 << 20, 90);
+        assert_eq!(b.0, p);
+        realloc(&mut b, 30 << 20, 91);
+        assert_eq!(b.0, p);
+        // A size with a class leaves the huge block (none has one with the
+        // largest alignment).
+        realloc(&mut b, 1000, 92);
+        assert_eq!(b.0 == p, align == 8192);
+        free(b);
+    }
+}
+
+#[test]
 fn random_churn_no_overlap() {
     let mut rng = Rng(0x1234_5678);
     let mut live: Vec<Block> = Vec::new();

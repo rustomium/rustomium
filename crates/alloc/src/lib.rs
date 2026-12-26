@@ -33,7 +33,8 @@
 //! - **Huge blocks** (`huge.rs`): over 512 KiB (or alignment over 4 KiB)
 //!   get a mapping of their own; a few freed mappings are cached.
 //! - `realloc` keeps the block when the new size still fits it and uses at
-//!   least half of it.
+//!   least half of it, and a huge block whenever its mapping has the room
+//!   (one that grew before has: `huge.rs`).
 //!
 //! The `checks` feature adds a debug mode (`checks.rs`): free-block fills,
 //! guard bytes after each block, and a live-block bitmap that turns double
@@ -96,7 +97,7 @@ pub struct Stats {
     pub in_use: [usize; 3],
     /// The highest total of `committed` so far.
     pub committed_peak: usize,
-    /// Bytes mapped for live huge blocks.
+    /// Committed bytes of live huge blocks.
     pub huge_live: usize,
     /// Bytes of freed huge blocks kept for reuse.
     pub huge_cached: usize,
@@ -157,8 +158,13 @@ fn alloc_impl(size: usize, align: usize) -> (*mut u8, bool) {
                 None => (null_mut(), false),
             }
         }
-        None => huge::alloc(size, align).map_or((null_mut(), false), |(p, z)| (p.as_ptr(), z)),
+        None => huge_impl(size, align, false),
     }
+}
+
+/// [`alloc_impl`] for a huge block (see [`huge::alloc`]).
+fn huge_impl(size: usize, align: usize, growing: bool) -> (*mut u8, bool) {
+    huge::alloc(size, align, growing).map_or((null_mut(), false), |(p, z)| (p.as_ptr(), z))
 }
 
 /// Frees a block of `size` requested bytes aligned to `align`.
@@ -204,16 +210,16 @@ unsafe fn dealloc_impl(p: *mut u8, size: usize, align: usize) {
     }
 }
 
-/// Whether a block can stay where it is for `new_size` bytes: the result,
-/// if any, is the block's capacity and whether it is huge.
+/// Resizes a block of `size` requested bytes where it is, if it can stay
+/// there for `new_size`.
 ///
 /// # Safety
 ///
 /// As for [`dealloc_impl`].
 #[allow(unsafe_code)]
-unsafe fn fits_in_place(p: *mut u8, new_size: usize, align: usize) -> Option<(usize, bool)> {
+unsafe fn resize_in_place(p: *mut u8, size: usize, new_size: usize, align: usize) -> bool {
     if align > huge::MAX_ALIGN {
-        return None;
+        return false;
     }
     let base = p as usize & !(SEG_SIZE - 1);
     // SAFETY: a live block's segment or huge mapping starts at `base`.
@@ -221,18 +227,26 @@ unsafe fn fits_in_place(p: *mut u8, new_size: usize, align: usize) -> Option<(us
         KIND_SMALL | KIND_MEDIUM | KIND_LARGE => {
             // SAFETY: `p` is a live block of a segment.
             let bs = unsafe { meta::page_of(p) }.block_size();
-            let same = class::class_for(new_size, align).map(class::block_size) == Some(bs);
-            (new_size <= bs && (new_size >= bs / 2 || same)).then_some((bs, false))
+            let fits = new_size <= bs
+                && (new_size >= bs / 2
+                    || class::class_for(new_size, align).map(class::block_size) == Some(bs));
+            if fits {
+                // SAFETY: the block holds `bs` bytes and is the caller's.
+                unsafe {
+                    checks::check_guard(p, size, bs);
+                    checks::set_guard(p, new_size, bs);
+                }
+            }
+            fits
         }
+        // A size that has a class must not keep a huge block (dealloc does
+        // not care, but the memory would be wasted).
         KIND_HUGE => {
-            // SAFETY: `p` is a live huge block.
-            let cap = unsafe { huge::capacity(p, align) };
-            // Stay huge: a size that has a class must not keep a huge block
-            // (dealloc does not care, but the memory would be wasted).
-            (new_size <= cap && new_size >= cap / 2 && class::class_for(new_size, align).is_none())
-                .then_some((cap, true))
+            class::class_for(new_size, align).is_none()
+                // SAFETY: `p` is a live huge block, the caller's.
+                && unsafe { huge::resize(p, size, new_size, align) }
         }
-        _ => None,
+        _ => false,
     }
 }
 
@@ -267,19 +281,14 @@ unsafe impl GlobalAlloc for RustomiumAlloc {
         let (size, align) = (layout.size(), layout.align());
         // SAFETY: GlobalAlloc's contract: `ptr` is a live block of ours
         // allocated with `layout`.
-        if let Some((cap, is_huge)) = unsafe { fits_in_place(ptr, new_size, align) } {
-            // SAFETY: as above; the block holds `cap` bytes.
-            unsafe {
-                if is_huge {
-                    huge::resize(ptr, size, new_size, align);
-                } else {
-                    checks::check_guard(ptr, size, cap);
-                    checks::set_guard(ptr, new_size, cap);
-                }
-            }
+        if unsafe { resize_in_place(ptr, size, new_size, align) } {
             return ptr;
         }
-        let (new, _) = alloc_impl(new_size, align);
+        let (new, _) = if new_size > size && class::class_for(new_size, align).is_none() {
+            huge_impl(new_size, align, true)
+        } else {
+            alloc_impl(new_size, align)
+        };
         if !new.is_null() {
             // SAFETY: both blocks are live, distinct and at least
             // `min(size, new_size)` bytes long; then the old one is freed
