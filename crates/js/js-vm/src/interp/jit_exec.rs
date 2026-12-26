@@ -2020,7 +2020,19 @@ impl Vm {
         {
             None
         } else {
-            self.keyed_site_load(site, o, s)
+            self.keyed_site_load(site, o, s).or_else(|| {
+                // An own data property of an object in dictionary mode (a
+                // map of many keys), which the cache does not hold.
+                let ob = self.obj(o);
+                if !matches!(ob.kind, ObjectKind::Ordinary) {
+                    return None;
+                }
+                let key = crate::value::PropertyKey::String(s.clone());
+                match ob.props.dict_entry(ob.props.dict_find(&key)?)? {
+                    (_, crate::shape::RawSlot::Data(v)) => Some(ic::LoadHit::Raw(*v)),
+                    _ => None,
+                }
+            })
         };
         let Some(ic::LoadHit::Raw(v)) = hit else {
             if crate::icstats::on() {

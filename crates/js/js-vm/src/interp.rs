@@ -3462,6 +3462,21 @@ impl Vm {
         }
         let s = s.clone();
         let guard = self.recv_view(obj).1;
+        if guard & crate::shape::DICT_GUARD != 0 {
+            // An own writable data property of an ordinary object (a map
+            // of many keys).
+            let ob = self.obj(obj);
+            let key = crate::value::PropertyKey::String(s.clone());
+            if matches!(ob.kind, ObjectKind::Ordinary)
+                && let Some(i) = ob.props.dict_find(&key)
+            {
+                let v = self.shapes.prims.val(&v);
+                let r = self.shapes.prims.raw_heap(&v);
+                if self.obj_mut_storing(obj, &v).props.dict_set_writable(i, r) {
+                    return true;
+                }
+            }
+        }
         if guard == crate::shape::DICT_GUARD {
             return false;
         }
