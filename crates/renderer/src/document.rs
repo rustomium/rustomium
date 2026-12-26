@@ -628,7 +628,7 @@ impl Document {
                     .map(|n| rustomium_script::SlowScriptNotice { after, ..n.clone() })
             }));
             page.set_time_budget(Some(limits.hard));
-            page.set_unpainted(true);
+            page.set_unpainted(Some(Instant::now()));
             page.set_heap_limit(Some(SCRIPT_HEAP_LIMIT));
             if let Some(global) = &ctx.embedder.host_bridge {
                 page.install_host_bridge(global);
@@ -1584,8 +1584,9 @@ impl Document {
     /// a task asked for a fetch: the run ends between two tasks so the
     /// renderer starts the request and queues what arrived, instead of
     /// keeping them waiting behind the rest of the run). Until the page has
-    /// painted content, a run is one task if it is `shown`: the first frames
-    /// go out as soon as they may, however many scripts are ready.
+    /// painted content, a run also ends after the task in which the next
+    /// frame became due, if the page is `shown`: the first frames go out as
+    /// soon as they may, however many scripts are ready.
     pub(crate) fn run_event_loop(
         &mut self,
         now: Instant,
@@ -1601,11 +1602,18 @@ impl Document {
             rustomium_base::trace::span(rustomium_base::trace::Category::Js, "Event loop run");
         let t = self.page_time(now);
         let outbox = self.outbox.clone();
+        let (first_paint_done, next_render_at) = (self.first_paint_done, self.next_render_at);
         crate::stats::script(|| {
             self.with_page(|p| {
                 p.set_time_at(t, now);
-                let unpainted = shown && !p.painted_content();
-                p.set_unpainted(unpainted);
+                // (Before the first frame, whatever became ready is looked at
+                // after each task.)
+                let next = if first_paint_done {
+                    next_render_at
+                } else {
+                    now
+                };
+                p.set_unpainted((shown && !p.painted_content()).then_some(next));
                 // Bounded: a page that keeps queueing tasks must not starve
                 // rendering, input and the browser's liveness probes (the loop
                 // comes back at once while tasks are ready). User input
@@ -1621,7 +1629,7 @@ impl Document {
                     if first.replace(false) {
                         return false;
                     }
-                    unpainted || results_arrived() || outbox.borrow().has_fetches()
+                    results_arrived() || outbox.borrow().has_fetches()
                 });
             })
         });

@@ -197,13 +197,12 @@ fn deferred_scripts_are_tasks_of_their_own_before_the_first_paint() {
         <script defer src=a.js></script><script defer src=b.js></script>
         <script type=module>console.log('module')</script>";
     let mut p = page_with(&files);
-    p.set_unpainted(true);
+    p.set_unpainted(Some(std::time::Instant::now()));
     p.feed(html);
     p.finish();
     let mut steps = vec![log(&mut p)];
     for _ in 0..4 {
-        let first = std::cell::Cell::new(true);
-        p.run_for_unless(std::time::Duration::from_secs(5), &|| !first.replace(false));
+        p.run_for(std::time::Duration::from_secs(5));
         steps.push(log(&mut p));
     }
     assert_eq!(

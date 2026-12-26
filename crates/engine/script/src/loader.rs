@@ -108,8 +108,9 @@ struct LoaderState {
     parsing_done: bool,
     dcl_fired: bool,
     /// No content of the page was painted yet, and the embedder may do so
-    /// between two tasks: deferred scripts are tasks of their own.
-    unpainted: bool,
+    /// between two tasks, from this time on: deferred scripts are tasks of
+    /// their own.
+    unpainted: Option<std::time::Instant>,
     next_fetch: u64,
     /// The `load` event waits while this is set (subresources loading).
     load_delayed: bool,
@@ -152,7 +153,8 @@ impl LoaderState {
     /// Queues the task that goes on with "the end" of parsing.
     fn queue_the_end(&mut self) {
         if !self.dcl_fired && !self.tasks.iter().any(|t| matches!(t, Task::TheEnd)) {
-            self.tasks.push_back(Task::TheEnd);
+            // (Before what else is queued, as if it went on at once.)
+            self.tasks.push_front(Task::TheEnd);
         }
     }
 
@@ -242,7 +244,7 @@ impl Shared {
                 input_ended: false,
                 parsing_done: false,
                 dcl_fired: false,
-                unpainted: false,
+                unpainted: None,
                 next_fetch: 0,
                 load_delayed: false,
                 module_fetches: Vec::new(),
@@ -342,8 +344,14 @@ impl Shared {
     }
 
     /// See [`crate::Page::set_unpainted`].
-    pub(crate) fn set_unpainted(&self, unpainted: bool) {
-        self.state.borrow_mut().unpainted = unpainted;
+    pub(crate) fn set_unpainted(&self, frame_at: Option<std::time::Instant>) {
+        self.state.borrow_mut().unpainted = frame_at;
+    }
+
+    /// Whether the embedder may paint the first content now.
+    pub(crate) fn first_frame_due(&self) -> bool {
+        let at = self.state.borrow().unpainted;
+        at.is_some_and(|t| std::time::Instant::now() >= t)
     }
 
     /// Whether the `load` event has fired.
@@ -2434,7 +2442,7 @@ fn continue_the_end(vm: &mut Vm, s: &Rc<Shared>) -> JsResult<()> {
     // first ones should (<https://html.spec.whatwg.org/#the-end>).
     {
         let mut st = s.state.borrow_mut();
-        if st.unpainted {
+        if st.unpainted.is_some() {
             st.queue_the_end();
             return Ok(());
         }
@@ -2466,7 +2474,7 @@ fn the_end(vm: &mut Vm, s: &Rc<Shared>) -> JsResult<()> {
             None => break,
         }
         let mut st = s.state.borrow_mut();
-        if st.unpainted {
+        if st.unpainted.is_some() {
             st.queue_the_end();
             return Ok(());
         }

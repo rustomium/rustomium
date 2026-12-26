@@ -320,6 +320,29 @@ fn the_collection_of_a_trim_runs_in_steps_first() {
     assert_eq!(log(&mut p), ["object"]);
 }
 
+/// A page that never paints content (an empty frame, say) still comes to
+/// rest: the collector's idle work is not cut short for a frame that is due.
+#[test]
+fn idle_work_goes_on_while_nothing_is_painted() {
+    let mut p = page();
+    p.load(
+        "<script>
+          var kept = [];
+          for (var i = 0; i < 150000; i++) kept.push({ i: i });
+        </script>",
+        0.0,
+    );
+    p.runtime().vm_mut().set_gc_incremental(Some(0));
+    p.set_unpainted(Some(std::time::Instant::now()));
+    assert!(p.collect_before_trim(), "no idle work to do");
+    let mut runs = 0;
+    while p.has_tasks() {
+        p.run_for(std::time::Duration::from_secs(5));
+        runs += 1;
+        assert!(runs < 20, "the event loop spins");
+    }
+}
+
 #[test]
 fn inner_html_churn_needs_no_full_collection() {
     let mut p = page();

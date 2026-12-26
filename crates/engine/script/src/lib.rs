@@ -1262,9 +1262,10 @@ impl Page {
     /// Tells whether no content of the page was painted yet although the
     /// embedder means to: what follows the parser (deferred scripts,
     /// `DOMContentLoaded`) then runs in tasks of its own, one per script, so
-    /// that a frame may come between them.
-    pub fn set_unpainted(&mut self, unpainted: bool) {
-        self.shared.set_unpainted(unpainted);
+    /// that a frame may come between them, and [`Page::run_for_unless`]
+    /// returns after a task from `frame_at` on, when the next one is due.
+    pub fn set_unpainted(&mut self, frame_at: Option<std::time::Instant>) {
+        self.shared.set_unpainted(frame_at);
     }
 
     /// Whether content of the page was painted (its first contentful paint
@@ -1348,6 +1349,10 @@ impl Page {
                 self.collect_garbage_in_steps("tasks");
             } else if self.dom_gc_due() {
                 self.collect_dom_garbage();
+            }
+            // (After a task only: the collector's idle work goes on.)
+            if deadline.is_some() && self.shared.first_frame_due() {
+                return;
             }
         }
     }
