@@ -537,6 +537,11 @@ pub struct Vm {
     pub scripts: Vec<crate::module::ScriptRecord>,
     /// Module loader: maps (referrer path, specifier) to source text.
     pub module_loader: Option<crate::module::ModuleLoader>,
+    /// Lets an `import()` wait until the host has its module graph.
+    pub import_gate: Option<crate::module::ImportGate>,
+    /// The `import()`s that do.
+    pub(crate) waiting_imports: Vec<crate::module::WaitingImport>,
+    pub(crate) import_seq: u64,
     /// Refuses `import()` (it is not available in service workers).
     pub no_dynamic_import: bool,
     pub(crate) gc_count: usize,
@@ -814,6 +819,9 @@ impl Vm {
             modules: Vec::new(),
             scripts: Vec::new(),
             module_loader: None,
+            import_gate: None,
+            waiting_imports: Vec::new(),
+            import_seq: 0,
             no_dynamic_import: false,
             gc_count: 0,
             gc_pauses: GcPauseStats::default(),
@@ -1762,6 +1770,7 @@ impl Vm {
             roots,
             persistent,
             jobs,
+            waiting_imports,
             kept_objects,
             continuation_data,
             modules,
@@ -1810,6 +1819,10 @@ impl Vm {
                 trace_value(v, t);
             }
             trace_value(continuation_data, t);
+            for w in waiting_imports.iter() {
+                trace_value(&w.job, t);
+                trace_value(&w.context, t);
+            }
             for j in jobs.iter() {
                 trace_job(j, t);
             }

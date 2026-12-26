@@ -303,6 +303,12 @@ impl Vm {
                 trace_value(v, t);
             }
         });
+        w.root("import() waiting for its modules", |t| {
+            for i in vm.waiting_imports.iter() {
+                trace_value(&i.job, t);
+                trace_value(&i.context, t);
+            }
+        });
         w.root("job queue (microtasks)", |t| {
             for j in vm.jobs.iter() {
                 trace_job(j, t);

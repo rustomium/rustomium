@@ -210,6 +210,15 @@ pub enum ModuleType {
     Text,
 }
 
+/// The type the VM means by `kind`.
+fn module_type(kind: u8) -> ModuleType {
+    match kind {
+        oxide_js::vm::module::MODULE_JSON => ModuleType::Json,
+        oxide_js::vm::module::MODULE_TEXT => ModuleType::Text,
+        _ => ModuleType::Script,
+    }
+}
+
 /// How a script is requested.
 #[derive(Debug, Clone, Copy)]
 pub struct ScriptOptions<'a> {
@@ -729,16 +738,15 @@ impl Page {
         let weak = Rc::downgrade(&shared);
         rt.vm_mut().module_loader = Some(Box::new(
             move |referrer: &str, specifier: &str, kind: u8| match weak.upgrade() {
-                Some(s) => s.load_module(
-                    referrer,
-                    specifier,
-                    match kind {
-                        oxide_js::vm::module::MODULE_JSON => ModuleType::Json,
-                        oxide_js::vm::module::MODULE_TEXT => ModuleType::Text,
-                        _ => ModuleType::Script,
-                    },
-                ),
+                Some(s) => s.load_module(referrer, specifier, module_type(kind)),
                 None => Err("the page is gone".into()),
+            },
+        ));
+        let weak = Rc::downgrade(&shared);
+        rt.vm_mut().import_gate = Some(Box::new(
+            move |referrer: &str, specifier: &str, kind: u8, id: u64| {
+                weak.upgrade()
+                    .is_some_and(|s| s.import_waits(referrer, specifier, module_type(kind), id))
             },
         ));
         let hooks: Rc<dyn rustomium_bindings::ScriptHooks> =

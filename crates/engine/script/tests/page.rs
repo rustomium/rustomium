@@ -139,6 +139,51 @@ fn parser_blocking_script_delivered_later() {
     assert_eq!(p.ready_state(), "complete");
 }
 
+/// What `import()` needs is requested while the page goes on, and only once;
+/// a module script does not wait for what it only imports with `import()`.
+#[test]
+fn an_import_waits_for_its_modules_without_blocking_the_page() {
+    let host = MapHost {
+        files: HashMap::new(),
+        pending: vec![".js".into()],
+    };
+    let mut p = Page::new(PageOptions {
+        url: "http://test/".into(),
+        host: Box::new(host),
+        ..PageOptions::default()
+    });
+    p.load(
+        "<script type=module>const load = (u) => import(u);
+           load('./a.js').then((m) => console.log('a', m.sum));
+           load('./b.js').then((m) => console.log('b', m.b));
+           import('./missing.js').catch((e) => console.log(e.name));
+           setTimeout(() => console.log('timer'));
+         </script>
+         <script>addEventListener('load', () => console.log('load'))</script>",
+        1000.0,
+    );
+    // (`missing.js` was found by the scan of the inline module.)
+    assert_eq!(log(&mut p), ["load", "timer"]);
+    p.fetch_complete(FetchId(1), None);
+    p.run_until_idle();
+    assert_eq!(log(&mut p), ["TypeError"]);
+    p.fetch_complete(
+        FetchId(2),
+        Some(
+            "import { b } from './b.js'; import { c } from './c.js'; export const sum = b + c;"
+                .into(),
+        ),
+    );
+    p.run_until_idle();
+    assert_eq!(log(&mut p), Vec::<String>::new());
+    p.fetch_complete(FetchId(3), Some("export const b = 2;".into()));
+    p.run_until_idle();
+    assert_eq!(log(&mut p), ["b 2"]);
+    p.fetch_complete(FetchId(4), Some("export const c = 3;".into()));
+    p.run_until_idle();
+    assert_eq!(log(&mut p), ["a 5"]);
+}
+
 /// While nothing was painted, each deferred script and `DOMContentLoaded`
 /// are tasks of their own, in the same order.
 #[test]

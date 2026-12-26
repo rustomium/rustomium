@@ -3,7 +3,8 @@
 //! objects ([§10.4.6](https://tc39.es/ecma262/#sec-module-namespace-exotic-objects)),
 //! dynamic `import()` and `import.meta`.
 //!
-//! Modules are loaded synchronously through [`Vm::module_loader`]. Graph
+//! Modules are loaded synchronously through [`Vm::module_loader`]; an
+//! `import()` may wait for its graph first ([`Vm::import_gate`]). Graph
 //! evaluation runs modules in post-order; a module with top-level `await`
 //! is run as an async coroutine and the remaining modules continue when
 //! its promise settles.
@@ -43,6 +44,20 @@ pub fn script_ref(id: u32) -> u32 {
 /// Host module loader: `(referrer path, specifier, type)` → `(resolved path,
 /// source)`. The type is [`MODULE_JS`], [`MODULE_JSON`] or [`MODULE_TEXT`].
 pub type ModuleLoader = Box<dyn FnMut(&str, &str, u8) -> Result<(String, String), String>>;
+
+/// Asked with the arguments of a [`ModuleLoader`] and a number before an
+/// `import()` loads its module. `true`: the host is still fetching the module
+/// or what it imports; it calls [`Vm::continue_import`] with the number when
+/// that is over.
+pub type ImportGate = Box<dyn FnMut(&str, &str, u8, u64) -> bool>;
+
+/// An `import()` that waits for the host.
+#[derive(Debug)]
+pub(crate) struct WaitingImport {
+    id: u64,
+    pub(crate) job: Value,
+    pub(crate) context: Value,
+}
 
 /// Module status.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1148,6 +1163,41 @@ impl Vm {
         Ok(promise)
     }
 
+    /// Goes on with the `import()` that waits under `id` (see
+    /// [`Vm::import_gate`]): its module is loaded and evaluated in the next
+    /// microtask checkpoint.
+    pub fn continue_import(&mut self, id: u64) {
+        let Some(i) = self.waiting_imports.iter().position(|w| w.id == id) else {
+            return;
+        };
+        let w = self.waiting_imports.remove(i);
+        let saved = std::mem::replace(&mut self.continuation_data, w.context);
+        self.enqueue_job(crate::vm::Job::Callback {
+            f: w.job,
+            args: vec![Value::Bool(true)],
+        });
+        self.continuation_data = saved;
+    }
+
+    /// Whether the host fetches the graph of the `import()` whose job is
+    /// `job` first.
+    fn import_waits(&mut self, job: ObjRef, referrer: &str, spec: &str, kind: u8) -> bool {
+        let Some(gate) = self.import_gate.as_mut() else {
+            return false;
+        };
+        self.import_seq += 1;
+        let id = self.import_seq;
+        if !gate(referrer, spec, kind, id) {
+            return false;
+        }
+        self.waiting_imports.push(WaitingImport {
+            id,
+            job: Value::Object(job),
+            context: self.continuation_data.clone(),
+        });
+        true
+    }
+
     /// `import.meta` of the current module.
     pub(crate) fn import_meta(&mut self, sm: Option<u32>) -> Value {
         let Some(m) = sm.filter(|i| i & 0x8000_0000 == 0) else {
@@ -1227,6 +1277,13 @@ fn dynamic_import_job(vm: &mut Vm, ctx: &CallCtx<'_>) -> JsResult<Value> {
         Some(Value::Number(n)) => *n as u8,
         _ => 0,
     };
+    // (An argument: it waited already.)
+    if !vm.no_dynamic_import
+        && ctx.arg(0).is_undefined()
+        && vm.import_waits(ctx.callee, &referrer, &spec, kind)
+    {
+        return Ok(Value::Undefined);
+    }
     let r = (|| -> JsResult<(Value, ObjRef)> {
         if vm.no_dynamic_import {
             return Err(vm.throw_error(ErrorType::Type, "import() is not allowed here"));

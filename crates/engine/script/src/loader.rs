@@ -80,6 +80,9 @@ enum Task {
     /// Go on with "the end" of parsing: the next deferred script (see
     /// [`LoaderState::unpainted`]).
     TheEnd,
+    /// Go on with an `import()`: the host has its modules (see
+    /// [`Shared::import_waits`]).
+    Import(u64),
 }
 
 /// A frame's document was asked for.
@@ -112,6 +115,9 @@ struct LoaderState {
     load_delayed: bool,
     /// Module prefetches in flight: fetch id → [`module_key`].
     module_fetches: Vec<(FetchId, String)>,
+    /// `import()`s waiting for modules: the number the VM gave them, and
+    /// the [`module_key`] of the module.
+    waiting_imports: Vec<(u64, String)>,
     /// Frame documents in flight: fetch id → (frame element, URL).
     frame_fetches: Vec<(FetchId, NodeId, String)>,
     /// When each of them started, and whether the document around the
@@ -181,6 +187,9 @@ pub(crate) struct Shared {
     halted: Cell<bool>,
     /// Module sources by [`module_key`] (prefetched or loaded).
     modules: RefCell<std::collections::HashMap<String, Option<String>>>,
+    /// The [`module_key`]s of what a module (or an inline module script, by
+    /// the URL of its document) imports statically.
+    module_imports: RefCell<std::collections::HashMap<String, Vec<String>>>,
     /// The modules whose import was checked against the integrity policy of
     /// a document (and reported, if need be).
     checked_modules: RefCell<std::collections::HashSet<(integrity::Owner, String)>>,
@@ -237,6 +246,7 @@ impl Shared {
                 next_fetch: 0,
                 load_delayed: false,
                 module_fetches: Vec::new(),
+                waiting_imports: Vec::new(),
                 frame_fetches: Vec::new(),
                 frame_begun: std::collections::HashMap::new(),
                 frame_timings: std::collections::HashMap::new(),
@@ -249,6 +259,7 @@ impl Shared {
             scripting: options.scripting,
             halted: Cell::new(false),
             modules: RefCell::new(std::collections::HashMap::new()),
+            module_imports: RefCell::new(std::collections::HashMap::new()),
             checked_modules: RefCell::default(),
             module_unfetched: Cell::new(false),
             import_map: RefCell::new(Vec::new()),
@@ -737,13 +748,23 @@ fn asked_type(rest: &str) -> ModuleType {
     }
 }
 
-/// Static import specifiers of a module, and the types they ask for (a
-/// lexical scan: `import … from
+/// An import [`scan_imports`] found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ScannedImport {
+    pub(crate) specifier: String,
+    /// The type it asks for.
+    pub(crate) kind: ModuleType,
+    /// Whether the module cannot run before it has this one: all but
+    /// `import("x")`.
+    pub(crate) needed: bool,
+}
+
+/// The import specifiers of a module (a lexical scan: `import … from
 /// "x"`, `import "x"`, `export … from "x"`, `import("x")`). False
 /// positives only cause extra prefetches.
-pub(crate) fn scan_imports(source: &str) -> Vec<(String, ModuleType)> {
+pub(crate) fn scan_imports(source: &str) -> Vec<ScannedImport> {
     let b = source.as_bytes();
-    let mut out = Vec::new();
+    let mut out: Vec<ScannedImport> = Vec::new();
     let quoted = |mut i: usize| -> Option<(String, ModuleType)> {
         while i < b.len() && (b[i] as char).is_ascii_whitespace() {
             i += 1;
@@ -779,20 +800,30 @@ pub(crate) fn scan_imports(source: &str) -> Vec<(String, ModuleType)> {
                 continue;
             }
             let mut i = at + len;
+            let mut needed = true;
             if kw == "import" {
                 while i < b.len() && (b[i] as char).is_ascii_whitespace() {
                     i += 1;
                 }
                 if b.get(i) == Some(&b'(') {
                     i += 1;
+                    needed = false;
                 }
             }
-            if let Some(s) = quoted(i)
-                && !s.0.is_empty()
-                && out.len() < 256
-                && !out.contains(&s)
-            {
-                out.push(s);
+            let Some((specifier, kind)) = quoted(i).filter(|(s, _)| !s.is_empty()) else {
+                continue;
+            };
+            let known = out
+                .iter_mut()
+                .find(|o| o.specifier == specifier && o.kind == kind);
+            if let Some(o) = known {
+                o.needed |= needed;
+            } else if out.len() < 256 {
+                out.push(ScannedImport {
+                    specifier,
+                    kind,
+                    needed,
+                });
             }
         }
     }
@@ -883,78 +914,172 @@ impl Shared {
         format!("failed to fetch {url}")
     }
 
-    /// Starts prefetching the static imports of `source` (module at `url`).
+    /// Starts prefetching the imports of `source` (module at `url`).
     fn prefetch_imports(&self, url: &str, source: &str) {
-        for (spec, kind) in scan_imports(source) {
-            let Ok(mut dep) = self.resolve_module(url, &spec) else {
-                continue;
-            };
-            let owner = integrity::owner_of_script(&self.env, url);
-            let policy = csp::settle(&self.env);
-            if policy && let Some(u) = csp::upgraded(&self.env, owner, &dep) {
-                dep = u;
+        let mut needed = Vec::new();
+        let imports = scan_imports(source);
+        for i in &imports {
+            if let Ok(dep) = self.resolve_module(url, &i.specifier)
+                && i.needed
+            {
+                needed.push(module_key(&self.upgraded_module(url, dep), i.kind));
             }
-            let entry = module_key(&dep, kind);
-            let known = self.modules.borrow().contains_key(&entry)
-                || self
-                    .state
-                    .borrow()
-                    .module_fetches
-                    .iter()
-                    .any(|(_, u)| *u == entry);
-            if known {
-                continue;
-            }
-            let metadata = self.integrity_of_module(&dep);
-            // (What the policy blocks is reported when it is imported.)
-            let mut guard = None;
-            if policy {
-                let effective = module_directive(kind);
-                let request = self.metadata_of_import(url, &metadata);
-                if csp::would_block(&self.env, owner, effective, &request, &dep) {
-                    continue;
-                }
-                guard = csp::guard(&self.env, owner, None, effective, &request);
-                self.note_script(&dep, request);
-            }
-            let blocked = kind == ModuleType::Script
-                && integrity::would_block(
-                    &self.env,
-                    owner,
-                    integrity::Destination::Script,
-                    &dep,
-                    true,
-                    &metadata,
-                );
-            if blocked {
-                continue;
-            }
-            let (src, failed, fetch) = self.start_fetch_with(
-                owner,
-                &dep,
-                kind,
-                crate::CorsSetting::Anonymous,
-                &metadata,
-                guard.as_deref(),
-            );
-            match (src, fetch) {
-                (Some(src), _) => {
-                    self.modules.borrow_mut().insert(entry, Some(src.clone()));
-                    if kind == ModuleType::Script {
-                        self.prefetch_imports(&dep, &src);
-                    }
-                }
-                (None, Some(id)) => self.state.borrow_mut().module_fetches.push((id, entry)),
-                (None, None) => {
-                    let _ = failed;
-                    self.modules.borrow_mut().insert(entry, None);
-                }
-            }
+        }
+        // (Several inline modules share the URL of their document.)
+        self.module_imports
+            .borrow_mut()
+            .entry(url.to_owned())
+            .or_default()
+            .extend(needed);
+        for i in imports {
+            self.prefetch_module(url, &i.specifier, i.kind);
         }
     }
 
-    fn modules_idle(&self) -> bool {
-        self.state.borrow().module_fetches.is_empty()
+    /// The URL module `url`, imported by `referrer`, is requested from.
+    fn upgraded_module(&self, referrer: &str, url: String) -> String {
+        let owner = integrity::owner_of_script(&self.env, referrer);
+        if csp::settle(&self.env)
+            && let Some(u) = csp::upgraded(&self.env, owner, &url)
+        {
+            return u;
+        }
+        url
+    }
+
+    /// Whether a module is still being fetched that the one with the
+    /// [`module_key`] `entry` needs, or that one itself.
+    fn module_pending(&self, entry: &str) -> bool {
+        let st = self.state.borrow();
+        if st.module_fetches.is_empty() {
+            return false;
+        }
+        let imports = self.module_imports.borrow();
+        let mut seen = std::collections::HashSet::from([entry]);
+        let mut open = vec![entry];
+        while let Some(m) = open.pop() {
+            if st.module_fetches.iter().any(|(_, u)| u == m) {
+                return true;
+            }
+            for dep in imports.get(m).into_iter().flatten() {
+                if seen.insert(dep) {
+                    open.push(dep);
+                }
+            }
+        }
+        false
+    }
+
+    /// Whether `import(specifier)` in `referrer` (the VM calls it `id`) has
+    /// to wait for modules, which are requested here: loading them one by
+    /// one where the VM needs them would hold up the page for the time of
+    /// all these requests.
+    /// <https://html.spec.whatwg.org/multipage/webappapis.html#hostloadimportedmodule>
+    pub(crate) fn import_waits(
+        &self,
+        referrer: &str,
+        specifier: &str,
+        kind: ModuleType,
+        id: u64,
+    ) -> bool {
+        // (A worker's creator hears of the requests as they are made.)
+        if self.creator_guard.borrow().is_some() {
+            return false;
+        }
+        let Ok(url) = self.resolve_module(referrer, specifier) else {
+            return false;
+        };
+        let entry = module_key(&self.upgraded_module(referrer, url), kind);
+        self.prefetch_module(referrer, specifier, kind);
+        let waits = self.module_pending(&entry);
+        if waits {
+            self.state.borrow_mut().waiting_imports.push((id, entry));
+        }
+        waits
+    }
+
+    /// Queues the `import()`s that have their modules now.
+    fn promote_ready_imports(&self) {
+        let waiting = std::mem::take(&mut self.state.borrow_mut().waiting_imports);
+        let (waiting, ready): (Vec<_>, Vec<_>) = waiting
+            .into_iter()
+            .partition(|(_, entry)| self.module_pending(entry));
+        let mut st = self.state.borrow_mut();
+        st.waiting_imports = waiting;
+        st.tasks
+            .extend(ready.into_iter().map(|(id, _)| Task::Import(id)));
+    }
+
+    /// Starts prefetching the module `spec` that the one at `url` imports,
+    /// and what that one imports, unless it is known already.
+    fn prefetch_module(&self, url: &str, spec: &str, kind: ModuleType) {
+        let Ok(mut dep) = self.resolve_module(url, spec) else {
+            return;
+        };
+        let owner = integrity::owner_of_script(&self.env, url);
+        let policy = csp::settle(&self.env);
+        if policy && let Some(u) = csp::upgraded(&self.env, owner, &dep) {
+            dep = u;
+        }
+        let entry = module_key(&dep, kind);
+        let known = self.modules.borrow().contains_key(&entry)
+            || self
+                .state
+                .borrow()
+                .module_fetches
+                .iter()
+                .any(|(_, u)| *u == entry);
+        if known {
+            return;
+        }
+        let metadata = self.integrity_of_module(&dep);
+        // (What the policy blocks is reported when it is imported.)
+        let mut guard = None;
+        if policy {
+            let effective = module_directive(kind);
+            let request = self.metadata_of_import(url, &metadata);
+            if csp::would_block(&self.env, owner, effective, &request, &dep) {
+                return;
+            }
+            guard = csp::guard(&self.env, owner, None, effective, &request);
+            self.note_script(&dep, request);
+        }
+        let blocked = kind == ModuleType::Script
+            && integrity::would_block(
+                &self.env,
+                owner,
+                integrity::Destination::Script,
+                &dep,
+                true,
+                &metadata,
+            );
+        if blocked {
+            return;
+        }
+        // What it imports belongs to the same document.
+        if let Some(realm) = rustomium_bindings::frames::script_realm(&self.env, url) {
+            rustomium_bindings::frames::register_script_realm(&self.env, &dep, realm);
+        }
+        let (src, _, fetch) = self.start_fetch_with(
+            owner,
+            &dep,
+            kind,
+            crate::CorsSetting::Anonymous,
+            &metadata,
+            guard.as_deref(),
+        );
+        match (src, fetch) {
+            (Some(src), _) => {
+                self.modules.borrow_mut().insert(entry, Some(src.clone()));
+                if kind == ModuleType::Script {
+                    self.prefetch_imports(&dep, &src);
+                }
+            }
+            (None, Some(id)) => self.state.borrow_mut().module_fetches.push((id, entry)),
+            (None, None) => {
+                self.modules.borrow_mut().insert(entry, None);
+            }
+        }
     }
 }
 
@@ -992,7 +1117,11 @@ impl rustomium_bindings::ScriptHooks for PageHooks {
             match t {
                 Task::Script(p) => report(p.element),
                 Task::FrameLoad(n) | Task::FrameDocLoad(n, _, _) => report(*n),
-                Task::Load | Task::Net(..) | Task::FrameCommit(..) | Task::TheEnd => {}
+                Task::Load
+                | Task::Net(..)
+                | Task::FrameCommit(..)
+                | Task::TheEnd
+                | Task::Import(_) => {}
             }
         }
         for &n in &st.current_script {
@@ -1950,13 +2079,18 @@ fn fire_element_event(vm: &mut Vm, el: NodeId, ty: &str) -> JsResult<()> {
 /// Moves async / dynamically inserted module scripts whose source and
 /// imports are available to the task queue.
 fn promote_ready_modules(s: &Rc<Shared>) {
-    if !s.modules_idle() {
-        return;
-    }
+    let ready: Vec<NodeId> = {
+        let st = s.state.borrow();
+        st.waiting_async
+            .iter()
+            .filter(|p| p.module && p.fetched() && !s.module_pending(&p.url))
+            .map(|p| p.element)
+            .collect()
+    };
     let mut st = s.state.borrow_mut();
     let mut i = 0;
     while i < st.waiting_async.len() {
-        if st.waiting_async[i].module && st.waiting_async[i].fetched() {
+        if ready.contains(&st.waiting_async[i].element) {
             let p = st.waiting_async.remove(i);
             st.tasks.push_back(Task::Script(p));
         } else {
@@ -2313,10 +2447,16 @@ fn continue_the_end(vm: &mut Vm, s: &Rc<Shared>) -> JsResult<()> {
 fn the_end(vm: &mut Vm, s: &Rc<Shared>) -> JsResult<()> {
     loop {
         let next = {
+            // (A module script waits for what it imports, too.)
+            let waits = s
+                .state
+                .borrow()
+                .deferred
+                .front()
+                .is_some_and(|p| !p.fetched() || (p.module && s.module_pending(&p.url)));
             let mut st = s.state.borrow_mut();
-            let idle = st.module_fetches.is_empty();
             match st.deferred.front() {
-                Some(p) if p.fetched() && (!p.module || idle) => st.deferred.pop_front(),
+                Some(_) if !waits => st.deferred.pop_front(),
                 Some(_) => return Ok(()), // wait for the fetch
                 None => None,
             }
@@ -2422,10 +2562,12 @@ pub(crate) fn fetch_complete(
         s.modules.borrow_mut().insert(url.clone(), body.clone());
         if let Some(src) = &body
             && !url.ends_with(JSON_ENTRY)
+            && !url.ends_with(TEXT_ENTRY)
         {
             s.prefetch_imports(&url, src);
         }
         promote_ready_modules(s);
+        s.promote_ready_imports();
         if s.state.borrow().parsing_done {
             continue_the_end(vm, s)?;
         }
@@ -2527,6 +2669,7 @@ pub(crate) fn run_one_task(vm: &mut Vm, s: &Rc<Shared>) -> JsResult<bool> {
                 Task::Net(..) => "Task: network response",
                 Task::Load => "Task: load event",
                 Task::TheEnd => "Task: end of parsing",
+                Task::Import(_) => "Task: import()",
             },
         );
         if let Task::Script(p) = &task {
@@ -2549,6 +2692,7 @@ pub(crate) fn run_one_task(vm: &mut Vm, s: &Rc<Shared>) -> JsResult<bool> {
                 frame_complete(vm, s, id, Some(*doc))?;
             }
             Task::TheEnd => the_end(vm, s)?,
+            Task::Import(id) => vm.continue_import(id),
             Task::Load => {
                 s.state.borrow_mut().ready_state = "complete";
                 fire_document_event(vm, s, "readystatechange", false)?;
