@@ -402,6 +402,9 @@ pub(crate) struct Document {
     frames_rendered: HashSet<NodeId>,
     /// Script fetches in flight.
     pub(crate) script_fetches: HashSet<FetchId>,
+    /// Scripts that arrived while the first frame was about to be ready:
+    /// one the parser waits for would run at once, before it.
+    held_scripts: Vec<(FetchId, Option<String>)>,
     /// `fetch()` / XHR requests in flight.
     pub(crate) net_inflight: HashSet<u64>,
     /// Frame documents in flight.
@@ -700,6 +703,7 @@ impl Document {
             frame_blocking: HashMap::new(),
             frames_rendered: HashSet::new(),
             script_fetches: HashSet::new(),
+            held_scripts: Vec::new(),
             net_inflight: HashSet::new(),
             cacheable: false,
             screen_seen: 0,
@@ -1464,6 +1468,31 @@ impl Document {
             rustomium_bindings::netstream::fail_busy(p.env(), "the load was stopped");
         }
         self.after_script();
+    }
+
+    /// A script fetch finished: it is delivered now, or by
+    /// [`Document::deliver_held_scripts`] if the first frame of a `shown`
+    /// page goes first (see [`Document::first_frame_near`]).
+    pub(crate) fn script_arrived(&mut self, id: FetchId, body: Option<String>, shown: bool) {
+        if shown
+            && (!self.held_scripts.is_empty() || self.first_frame_near(Instant::now()).is_some())
+        {
+            self.held_scripts.push((id, body));
+        } else {
+            self.script_loaded(id, body);
+        }
+    }
+
+    /// Whether scripts wait for the first frame.
+    pub(crate) fn holds_scripts(&self) -> bool {
+        !self.held_scripts.is_empty()
+    }
+
+    /// Delivers the scripts that waited for the first frame.
+    pub(crate) fn deliver_held_scripts(&mut self) {
+        for (id, body) in std::mem::take(&mut self.held_scripts) {
+            self.script_loaded(id, body);
+        }
     }
 
     /// A script fetch finished.

@@ -1,7 +1,7 @@
 //! What the first frame does not wait for: a start-up script when the frame
 //! is about to be ready (here it waits for a stylesheet that arrived and is
-//! being parsed off the main thread when a long `async` script arrives), the
-//! deferred scripts that are left once it is, and stylesheets that a script
+//! being parsed off the main thread when a long script arrives, `async` or one
+//! the parser waits for), the deferred scripts that are left once it is, and stylesheets that a script
 //! inserted or that belong to a frame.
 
 use std::io::{BufRead, BufReader, Write};
@@ -17,6 +17,9 @@ use rustomium_style::stylesheet::{Origin, Stylesheet};
 
 const PAGE: &str = r#"<!doctype html><title>waiting</title>
 <link rel=stylesheet href=/big.css><script async src=/start.js></script><p>Text</p>"#;
+
+const PARSER_SCRIPT: &str = "<!doctype html><title>waiting</title>
+<link rel=stylesheet href=/big.css?late><p>Text</p><script src=/start.js?late></script><p>More</p>";
 
 const SCRIPT: &str = "const ran = performance.now(); while (performance.now() < ran + 700) {}
 setTimeout(() => {
@@ -79,6 +82,7 @@ fn handle(mut stream: TcpStream, css: &str) {
     }
     let (kind, body) = match path.as_str() {
         "/" => ("text/html", PAGE.to_owned()),
+        "/parser" => ("text/html", PARSER_SCRIPT.to_owned()),
         "/deferred" => ("text/html", DEFERRED.to_owned()),
         "/scripted" => ("text/html", SCRIPTED.to_owned()),
         "/parsed" => ("text/html", format!("{SCRIPTED}{PARSED}")),
@@ -88,9 +92,15 @@ fn handle(mut stream: TcpStream, css: &str) {
             ("text/css", "p { color: green }".to_owned())
         }
         "/big.css" => ("text/css", css.to_owned()),
-        "/start.js" => {
+        // (Later than a page may still be parsed in one go.)
+        "/big.css?late" => {
+            std::thread::sleep(Duration::from_millis(150));
+            ("text/css", css.to_owned())
+        }
+        "/start.js" | "/start.js?late" => {
             // (After the sheet, before its parse is done.)
-            std::thread::sleep(Duration::from_millis(30));
+            let late = path.ends_with("late");
+            std::thread::sleep(Duration::from_millis(if late { 180 } else { 30 }));
             ("text/javascript", SCRIPT.to_owned())
         }
         _ => ("text/plain", String::new()),
@@ -154,6 +164,7 @@ fn title_of(path: &str) -> String {
 #[test]
 fn a_first_frame_whose_stylesheet_arrived_goes_before_a_long_script() {
     assert_eq!(title_of("/"), "painted first");
+    assert_eq!(title_of("/parser"), "painted first");
 }
 
 #[test]

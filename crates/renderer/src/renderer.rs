@@ -839,6 +839,10 @@ impl Renderer {
             let near = (!self.hidden).then(|| doc.first_frame_near(now)).flatten();
             at(near.map_or(t, |n| n.max(t)));
         }
+        if doc.holds_scripts() {
+            let near = (!self.hidden).then(|| doc.first_frame_near(now)).flatten();
+            at(near.unwrap_or(now));
+        }
         if let Some(t) = self.forms_deadline() {
             at(t);
         }
@@ -951,7 +955,7 @@ impl Renderer {
                         doc.with_page(|p| p.console_error(&why));
                     }
                     crate::view::script_trace("Script delivered", id, "");
-                    doc.script_loaded(id, body);
+                    doc.script_arrived(id, body, !self.hidden);
                     self.process_outbox();
                 }
             }
@@ -2899,6 +2903,13 @@ impl Renderer {
         }
         // (Not while the first frame is about to be ready: it goes first.)
         let hidden = self.hidden;
+        if let Some(doc) = self.doc.as_mut()
+            && doc.holds_scripts()
+            && (hidden || doc.first_frame_near(Instant::now()).is_none())
+        {
+            doc.deliver_held_scripts();
+            self.process_outbox();
+        }
         if let Some(doc) = self.doc.as_mut()
             && (hidden || doc.first_frame_near(Instant::now()).is_none())
         {
