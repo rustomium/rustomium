@@ -1611,17 +1611,18 @@ impl Vm {
         let ob = self.obj(o);
         match ob.kind {
             ObjectKind::Ordinary | ObjectKind::Array { .. } => {}
-            // An arguments object's own element that no parameter is
-            // mapped to (never a hole: a deleted index may be inherited).
+            // An arguments object: the parameter mapped to the index, else
+            // as an ordinary object.
             ObjectKind::Arguments(ref a) => {
-                if a.as_ref().is_some_and(|a| a.slot(i as u32).is_some()) || i >= u32::MAX as usize
-                {
+                if i >= u32::MAX as usize {
                     return None;
                 }
-                return match ob.props.dense()?.get(i) {
-                    Some(v) if !matches!(*v, RawValue::Empty) => Some(*v),
-                    _ => None,
-                };
+                if let Some(a) = a
+                    && let Some(slot) = a.slot(i as u32)
+                {
+                    let v = self.env_slot_raw(a.env, slot);
+                    return (!matches!(v, RawValue::Empty)).then_some(v);
+                }
             }
             // An in-bounds element of a typed array (not BigInt kinds:
             // their values would allocate).
