@@ -3481,9 +3481,17 @@ impl Inner {
                 f.time = done.time;
                 f.bytes = done.code.as_ref().map_or(0, |(b, _)| b.len());
                 f.clif = done.clif;
-                let tier = if f.fast { "base-fast" } else { "base" };
+                let tier = if done.clif == 0 {
+                    "tpl"
+                } else if f.fast {
+                    "base-fast"
+                } else {
+                    "base"
+                };
                 stats_compiled(tier, f.insns, f.time, f.bytes, f.clif, &f.name);
             }
+            // The template baseline builds no Cranelift IR.
+            let tier = if done.clif == 0 { "tpl" } else { "base" };
             let len = done.code.as_ref().map_or(0, |(b, _)| b.len());
             let t_def = std::time::Instant::now();
             let ok = done.code.is_some_and(|(bytes, align)| {
@@ -3493,7 +3501,7 @@ impl Inner {
             });
             self.phases.define += t_def.elapsed();
             if ok {
-                defined.push((i, len, done.translate, done.time));
+                defined.push((i, len, done.translate, done.time, tier));
             } else {
                 self.failed[i] = true;
             }
@@ -3518,7 +3526,7 @@ impl Inner {
                 (now - t_fin).as_micros()
             ));
         }
-        for &(i, _, translate, time) in &defined {
+        for &(i, _, translate, time, _) in &defined {
             if let Some(t) = self.submitted.get_mut(i).and_then(Option::take) {
                 let w = now - t;
                 self.phases.wait += w;
@@ -3542,9 +3550,9 @@ impl Inner {
             }
             return;
         }
-        for (i, len, ..) in defined {
+        for (i, len, _, _, tier) in defined {
             self.funcs[i] = m.module.get_finalized_function(self.ids[i]);
-            jitmap::code(self.jit_id, i as u32, "base", self.funcs[i], len);
+            jitmap::code(self.jit_id, i as u32, tier, self.funcs[i], len);
         }
         for (i, id, entries, len, tier, deps) in optimized {
             let s = &self.slots[i];
