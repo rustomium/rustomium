@@ -598,6 +598,12 @@ pub(crate) struct CallSite {
     /// again, whenever its callee changed.
     poly: std::cell::Cell<*const CallSite>,
     poly_ways: std::cell::RefCell<Option<Box<LazySites>>>,
+    /// Null, or the backend's frame templates by callee code
+    /// ([`Jit::callee_sites`]) once the site called more callees than its
+    /// ways hold and [`MEGA_CAPTURES`] of them in turn: compiled code looks
+    /// for a callee of none of the ways there, and [`h_call`] captures its
+    /// template there instead of into the ways.
+    shared: std::cell::Cell<*const CallSite>,
     /// The WebAssembly function the site calls directly
     /// ([`call_wasm_direct`]).
     #[cfg(feature = "wasm")]
@@ -606,6 +612,11 @@ pub(crate) struct CallSite {
 
 /// [`CallSite::native`] of a site that called several native functions.
 pub(crate) const NATIVE_MANY: usize = usize::MAX;
+
+/// Captures of another callee after which a site of more than
+/// [`POLY_TARGETS`] callees uses the templates all sites share
+/// ([`CallSite::shared`]).
+const MEGA_CAPTURES: u32 = 16;
 
 /// Callees a call site records for polymorphic inlining.
 pub(crate) const POLY_TARGETS: usize = 4;
@@ -711,6 +722,25 @@ pub(crate) const GETTER_SHIFT: u32 = 64 - GETTER_SITES.trailing_zeros();
 /// that reaches many getters, has its frame pushed in machine code
 /// (`codegen::calls::getter_direct_call`); [`h_call_getter`] fills them.
 pub(crate) fn getter_sites() -> Box<[CallSite]> {
+    template_table(GETTER_SITES)
+}
+
+/// Entries of a backend's table of callee frame templates (a power of two).
+const CALLEE_SITES: usize = 512;
+/// The entry of a callee's code: as for getters, with [`GETTER_HASH`].
+pub(crate) const CALLEE_SHIFT: u32 = 64 - CALLEE_SITES.trailing_zeros();
+
+/// The frame templates that call sites of many callees share
+/// ([`CallSite::shared`]), as [`getter_sites`] keeps those of getters: an
+/// event dispatcher, a module loader or an interpreter written in
+/// JavaScript calls a hundred functions from one place, where every call
+/// would otherwise take [`h_call`] and capture the site's template again.
+pub(crate) fn callee_sites() -> Box<[CallSite]> {
+    template_table(CALLEE_SITES)
+}
+
+/// `n` call sites without operands, for a table of frame templates.
+fn template_table(n: usize) -> Box<[CallSite]> {
     let op = JitCallOp {
         pc: 0,
         callee: 0,
@@ -718,7 +748,7 @@ pub(crate) fn getter_sites() -> Box<[CallSite]> {
         args: 0,
         argc: 0,
     };
-    (0..GETTER_SITES).map(|_| CallSite::new(op)).collect()
+    (0..n).map(|_| CallSite::new(op)).collect()
 }
 
 /// A callee a call site captured a template for ([`CallSite::targets`]).
@@ -741,6 +771,7 @@ pub(crate) const SITE_THIS_MODE: i32 = offset_of!(CallSite, this_mode) as i32;
 pub(crate) const SITE_GLOBAL_THIS: i32 = offset_of!(CallSite, global_this) as i32;
 pub(crate) const SITE_TEMPLATE: i32 = offset_of!(CallSite, template) as i32;
 pub(crate) const SITE_POLY: i32 = offset_of!(CallSite, poly) as i32;
+pub(crate) const SITE_SHARED: i32 = offset_of!(CallSite, shared) as i32;
 /// Offsets of a call site's operands (`CallSite::op`), for the call stub.
 pub(crate) const SITE_OP: i32 = offset_of!(CallSite, op) as i32;
 pub(crate) const OP_PC: i32 = offset_of!(oxide_js_vm::jit::JitCallOp, pc) as i32;
@@ -774,6 +805,7 @@ impl CallSite {
             native_word: std::cell::Cell::new(0),
             poly: std::cell::Cell::new(std::ptr::null()),
             poly_ways: std::cell::RefCell::new(None),
+            shared: std::cell::Cell::new(std::ptr::null()),
             #[cfg(feature = "wasm")]
             wasm: Default::default(),
         }
@@ -1049,6 +1081,7 @@ extern "C" fn h_call(ctx: *mut Ctx, site: *const CallSite) -> i64 {
         if !site.through.get() && (*(*ctx).vm).jit_called_through(site.op.callee) {
             site.through.set(true);
         }
+        let shared = !site.shared.get().is_null();
         let entry = if site.func.get() == func {
             Some(site.entry.get())
         } else {
@@ -1058,25 +1091,38 @@ extern "C" fn h_call(ctx: *mut Ctx, site: *const CallSite) -> i64 {
                 let _ = crate::JitBackend::ready(jit, func);
             }
             let e = jit.entry(func);
-            if let Some(e) = e {
+            // (A site with shared templates keeps its own, which its entry
+            // belongs to.)
+            if let Some(e) = e
+                && !shared
+            {
                 site.func.set(func);
                 site.entry.set(e);
             }
             e
         };
         let captures = site.captures.get();
-        if let (Some(e), Some(o)) = (entry, jit.layout()) {
+        if let (Some(e), Some(o)) = (entry, jit.layout())
+            && shared
+        {
+            capture_by_code(ctx, &o, jit.callee_sites(), CALLEE_SHIFT, func, e);
+        } else if let (Some(e), Some(o)) = (entry, jit.layout()) {
             let opt = jit.opt_entry_addr(func);
             site.capture(ctx, &o, e, opt);
             // A site of several callees keeps a template for each of the
             // last few.
             if site.is_ready() && site.captures.get() > 1 {
                 site.capture_way(ctx, &o, func, e, opt);
+                if site.poly_overflow.get() && site.captures.get() >= MEGA_CAPTURES {
+                    site.shared.set(jit.callee_sites().as_ptr());
+                }
             }
         }
         if crate::stats_enabled() {
             let k = if entry.is_none() {
                 "callee not compiled"
+            } else if shared {
+                "shared templates"
             } else if !was_ready {
                 "no template before"
             } else if site.captures.get() != captures {
@@ -2090,13 +2136,35 @@ extern "C" fn h_call_getter(ctx: *mut Ctx, obj: u32, name: u32, getter: u64, pc:
         let entry = jit.entry(func);
         // The getter's frame, just pushed, becomes its code's template.
         if let (Some(e), Some(o)) = (entry, jit.layout()) {
-            let i = top_code_word(ctx, &o).wrapping_mul(GETTER_HASH) >> GETTER_SHIFT;
-            if let Some(s) = jit.getters.get(i as usize) {
-                s.func.set(func);
-                s.capture(ctx, &o, e, jit.opt_entry_addr(func));
-            }
+            capture_by_code(ctx, &o, &jit.getters, GETTER_SHIFT, func, e);
         }
         enter_callee(ctx, pc, entry)
+    }
+}
+
+/// Records the top frame, just pushed for a call of a function with index
+/// `func` and compiled entry `entry`, in the entry of `table`
+/// ([`getter_sites`], [`callee_sites`]) that its code hashes to: `shift`
+/// goes with the table's size.
+///
+/// # Safety
+///
+/// As for [`CallSite::capture`].
+unsafe fn capture_by_code(
+    ctx: *mut Ctx,
+    o: &ObjLayout,
+    table: &[CallSite],
+    shift: u32,
+    func: u32,
+    entry: *const u8,
+) {
+    // SAFETY: the contract; the borrow of the backend is a shared one.
+    unsafe {
+        let i = top_code_word(ctx, o).wrapping_mul(GETTER_HASH) >> shift;
+        if let Some(s) = table.get(i as usize) {
+            s.func.set(func);
+            s.capture(ctx, o, entry, (*(*ctx).jit).opt_entry_addr(func));
+        }
     }
 }
 

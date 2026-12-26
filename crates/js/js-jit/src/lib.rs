@@ -135,6 +135,9 @@ pub struct Jit {
     tpl_on: std::cell::Cell<bool>,
     /// The frame templates of getters ([`rt::getter_sites`]).
     getters: Box<[rt::CallSite]>,
+    /// The frame templates call sites of many callees share
+    /// ([`rt::callee_sites`]), made when the first site needs them.
+    callees: std::cell::OnceCell<Box<[rt::CallSite]>>,
 }
 
 struct Inner {
@@ -986,6 +989,7 @@ impl Jit {
             virtuals: virtuals.clone(),
             tpl_on: std::cell::Cell::new(cfg!(target_arch = "x86_64") && tpl::enabled()),
             getters: rt::getter_sites(),
+            callees: std::cell::OnceCell::new(),
             inner: RefCell::new(Some(Inner {
                 jit_id: id,
                 module: None,
@@ -1297,6 +1301,11 @@ impl Jit {
             .as_ref()
             .and_then(|i| i.slots.get(func as usize))
             .and_then(|s| s.entry_at(pc))
+    }
+
+    /// The frame templates call sites of many callees share.
+    fn callee_sites(&self) -> &[rt::CallSite] {
+        self.callees.get_or_init(rt::callee_sites)
     }
 
     /// The address of the optimized entry of function `func` in its slot

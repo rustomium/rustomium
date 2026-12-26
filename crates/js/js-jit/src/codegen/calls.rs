@@ -486,7 +486,8 @@ impl Tx<'_, '_> {
     /// `rt::LazySites`; the one whose template has the callee's code is
     /// used (the first when none has: its guard then fails). `poly`: a
     /// callee that is not the site's template's is looked for in the
-    /// site's own ways (`rt::CallSite::poly`).
+    /// site's own ways (`rt::CallSite::poly`), then among the templates
+    /// sites of many callees share (`rt::CallSite::shared`).
     #[allow(clippy::too_many_arguments)]
     fn direct_call(
         &mut self,
@@ -608,9 +609,23 @@ impl Tx<'_, '_> {
                 let hit = self.b.ins().icmp(IntCC::Equal, code, tk);
                 s = self.b.ins().select(hit, wk, s);
             }
-            let ready = self.load64(s, rt::SITE_READY as usize);
-            let c = self.b.ins().icmp_imm_s(IntCC::NotEqual, ready, 0);
+            // In none of the ways: the template all sites share for the
+            // code (`rt::CallSite::shared`), if the site calls that many
+            // callees (an entry not ready has a zero code word, too).
+            let scode = self.load64(s, tpl + f.frame_code);
+            let hit = self.b.ins().icmp(IntCC::Equal, code, scode);
+            let many = self.cold_block();
+            self.b
+                .ins()
+                .brif(hit, chosen, &[BlockArg::Value(s)], many, &[]);
+            self.b.switch_to_block(many);
+            let table = self.b.ins().load(PTR, mem(), site, rt::SITE_SHARED);
+            let c = self.b.ins().icmp_imm_s(IntCC::NotEqual, table, 0);
             self.guard(c, slow);
+            let h = self.b.ins().imul_imm_s(code, rt::GETTER_HASH as i64);
+            let i = self.b.ins().ushr_imm_s(h, i64::from(rt::CALLEE_SHIFT));
+            let at = self.b.ins().imul_imm_s(i, rt::LAZY_WAY_STRIDE);
+            let s = self.b.ins().iadd(table, at);
             self.b.ins().jump(chosen, &[BlockArg::Value(s)]);
             self.b.switch_to_block(chosen);
             chosen_site

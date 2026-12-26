@@ -1435,6 +1435,48 @@ function* gen() { for (var i = 0; i < 40; i++) yield os[1].x; } var s = 0; for (
 }
 
 #[test]
+fn calls_of_many_callees_share_templates() {
+    // A site of more callees than its ways hold pushes frames from the
+    // templates kept per callee code (`rt::callee_sites`): more callees
+    // than that table has entries, closures of one code, sloppy, strict and
+    // arrow `this`, missing and extra arguments, callees that throw,
+    // recurse through the same site, or change between calls, and natives,
+    // bound functions, classes and values that are no functions among them.
+    ok(r#"
+function at(f, a, b) { return f(a, b); }
+function on(o, k, a) { return o[k](a); }
+var fs = []; for (var i = 0; i < 700; i++) fs.push(new Function("a", "b", "return a * 1000 + " + i + " + (b === undefined ? 0 : b)"));
+for (var r = 0; r < 6; r++) for (var i = 0; i < 700; i++) eq("many", at(fs[i], r, 0.5), r * 1000 + i + 0.5);
+for (var r = 0; r < 40; r++) for (var i = 0; i < 30; i++) eq("fewer", at(fs[i * 7], r), r * 1000 + i * 7);
+// Closures of one code, each with its environment.
+function mk(v) { return function (a) { v += a; return v; }; }
+var cs = []; for (var i = 0; i < 20; i++) cs.push(mk(i));
+for (var r = 1; r < 20; r++) for (var i = 0; i < 20; i++) eq("closure", at(cs[i], 1), i + r);
+// `this` as sloppy, strict and arrow functions bind it.
+var o = {}; for (var i = 0; i < 40; i++) o["m" + i] = new Function("a", (i % 2 ? "'use strict';" : "") + "return this === a ? " + i + " : -1");
+for (var r = 0; r < 20; r++) for (var i = 0; i < 40; i++) eq("method", on(o, "m" + i, o), i);
+var g = globalThis, T = []; for (var i = 0; i < 40; i++) T.push(new Function((i % 2 ? "'use strict';" : "") + "return this"));
+for (var r = 0; r < 20; r++) for (var i = 0; i < 40; i++) eq("bare this", at(T[i]), i % 2 ? undefined : g);
+// Arguments: fewer, more, `arguments` and rest.
+var A = [function () { return arguments.length; }, function (a, b, c) { return c; }, (...r) => r.length, function (a) { return a; }];
+function three(f) { return f(1, 2, 3); }
+for (var r = 0; r < 30; r++) { for (var i = 0; i < 12; i++) three(fs[i + r]); eq("arguments", three(A[0]), 3); eq("third", three(A[1]), 3); eq("rest", three(A[2]), 3); eq("first", three(A[3]), 1); }
+// Throwing, recursion through the same site, and other callables.
+class K { constructor() {} }
+var odd = [function () { throw new RangeError("r"); }, function f(n) { return n ? at(f, n - 1) + 1 : 0; }, Math.abs, function (a, b) { return this.q + a; }.bind({ q: 5 }), K, 7, null, function* () { yield 1; }, async function () {}];
+for (var r = 0; r < 30; r++) {
+  for (var i = 0; i < 20; i++) at(fs[(i * 13 + r) % 700], 1);
+  eq("throws", thrown(function () { at(odd[0]); }), "other RangeError: r"); eq("recursive", at(odd[1], 40), 40); eq("native", at(odd[2], -3), 3); eq("bound", at(odd[3], 2), 7);
+  eq("class", thrown(function () { at(odd[4]); }), "TypeError"); eq("number", thrown(function () { at(odd[5]); }), "TypeError"); eq("null", thrown(function () { at(odd[6]); }), "TypeError");
+  eq("generator", at(odd[7]).next().value, 1); eq("async", at(odd[8]) instanceof Promise, true);
+}
+// Allocation in many callees, so that collections run among their frames.
+var L = []; for (var i = 0; i < 50; i++) L.push(new Function("a", "var x = []; for (var i = 0; i < 30; i++) x.push({ a: a, i: i + " + i + " }); return x"));
+for (var r = 0; r < 60; r++) for (var i = 0; i < 50; i++) { var x = at(L[i], r); eq("allocates", x[29].i + x[3].a, 29 + i + r); }
+"#);
+}
+
+#[test]
 fn keyed_table_hits_in_compiled_code() {
     // The stubs probe the keyed megamorphic cache in place: own, inherited
     // and missing keys by `o[k]`, `hasOwnProperty` in both forms, and what
