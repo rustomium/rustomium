@@ -340,6 +340,9 @@ pub struct FontContext {
     source_cache: SourceCache,
     bundled: FamilyId,
     faces: HashMap<FaceKey, Font>,
+    /// The faces that take the place of others and are not drawn, by the id
+    /// of the other (see [`FontContext::set_unseen_families`]).
+    unseen_faces: HashMap<u64, Font>,
     stacks: HashMap<(Vec<FontFamily>, AttrKey), Vec<Font>>,
     fallbacks: HashMap<([u8; 4], Option<String>, AttrKey), Vec<Font>>,
     /// Per-character results of [`FontContext::fallback_for_char`].
@@ -386,6 +389,8 @@ struct WebFonts {
     registered: Vec<RegisteredFace>,
     /// The number of the last registration.
     last: u64,
+    /// The families (lowercase) that hide their fallbacks.
+    unseen: Vec<String>,
 }
 
 /// A registered web font face.
@@ -502,6 +507,7 @@ impl FontContext {
             source_cache: SourceCache::default(),
             bundled,
             faces: HashMap::new(),
+            unseen_faces: HashMap::new(),
             stacks: HashMap::new(),
             fallbacks: HashMap::new(),
             char_fallbacks: HashMap::new(),
@@ -925,6 +931,79 @@ impl FontContext {
         self.char_fallbacks.clear();
     }
 
+    /// The web font families (lowercase) in their block period: text that
+    /// would show in a font after one of them in its `font-family` list is
+    /// laid out in that font and not drawn ([`Font::is_unseen`], CSS Fonts 4
+    /// §4.9.1). Returns whether that changed anything (text in the families
+    /// concerned is then to be laid out again, as after a registration).
+    pub fn set_unseen_families(&mut self, families: Vec<String>) -> bool {
+        let before = std::mem::take(&mut self.web.unseen);
+        let changed: Vec<String> = families
+            .iter()
+            .filter(|f| !before.contains(f))
+            .chain(before.iter().filter(|f| !families.contains(f)))
+            .cloned()
+            .collect();
+        if families.is_empty() {
+            self.unseen_faces.clear();
+        }
+        self.web.unseen = families;
+        if changed.is_empty() {
+            return false;
+        }
+        self.forget_choices();
+        for family in changed {
+            self.fonts_changed(Some(family));
+        }
+        true
+    }
+
+    /// Whether the fallbacks of the families of `style` are not drawn.
+    pub(crate) fn hides_fallbacks(&self, style: &TextStyle) -> bool {
+        !self.web.unseen.is_empty() && style.families.iter().any(|f| self.is_unseen_family(f))
+    }
+
+    fn is_unseen_family(&self, family: &FontFamily) -> bool {
+        matches!(family, FontFamily::Named(name)
+            if self.web.unseen.iter().any(|u| *u == name.trim().to_lowercase()))
+    }
+
+    /// The face that lays text out as `font` and is not drawn.
+    pub(crate) fn unseen(&mut self, font: &Font) -> Font {
+        if font.is_unseen() {
+            return font.clone();
+        }
+        if let Some(f) = self.unseen_faces.get(&font.id()) {
+            return f.clone();
+        }
+        let inner = &font.0;
+        let vars: Vec<(harfrust::Tag, f32)> = inner
+            .variations
+            .iter()
+            .map(|(t, v)| (harfrust::Tag::from_be_bytes(*t), *v))
+            .collect();
+        let id = self.next_id;
+        self.next_id += 1;
+        let Some(face) = Font::load(
+            id,
+            inner.blob.clone(),
+            inner.index,
+            inner.family_name.clone(),
+            &vars,
+            inner.embolden,
+            inner.skew,
+        ) else {
+            return font.clone();
+        };
+        let face = face
+            .with_system_file(inner.system_file)
+            .with_unicode_range(inner.unicode_range.clone())
+            .with_face_features(inner.face_features.clone())
+            .with_unseen(font.clone());
+        self.unseen_faces.insert(font.id(), face.clone());
+        face
+    }
+
     /// Whether a web font is registered for the CSS family `family`.
     pub fn has_web_font(&self, family: &str) -> bool {
         self.web
@@ -1017,6 +1096,8 @@ impl FontContext {
         }
         let system = self.provider.is_some();
         let mut picks: Vec<Pick> = Vec::new();
+        // The picks from here on are fallbacks that are not drawn.
+        let mut unseen_from = usize::MAX;
         for f in &style.families {
             match (f, generic_of(f)) {
                 (FontFamily::Named(name), _) => {
@@ -1042,6 +1123,9 @@ impl FontContext {
                 (_, Some(g)) => picks.push(Pick::Local(LocalFamily::Generic(g.fontique()))),
                 (_, None) => {}
             }
+            if unseen_from == usize::MAX && self.is_unseen_family(f) {
+                unseen_from = picks.len();
+            }
         }
         picks.push(Pick::Local(LocalFamily::Id(self.bundled)));
         let mut requests: Vec<FontRequest> = picks
@@ -1061,8 +1145,8 @@ impl FontContext {
         requests.extend(siblings);
         self.fetch_system(&requests);
         let mut fonts = Vec::new();
-        for pick in &picks {
-            let loaded: Vec<Font> = match pick {
+        for (i, pick) in picks.iter().enumerate() {
+            let mut loaded: Vec<Font> = match pick {
                 Pick::Local(family) => {
                     let candidates = self.local_faces(family, attrs);
                     candidates.iter().filter_map(|c| self.load(c)).collect()
@@ -1076,6 +1160,11 @@ impl FontContext {
                     faces.iter().filter_map(|f| self.load_system(f)).collect()
                 }
             };
+            if i >= unseen_from {
+                for font in &mut loaded {
+                    *font = self.unseen(font);
+                }
+            }
             for font in loaded {
                 if !fonts.contains(&font) {
                     fonts.push(font);
@@ -1317,6 +1406,10 @@ impl FontContext {
     /// without the synthesis it disallows: the face itself when that
     /// changes nothing.
     pub fn varied(&mut self, font: &Font, style: &TextStyle) -> Font {
+        if let Some(seen) = &font.0.unseen {
+            let varied = self.varied(seen, style);
+            return self.unseen(&varied);
+        }
         let inner = &font.0;
         let embolden = inner.embolden && style.synthesize_bold;
         let skew = inner.skew.filter(|_| style.synthesize_italic);

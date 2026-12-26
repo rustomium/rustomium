@@ -252,6 +252,9 @@ pub(crate) struct FontInner {
     /// The content key of the installed font file the data was mapped
     /// from (system fonts, see [`crate::system`]).
     pub(crate) system_file: Option<u64>,
+    /// For a face whose text is not drawn: the same face to draw
+    /// (see [`FontContext::set_unseen_families`](crate::FontContext::set_unseen_families)).
+    pub(crate) unseen: Option<Font>,
     /// Shaping plans built for this face (see [`Font::shape_plan`]).
     pub(crate) plans: Mutex<Vec<Arc<harfrust::ShapePlan>>>,
 }
@@ -351,6 +354,7 @@ impl Font {
             gsub_features: std::sync::OnceLock::new(),
             space_inert: std::sync::OnceLock::new(),
             system_file: None,
+            unseen: None,
             plans: Mutex::new(Vec::new()),
         })))
     }
@@ -442,6 +446,22 @@ impl Font {
             inner.system_file = file;
         }
         self
+    }
+
+    /// Makes a freshly loaded face the one that stands for `font` where
+    /// its text is not drawn.
+    pub(crate) fn with_unseen(mut self, font: Font) -> Self {
+        if let Some(inner) = Arc::get_mut(&mut self.0) {
+            inner.unseen = Some(font);
+        }
+        self
+    }
+
+    /// Whether the text in this face takes its place but is not drawn: a
+    /// fallback in the block period of a web font (CSS Fonts 4 §4.9.1,
+    /// "invisible fallback font face").
+    pub fn is_unseen(&self) -> bool {
+        self.0.unseen.is_some()
     }
 
     /// The content key of the installed font file this face's data comes

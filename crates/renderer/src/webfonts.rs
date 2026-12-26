@@ -12,10 +12,12 @@
 //! renderer thread. A loaded face is registered in the document's
 //! [`FontContext`] and the document is restyled and relaid out.
 //!
-//! `font-display`: `auto` and `block` faces hold the first paint for up to
-//! [`FONT_BLOCK_TIMEOUT`] (the block period; then the fallback is shown and
-//! the face swaps in when it arrives). `swap`, `fallback` and `optional`
-//! faces delay the first paint for [`FIRST_FONTS_TIMEOUT`] at most.
+//! `font-display`: the text of `auto` and `block` faces asked for before the
+//! first paint is not drawn for up to [`FONT_BLOCK_TIMEOUT`] (the block
+//! period; then the fallback is shown and the face swaps in when it
+//! arrives). They hold the first paint for [`BLOCKING_FONTS_TIMEOUT`] at
+//! most, `swap`, `fallback` and `optional` faces for
+//! [`FIRST_FONTS_TIMEOUT`].
 //!
 //! Before the first layout, the text comes from the styled document
 //! ([`WebFonts::styled_text`]): fonts that arrive soon (from a cache) save
@@ -36,8 +38,11 @@ use rustomium_style::stylesheet::{FontFaceRule, FontFaceSource, UrlModifiers};
 use rustomium_text::{FontContext, FontFormat, WebFontFace};
 use rustomium_url::Url;
 
-/// How long `font-display: auto | block` faces may hold the first paint.
+/// How long the text of `font-display: auto | block` faces is not drawn.
 pub(crate) const FONT_BLOCK_TIMEOUT: Duration = Duration::from_millis(3000);
+/// How long those faces may hold the first paint once they are asked for: a
+/// font from a cache or a near server spares the page a frame without text.
+pub(crate) const BLOCKING_FONTS_TIMEOUT: Duration = Duration::from_millis(100);
 /// How long the other faces may hold the first paint, when they are found
 /// before the first layout (within the "extremely small block period" CSS
 /// Fonts 4 §4.9 gives `swap` and `fallback`).
@@ -511,6 +516,19 @@ impl WebFonts {
         self.faces
             .iter()
             .any(|f| f.display.blocks() && matches!(f.status, Status::Loading { .. }))
+    }
+
+    /// The families (lowercase) of the faces [`WebFonts::blocking`] is about.
+    pub(crate) fn blocking_families(&self) -> Vec<String> {
+        let mut out: Vec<String> = self
+            .faces
+            .iter()
+            .filter(|f| f.display.blocks() && matches!(f.status, Status::Loading { .. }))
+            .map(|f| f.descriptors.family.trim().to_lowercase())
+            .collect();
+        out.sort_unstable();
+        out.dedup();
+        out
     }
 
     /// Whether any face is loading.

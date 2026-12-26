@@ -2536,7 +2536,7 @@ impl<'o> Painter<'_, 'o> {
         }
         let c = color(t.style.text_stroke_color.unwrap_or(t.style.color));
         for run in &t.runs {
-            if run.glyphs.is_empty() {
+            if run.glyphs.is_empty() || run.font.is_unseen() {
                 continue;
             }
             let mut path = Path::new();

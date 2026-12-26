@@ -455,6 +455,9 @@ pub(crate) struct Document {
     first_fonts: Option<((usize, usize, bool), Instant)>,
     /// When web fonts were first requested before the first paint.
     fonts_asked: Option<Instant>,
+    /// The families whose text is not drawn while their fonts load
+    /// (see [`crate::webfonts`]).
+    unseen_families: Vec<String>,
     /// Number of `<style>` elements seen by the last discovery.
     style_elements: usize,
     /// The `<link rel=icon>` elements of the document, as of the last
@@ -731,6 +734,7 @@ impl Document {
             font_layout_seen: 0,
             first_fonts: None,
             fonts_asked: None,
+            unseen_families: Vec::new(),
             style_elements: 0,
             icon_links: Vec::new(),
             favicon_memo: RefCell::new(None),
@@ -3183,6 +3187,7 @@ impl Document {
             if let Some(r) = next {
                 requests.extend(self.font_request(r));
             }
+            self.update_unseen_families(Instant::now());
             self.update_load_delay();
             self.notify_fonts();
             return requests;
@@ -3575,11 +3580,7 @@ impl Document {
     /// first layout.
     fn first_fonts_wait(&self, now: Instant) -> Option<Instant> {
         let (_, until) = self.first_fonts?;
-        let until = if self.webfonts.blocking() {
-            self.committed_at + crate::webfonts::FONT_BLOCK_TIMEOUT
-        } else {
-            until
-        };
+        let until = self.blocking_fonts_wait().unwrap_or(until);
         (self.webfonts.loading() && now < until).then_some(until)
     }
 
@@ -3710,6 +3711,7 @@ impl Document {
         if !requests.is_empty() {
             self.update_load_delay();
             self.fonts_asked.get_or_insert_with(Instant::now);
+            self.update_unseen_families(Instant::now());
         }
         if registered || wanted.report || !requests.is_empty() {
             self.notify_fonts();
@@ -3785,9 +3787,54 @@ impl Document {
         self.after_script();
     }
 
+    /// Until when the first paint waits for the fonts whose text is not
+    /// drawn without them.
+    fn blocking_fonts_wait(&self) -> Option<Instant> {
+        let asked = self.fonts_asked.filter(|_| self.webfonts.blocking())?;
+        let block_end = self.committed_at + crate::webfonts::FONT_BLOCK_TIMEOUT;
+        Some(block_end.min(asked + crate::webfonts::BLOCKING_FONTS_TIMEOUT))
+    }
+
+    /// Which text is not drawn, for want of its font: that of the blocking
+    /// faces asked for before the first paint, until the block period ends.
+    /// (What was drawn in a fallback font stays.)
+    pub(crate) fn update_unseen_families(&mut self, now: Instant) {
+        if self.first_paint_done && self.unseen_families.is_empty() {
+            return;
+        }
+        let mut families = if now < self.committed_at + crate::webfonts::FONT_BLOCK_TIMEOUT {
+            self.webfonts.blocking_families()
+        } else {
+            Vec::new()
+        };
+        if self.first_paint_done {
+            families.retain(|f| self.unseen_families.contains(f));
+        }
+        if families == self.unseen_families {
+            return;
+        }
+        self.unseen_families.clone_from(&families);
+        let changed = {
+            let engine = self.engine.borrow();
+            let mut fonts = engine.fonts.borrow_mut();
+            fonts.set_unseen_families(families)
+        };
+        if changed {
+            self.fonts_changed();
+        }
+    }
+
+    /// When text that is not drawn shows in its fallback font.
+    pub(crate) fn unseen_text_deadline(&self) -> Option<Instant> {
+        (!self.unseen_families.is_empty())
+            .then(|| self.committed_at + crate::webfonts::FONT_BLOCK_TIMEOUT)
+    }
+
     /// Whether a web font that holds the first paint is still loading.
     pub(crate) fn fonts_blocking(&self) -> bool {
-        self.webfonts.blocking() || self.first_fonts_wait(Instant::now()).is_some()
+        self.blocking_fonts_wait()
+            .is_some_and(|t| Instant::now() < t)
+            || self.first_fonts_wait(Instant::now()).is_some()
     }
 
     /// Whether the first paint may happen now; otherwise when to check again.
@@ -3800,9 +3847,8 @@ impl Document {
         {
             return Err(self.committed_at + stylesheet_timeout());
         }
-        let font_deadline = self.committed_at + crate::webfonts::FONT_BLOCK_TIMEOUT;
-        if self.webfonts.blocking() && now < font_deadline {
-            return Err(font_deadline);
+        if let Some(until) = self.blocking_fonts_wait().filter(|&t| now < t) {
+            return Err(until);
         }
         if let Some(until) = self.first_fonts_wait(now) {
             return Err(until);

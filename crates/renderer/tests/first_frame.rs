@@ -2,7 +2,7 @@
 //! is about to be ready (here it waits for a stylesheet that arrived and is
 //! being parsed off the main thread when a long script arrives, `async` or one
 //! the parser waits for), the deferred scripts that are left once it is, and stylesheets that a script
-//! inserted or that belong to a frame.
+//! inserted or that belong to a frame, and web fonts.
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
@@ -53,6 +53,17 @@ onload = () => setTimeout(() => {
 
 const PARSED: &str = "<link rel=stylesheet href=/slow.css?body><p>More</p>";
 
+/// Text in a web font that takes 1.5 s (and fails), and with `OTHER` more.
+const FONT: &str = "<!doctype html><title>waiting</title><style>
+@font-face { font-family: Web; src: url(/slow.woff2) } b { font-family: Web }</style><script>
+onload = () => setTimeout(() => {
+  const paint = performance.getEntriesByName('first-contentful-paint')[0];
+  document.title = !paint ? 'no paint' : paint.startTime < 1400 ? 'did not wait' : 'waited';
+}, 300);
+</script><p><b>Text</b></p>";
+
+const OTHER: &str = "<p>More</p>";
+
 /// A sheet that takes about 80 ms to parse here.
 fn sheet() -> String {
     let rules = |n: usize| -> String {
@@ -86,6 +97,12 @@ fn handle(mut stream: TcpStream, css: &str) {
         "/deferred" => ("text/html", DEFERRED.to_owned()),
         "/scripted" => ("text/html", SCRIPTED.to_owned()),
         "/parsed" => ("text/html", format!("{SCRIPTED}{PARSED}")),
+        "/font" => ("text/html", FONT.to_owned()),
+        "/fonts" => ("text/html", format!("{FONT}{OTHER}")),
+        "/slow.woff2" => {
+            std::thread::sleep(Duration::from_millis(1500));
+            ("font/woff2", String::new())
+        }
         p if p.starts_with("/work.js") => ("text/javascript", WORK.to_owned()),
         p if p.starts_with("/slow.css") => {
             std::thread::sleep(Duration::from_millis(1500));
@@ -176,4 +193,11 @@ fn a_first_frame_goes_between_deferred_scripts() {
 fn a_first_frame_waits_only_for_stylesheets_of_the_parser() {
     assert_eq!(title_of("/scripted"), "did not wait");
     assert_eq!(title_of("/parsed"), "waited");
+}
+
+/// Text that waits for its font is no content; the rest is shown before.
+#[test]
+fn a_first_frame_shows_what_does_not_wait_for_a_font() {
+    assert_eq!(title_of("/fonts"), "did not wait");
+    assert_eq!(title_of("/font"), "waited");
 }

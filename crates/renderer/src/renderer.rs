@@ -870,6 +870,9 @@ impl Renderer {
         if let Some(t) = doc.frame_blocking_deadline() {
             at(t);
         }
+        if let Some(t) = doc.unseen_text_deadline() {
+            at(t);
+        }
         if doc.dirty {
             let gate = doc.first_paint_gate(now).err();
             at(gate.map_or(doc.next_render_at, |g| g.max(doc.next_render_at)));
@@ -3094,6 +3097,9 @@ impl Renderer {
         let viewport = self.viewport;
         let Some(doc) = self.doc.as_mut() else { return };
         doc.expire_frame_blocking(now);
+        if doc.unseen_text_deadline().is_some_and(|t| now >= t) {
+            doc.update_unseen_families(now);
+        }
         // Web fonts needed by the text (`font-display: block` faces hold the
         // first paint for a while).
         // After the first paint, only at rendering opportunities: the

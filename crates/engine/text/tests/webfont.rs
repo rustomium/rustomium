@@ -61,6 +61,36 @@ fn truncated_web_fonts_are_rejected_without_panicking() {
 }
 
 #[test]
+fn fallbacks_of_a_blocking_family_are_laid_out_and_not_drawn() {
+    let mut cx = FontContext::bundled_only();
+    let text = "AB";
+    let before = cx.shape(text, &style("Web Ahem"));
+    assert!(before.runs.iter().all(|r| !r.font.is_unseen()));
+    let generation = cx.generation();
+    assert!(cx.set_unseen_families(vec!["web ahem".into()]));
+    assert!(!cx.set_unseen_families(vec!["web ahem".into()]));
+    assert_eq!(
+        cx.families_changed_since(generation),
+        Some(vec!["web ahem".to_owned()])
+    );
+    let blocked = cx.shape(text, &style("Web Ahem"));
+    assert!(blocked.runs.iter().all(|r| r.font.is_unseen()));
+    assert_eq!(blocked.width, before.width);
+    let other = cx.shape(text, &style("Other"));
+    assert!(other.runs.iter().all(|r| !r.font.is_unseen()));
+    // A face of the family that is there is drawn; what it lacks is not.
+    let mut face = WebFontFace::new("Web Ahem");
+    face.unicode_range = vec![(0x41, 0x41)];
+    cx.register_web_font(WOFF2, &face).expect("registers");
+    let part = cx.shape(text, &style("Web Ahem"));
+    let unseen: Vec<bool> = part.runs.iter().map(|r| r.font.is_unseen()).collect();
+    assert_eq!(unseen, [false, true]);
+    assert!(cx.set_unseen_families(Vec::new()));
+    let after = cx.shape(text, &style("Web Ahem"));
+    assert!(after.runs.iter().all(|r| !r.font.is_unseen()));
+}
+
+#[test]
 fn web_fonts_are_used_by_family_and_unicode_range() {
     let mut cx = FontContext::bundled_only();
     let inter = cx.shape("AB", &style("Web Ahem")).width;

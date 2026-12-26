@@ -255,6 +255,14 @@ impl FragmentTree {
                     if t.style.visibility != Visibility::Visible {
                         continue;
                     }
+                    // Text that waits for its web font is not painted.
+                    if t.runs.iter().any(|r| r.font.is_unseen())
+                        && t.runs
+                            .iter()
+                            .all(|r| r.font.is_unseen() || r.glyphs.is_empty())
+                    {
+                        continue;
+                    }
                     if let Some(node) = owner.or(t.node) {
                         let rect = mapped(&acc, abs);
                         let visible = rect.intersect(&clip).intersect(&viewport);

@@ -900,8 +900,12 @@ impl DisplayList {
         self.push(DisplayItem::BoxShadow(shadow));
     }
 
-    /// Draws a glyph run.
+    /// Draws a glyph run (nothing in a font that is not drawn, see
+    /// [`rustomium_text::Font::is_unseen`]).
     pub fn glyph_run(&mut self, run: GlyphRun) {
+        if run.font.is_unseen() {
+            return;
+        }
         self.push(DisplayItem::Glyphs(run));
     }
 

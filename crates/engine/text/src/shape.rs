@@ -485,7 +485,15 @@ impl FontContext {
                 // A font already chosen for this text keeps runs together.
                 let found = match fonts[stack.len()..].iter().position(|f| f.covers(c)) {
                     Some(i) => Some(fonts[stack.len() + i].clone()),
-                    None => self.fallback_for_char(c, scripts[i], style.language.as_deref(), style),
+                    None => {
+                        let language = style.language.as_deref();
+                        let found = self.fallback_for_char(c, scripts[i], language, style);
+                        if self.hides_fallbacks(style) {
+                            found.map(|f| self.unseen(&f))
+                        } else {
+                            found
+                        }
+                    }
                 };
                 match found {
                     Some(f) => match fonts.iter().position(|g| *g == f) {

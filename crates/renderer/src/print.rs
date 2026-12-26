@@ -261,6 +261,10 @@ impl Engine {
         let saved = (self.viewport, self.scroll);
         let was_print = rustomium_style::media::print_media();
         rustomium_style::media::set_print_media(true);
+        // (Paper does not wait for web fonts.)
+        if self.fonts.borrow_mut().set_unseen_families(Vec::new()) {
+            self.invalidate_fonts();
+        }
         self.invalidate_style();
         let rules = self.print_page_rules(dom, document, doc.scripting);
         let asked = match page_style(&rules, 0).size {
