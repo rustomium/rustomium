@@ -1681,8 +1681,9 @@ impl Vm {
                 length as usize,
                 length_writable && i == length as usize && d.len() == i,
             ),
-            // Elements of other objects may have attributes (as the inline
-            // path, Arrays only).
+            // An ordinary object: a present element, or the one after the
+            // last (dense elements have the default attributes).
+            ObjectKind::Ordinary if !o.is_compact() => (d.len(), d.len() == i),
             _ => return false,
         };
         let present = i < len && d.get(i).is_some_and(|x| !matches!(*x, RawValue::Empty));
