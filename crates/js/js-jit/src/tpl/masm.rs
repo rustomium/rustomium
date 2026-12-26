@@ -22,6 +22,14 @@ pub(crate) enum R {
     W2,
 }
 
+/// A scratch float register, no more live across a call or an instruction
+/// boundary than an [`R`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum F {
+    F0,
+    F1,
+}
+
 /// The base of a memory operand.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Base {
@@ -46,8 +54,31 @@ pub(crate) enum Cond {
     Le,
     /// Signed `<`.
     Lt,
+    /// Signed `>`.
+    Gt,
+    /// Signed `>=`.
+    Ge,
     /// Unsigned `<=`.
     BelowEq,
+    /// Unsigned `>`.
+    Above,
+    /// Signed overflow of the last [`IntOp::Add`] or [`IntOp::Sub`].
+    Overflow,
+}
+
+/// A 32-bit integer operation ([`Masm::int_op`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum IntOp {
+    Add,
+    Sub,
+    And,
+    Or,
+    Xor,
+    /// Shifts by the count modulo 32: left, arithmetic right, logical
+    /// right.
+    Shl,
+    Sar,
+    Shr,
 }
 
 /// A position in the code, bound once.
@@ -101,6 +132,27 @@ pub(crate) trait Masm {
     fn shr(&mut self, a: R, n: u8);
     /// `a |= v` (`v` small).
     fn or_imm(&mut self, a: R, v: u8);
+    /// `dst = src >> 48`: the tag of the word in `src`.
+    fn tag(&mut self, dst: R, src: R);
+    /// `a |= t << 48`: the word with tag `t` (a tag as [`Masm::tag`]
+    /// gives it) and the payload in `a`; `t` is lost.
+    fn with_tag(&mut self, a: R, t: R);
+    /// `a = a op b` on 32 bits, zero-extended; `b` is [`R::W1`] for the
+    /// shifts. Sets [`Cond::Overflow`] for `Add` and `Sub`.
+    fn int_op(&mut self, op: IntOp, a: R, b: R);
+    /// Compares `a` with `b` (32 bits).
+    fn cmp32(&mut self, a: R, b: R);
+    /// Compares `a` with `v` (32 bits).
+    fn cmp32_imm(&mut self, a: R, v: i32);
+    /// `dst = src`, the bits as a double; the flags are kept.
+    fn f_bits(&mut self, dst: F, src: R);
+    /// `dst = src`, the signed 32-bit integer in it converted.
+    fn f_int(&mut self, dst: F, src: R);
+    /// Jumps to `l` if `a c b` (`Eq` or a signed order) holds; never if
+    /// one of them is a NaN.
+    fn f_jump(&mut self, c: Cond, a: F, b: F, l: Label);
+    /// `dst = true` if `c` holds, else `false`; the flags are kept.
+    fn bool_word(&mut self, dst: R, c: Cond);
     /// Compares `a` with `b` (64 bits).
     fn cmp(&mut self, a: R, b: R);
     /// Compares `a` with `v` (64 bits).

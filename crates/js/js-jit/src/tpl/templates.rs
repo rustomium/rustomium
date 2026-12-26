@@ -10,13 +10,13 @@
 //! (the same signatures). No value is held in a machine register across a
 //! call or an instruction boundary.
 
-use oxide_js_bytecode::code::{Handler, InlineCache, Insn, KeyedCache, UnOp};
+use oxide_js_bytecode::code::{BinOp, Handler, InlineCache, Insn, KeyedCache, UnOp};
 use oxide_js_vm::ic::kind;
 use oxide_js_vm::jit::RETURN_BIT;
 use oxide_js_vm::value::{RawValue, raw_layout as L};
 
 use super::entry;
-use super::masm::{Base, Cond, Label, Masm, R};
+use super::masm::{Base, Cond, F, IntOp, Label, Masm, R};
 use crate::codegen::{self, ConstKind};
 use crate::rt;
 
@@ -86,6 +86,75 @@ struct Gen<'a, M: Masm> {
     /// Cold fragments of helpers whose result may be the jump target:
     /// `(label, from, target)`.
     resumes: Vec<(Label, usize, usize)>,
+    /// Binary operators whose operands are not two int32 words (or whose
+    /// result is none), after their inline part.
+    operators: Vec<ColdOperator>,
+}
+
+/// A right operand.
+#[derive(Debug, Clone, Copy)]
+enum Rhs {
+    Acc,
+    Reg(u32),
+    Imm(i32),
+}
+
+/// What an operator computes of two int32 words.
+#[derive(Debug, Clone, Copy)]
+enum IntKind {
+    /// A Boolean.
+    Compare(Cond),
+    /// An int32, unless `Add` or `Sub` overflows or `>>>` gives 2^31 or
+    /// more.
+    Arith(IntOp),
+}
+
+fn int_kind(op: BinOp) -> Option<IntKind> {
+    Some(match op {
+        BinOp::Eq | BinOp::StrictEq => IntKind::Compare(Cond::Eq),
+        BinOp::NotEq | BinOp::StrictNotEq => IntKind::Compare(Cond::Ne),
+        BinOp::Lt => IntKind::Compare(Cond::Lt),
+        BinOp::LtEq => IntKind::Compare(Cond::Le),
+        BinOp::Gt => IntKind::Compare(Cond::Gt),
+        BinOp::GtEq => IntKind::Compare(Cond::Ge),
+        BinOp::Add => IntKind::Arith(IntOp::Add),
+        BinOp::Sub => IntKind::Arith(IntOp::Sub),
+        BinOp::BitAnd => IntKind::Arith(IntOp::And),
+        BinOp::BitOr => IntKind::Arith(IntOp::Or),
+        BinOp::BitXor => IntKind::Arith(IntOp::Xor),
+        BinOp::Shl => IntKind::Arith(IntOp::Shl),
+        BinOp::Shr => IntKind::Arith(IntOp::Sar),
+        BinOp::UShr => IntKind::Arith(IntOp::Shr),
+        _ => return None,
+    })
+}
+
+/// The rest of a binary operator, in the function's cold part.
+struct ColdOperator {
+    /// The operands are not two int32 words; they are in `W0` and `W1`.
+    kinds: Label,
+    /// To the stub, whatever the registers hold.
+    stub: Label,
+    pc: usize,
+    op: BinOp,
+    /// The right operand, if it is known.
+    imm: Option<i32>,
+    entry: u32,
+    a: u32,
+    b: u32,
+}
+
+/// The condition that holds when `c` does not.
+fn inverse(c: Cond) -> Cond {
+    match c {
+        Cond::Eq => Cond::Ne,
+        Cond::Ne => Cond::Eq,
+        Cond::Lt => Cond::Ge,
+        Cond::Ge => Cond::Lt,
+        Cond::Le => Cond::Gt,
+        Cond::Gt => Cond::Le,
+        Cond::BelowEq | Cond::Above | Cond::Overflow => unreachable!("not a comparison"),
+    }
 }
 
 /// Whether `r`'s word is in reach of a 32-bit displacement.
@@ -109,6 +178,7 @@ pub(crate) fn translate<M: Masm>(m: M, input: &Input<'_>) -> Option<(Vec<u8>, Op
         backedges: Vec::new(),
         backedge_of: vec![u32::MAX; n + 1],
         resumes: Vec::new(),
+        operators: Vec::new(),
     };
     for _ in 0..=n {
         let l = g.m.new_label();
@@ -167,6 +237,9 @@ impl<M: Masm> Gen<'_, M> {
 
         // Cold code.
         self.m.comment(&|| "; cold".into());
+        for c in std::mem::take(&mut self.operators) {
+            self.cold_operator(&c);
+        }
         let resumes = std::mem::take(&mut self.resumes);
         for (l, from, t) in resumes {
             self.m.bind(l);
@@ -359,6 +432,180 @@ impl<M: Masm> Gen<'_, M> {
             Some(e) => self.operand_call(pc, e, a, b, 0),
             None => self.exec(pc),
         }
+    }
+
+    /// Binary operator `op` of register `lhs` and `rhs`: of two int32
+    /// words here (with the conditional jump that follows a comparison),
+    /// else through its stub.
+    fn binary(&mut self, pc: usize, op: BinOp, lhs: u32, rhs: Rhs) -> Option<()> {
+        let (k, b) = match rhs {
+            Rhs::Acc => (entry::RHS_ACC, 0),
+            Rhs::Reg(r) => (entry::RHS_REG, r),
+            Rhs::Imm(i) => (entry::RHS_IMM, i as u32),
+        };
+        // The integer the instruction before put in the accumulator, in
+        // the same run.
+        let before = pc.checked_sub(1).filter(|_| self.runs[pc] == 0);
+        let imm = match (rhs, before.map(|p| self.i.insns[p])) {
+            (Rhs::Imm(i), _) | (Rhs::Acc, Some(Insn::LdaInt(i))) => Some(i),
+            _ => None,
+        };
+        let e = entry::binary(op, k);
+        let (Some(e), Some(kind), true) = (e, int_kind(op), self.i.int32) else {
+            self.operator(pc, e, lhs, b);
+            return Some(());
+        };
+        let c = ColdOperator {
+            kinds: self.m.new_label(),
+            stub: self.m.new_label(),
+            pc,
+            op,
+            imm,
+            entry: e,
+            a: lhs,
+            b,
+        };
+        self.m.load(R::W0, Base::Regs, reg_disp(lhs)?);
+        match rhs {
+            _ if imm.is_some() => {}
+            Rhs::Reg(r) => self.m.load(R::W1, Base::Regs, reg_disp(r)?),
+            _ => self.m.load(R::W1, Base::Acc, 0),
+        }
+        self.m.tag(R::W2, R::W0);
+        self.m.cmp32_imm(R::W2, L::TAG_INT32 as i32);
+        self.m.jump_if(Cond::Ne, c.kinds);
+        if imm.is_none() {
+            self.m.tag(R::W2, R::W1);
+            self.m.cmp32_imm(R::W2, L::TAG_INT32 as i32);
+            self.m.jump_if(Cond::Ne, c.kinds);
+        }
+        match kind {
+            IntKind::Compare(cond) => {
+                match imm {
+                    Some(i) => self.m.cmp32_imm(R::W0, i),
+                    None => self.m.cmp32(R::W0, R::W1),
+                }
+                self.m.bool_word(R::W0, cond);
+                self.m.store(Base::Acc, 0, R::W0);
+                // The jump on the result, in the same run (it is no jump
+                // target): the instruction after it is next.
+                let on = match self.i.insns.get(pc + 1) {
+                    Some(&Insn::JumpIfTrue(t)) => Some((t as usize, cond)),
+                    Some(&Insn::JumpIfFalse(t)) => Some((t as usize, inverse(cond))),
+                    _ => None,
+                };
+                if let Some((t, cond)) = on
+                    && self.runs[pc + 1] == 0
+                {
+                    self.branch(pc + 1, cond, t);
+                    self.m.jump(self.pcs[pc + 2]);
+                }
+            }
+            IntKind::Arith(op) => {
+                if let Some(i) = imm {
+                    self.m.mov_imm(R::W1, u64::from(i as u32));
+                }
+                self.m.int_op(op, R::W0, R::W1);
+                match op {
+                    IntOp::Add | IntOp::Sub => self.m.jump_if(Cond::Overflow, c.stub),
+                    IntOp::Shr => {
+                        self.m.test(R::W0, false);
+                        self.m.jump_if(Cond::Lt, c.stub);
+                    }
+                    _ => {}
+                }
+                // `W2` holds the int32 tag from the last check.
+                self.m.with_tag(R::W0, R::W2);
+                self.m.store(Base::Acc, 0, R::W0);
+            }
+        }
+        self.operators.push(c);
+        Some(())
+    }
+
+    /// The cold part of [`Gen::binary`]: comparisons of numbers, `===` and
+    /// `!==` of values whose kinds decide, else the stub; then the next
+    /// instruction.
+    fn cold_operator(&mut self, c: &ColdOperator) {
+        self.m.bind(c.kinds);
+        if let Some(IntKind::Compare(cond)) = int_kind(c.op) {
+            let strict = matches!(c.op, BinOp::StrictEq | BinOp::StrictNotEq);
+            // Of `!=` and `!==`, whether the values are equal.
+            let (cond, holds) = match cond {
+                Cond::Ne => (Cond::Eq, false),
+                c => (c, true),
+            };
+            let [yes, no, left, right] = std::array::from_fn(|_| self.m.new_label());
+            let (left, right) = match (strict, c.imm) {
+                (false, _) => (c.stub, c.stub),
+                (true, None) => (left, right),
+                (true, Some(_)) => (no, right),
+            };
+            self.number(F::F0, R::W0, left);
+            if let Some(i) = c.imm {
+                self.m.mov_imm(R::W1, f64::from(i).to_bits());
+                self.m.f_bits(F::F1, R::W1);
+            } else {
+                self.number(F::F1, R::W1, right);
+            }
+            self.m.f_jump(cond, F::F0, F::F1, yes);
+            if strict && c.imm.is_none() {
+                // A number and something else.
+                self.m.bind(right);
+            }
+            self.m.bind(no);
+            self.compared(c.pc, !holds);
+            if strict && c.imm.is_none() {
+                // `W0` is no number and `W2` its tag. The same word is the
+                // same value; two kinds, two objects or two of
+                // `undefined`, `null`, `false` and `true` differ.
+                self.m.bind(left);
+                self.m.cmp(R::W0, R::W1);
+                self.m.jump_if(Cond::Eq, yes);
+                self.m.tag(R::W0, R::W1);
+                self.m.cmp32(R::W0, R::W2);
+                self.m.jump_if(Cond::Ne, no);
+                self.m.cmp32_imm(R::W2, L::TAG_OBJECT as i32);
+                self.m.jump_if(Cond::BelowEq, no);
+                self.m.jump(c.stub);
+            }
+            self.m.bind(yes);
+            self.compared(c.pc, holds);
+        }
+        self.m.bind(c.stub);
+        self.operand_call(c.pc, c.entry, c.a, c.b, 0);
+        self.m.jump(self.pcs[c.pc + 1]);
+    }
+
+    /// `x` = the number in `w`, or a jump to `other`; its tag to `W2`.
+    fn number(&mut self, x: F, w: R, other: Label) {
+        let done = self.m.new_label();
+        self.m.tag(R::W2, w);
+        self.m.cmp32_imm(R::W2, L::TAG_INT32 as i32);
+        self.m.jump_if(Cond::Above, other);
+        self.m.f_bits(x, w);
+        self.m.jump_if(Cond::Ne, done);
+        self.m.f_int(x, w);
+        self.m.bind(done);
+    }
+
+    /// Ends the comparison at `pc` with result `b`: at the instruction
+    /// after a conditional jump that is not taken, else at the next one.
+    fn compared(&mut self, pc: usize, b: bool) {
+        self.acc_special(self.bool_special(b));
+        let past = match self.i.insns.get(pc + 1) {
+            Some(Insn::JumpIfTrue(_)) => !b,
+            Some(Insn::JumpIfFalse(_)) => b,
+            _ => false,
+        };
+        let skip = usize::from(past && self.runs[pc + 1] == 0);
+        self.m.jump(self.pcs[pc + 1 + skip]);
+    }
+
+    /// The offset of Boolean `b`'s word from `undefined`'s.
+    #[allow(clippy::unused_self)]
+    fn bool_special(&self, b: bool) -> i32 {
+        ((if b { L::TRUE } else { L::FALSE }) - L::UNDEFINED) as i32
     }
 
     /// `acc = [W0]`'s word stored.
@@ -603,13 +850,13 @@ impl<M: Masm> Gen<'_, M> {
                 self.resume(pc);
             }
             Insn::Binary { op, lhs } if self.i.ops => {
-                self.operator(pc, entry::binary(op, entry::RHS_ACC), lhs, 0);
+                self.binary(pc, op, lhs, Rhs::Acc)?;
             }
             Insn::BinaryReg { op, lhs, rhs } if self.i.ops => {
-                self.operator(pc, entry::binary(op, entry::RHS_REG), lhs, rhs);
+                self.binary(pc, op, lhs, Rhs::Reg(rhs))?;
             }
             Insn::BinaryInt { op, lhs, imm } if self.i.ops => {
-                self.operator(pc, entry::binary(op, entry::RHS_IMM), lhs, imm as u32);
+                self.binary(pc, op, lhs, Rhs::Imm(imm))?;
             }
             Insn::Unary(op) if self.i.ops => {
                 if op == UnOp::TypeOf {

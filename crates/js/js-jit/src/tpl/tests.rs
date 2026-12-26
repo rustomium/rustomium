@@ -8,8 +8,8 @@ use super::x64::{self, Enc, Mem};
 
 mod oracle {
     use cranelift_assembler_x64::{
-        Amode, AmodeOffsetPlusKnownOffset, GprMem, Imm8, Imm32, Imm64, Inst, NonRspGpr, Registers,
-        Scale, Simm8, Simm32, Xmm, XmmMem, inst,
+        Amode, AmodeOffsetPlusKnownOffset, Fixed, GprMem, Imm8, Imm32, Imm64, Inst, NonRspGpr,
+        Registers, Scale, Simm8, Simm32, Xmm, XmmMem, inst,
     };
 
     pub(super) struct Regs;
@@ -155,6 +155,62 @@ mod oracle {
         bytes(inst::shrq_mi::new(GprMem::Gpr(r), Imm8::new(n)))
     }
 
+    /// ALU operation `op` (the opcodes of `Enc::alu_rr`) of 32-bit
+    /// registers.
+    pub(super) fn alu32_rr(op: u8, a: u8, b: u8) -> Vec<u8> {
+        let a = GprMem::Gpr(a);
+        match op {
+            0x01 => bytes(inst::addl_mr::new(a, b)),
+            0x09 => bytes(inst::orl_mr::new(a, b)),
+            0x21 => bytes(inst::andl_mr::new(a, b)),
+            0x29 => bytes(inst::subl_mr::new(a, b)),
+            0x31 => bytes(inst::xorl_mr::new(a, b)),
+            _ => bytes(inst::cmpl_mr::new(a, b)),
+        }
+    }
+
+    pub(super) fn or_rr(a: u8, b: u8) -> Vec<u8> {
+        bytes(inst::orq_mr::new(GprMem::Gpr(a), b))
+    }
+
+    pub(super) fn movq_xr(x: u8, r: u8) -> Vec<u8> {
+        bytes(inst::movq_a::new(Xmm::new(x), GprMem::Gpr(r)))
+    }
+
+    pub(super) fn cvtsi2sd(x: u8, r: u8) -> Vec<u8> {
+        bytes(inst::cvtsi2sdl_a::new(Xmm::new(x), GprMem::Gpr(r)))
+    }
+
+    pub(super) fn ucomisd(a: u8, b: u8) -> Vec<u8> {
+        bytes(inst::ucomisd_a::new(Xmm::new(a), XmmMem::Xmm(b)))
+    }
+
+    /// Shift `digit` (4, 5, 7) of a 32-bit register by `cl`.
+    pub(super) fn shift32_cl(digit: u8, r: u8) -> Vec<u8> {
+        let (r, cl) = (GprMem::Gpr(r), Fixed(1));
+        match digit {
+            4 => bytes(inst::shll_mc::new(r, cl)),
+            5 => bytes(inst::shrl_mc::new(r, cl)),
+            _ => bytes(inst::sarl_mc::new(r, cl)),
+        }
+    }
+
+    pub(super) fn shl(r: u8, n: u8) -> Vec<u8> {
+        bytes(inst::shlq_mi::new(GprMem::Gpr(r), Imm8::new(n)))
+    }
+
+    pub(super) fn sete(r: u8) -> Vec<u8> {
+        bytes(inst::sete_m::new(GprMem::Gpr(r)))
+    }
+
+    pub(super) fn setg(r: u8) -> Vec<u8> {
+        bytes(inst::setg_m::new(GprMem::Gpr(r)))
+    }
+
+    pub(super) fn movzx(a: u8, b: u8) -> Vec<u8> {
+        bytes(inst::movzbl_rm::new(a, GprMem::Gpr(b)))
+    }
+
     pub(super) fn call_m(m: Amode<u8>) -> Vec<u8> {
         bytes(inst::callq_m::new(GprMem::Mem(m)))
     }
@@ -262,7 +318,39 @@ fn x64_registers_match_the_oracle() {
                 oracle::add_rr(a, b),
                 "add r{a}, r{b}"
             );
+            for op in [0x01, 0x09, 0x21, 0x29, 0x31, 0x39] {
+                assert_eq!(
+                    enc(|e| e.alu_rr(false, op, a, b)),
+                    oracle::alu32_rr(op, a, b),
+                    "{op:#x} r{a}d, r{b}d"
+                );
+            }
+            assert_eq!(
+                enc(|e| e.alu_rr(true, 0x09, a, b)),
+                oracle::or_rr(a, b),
+                "or r{a}, r{b}"
+            );
+            assert_eq!(
+                enc(|e| e.movq_xr(a, b)),
+                oracle::movq_xr(a, b),
+                "movq xmm{a}, r{b}"
+            );
+            assert_eq!(
+                enc(|e| e.cvtsi2sd(a, b)),
+                oracle::cvtsi2sd(a, b),
+                "cvtsi2sd xmm{a}, r{b}d"
+            );
+            assert_eq!(
+                enc(|e| e.ucomisd(a, b)),
+                oracle::ucomisd(a, b),
+                "ucomisd xmm{a}, xmm{b}"
+            );
         }
+        assert_eq!(
+            enc(|e| e.movzx_rr8(a)),
+            oracle::movzx(a, a),
+            "movzx r{a}d, r{a}b"
+        );
         for v in IMMS {
             assert_eq!(
                 enc(|e| e.alu_ri(true, 7, a, v)),
@@ -291,7 +379,25 @@ fn x64_registers_match_the_oracle() {
         }
         for n in [1u8, 31, 48, 63] {
             assert_eq!(enc(|e| e.shr_ri(a, n)), oracle::shr(a, n), "shr r{a}, {n}");
+            assert_eq!(enc(|e| e.shl_ri(a, n)), oracle::shl(a, n), "shl r{a}, {n}");
         }
+        for digit in [4, 5, 7] {
+            assert_eq!(
+                enc(|e| e.shift32_cl(digit, a)),
+                oracle::shift32_cl(digit, a),
+                "shift {digit} r{a}d, cl"
+            );
+        }
+        assert_eq!(
+            enc(|e| e.setcc(x64::cc::E, a)),
+            oracle::sete(a),
+            "sete r{a}"
+        );
+        assert_eq!(
+            enc(|e| e.setcc(x64::cc::G, a)),
+            oracle::setg(a),
+            "setg r{a}"
+        );
         for v in [
             0u64,
             1,
@@ -438,6 +544,26 @@ fn a64_golden_words() {
         (enc::subs(17, 17, 16), 0xEB10_0231, "subs x17, x17, x16"),
         (enc::add(16, 16, 17), 0x8B11_0210, "add x16, x16, x17"),
         (enc::orr(0, 0, 16), 0xAA10_0000, "orr x0, x0, x16"),
+        (
+            enc::orr_lsl(0, 0, 10, 48),
+            0xAA0A_C000,
+            "orr x0, x0, x10, lsl #48",
+        ),
+        (
+            enc::op32(0x2B00_0000, 0, 0, 9),
+            0x2B09_0000,
+            "adds w0, w0, w9",
+        ),
+        (
+            enc::op32(0x1AC0_2000, 0, 0, 9),
+            0x1AC9_2000,
+            "lsl w0, w0, w9",
+        ),
+        (enc::fmov_dx(1, 9), 0x9E67_0121, "fmov d1, x9"),
+        (enc::scvtf_dw(1, 9), 0x1E62_0121, "scvtf d1, w9"),
+        (enc::fcmp(0, 1), 0x1E61_2000, "fcmp d0, d1"),
+        (enc::cset(0, a64::cc::EQ), 0x9A9F_17E0, "cset x0, eq"),
+        (enc::cset(9, a64::cc::GT), 0x9A9F_D7E9, "cset x9, gt"),
     ];
     for &(got, want, what) in cases {
         assert_eq!(got, want, "{what}: {got:#010x} != {want:#010x}");
@@ -517,6 +643,22 @@ fn templates_translate_on_both_architectures() {
             op: BinOp::Exp,
             lhs: 1,
         },
+        Insn::BinaryReg {
+            op: BinOp::StrictNotEq,
+            lhs: 1,
+            rhs: 2,
+        },
+        Insn::BinaryReg {
+            op: BinOp::UShr,
+            lhs: 1,
+            rhs: 2,
+        },
+        Insn::BinaryInt {
+            op: BinOp::LtEq,
+            lhs: 1,
+            imm: 5000,
+        },
+        Insn::JumpIfFalse(3),
         Insn::Unary(oxide_js_bytecode::code::UnOp::Inc),
         Insn::Unary(oxide_js_bytecode::code::UnOp::TypeOf),
         Insn::LdaGlobal { name: 0, ic: 0 },

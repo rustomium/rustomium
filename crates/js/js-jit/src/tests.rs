@@ -534,6 +534,51 @@ fn equality_typeof_and_truthiness_inline() {
     );
 }
 
+/// Every operator the template baseline computes itself for int32 words
+/// (and `===` for other kinds), with each form of right operand, alone and
+/// followed by a conditional jump, on operands of every kind.
+#[test]
+fn operators_on_every_pair_of_kinds() {
+    let r = check(
+        r#"
+var o = {}, sy = Symbol(), big = 10n;
+var vals = [0, -0, 1, -1, 2, 31, 32, 33, 0.5, 1.5, NaN, Infinity, 2147483647, -2147483648,
+  2147483648, 4294967295, undefined, null, true, false, "", "1", "ab", "a" + String("b"),
+  o, {}, [1], sy, Symbol(), big, 10n * 1n, -1n, 4, Math.sqrt(16), 8 / 2, Math.sqrt(49)];
+var ops = ["==", "!=", "===", "!==", "<", "<=", ">", ">=", "+", "-", "&", "|", "^", "<<", ">>", ">>>"];
+function id(v) { return v; }
+var h = 0;
+function mix(v) {
+  var t = typeof v, s = Object.is(v, -0) ? "-0" : t === "symbol" ? "sym" : t === "object" ? "obj" : String(v);
+  s = t + s;
+  for (var i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) % 1000003;
+}
+var log = [];
+for (var k = 0; k < ops.length; k++) {
+  var op = ops[k], src = "";
+  src += "function acc(a, b) { try { return a " + op + " id(b); } catch (e) { return e.name; } }";
+  src += "function reg(a, b) { var x = a, y = b; try { return x " + op + " y; } catch (e) { return e.name; } }";
+  src += "function jacc(a, b) { try { if (a " + op + " id(b)) return 'T'; return 'F'; } catch (e) { return e.name; } }";
+  src += "function jnot(a, b) { var n = 0; try { while (!(a " + op + " id(b))) { if (++n > 2) break; } } catch (e) { return e.name; } return n; }";
+  src += "function val(a, b) { try { return a " + op + " id(b) || 'or'; } catch (e) { return e.name; } }";
+  src += "function i7(a) { try { return a " + op + " 7; } catch (e) { return e.name; } }";
+  src += "function i0(a) { try { return (a " + op + " 0) ? 'T' : 'F'; } catch (e) { return e.name; } }";
+  src += "function a7(a) { var r = 0; try { for (var i = 0; i < 2; i++) { if (a " + op + " 7) r++; else r += 10; } } catch (e) { return e.name; } return r; }";
+  src += "function im(a) { try { return a " + op + " -2147483648; } catch (e) { return e.name; } }";
+  src += "return [acc, reg, jacc, jnot, val, i7, i0, im, a7];";
+  var fs = new Function("id", src)(id);
+  for (var i = 0; i < vals.length; i++) {
+    for (var f = 5; f < 9; f++) mix(fs[f](vals[i]));
+    for (var j = 0; j < vals.length; j++) for (var f = 0; f < 5; f++) mix(fs[f](vals[i], vals[j]));
+  }
+  log.push(op + h);
+}
+log.join(" ")
+"#,
+    );
+    assert!(r.0.starts_with("string =="), "{}", r.0);
+}
+
 #[test]
 fn html_dda_objects_keep_their_semantics() {
     // An [[IsHTMLDDA]] object made after code was compiled.

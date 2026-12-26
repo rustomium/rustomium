@@ -13,7 +13,7 @@
 //! for functions past ±1 MiB (emission fails with [`Error::Range`]
 //! instead), branch-target identification, macOS's JIT write protection.
 
-use super::masm::{Base, Cond, Error, Label, Labels, Listing, Masm, R};
+use super::masm::{Base, Cond, Error, F, IntOp, Label, Labels, Listing, Masm, R};
 use crate::rt;
 
 pub(crate) const X0: u32 = 0;
@@ -37,9 +37,13 @@ pub(crate) const XZR: u32 = 31;
 pub(crate) mod cc {
     pub(crate) const EQ: u32 = 0;
     pub(crate) const NE: u32 = 1;
+    pub(crate) const MI: u32 = 4;
+    pub(crate) const VS: u32 = 6;
     pub(crate) const HI: u32 = 8;
     pub(crate) const LS: u32 = 9;
+    pub(crate) const GE: u32 = 10;
     pub(crate) const LT: u32 = 11;
+    pub(crate) const GT: u32 = 12;
     pub(crate) const LE: u32 = 13;
 }
 
@@ -175,6 +179,39 @@ pub(crate) mod enc {
         0xAA00_0000 | (m << 16) | (n << 5) | d
     }
 
+    /// Data-processing instruction `op` (a register form: `adds`
+    /// 0x2B00_0000, `subs` 0x6B00_0000, `and` 0x0A00_0000, `orr`
+    /// 0x2A00_0000, `eor` 0x4A00_0000, `lsl` 0x1AC0_2000, `lsr`
+    /// 0x1AC0_2400, `asr` 0x1AC0_2800) `wd, wn, wm`.
+    pub(crate) fn op32(op: u32, d: u32, n: u32, m: u32) -> u32 {
+        op | (m << 16) | (n << 5) | d
+    }
+
+    /// `orr xd, xn, xm, lsl #s`.
+    pub(crate) fn orr_lsl(d: u32, n: u32, m: u32, s: u32) -> u32 {
+        orr(d, n, m) | (s << 10)
+    }
+
+    /// `fmov dd, xn`.
+    pub(crate) fn fmov_dx(d: u32, n: u32) -> u32 {
+        0x9E67_0000 | (n << 5) | d
+    }
+
+    /// `scvtf dd, wn`.
+    pub(crate) fn scvtf_dw(d: u32, n: u32) -> u32 {
+        0x1E62_0000 | (n << 5) | d
+    }
+
+    /// `fcmp dn, dm`.
+    pub(crate) fn fcmp(n: u32, m: u32) -> u32 {
+        0x1E60_2000 | (m << 16) | (n << 5)
+    }
+
+    /// `cset xd, c`.
+    pub(crate) fn cset(d: u32, c: u32) -> u32 {
+        0x9A9F_07E0 | ((c ^ 1) << 12) | d
+    }
+
     /// `lsr xd, xn, #s` (`ubfm xd, xn, #s, #63`).
     pub(crate) fn lsr_imm(d: u32, n: u32, s: u32) -> u32 {
         0xD340_FC00 | (s << 16) | (n << 5) | d
@@ -271,6 +308,13 @@ fn reg(r: R) -> u32 {
     }
 }
 
+fn freg(f: F) -> u32 {
+    match f {
+        F::F0 => 0,
+        F::F1 => 1,
+    }
+}
+
 fn base(b: Base) -> u32 {
     match b {
         Base::Regs => X19,
@@ -286,7 +330,11 @@ fn cond(c: Cond) -> u32 {
         Cond::Ne => cc::NE,
         Cond::Le => cc::LE,
         Cond::Lt => cc::LT,
+        Cond::Gt => cc::GT,
+        Cond::Ge => cc::GE,
+        Cond::Overflow => cc::VS,
         Cond::BelowEq => cc::LS,
+        Cond::Above => cc::HI,
     }
 }
 
@@ -494,6 +542,80 @@ impl Masm for A64 {
         self.note(|| format!("orr {a:?}, {v}"));
         self.w(enc::movz(X16, u16::from(v), 0));
         self.w(enc::orr(reg(a), reg(a), X16));
+    }
+
+    fn tag(&mut self, dst: R, src: R) {
+        self.note(|| format!("{dst:?} = {src:?} >> 48"));
+        self.w(enc::lsr_imm(reg(dst), reg(src), 48));
+    }
+
+    fn with_tag(&mut self, a: R, t: R) {
+        self.note(|| format!("{a:?} |= {t:?} << 48"));
+        self.w(enc::orr_lsl(reg(a), reg(a), reg(t), 48));
+    }
+
+    fn int_op(&mut self, op: IntOp, a: R, b: R) {
+        self.note(|| format!("{op:?}32 {a:?}, {b:?}"));
+        let word = match op {
+            IntOp::Add => 0x2B00_0000,
+            IntOp::Sub => 0x6B00_0000,
+            IntOp::And => 0x0A00_0000,
+            IntOp::Or => 0x2A00_0000,
+            IntOp::Xor => 0x4A00_0000,
+            IntOp::Shl => 0x1AC0_2000,
+            IntOp::Shr => 0x1AC0_2400,
+            IntOp::Sar => 0x1AC0_2800,
+        };
+        self.w(enc::op32(word, reg(a), reg(a), reg(b)));
+    }
+
+    fn cmp32(&mut self, a: R, b: R) {
+        self.note(|| format!("cmp32 {a:?}, {b:?}"));
+        self.w(enc::cmp32(reg(a), reg(b)));
+    }
+
+    fn cmp32_imm(&mut self, a: R, v: i32) {
+        self.note(|| format!("cmp32 {a:?}, {v}"));
+        if (0..4096).contains(&v) {
+            self.w(enc::cmp32_imm(reg(a), v as u32));
+        } else {
+            self.imm(X17, u64::from(v as u32));
+            self.w(enc::cmp32(reg(a), X17));
+        }
+    }
+
+    fn f_bits(&mut self, dst: F, src: R) {
+        self.note(|| format!("{dst:?} = bits {src:?}"));
+        self.w(enc::fmov_dx(freg(dst), reg(src)));
+    }
+
+    fn f_int(&mut self, dst: F, src: R) {
+        self.note(|| format!("{dst:?} = int {src:?}"));
+        self.w(enc::scvtf_dw(freg(dst), reg(src)));
+    }
+
+    fn f_jump(&mut self, c: Cond, a: F, b: F, l: Label) {
+        self.note(|| format!("jump L{} if {a:?} {c:?} {b:?}", l.0));
+        // An unordered result sets C and V: `mi` and `ls` are the orders
+        // below that are false for it.
+        let cc = match c {
+            Cond::Eq => cc::EQ,
+            Cond::Lt => cc::MI,
+            Cond::Le => cc::LS,
+            Cond::Gt => cc::GT,
+            Cond::Ge => cc::GE,
+            _ => unreachable!("not a comparison of doubles"),
+        };
+        self.w(enc::fcmp(freg(a), freg(b)));
+        self.branch(Fix::BCond(cc), l);
+    }
+
+    fn bool_word(&mut self, dst: R, c: Cond) {
+        self.note(|| format!("{dst:?} = bool {c:?}"));
+        let d = reg(dst);
+        self.w(enc::cset(d, cond(c)));
+        self.w(enc::add(d, d, X23));
+        self.w(enc::add_imm(d, d, 2));
     }
 
     fn cmp(&mut self, a: R, b: R) {

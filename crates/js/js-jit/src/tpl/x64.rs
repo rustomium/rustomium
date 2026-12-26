@@ -10,7 +10,7 @@
 //! conventions (`rsp` 16-byte aligned at every call; Windows' shadow space
 //! and fifth argument slot included).
 
-use super::masm::{Base, Cond, Error, Label, Labels, Listing, Masm, R};
+use super::masm::{Base, Cond, Error, F, IntOp, Label, Labels, Listing, Masm, R};
 use crate::rt;
 
 pub(crate) const RAX: u8 = 0;
@@ -31,12 +31,17 @@ pub(crate) const R15: u8 = 15;
 
 /// Condition codes (the low nibble of `jcc`).
 pub(crate) mod cc {
+    pub(crate) const O: u8 = 0x0;
+    pub(crate) const AE: u8 = 0x3;
     pub(crate) const E: u8 = 0x4;
     pub(crate) const NE: u8 = 0x5;
     pub(crate) const BE: u8 = 0x6;
     pub(crate) const A: u8 = 0x7;
     pub(crate) const L: u8 = 0xC;
+    pub(crate) const GE: u8 = 0xD;
+    pub(crate) const P: u8 = 0xA;
     pub(crate) const LE: u8 = 0xE;
+    pub(crate) const G: u8 = 0xF;
 }
 
 /// A memory operand: `[base + index * 2^scale + disp]` or `[rip + disp]`.
@@ -271,6 +276,73 @@ impl Enc {
         self.modrm_rr(b, a);
     }
 
+    /// ALU operation `op` (`add` 0x01, `or` 0x09, `and` 0x21, `sub` 0x29,
+    /// `xor` 0x31, `cmp` 0x39) of two registers.
+    pub(crate) fn alu_rr(&mut self, w: bool, op: u8, dst: u8, src: u8) {
+        self.rex_rr(w, src, dst, false);
+        self.b(op);
+        self.modrm_rr(src, dst);
+    }
+
+    /// Shift `digit` (`shl` 4, `shr` 5, `sar` 7) of a 32-bit register by
+    /// `cl`.
+    pub(crate) fn shift32_cl(&mut self, digit: u8, dst: u8) {
+        self.rex_rr(false, 0, dst, false);
+        self.b(0xD3);
+        self.modrm_rr(digit, dst);
+    }
+
+    /// `shl r64, n`.
+    pub(crate) fn shl_ri(&mut self, dst: u8, n: u8) {
+        self.rex_rr(true, 0, dst, false);
+        self.b(0xC1);
+        self.modrm_rr(4, dst);
+        self.b(n);
+    }
+
+    /// `setcc r8`.
+    pub(crate) fn setcc(&mut self, c: u8, dst: u8) {
+        self.rex_rr(false, 0, dst, dst >= 4);
+        self.b(0x0F);
+        self.b(0x90 | c);
+        self.modrm_rr(0, dst);
+    }
+
+    /// `movq xmm, r64`.
+    pub(crate) fn movq_xr(&mut self, x: u8, r: u8) {
+        self.b(0x66);
+        self.rex_rr(true, x, r, false);
+        self.b(0x0F);
+        self.b(0x6E);
+        self.modrm_rr(x, r);
+    }
+
+    /// `cvtsi2sd xmm, r32` (the upper half of `x` stays as it is).
+    pub(crate) fn cvtsi2sd(&mut self, x: u8, r: u8) {
+        self.b(0xF2);
+        self.rex_rr(false, x, r, false);
+        self.b(0x0F);
+        self.b(0x2A);
+        self.modrm_rr(x, r);
+    }
+
+    /// `ucomisd a, b`.
+    pub(crate) fn ucomisd(&mut self, a: u8, b: u8) {
+        self.b(0x66);
+        self.rex_rr(false, a, b, false);
+        self.b(0x0F);
+        self.b(0x2E);
+        self.modrm_rr(a, b);
+    }
+
+    /// `movzx r32, r8` of one register.
+    pub(crate) fn movzx_rr8(&mut self, r: u8) {
+        self.rex_rr(false, r, r, r >= 4);
+        self.b(0x0F);
+        self.b(0xB6);
+        self.modrm_rr(r, r);
+    }
+
     /// `add dst, src` (64 bits).
     pub(crate) fn add_rr(&mut self, dst: u8, src: u8) {
         self.rex_rr(true, src, dst, false);
@@ -427,6 +499,13 @@ fn reg(r: R) -> u8 {
     }
 }
 
+fn freg(f: F) -> u8 {
+    match f {
+        F::F0 => 0,
+        F::F1 => 1,
+    }
+}
+
 fn base(b: Base) -> u8 {
     match b {
         Base::Regs => RBX,
@@ -442,7 +521,11 @@ fn cond(c: Cond) -> u8 {
         Cond::Ne => cc::NE,
         Cond::Le => cc::LE,
         Cond::Lt => cc::L,
+        Cond::Gt => cc::G,
+        Cond::Ge => cc::GE,
+        Cond::Overflow => cc::O,
         Cond::BelowEq => cc::BE,
+        Cond::Above => cc::A,
     }
 }
 
@@ -639,6 +722,98 @@ impl Masm for X64 {
     fn or_imm(&mut self, a: R, v: u8) {
         self.note(|| format!("or {a:?}, {v}"));
         self.e.alu_ri(true, 1, reg(a), i32::from(v));
+    }
+
+    fn tag(&mut self, dst: R, src: R) {
+        self.note(|| format!("{dst:?} = {src:?} >> 48"));
+        self.e.mov_rr(reg(dst), reg(src));
+        self.e.shr_ri(reg(dst), 48);
+    }
+
+    fn with_tag(&mut self, a: R, t: R) {
+        self.note(|| format!("{a:?} |= {t:?} << 48"));
+        self.e.shl_ri(reg(t), 48);
+        self.e.alu_rr(true, 0x09, reg(a), reg(t));
+    }
+
+    fn int_op(&mut self, op: IntOp, a: R, b: R) {
+        self.note(|| format!("{op:?}32 {a:?}, {b:?}"));
+        let (a, b) = (reg(a), reg(b));
+        match op {
+            IntOp::Add => self.e.alu_rr(false, 0x01, a, b),
+            IntOp::Sub => self.e.alu_rr(false, 0x29, a, b),
+            IntOp::And => self.e.alu_rr(false, 0x21, a, b),
+            IntOp::Or => self.e.alu_rr(false, 0x09, a, b),
+            IntOp::Xor => self.e.alu_rr(false, 0x31, a, b),
+            IntOp::Shl | IntOp::Sar | IntOp::Shr => {
+                debug_assert_eq!(b, RCX, "the shift count is in cl");
+                let digit = match op {
+                    IntOp::Shl => 4,
+                    IntOp::Shr => 5,
+                    _ => 7,
+                };
+                self.e.shift32_cl(digit, a);
+                // A 32-bit shift by 0 may leave the upper half as it was.
+                self.e.mov_rr32(a, a);
+            }
+        }
+    }
+
+    fn cmp32(&mut self, a: R, b: R) {
+        self.note(|| format!("cmp32 {a:?}, {b:?}"));
+        self.e.alu_rr(false, 0x39, reg(a), reg(b));
+    }
+
+    fn cmp32_imm(&mut self, a: R, v: i32) {
+        self.note(|| format!("cmp32 {a:?}, {v}"));
+        self.e.alu_ri(false, 7, reg(a), v);
+    }
+
+    fn f_bits(&mut self, dst: F, src: R) {
+        self.note(|| format!("{dst:?} = bits {src:?}"));
+        self.e.movq_xr(freg(dst), reg(src));
+    }
+
+    fn f_int(&mut self, dst: F, src: R) {
+        self.note(|| format!("{dst:?} = int {src:?}"));
+        self.e.cvtsi2sd(freg(dst), reg(src));
+    }
+
+    fn f_jump(&mut self, c: Cond, a: F, b: F, l: Label) {
+        self.note(|| format!("jump L{} if {a:?} {c:?} {b:?}", l.0));
+        let (a, b) = (freg(a), freg(b));
+        // An unordered result sets the zero, carry and parity flags: only
+        // `ja` and `jae` are false for it, so `<` swaps its operands.
+        match c {
+            Cond::Eq => {
+                let no = self.new_label();
+                self.e.ucomisd(a, b);
+                self.branch(Some(cc::P), no);
+                self.branch(Some(cc::E), l);
+                self.bind(no);
+            }
+            Cond::Lt | Cond::Le => {
+                self.e.ucomisd(b, a);
+                let cc = if c == Cond::Lt { cc::A } else { cc::AE };
+                self.branch(Some(cc), l);
+            }
+            Cond::Gt | Cond::Ge => {
+                self.e.ucomisd(a, b);
+                let cc = if c == Cond::Gt { cc::A } else { cc::AE };
+                self.branch(Some(cc), l);
+            }
+            _ => unreachable!("not a comparison of doubles"),
+        }
+    }
+
+    fn bool_word(&mut self, dst: R, c: Cond) {
+        self.note(|| format!("{dst:?} = bool {c:?}"));
+        let d = reg(dst);
+        self.e.setcc(cond(c), d);
+        self.e.movzx_rr8(d);
+        // `false` is `undefined + 2`, `true` the word after it; `lea`
+        // keeps the flags.
+        self.e.lea(d, Mem::Index(R13, d, 0, 2));
     }
 
     fn cmp(&mut self, a: R, b: R) {
