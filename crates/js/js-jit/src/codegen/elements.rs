@@ -54,6 +54,33 @@ impl Tx<'_, '_> {
     /// The array index held by the Number at `a` (an `i64`), or a jump to
     /// `miss`.
     pub(crate) fn index_at(&mut self, a: V, miss: Block) -> V {
+        if !oxide_js_vm::value::int32_words() {
+            return self.double_index_at(a, miss);
+        }
+        // An int32 word, nearly always: no conversion. As 64 bits
+        // `tag | index` it is below `tag | 2^31` when not negative.
+        let w = self.word(a);
+        let tag = (L::TAG_INT32 << L::TAG_SHIFT) as i64;
+        let i = self.b.ins().bxor_imm_s(w, tag);
+        let int = self
+            .b
+            .ins()
+            .icmp_imm_s(IntCC::UnsignedLessThan, i, 1i64 << 31);
+        let done = self.b.create_block();
+        let r = self.b.append_block_param(done, types::I64);
+        let other = self.cold_block();
+        self.b
+            .ins()
+            .brif(int, done, &[BlockArg::Value(i)], other, &[]);
+        self.b.switch_to_block(other);
+        let i = self.double_index_at(a, miss);
+        self.b.ins().jump(done, &[BlockArg::Value(i)]);
+        self.b.switch_to_block(done);
+        r
+    }
+
+    /// [`Tx::index_at`] through the `f64` of the Number.
+    fn double_index_at(&mut self, a: V, miss: Block) -> V {
         let f = self.checked_number(a, miss);
         let i = self.b.ins().fcvt_to_sint_sat(types::I64, f);
         let back = self.b.ins().fcvt_from_sint(types::F64, i);
