@@ -9,6 +9,10 @@
 //! first execution; default `OXJS_JIT_THRESHOLD`, else 500). `--host-262`
 //! installs the test262 host object `$262` (`$262.gc()` runs a full
 //! garbage collection, for memory measurements).
+//!
+//! The shell defines `performance.now()` (milliseconds since the shell
+//! started, with the resolution of the system's monotonic clock), so that
+//! scripts can time phases shorter than `Date.now()` resolves.
 
 #![forbid(unsafe_code)]
 
@@ -67,7 +71,23 @@ fn new_runtime(opts: Opts) -> Runtime {
     if let Some(t) = opts.jit_threshold {
         b = b.jit_threshold(t);
     }
-    b.build()
+    let mut rt = b.build();
+    // `performance.now()` for timing scripts (see the module docs).
+    let start = std::time::Instant::now();
+    let defined = rt
+        .register_function("__oxjsNow", move |_| {
+            Ok(start.elapsed().as_secs_f64() * 1000.0)
+        })
+        .and_then(|()| {
+            rt.eval_script(
+                "globalThis.performance = { now: __oxjsNow }; delete globalThis.__oxjsNow;",
+                "oxjs:performance",
+            )
+        });
+    if defined.is_err() {
+        eprintln!("oxjs: performance.now() is not available");
+    }
+    rt
 }
 
 const USAGE: &str = "usage: oxjs [--version] [--jit | --no-jit] [--jit-threshold <n>] [--host-262] [--module] [<script.js>]";
