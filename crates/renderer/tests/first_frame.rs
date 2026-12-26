@@ -1,6 +1,7 @@
-//! A start-up script does not hold back a first frame that is about to be
-//! ready: here the frame waits for a stylesheet that arrived and is being
-//! parsed off the main thread when a long `async` script arrives.
+//! What the first frame does not wait for: a start-up script when the frame
+//! is about to be ready (here it waits for a stylesheet that arrived and is
+//! being parsed off the main thread when a long `async` script arrives), and
+//! stylesheets that a script inserted or that belong to a frame.
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
@@ -22,6 +23,19 @@ setTimeout(() => {
   document.title = !paint ? 'no paint' : paint.startTime < ran ? 'painted first'
     : 'painted ' + Math.round(paint.startTime - ran) + ' ms after the script began';
 }, 300);";
+
+/// Stylesheets that take 1.5 s: one a script inserted, one of a frame, and
+/// with `PARSED` one the parser found in the body.
+const SCRIPTED: &str = "<!doctype html><title>waiting</title><script>
+const l = document.createElement('link'); l.rel = 'stylesheet'; l.href = '/slow.css';
+document.head.append(l);
+onload = () => setTimeout(() => {
+  const paint = performance.getEntriesByName('first-contentful-paint')[0];
+  document.title = !paint ? 'no paint' : paint.startTime < 1400 ? 'did not wait' : 'waited';
+}, 300);
+</script><p>Text</p><iframe srcdoc='<link rel=stylesheet href=/slow.css?frame>Frame'></iframe>";
+
+const PARSED: &str = "<link rel=stylesheet href=/slow.css?body><p>More</p>";
 
 /// A sheet that takes about 80 ms to parse here.
 fn sheet() -> String {
@@ -51,14 +65,20 @@ fn handle(mut stream: TcpStream, css: &str) {
         }
     }
     let (kind, body) = match path.as_str() {
-        "/" => ("text/html", PAGE),
-        "/big.css" => ("text/css", css),
+        "/" => ("text/html", PAGE.to_owned()),
+        "/scripted" => ("text/html", SCRIPTED.to_owned()),
+        "/parsed" => ("text/html", format!("{SCRIPTED}{PARSED}")),
+        p if p.starts_with("/slow.css") => {
+            std::thread::sleep(Duration::from_millis(1500));
+            ("text/css", "p { color: green }".to_owned())
+        }
+        "/big.css" => ("text/css", css.to_owned()),
         "/start.js" => {
             // (After the sheet, before its parse is done.)
             std::thread::sleep(Duration::from_millis(30));
-            ("text/javascript", SCRIPT)
+            ("text/javascript", SCRIPT.to_owned())
         }
-        _ => ("text/plain", ""),
+        _ => ("text/plain", String::new()),
     };
     let _ = write!(
         stream,
@@ -67,8 +87,13 @@ fn handle(mut stream: TcpStream, css: &str) {
     );
 }
 
-#[test]
-fn a_first_frame_whose_stylesheet_arrived_goes_before_a_long_script() {
+/// The title of the page at `path` once it is done.
+fn title_of(path: &str) -> String {
+    // (One at a time: the pages compare times.)
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ONE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
     let port = listener.local_addr().expect("addr").port();
     let css: &'static str = sheet().leak();
@@ -97,7 +122,7 @@ fn a_first_frame_whose_stylesheet_arrived_goes_before_a_long_script() {
         dark: false,
     };
     let id = NavigationId(1);
-    let url = format!("http://127.0.0.1:{port}/");
+    let url = format!("http://127.0.0.1:{port}{path}");
     let mut out = load_blocking(&r, id, &url, viewport, Duration::from_secs(60));
     assert!(out.complete);
     settle_after_load(
@@ -107,6 +132,17 @@ fn a_first_frame_whose_stylesheet_arrived_goes_before_a_long_script() {
         Duration::from_millis(1500),
         Duration::from_secs(20),
     );
-    assert_eq!(out.title, "painted first");
     let _ = r.shutdown();
+    out.title
+}
+
+#[test]
+fn a_first_frame_whose_stylesheet_arrived_goes_before_a_long_script() {
+    assert_eq!(title_of("/"), "painted first");
+}
+
+#[test]
+fn a_first_frame_waits_only_for_stylesheets_of_the_parser() {
+    assert_eq!(title_of("/scripted"), "did not wait");
+    assert_eq!(title_of("/parsed"), "waited");
 }

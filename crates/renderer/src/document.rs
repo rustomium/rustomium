@@ -2500,11 +2500,8 @@ impl Document {
                     .with_integrity(&integrity)
                     .with_csp(guard);
                     let key = self.key();
-                    let in_head = self.with_page(|p| {
-                        let dom = p.env().dom.borrow();
-                        rustomium_bindings::loadtiming::sheet_blocks_rendering(p.env(), &dom, node)
-                    });
-                    let blocks = blocking && in_head == Some(true);
+                    let (in_head, holds) = self.sheet_blocks(node);
+                    let blocks = blocking && in_head;
                     self.timed.insert(key, (doc, "link", blocks));
                     *self.sheet_counts.entry(doc).or_default() += 1;
                     self.resources.insert(
@@ -2523,7 +2520,7 @@ impl Document {
                         }),
                     );
                     self.pending.insert(key);
-                    if blocking {
+                    if blocking && holds {
                         self.block_rendering(key, doc, top);
                     }
                     requests.push(ResourceRequest {
@@ -2542,10 +2539,7 @@ impl Document {
                 } => {
                     let changed = self.styles.get(&node).is_none_or(|s| s.text != text);
                     let waited = self.styles.get(&node).is_some_and(|s| s.waiting);
-                    let in_head = self.with_page(|p| {
-                        let dom = p.env().dom.borrow();
-                        rustomium_bindings::loadtiming::sheet_blocks_rendering(p.env(), &dom, node)
-                    });
+                    let (in_head, holds) = self.sheet_blocks(node);
                     let mut keys = Vec::with_capacity(imports.len());
                     for (written, resolved, matches) in imports {
                         let url = self
@@ -2567,12 +2561,12 @@ impl Document {
                                 url,
                                 parent: None,
                                 modifiers: written.modifiers.clone(),
-                                blocks: blocking && matches && in_head == Some(true),
+                                blocks: blocking && matches && in_head,
                             };
                             let request = self.import_request(import)?;
                             let key = request.key;
                             self.style_imports.insert(at, key);
-                            if blocking && matches {
+                            if blocking && matches && holds {
                                 self.block_rendering(key, doc, top);
                             }
                             requests.push(request);
@@ -2696,10 +2690,24 @@ impl Document {
         requests
     }
 
-    /// The first paint, or that of the frame document `doc`, waits for the
-    /// stylesheet `key` (`top`: the page's document).
+    /// Whether the stylesheet of `node` blocks rendering in the terms of
+    /// HTML, and whether the first paint waits for it here.
+    fn sheet_blocks(&mut self, node: NodeId) -> (bool, bool) {
+        self.with_page(|p| {
+            let dom = p.env().dom.borrow();
+            (
+                rustomium_bindings::loadtiming::sheet_blocks_rendering(p.env(), &dom, node),
+                rustomium_bindings::loadtiming::sheet_holds_paint(p.env(), &dom, node),
+            )
+        })
+        .unwrap_or((false, true))
+    }
+
+    /// The first paint of the document `doc` (`top`: the page's) waits for
+    /// the stylesheet `key`: a frame is shown when its own sheets are there,
+    /// the page around it does not wait for them.
     fn block_rendering(&mut self, key: u64, doc: NodeId, top: Option<NodeId>) {
-        if !self.first_paint_done {
+        if !self.first_paint_done && Some(doc) == top {
             self.blocking.insert(key);
         }
         if Some(doc) != top && !self.frames_rendered.contains(&doc) {

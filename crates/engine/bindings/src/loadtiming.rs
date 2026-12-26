@@ -242,12 +242,23 @@ pub fn initiator_of(env: &Env, element: NodeId) -> &'static str {
 
 /// Whether the style sheet of `el` blocks rendering in its document.
 pub fn sheet_blocks_rendering(env: &Env, dom: &rustomium_dom::Dom, el: NodeId) -> bool {
+    blocks_rendering(dom, el, !scripted_sheet(env, el))
+}
+
+/// Whether the first paint waits for the style sheet of `el`: as
+/// [`sheet_blocks_rendering`], and for those the parser found in the body,
+/// whose content would show without its style. It does not for one a script
+/// inserted, unless it says so (`blocking=render`).
+pub fn sheet_holds_paint(env: &Env, dom: &rustomium_dom::Dom, el: NodeId) -> bool {
+    !scripted_sheet(env, el) || blocks_rendering(dom, el, false)
+}
+
+/// Whether a script inserted the style sheet of `el`.
+fn scripted_sheet(env: &Env, el: NodeId) -> bool {
     // (A layout query may come while the state is in use.)
-    let scripted = env
-        .state
+    env.state
         .try_borrow()
-        .is_ok_and(|s| s.scripted_sheets.contains(&el));
-    blocks_rendering(dom, el, !scripted)
+        .is_ok_and(|s| s.scripted_sheets.contains(&el))
 }
 
 /// Whether the resource of `el` (a script or a style sheet) blocks
