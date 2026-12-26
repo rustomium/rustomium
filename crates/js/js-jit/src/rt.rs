@@ -771,6 +771,7 @@ pub(crate) const SITE_THIS_MODE: i32 = offset_of!(CallSite, this_mode) as i32;
 pub(crate) const SITE_GLOBAL_THIS: i32 = offset_of!(CallSite, global_this) as i32;
 pub(crate) const SITE_TEMPLATE: i32 = offset_of!(CallSite, template) as i32;
 pub(crate) const SITE_POLY: i32 = offset_of!(CallSite, poly) as i32;
+pub(crate) const SITE_NATIVE: i32 = offset_of!(CallSite, native) as i32;
 pub(crate) const SITE_SHARED: i32 = offset_of!(CallSite, shared) as i32;
 /// Offsets of a call site's operands (`CallSite::op`), for the call stub.
 pub(crate) const SITE_OP: i32 = offset_of!(CallSite, op) as i32;

@@ -1477,6 +1477,33 @@ for (var r = 0; r < 60; r++) for (var i = 0; i < 50; i++) { var x = at(L[i], r);
 }
 
 #[test]
+fn simple_natives_run_in_compiled_code() {
+    // `Math.imul`, `charCodeAt` and `fromCharCode` in the call stub: every
+    // kind of argument, too few and too many, indices outside the string,
+    // receivers that are no strings, sites that call several natives or
+    // functions, and the built-ins replaced under warm sites.
+    ok(r#"
+function imul(a, b) { return Math.imul(a, b); }
+function cca(s, i) { return s.charCodeAt(i); }
+function fcc(x) { return String.fromCharCode(x); }
+function at(f, a, b) { return f(a, b); }
+for (var i = 0; i < 100; i++) { eq("imul", imul(i, 3), i * 3); eq("cca", cca("abc", i % 3), 97 + i % 3); eq("fcc", fcc(65 + i % 26), "ABCDEFGHIJKLMNOPQRSTUVWXYZ"[i % 26]); }
+for (var r = 0; r < 30; r++) {
+  eq("wraps", imul(0xffffffff, 5), -5); eq("large", imul(0xfffffffe, 0x7fffffff), 2); eq("fraction", imul(2.9, -3.9), -6); eq("huge", imul(1e300, 7), 0);
+  eq("2^53", imul(9007199254740992 + 4, 1), 4); eq("NaN", imul(NaN, 3), 0); eq("infinite", imul(Infinity, 3), 0); eq("no -0", Object.is(imul(-0, 5), 0), true);
+  eq("string", imul("7", 6), 42); eq("undefined", imul(3), 0); eq("object", imul({ valueOf() { return 6; } }, 7), 42); eq("bigint", thrown(function () { imul(1n, 1); }), "TypeError");
+  eq("past", cca("abc", 3), NaN); eq("before", cca("abc", -1), NaN); eq("index -0", cca("abc", -0), 97); eq("index fraction", cca("abc", 1.7), 98); eq("index NaN", cca("abc", NaN), 97); eq("no index", cca("abc"), 97);
+  eq("surrogate", cca("\u{1f600}", 1), 0xde00); eq("wide", cca("a\u4e2d", 1), 0x4e2d); eq("rope", cca("ab" + r + "cdefghijklmnopqrstuvwxyz", 1), 98); eq("empty", cca("", 0), NaN);
+  eq("other receiver", cca({ charCodeAt: function (i) { return i + r; } }, 2), 2 + r); eq("borrowed", String.prototype.charCodeAt.call(123, 1), 50); eq("null receiver", thrown(function () { cca(null, 0); }), "TypeError");
+  eq("fcc wraps", fcc(65536 + 66), "B"); eq("fcc negative", fcc(-1), "\uffff"); eq("fcc fraction", fcc(67.9), "C"); eq("fcc NaN", fcc(NaN), "\0"); eq("fcc string", fcc("68"), "D"); eq("fcc none", String.fromCharCode(), ""); eq("fcc many", String.fromCharCode(72, 105), "Hi"); eq("fcc wide", fcc(0x4e2d), "\u4e2d");
+  eq("site: imul", at(Math.imul, 6, 7), 42); eq("site: fcc", at(String.fromCharCode, 65, 66), "AB"); eq("site: function", at(function (a, b) { return a - b; }, 6, 7), -1); eq("site: abs", at(Math.abs, -6), 6);
+}
+var old = Math.imul; Math.imul = function (a, b) { return "mine " + a; }; for (var i = 0; i < 20; i++) eq("replaced", imul(i, 2), "mine " + i); Math.imul = old; eq("restored", imul(4, 5), 20);
+String.prototype.charCodeAt = function () { return this.length; }; for (var i = 0; i < 20; i++) eq("replaced method", cca("four", 0), 4);
+"#);
+}
+
+#[test]
 fn keyed_table_hits_in_compiled_code() {
     // The stubs probe the keyed megamorphic cache in place: own, inherited
     // and missing keys by `o[k]`, `hasOwnProperty` in both forms, and what

@@ -99,8 +99,11 @@ impl Tx<'_, '_> {
     /// `this` register is `hasOwnProperty`'s), and `rt::h_call_intrinsic`
     /// runs it without the generic call path (`Array.isArray` in machine
     /// code when its argument is not a proxy). A redefined built-in is
-    /// another function and fails the guard. Anything else, and a helper
-    /// that did nothing, continues at `generic`.
+    /// another function and fails the guard. `Math.imul`, `charCodeAt` and
+    /// `fromCharCode` run in machine code ([`Tx::simple_native`]) in the call
+    /// stub, at a site that called nothing but that one: the first call takes
+    /// the generic path, which records the callee for the optimizing tier.
+    /// Anything else, and a helper that did nothing, continues at `generic`.
     fn call_intrinsics(
         &mut self,
         pc: usize,
@@ -144,6 +147,11 @@ impl Tx<'_, '_> {
         let has_own = [i::HAS_OWN, i::CALL_HAS_OWN].map(|k| (k, self.b.create_block()));
         for (k, &f) in o.intr.f.iter().enumerate() {
             let k = k as u32;
+            // Only in the call stub: optimized code has its own operations
+            // for these, and its other calls need not grow by them.
+            if args.is_none() && matches!(k, i::MATH_IMUL | i::CHAR_CODE_AT | i::FROM_CHAR_CODE) {
+                continue;
+            }
             let hit = self.b.ins().icmp_imm_s(IntCC::Equal, fp, f as i64);
             let next = self.b.create_block();
             match k {
@@ -165,6 +173,18 @@ impl Tx<'_, '_> {
                     self.b.ins().brif(hit, inline, &[], next, &[]);
                     self.b.switch_to_block(inline);
                     self.is_array_inline(pc, o, args, argc, call);
+                }
+                i::MATH_IMUL | i::CHAR_CODE_AT | i::FROM_CHAR_CODE => {
+                    let Some(args) = args else {
+                        unreachable!("left out above");
+                    };
+                    let inline = self.b.create_block();
+                    self.b.ins().brif(hit, inline, &[], next, &[]);
+                    self.b.switch_to_block(inline);
+                    let known = self.load64(site, rt::SITE_NATIVE as usize);
+                    let c = self.b.ins().icmp(IntCC::Equal, known, fp);
+                    self.guard(c, generic);
+                    self.simple_native(pc, k, this, args, argc, generic);
                 }
                 _ => {
                     let w = self.iconst32(i64::from(k));
@@ -219,6 +239,53 @@ impl Tx<'_, '_> {
         self.b.ins().brif(done, go, &[], generic, &[]);
         self.b.switch_to_block(go);
         self.resume(pc, r);
+    }
+
+    /// Built-in `which` (`Math.imul`, `charCodeAt` or `fromCharCode`) with
+    /// Number arguments, without a call of the VM: its result into the
+    /// accumulator, then the next instruction. Everything else (another
+    /// number of arguments, other kinds of values, an index outside the
+    /// string) goes to `generic` with nothing done. `this` is a register's
+    /// address, `args` the first argument's register.
+    fn simple_native(
+        &mut self,
+        pc: usize,
+        which: u32,
+        this: V,
+        args: V,
+        argc: V,
+        generic: cranelift_codegen::ir::Block,
+    ) {
+        use oxide_js_vm::jit::intrinsic as i;
+        let need = if which == i::MATH_IMUL { 2 } else { 1 };
+        let c = self.b.ins().icmp_imm_s(IntCC::Equal, argc, need);
+        self.guard(c, generic);
+        let a0 = self.reg_addr_dyn(args);
+        let x = self.number_at(a0, Some(generic));
+        match which {
+            i::MATH_IMUL => {
+                let a1 = self.b.ins().iadd_imm_s(a0, L::SIZE as i64);
+                let y = self.number_at(a1, Some(generic));
+                let x = self.float_to_int32(x);
+                let y = self.float_to_int32(y);
+                let r = self.b.ins().imul(x, y);
+                let acc = self.acc_addr();
+                self.store_int(acc, r);
+            }
+            i::CHAR_CODE_AT => {
+                let r = self.call_char_code_at(this, x);
+                let c = self
+                    .b
+                    .ins()
+                    .icmp_imm_s(IntCC::SignedGreaterThanOrEqual, r, 0);
+                self.guard(c, generic);
+                let acc = self.acc_addr();
+                self.store_int(acc, r);
+            }
+            _ => self.call_from_char_code(x),
+        }
+        self.forget_frame();
+        self.next(pc);
     }
 
     /// The native behaviour (`NativeData::f`, a pointer-sized word) of the

@@ -89,8 +89,15 @@ pub mod intrinsic {
     pub const OBJECT_IS: u32 = 4;
     /// `Array.isArray`.
     pub const ARRAY_IS_ARRAY: u32 = 5;
+    /// `Math.imul`; this and the next two run without a helper of the VM,
+    /// at sites known to call them (`js-jit`'s `rt::CallSite::native`).
+    pub const MATH_IMUL: u32 = 6;
+    /// `String.prototype.charCodeAt`.
+    pub const CHAR_CODE_AT: u32 = 7;
+    /// `String.fromCharCode`.
+    pub const FROM_CHAR_CODE: u32 = 8;
     /// How many there are.
-    pub const COUNT: usize = 6;
+    pub const COUNT: usize = 9;
     /// Each one's holder (a path from the global object) and name.
     pub const BUILTINS: [(&str, &str); COUNT] = [
         ("Array.prototype", "push"),
@@ -99,6 +106,9 @@ pub mod intrinsic {
         ("Map.prototype", "get"),
         ("Object", "is"),
         ("Array", "isArray"),
+        ("Math", "imul"),
+        ("String.prototype", "charCodeAt"),
+        ("String", "fromCharCode"),
     ];
     /// Names for statistics.
     pub const NAMES: [&str; COUNT] = [
@@ -108,6 +118,9 @@ pub mod intrinsic {
         "Map get",
         "Object.is",
         "Array.isArray",
+        "Math.imul",
+        "charCodeAt",
+        "fromCharCode",
     ];
 }
 
