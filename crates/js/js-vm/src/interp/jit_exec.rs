@@ -1521,15 +1521,24 @@ impl Vm {
     /// ordinary object or Array with dense elements (a hole or an index past
     /// them is `undefined` when no prototype can have indexed properties),
     /// an in-bounds element of a typed array other than the BigInt kinds,
-    /// or a string key the keyed site `site` or the keyed megamorphic cache
-    /// answers (or that is an array index, as the index). `None`: the VM must run the instruction (getters, exotic
-    /// objects, other keys). Runs no JavaScript and allocates nothing.
+    /// the `length` of an Array, a typed array or a string, or a string key
+    /// the keyed site `site` or the keyed megamorphic cache answers (or
+    /// that is an array index, as the index). `None`: the VM must run the
+    /// instruction (getters, exotic objects, other keys). Runs no
+    /// JavaScript and allocates nothing.
     pub fn jit_inlined_get_keyed(
         &mut self,
         site: Option<&KeyedCache>,
         recv: RawValue,
         key: RawValue,
     ) -> Option<RawValue> {
+        if let Raw::String(p) = key.unpack()
+            && self.shapes.prims.str(p).len() == 6
+            && self.shapes.prims.str(p).eq_str("length")
+            && let Some(n) = self.jit_length(recv)
+        {
+            return Some(n);
+        }
         let Some(o) = recv.as_object() else {
             return self.jit_string_unit(recv, key);
         };
@@ -1557,6 +1566,21 @@ impl Vm {
             }
             _ => None,
         }
+    }
+
+    /// `recv.length` of an Array, a typed array (with the built-in getter)
+    /// or a primitive string.
+    fn jit_length(&mut self, recv: RawValue) -> Option<RawValue> {
+        if let Raw::String(p) = recv.unpack() {
+            let n = self.shapes.prims.str(p).len();
+            return u32::try_from(n).ok().map(RawValue::uint);
+        }
+        let o = recv.as_object()?;
+        if let ObjectKind::Array { length, .. } = self.obj_for_kind(o).kind {
+            return Some(RawValue::uint(length));
+        }
+        let n = self.typed_length_fast(o)?;
+        u32::try_from(n).ok().map(RawValue::uint)
     }
 
     /// `s[i]` for a primitive string `recv` and an index `key` inside it:

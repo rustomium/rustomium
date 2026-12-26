@@ -580,6 +580,68 @@ log.join(" ")
 }
 
 #[test]
+fn keyed_access_agrees_with_reflect() {
+    // `o[k]` in warm code against `Reflect.get`, before and after changes
+    // that a cached answer must notice.
+    let r = check(
+        r#"
+var bad = [], n = 0;
+function get(o, k) { return o[k]; }
+function put(o, k, v) { "use strict"; try { o[k] = v; return true; } catch (e) { return e.name; } }
+function same(what, o, ks) {
+  for (var j = 0; j < 30; j++) for (var i = 0; i < ks.length; i++) {
+    var a = get(o, ks[i]), b = typeof o === "object" || typeof o === "function" ? Reflect.get(o, ks[i]) : Object(o)[ks[i]];
+    n++;
+    if (!Object.is(a, b)) { bad.push(what + ":" + String(ks[i])); return; }
+  }
+}
+var len = ["len", "gth"].join("");
+var arr = [1, 2, 3], ta = new Uint8Array(5), big = new Float64Array(2);
+same("array", arr, [len, "push", "nope", 0, 7]); arr.length = 1; same("array shorter", arr, [len, 0, 1]); arr[9] = 1; same("array sparse", arr, [len, 5, 9]);
+same("typed", ta, [len, 0, 9, "fill"]); same("typed 2", big, [len]);
+Object.defineProperty(ta, "length", { value: "own" }); same("typed own length", ta, [len]);
+same("string", "hello", [len, 0, 9, "indexOf", "nope"]); same("boxed", new String("ab"), [len, 0]);
+var plain = { length: "x" }; same("plain", plain, [len]); same("arguments length", (function () { return arguments; })(1, 2), [len, 0, 1, 2]);
+function f() {} f.stat = 1; same("function", f, ["stat", "prototype", "name", len, "call", "caller", "nope"]);
+f.stat = 2; same("function changed", f, ["stat"]); delete f.stat; same("function deleted", f, ["stat"]);
+Function.prototype.late = 5; same("function late", f, ["late", "stat"]); delete Function.prototype.late; same("function not late", f, ["late"]);
+function g() {} same("prototype first", g, ["prototype"]); var arrow = () => 1; same("arrow", arrow, ["prototype", "name"]);
+class A { static s = 1; static get acc() { return this.s; } } class B extends A {}
+same("class", A, ["s", "acc", "prototype"]); same("subclass", B, ["s", "acc"]); A.s = 7; same("class changed", B, ["s", "acc"]);
+var re = /x/g; re.own = 3; same("regexp", re, ["own", "lastIndex", "source", "flags", "exec"]); re.lastIndex = 4; same("regexp moved", re, ["lastIndex"]);
+var m = new Map([[1, 2]]); m.own = 1; same("map", m, ["own", "size", "get"]); same("date", new Date(0), ["getTime", "nope"]);
+same("promise", Promise.resolve(1), ["then"]); same("bound", f.bind(1), ["name", len, "call"]);
+var d = {}; for (var i = 0; i < 2000; i++) d["k" + i] = i; delete d.k3; delete d.k4;
+var keys = ["k1", "k3", "k1999", "toString", "nope", "k" + String(7)]; same("dict", d, keys);
+d.k3 = "back"; d.k1 = "new"; same("dict changed", d, keys);
+Object.defineProperty(d, "ro", { value: 1, configurable: true }); Object.defineProperty(d, "ac", { get() { return 8; }, set(v) { this.k1 = v; }, configurable: true });
+same("dict attributes", d, ["ro", "ac"]);
+for (var i = 0; i < 30; i++) { put(d, "k" + (i + 10), "w" + i); put(d, "ac", i); }
+bad.push(put(d, "ro", 2), put(d, "ac", 3), d.k1, d.k12, d.ro, put(d, "added", 1), d.added);
+Object.freeze(d); bad.push(put(d, "k12", 0), put(d, "other", 0), d.k12, "other" in d);
+function mapped(a, b) { arguments[0] = "z"; b = "y"; same("mapped", arguments, [0, 1, 2, 3, 9]); delete arguments[1]; same("unmapped", arguments, [0, 1, 2]); arguments[1] = 4; same("again", arguments, [0, 1]); return a + b; }
+for (var i = 0; i < 5; i++) bad.push(mapped(1, 2, 3));
+Object.prototype[1] = "inherited"; same("inherited element", (function (a, b) { delete arguments[1]; return arguments; })(1, 2), [0, 1, 5]); same("inherited hole", [0, , 2], [1]); delete Object.prototype[1];
+var o = {}; for (var i = 0; i < 40; i++) put(o, i, i); for (var i = 0; i < 40; i += 3) put(o, i, "s" + i); put(o, 100, 1);
+bad.push(Object.keys(o).length, o[39], o[38], o[100]);
+var fr = Object.freeze({ 0: 1, 1: 2 }); for (var i = 0; i < 20; i++) put(fr, 0, 9); bad.push(fr[0], put(fr, 0, 9), put(fr, 2, 9));
+var got = []; Object.defineProperty(Object.prototype, "3", { set(v) { got.push(v); }, configurable: true });
+var q = { 0: 0, 1: 1, 2: 2 }; put(q, 3, "setter"); bad.push(got.join(), Object.keys(q).join("")); delete Object.prototype[3];
+var tgt = [1, 2, 3], lie = false, px = new Proxy(tgt, { get(t, k) { return lie ? "lie" : t[k]; } });
+same("proxy", px, [0, 1, 5, len, "push"]); lie = true;
+function tryGet(k) { try { return px[k]; } catch (e) { return e.name; } }
+for (var i = 0; i < 20; i++) tryGet(0); bad.push(tryGet(0), tryGet(len), tryGet("push")); Object.freeze(tgt); bad.push(tryGet(0), tryGet(7), tryGet(len));
+n > 1000 ? bad.join("|") : "few"
+"#,
+    );
+    assert_eq!(
+        r.0,
+        "string TypeError|true|3|w2|1|true|1|TypeError|TypeError|w2|false|zy|zy|zy|zy|zy|\
+         41|s39|38|1|1|TypeError|TypeError|setter|012|lie|lie|lie|TypeError|lie|TypeError"
+    );
+}
+
+#[test]
 fn html_dda_objects_keep_their_semantics() {
     // An [[IsHTMLDDA]] object made after code was compiled.
     let src = "function f(x) { return [x == null, x == undefined, !x, typeof x, x ? 1 : 2].join(); } \
