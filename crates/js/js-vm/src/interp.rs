@@ -3234,10 +3234,16 @@ impl Vm {
                 ks
             )));
         }
-        if let (Value::Object(obj), Value::String(s)) = (o, k)
-            && let Some(r) = self.get_keyed_string(*obj, s, site)
-        {
-            return r;
+        if let (Value::Object(obj), Value::String(s)) = (o, k) {
+            if let Some(r) = self.get_keyed_string(*obj, s, site) {
+                return r;
+            }
+            if icstats::knobs().keyed
+                && ic::plain_for_ic(&self.obj_for_kind(*obj).kind)
+                && s.as_array_index().is_none()
+            {
+                return self.get_keyed_recording(*obj, s, site);
+            }
         }
         let key = self.to_property_key(k)?;
         if icstats::on() {
@@ -3254,6 +3260,27 @@ impl Vm {
             });
         }
         self.get_v(o, &key)
+    }
+
+    /// `obj[s]` for the other kinds whose names resolve as at a property
+    /// site (functions with their statics, maps, regular expressions...),
+    /// after a miss: the resolution is recorded after the lookup, which
+    /// creates what is made on demand.
+    #[inline(never)]
+    fn get_keyed_recording(
+        &mut self,
+        obj: ObjRef,
+        s: &JsStr,
+        site: &oxide_js_bytecode::code::KeyedCache,
+    ) -> JsResult<Value> {
+        if icstats::on() {
+            icstats::count(C::KeyedGetString);
+        }
+        let v = self.get_v(&Value::Object(obj), &PropertyKey::String(s.clone()))?;
+        if self.is_live_object(obj) {
+            self.keyed_fill(site, obj, s);
+        }
+        Ok(v)
     }
 
     /// `o[s]` for a string key that names a property of an ordinary
@@ -3283,14 +3310,7 @@ impl Vm {
         if !(matches!(self.obj_for_kind(obj).kind, ObjectKind::Array { .. }) && s.eq_str("length"))
             && let Some(hit) = self.keyed_site_load(site, obj, s)
         {
-            if icstats::verify() {
-                self.ic_verify_load(obj, &PropertyKey::String(s.clone()), &hit);
-            }
-            return Some(match hit {
-                LoadHit::Raw(v) => Ok(self.shapes.prims.val(&v)),
-                LoadHit::Getter(Some(g)) => self.call(&Value::Object(g), Value::Object(obj), &[]),
-                LoadHit::Getter(None) => Ok(Value::Undefined),
-            });
+            return Some(self.keyed_hit(obj, s, hit));
         }
         let key = PropertyKey::String(s.clone());
         let mut cur = obj;
@@ -3329,6 +3349,18 @@ impl Vm {
             }
         }
         None
+    }
+
+    /// The value of `obj[s]` from cache hit `hit`.
+    fn keyed_hit(&mut self, obj: ObjRef, s: &JsStr, hit: LoadHit) -> JsResult<Value> {
+        if icstats::verify() {
+            self.ic_verify_load(obj, &PropertyKey::String(s.clone()), &hit);
+        }
+        match hit {
+            LoadHit::Raw(v) => Ok(self.shapes.prims.val(&v)),
+            LoadHit::Getter(Some(g)) => self.call(&Value::Object(g), Value::Object(obj), &[]),
+            LoadHit::Getter(None) => Ok(Value::Undefined),
+        }
     }
 
     /// `[[Set]]` of index `i` on Array `o` where it creates an element in
