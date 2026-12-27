@@ -910,6 +910,7 @@ pub struct GrabbedFrame {
     /// Presentation time, µs (the renderer caches per frame).
     pub pts_us: i64,
     /// Non-premultiplied RGBA8, `width * height * 4` bytes.
+    #[serde(with = "rustomium_base::bulk")]
     pub rgba: Vec<u8>,
 }
 

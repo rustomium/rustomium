@@ -1924,8 +1924,14 @@ impl PlayerHandle {
         let _ = std::thread::Builder::new()
             .name("rustomium-media-player".into())
             .spawn(move || {
+                let mut ticked = Instant::now();
                 loop {
-                    let input = match player.timeout() {
+                    // Counted from the last tick, not the last message:
+                    // messages coming all the time (a page that draws the
+                    // video on every frame) must not stop playback.
+                    let wait = player.timeout().map(|t| t.saturating_sub(ticked.elapsed()));
+                    let input = match wait {
+                        Some(Duration::ZERO) => None,
                         Some(t) => match rx.recv_timeout(t) {
                             Ok(i) => Some(i),
                             Err(RecvTimeoutError::Timeout) => None,
@@ -1938,7 +1944,10 @@ impl PlayerHandle {
                     };
                     let current = player.session.as_ref().map(|s| s.load);
                     match input {
-                        None => player.tick(),
+                        None => {
+                            player.tick();
+                            ticked = Instant::now();
+                        }
                         Some(Input::Stop) => break,
                         Some(Input::Command(cmd)) => player.command(cmd),
                         Some(Input::Ring(ring)) => match &player.live {

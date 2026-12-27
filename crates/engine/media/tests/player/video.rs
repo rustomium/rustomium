@@ -529,3 +529,32 @@ fn an_he_aac_m4a_plays_as_audio() {
     assert!(took > Duration::from_millis(1200), "played 2 s in {took:?}");
     p.host.shutdown();
 }
+
+#[test]
+fn a_video_drawn_on_every_frame_plays_to_its_end() {
+    for audio in [false, true] {
+        let (tracks, packets) = clip(
+            VideoCodec::Vp9,
+            "vp90-2-02-size-08x08.ivf",
+            (8, 8),
+            audio,
+            1.0,
+        );
+        let (base, _) = server(vec![("/s.webm", webm(&tracks, &packets))]);
+        let mut p = page(933);
+        let key = p.player();
+        p.load_video(key, 1, &format!("{base}/s.webm"), true);
+        let start = Instant::now();
+        let mut ended = false;
+        while !ended {
+            assert!(start.elapsed() < WAIT, "the video stands still");
+            // More often than the player's own timer.
+            p.client
+                .send(RendererToMedia::GrabFrame { key, request: 7 });
+            while let Some(m) = p.client.recv_timeout(Duration::from_millis(5)) {
+                ended |= m.event == PlayerEvent::Ended;
+            }
+        }
+        p.host.shutdown();
+    }
+}
