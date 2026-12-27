@@ -633,12 +633,17 @@ pub(crate) fn trim() {
         heap.purge_wanted.store(true, Relaxed);
         cur = heap.all_next.get();
     }
+    trim_thread();
+    let _guard = GLOBAL_LOCK.lock();
+    GLOBAL.purge(meta::ticks(), false);
+}
+
+/// Returns the free memory of the current thread's heap to the OS now.
+pub(crate) fn trim_thread() {
     if let Some(heap) = current_if_any() {
         heap.purge_wanted.store(false, Relaxed);
         heap.purge(meta::ticks(), false);
     }
-    let _guard = GLOBAL_LOCK.lock();
-    GLOBAL.purge(meta::ticks(), false);
 }
 
 /// Allocates from the global heap (threads without a heap).

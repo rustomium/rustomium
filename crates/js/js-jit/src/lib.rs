@@ -99,6 +99,17 @@ use oxide_js_vm::Vm;
 pub use oxide_js_vm::jit::{DEFAULT_THRESHOLD, JitBackend};
 pub use shared_mem::shared_memory;
 
+/// See [`set_idle_hook`].
+static IDLE_HOOK: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
+
+/// Sets what a background compile thread calls when it has freed its
+/// buffers and is about to sleep. An allocator that returns a thread's free
+/// memory to the OS only while that thread allocates or frees needs to be
+/// told then. The first hook set stays.
+pub fn set_idle_hook(hook: fn()) {
+    let _ = IDLE_HOOK.set(hook);
+}
+
 /// The code generator of a [`Jit`] and its calling convention.
 struct Module_ {
     module: JITModule,

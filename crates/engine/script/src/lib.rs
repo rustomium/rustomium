@@ -128,6 +128,8 @@ pub fn syntax_tree_epoch() -> u64 {
 }
 
 use loader::Shared;
+/// See `oxide_js_jit::set_idle_hook`.
+pub use oxide_js::set_jit_idle_hook;
 /// Estimated memory of a page's script heap (see [`Page::memory_report`]).
 pub use oxide_js::vm::memreport::MemoryReport as JsMemoryReport;
 

@@ -150,6 +150,8 @@ pub use module::{FsLoader, MemoryLoader, ModuleLoader};
 pub use object::{
     Array, Function, Object, Promise, PromiseState, Property, PropertyKey, Resolvers,
 };
+#[cfg(feature = "jit")]
+pub use oxide_js_jit::set_idle_hook as set_jit_idle_hook;
 pub use runtime::{Runtime, RuntimeBuilder, jit_available};
 pub use value::{BigInt, FromJs, IntoJs, JsString, Symbol, Value};
 

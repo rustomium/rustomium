@@ -630,6 +630,8 @@ impl Renderer {
             (None, crate::FrameSink::Slot(_)) => FontContext::with_system_fonts(),
             (None, crate::FrameSink::Remote(_)) => FontContext::bundled_only(),
         };
+        // Compile threads give their buffers back to the OS before they sleep.
+        rustomium_script::set_jit_idle_hook(rustomium_alloc::trim_thread);
         let task_results = loader.task_results();
         Renderer {
             internal_html: None,

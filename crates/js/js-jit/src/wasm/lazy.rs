@@ -471,12 +471,22 @@ pub(crate) fn submit(job: &Arc<Job>) {
     p.wake.notify_all();
 }
 
+/// How long a pool thread without work keeps the buffers of its contexts:
+/// as large as the largest function needed, tens of megabytes on each
+/// thread, while most pages compile a module once.
+const CONTEXT_IDLE: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Times pool threads gave their buffers back.
+pub(super) static RESTS: AtomicUsize = AtomicUsize::new(0);
+
 /// A pool thread: compiles functions of the newest job with work left.
 fn worker() {
     rt::lower_thread_priority();
     let p = pool();
     let mut ctx = Context::new();
     let mut fctx = FunctionBuilderContext::new();
+    // Whether the contexts hold buffers of an earlier function.
+    let mut warm = false;
     loop {
         let job = {
             let mut jobs = p.jobs.lock().unwrap_or_else(|e| e.into_inner());
@@ -485,9 +495,29 @@ fn worker() {
                 if let Some(j) = jobs.last().and_then(Weak::upgrade) {
                     break j;
                 }
-                jobs = p.wake.wait(jobs).unwrap_or_else(|e| e.into_inner());
+                if !warm {
+                    jobs = p.wake.wait(jobs).unwrap_or_else(|e| e.into_inner());
+                    continue;
+                }
+                let (j, wait) = p
+                    .wake
+                    .wait_timeout(jobs, CONTEXT_IDLE)
+                    .unwrap_or_else(|e| e.into_inner());
+                jobs = j;
+                if wait.timed_out() && jobs.is_empty() {
+                    drop(jobs);
+                    ctx = Context::new();
+                    fctx = FunctionBuilderContext::new();
+                    warm = false;
+                    if let Some(hook) = crate::IDLE_HOOK.get() {
+                        hook();
+                    }
+                    RESTS.fetch_add(1, Ordering::Relaxed);
+                    jobs = p.jobs.lock().unwrap_or_else(|e| e.into_inner());
+                }
             }
         };
+        warm = true;
         while let Some(i) = job.next() {
             let (body, tramp) = job.compile(i, &mut ctx, &mut fctx);
             if body.is_none() || tramp.is_none() {

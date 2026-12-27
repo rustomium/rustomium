@@ -80,6 +80,14 @@ pub fn trim() {
     huge::trim_cache();
 }
 
+/// [`trim`] for the calling thread's heap and the cached huge blocks only:
+/// for a thread that freed much and is about to sleep (a heap returns free
+/// memory only while its thread allocates or frees).
+pub fn trim_thread() {
+    heap::trim_thread();
+    huge::trim_cache();
+}
+
 /// Memory statistics of the allocator (a diagnostic; see [`stats`]).
 #[derive(Debug, Clone, Copy, Default)]
 #[non_exhaustive]

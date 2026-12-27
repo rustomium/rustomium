@@ -183,6 +183,33 @@ fn many(n: usize) -> String {
 }
 
 #[test]
+fn a_pool_that_rested_compiles_the_next_module() {
+    use super::super::lazy::RESTS;
+    use std::sync::atomic::Ordering;
+    let n = 8;
+    let start = Instant::now();
+    for round in 0..2 {
+        let Some((mut vm, inst, s)) = setup(&many(n), 2) else {
+            return;
+        };
+        let job = &s.code.lazy.as_ref().expect("lazy").job;
+        while job.finished() < n + 1 && start.elapsed() < Duration::from_secs(60) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(job.finished(), n + 1);
+        assert_eq!(run(&mut vm, &inst, 5, &[1]), "10");
+        if round == 0 {
+            // Without work, the threads give their buffers back.
+            let rests = RESTS.load(Ordering::Relaxed);
+            while RESTS.load(Ordering::Relaxed) == rests {
+                assert!(start.elapsed() < Duration::from_secs(60));
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+    }
+}
+
+#[test]
 fn background_results_are_installed() {
     let n = 64;
     let Some((mut vm, inst, s)) = setup(&many(n), 2) else {
