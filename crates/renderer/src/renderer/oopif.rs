@@ -95,6 +95,14 @@ pub(crate) fn frame_options_block(value: &str, url: &rustomium_url::Url, top_ori
     v == "deny" || (v == "sameorigin" && url.origin().ascii_serialization() != top_origin)
 }
 
+/// Whether a frame at `c` with a document from `url` were mixed content:
+/// one of the pages it is in came over HTTPS, and it did not.
+pub(crate) fn is_mixed(c: &FrameContext, url: &rustomium_url::Url) -> bool {
+    url.scheme() == "http"
+        && !rustomium_integrity::policy::trustworthy(url)
+        && c.ancestors.iter().any(|a| a.starts_with("https:"))
+}
+
 impl Renderer {
     /// What a new page of this renderer needs for OOPIF.
     pub(crate) fn page_oopif(&self) -> Option<PageOopif> {
@@ -150,11 +158,15 @@ impl Renderer {
             ToRenderer::RemoteFrameLoaded { frame } => {
                 self.oopif_task(move |vm| bind::remote_loaded(vm, frame));
             }
-            ToRenderer::RemoteFrameRefused { frame } => {
-                self.oopif_task(move |vm| bind::remote_refused(vm, frame));
+            ToRenderer::RemoteFrameRefused { frame, submission } => {
+                self.oopif_task(move |vm| bind::remote_refused(vm, frame, submission));
             }
-            ToRenderer::FrameNavigateLocal { frame, url } => {
-                self.oopif_task(move |vm| bind::navigate_local(vm, frame, &url));
+            ToRenderer::FrameNavigateLocal {
+                frame,
+                url,
+                submission,
+            } => {
+                self.oopif_task(move |vm| bind::navigate_local(vm, frame, &url, submission));
             }
             ToRenderer::FrameVisibility { intersection } => {
                 self.oopif.visibility = Some(intersection);
@@ -214,6 +226,7 @@ impl Renderer {
                     allow,
                     ancestors,
                     csp,
+                    submission,
                 } => FromRenderer::CreateRemoteFrame {
                     frame,
                     parent,
@@ -223,15 +236,18 @@ impl Renderer {
                     allow,
                     ancestors,
                     csp,
+                    submission,
                 },
                 OopifOut::Navigate {
                     target,
                     url,
                     replace,
+                    submission,
                 } => FromRenderer::NavigateWindow {
                     target,
                     url,
                     replace,
+                    submission,
                 },
                 OopifOut::Detach { frame } => FromRenderer::RemoteFrameDetached { frame },
                 OopifOut::Post(m) => FromRenderer::FrameMessage(CrossMessage {
@@ -277,6 +293,7 @@ impl Renderer {
             target: window,
             url: url.to_owned(),
             replace: false,
+            submission: None,
         });
         true
     }

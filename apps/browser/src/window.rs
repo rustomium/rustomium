@@ -967,7 +967,7 @@ impl App {
         };
         print::poll(state, &waker);
         let mut opens = Vec::new();
-        let mut page_navs: Vec<(u64, Option<String>, bool, i32)> = Vec::new();
+        let mut page_navs = Vec::new();
         let mut first_frame = false;
         let mut clipboard_reads: Vec<(u64, u64)> = Vec::new();
         let mut clipboard_writes = Vec::new();
@@ -1076,9 +1076,11 @@ impl App {
                     }
                     TabUpdate::TakesKeys(b) => state.shell.set_page_takes_keys(id, b),
                     TabUpdate::FocusScroller(s) => state.shell.set_page_key_scroller(id, s),
-                    TabUpdate::Open(url, disposition) => opens.push((id, url, disposition)),
-                    TabUpdate::Navigate(url, replace) => {
-                        page_navs.push((id, Some(url), replace, 0))
+                    TabUpdate::Open(url, disposition, request) => {
+                        opens.push((id, url, disposition, request));
+                    }
+                    TabUpdate::Navigate(url, replace, request) => {
+                        page_navs.push((id, Some((url, request)), replace, 0));
                     }
                     TabUpdate::Reload => page_navs.push((id, None, false, 0)),
                     TabUpdate::HistoryGo(delta) => page_navs.push((id, None, false, delta)),
@@ -1179,7 +1181,9 @@ impl App {
                 // The preview's settings and buttons; anything else leaves
                 // the preview.
                 match url {
-                    Some(url) if url.starts_with(print::PREVIEW_URL) => print::action(state, &url),
+                    Some((url, _)) if url.starts_with(print::PREVIEW_URL) => {
+                        print::action(state, &url);
+                    }
                     _ => print::close(state),
                 }
                 continue;
@@ -1189,24 +1193,24 @@ impl App {
                 continue;
             };
             match url {
-                Some(url) => {
+                Some((url, request)) => {
                     let action = if replace {
                         NavAction::Replace
                     } else {
                         NavAction::Push
                     };
-                    tab.navigate(&url, action, scroll);
+                    tab.navigate_as(&url, action, scroll, request);
                 }
                 None if delta != 0 => tab.go(delta, scroll),
                 None => tab.reload(scroll),
             }
         }
-        for (from, url, disposition) in opens {
+        for (from, url, disposition, request) in opens {
             let scroll = state.shell.page_scroll(from).y;
             match disposition {
                 Disposition::CurrentTab => {
                     if let Some(tab) = state.tabs.iter_mut().find(|t| t.id == from) {
-                        tab.navigate(&url, NavAction::Push, scroll);
+                        tab.navigate_as(&url, NavAction::Push, scroll, request);
                     }
                 }
                 Disposition::NewBackgroundTab | Disposition::NewForegroundTab => {
@@ -1218,13 +1222,10 @@ impl App {
                     // A page-opened tab starts with a copy of the opener's
                     // session storage.
                     crate::profile::clone_session(from, id);
-                    let opener = state.tabs.iter_mut().find(|t| t.id == from);
-                    let by = opener.and_then(|t| t.take_started_by(&url));
                     let mut tab = Tab::new(id, net, waker.clone(), renderer_options, viewport);
                     tab.set_partition(partition);
-                    tab.set_started_by(&url, by);
                     tab.set_hidden(!activate);
-                    tab.navigate(&url, NavAction::Push, 0.0);
+                    tab.navigate_as(&url, NavAction::Push, 0.0, request);
                     state.tabs.push(tab);
                 }
             }

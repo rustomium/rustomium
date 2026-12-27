@@ -534,23 +534,17 @@ pub enum NavigationRequest {
     Open {
         /// The absolute URL.
         url: String,
+        /// A form is submitted there.
+        submission: Option<Box<crate::submission::Submission>>,
     },
-    /// A form was submitted with the POST method (HTTP(S) action).
-    Post {
+    /// A form was submitted.
+    Submit {
         /// The absolute action URL.
         url: String,
-        /// The request body.
-        body: Vec<u8>,
-        /// The body's `Content-Type`.
-        content_type: String,
-    },
-    /// What the redirects of the `Navigate` or `Post` that comes next, to
-    /// `url`, are checked against (Content Security Policy).
-    Guard {
-        /// Its URL.
-        url: String,
-        /// The checks.
-        csp: Box<crate::csp::Guard>,
+        /// Replace the current session history entry.
+        replace: bool,
+        /// What the request says.
+        submission: Box<crate::submission::Submission>,
     },
     /// `history.pushState` / `replaceState` changed the document URL.
     UrlChanged {
@@ -2601,6 +2595,9 @@ pub fn navigate_with(vm: &mut Vm, url: &str, params: &crate::navigation::NavPara
         return;
     };
     let href = target.href();
+    if params.form.is_none() {
+        crate::submission::superseded(&env(vm), crate::submission::Target::Top);
+    }
     if crate::javascript_url::is_one(&href) {
         crate::javascript_url::navigate(vm, None, &href, params, false);
         return;
@@ -2622,7 +2619,8 @@ pub fn navigate_with(vm: &mut Vm, url: &str, params: &crate::navigation::NavPara
     }
     let current = env(vm).url.borrow().clone();
     let strip = |u: &str| u.split('#').next().unwrap_or(u).to_owned();
-    if !params.cross_document && href.contains('#') && strip(&href) == strip(&current) {
+    let reloads = params.cross_document || params.posts();
+    if !reloads && href.contains('#') && strip(&href) == strip(&current) {
         crate::dom::window::navigate_fragment(vm, &href, replace);
         if let Some(h) = host(vm) {
             h.navigate(NavigationRequest::UrlChanged { url: href, replace });
@@ -2630,11 +2628,14 @@ pub fn navigate_with(vm: &mut Vm, url: &str, params: &crate::navigation::NavPara
         return;
     }
     if let Some(h) = host(vm) {
-        if let Some(csp) = params.csp.clone() {
-            let url = href.clone();
-            h.navigate(NavigationRequest::Guard { url, csp });
-        }
-        h.navigate(NavigationRequest::Navigate { url: href, replace });
+        h.navigate(match &params.form {
+            Some(form) => NavigationRequest::Submit {
+                url: href,
+                replace,
+                submission: form.exported(),
+            },
+            None => NavigationRequest::Navigate { url: href, replace },
+        });
     }
 }
 
@@ -2672,9 +2673,6 @@ fn n_set_url(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
 /// `window.open(url)`: opens a new tab when the page has transient user
 /// activation; returns whether it did.
 pub fn open_window(vm: &mut Vm, url: &str) -> bool {
-    let Some(h) = host(vm) else {
-        return false;
-    };
     let base = document_base(vm);
     let target = if url.trim().is_empty() {
         "about:blank".to_owned()
@@ -2686,6 +2684,25 @@ pub fn open_window(vm: &mut Vm, url: &str) -> bool {
             Some(u) => u.href(),
             None => return false,
         }
+    };
+    if !may_open(vm, &target) {
+        return false;
+    }
+    if let Some(h) = host(vm) {
+        let submission = None;
+        h.navigate(NavigationRequest::Open {
+            url: target,
+            submission,
+        });
+    }
+    true
+}
+
+/// Whether the page may open a window for the URL `target` now; its user
+/// activation is used up.
+pub(crate) fn may_open(vm: &mut Vm, target: &str) -> bool {
+    let Some(h) = host(vm) else {
+        return false;
     };
     if target.to_ascii_lowercase().starts_with("javascript:") {
         return false;
@@ -2701,7 +2718,7 @@ pub fn open_window(vm: &mut Vm, url: &str) -> bool {
         "popups",
     ) == crate::browser::PermissionState::Granted;
     if !allowed && !h.consume_user_activation() {
-        h.popup_blocked(&target);
+        h.popup_blocked(target);
         crate::dom::window::console_message(
             vm,
             "warn",
@@ -2709,7 +2726,6 @@ pub fn open_window(vm: &mut Vm, url: &str) -> bool {
         );
         return false;
     }
-    h.navigate(NavigationRequest::Open { url: target });
     true
 }
 

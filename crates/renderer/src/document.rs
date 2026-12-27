@@ -1107,32 +1107,62 @@ impl Document {
         .unwrap_or(Ok(None))
     }
 
-    /// Whether a form of a document without scripts may be submitted to
-    /// `url` (`form-action`, `sandbox`): the URL to use, and what its
-    /// redirects are checked against.
-    #[allow(clippy::type_complexity)]
+    /// The submission `plan` of `form` in a document without scripts, if
+    /// its policies allow it (`form-action`, `sandbox`): the URL, the
+    /// request and whether it is for a new tab.
     pub(crate) fn static_submission(
         &mut self,
-        url: &str,
-    ) -> Option<(String, Option<Box<csp::Guard>>)> {
-        let sandboxed = self.static_policies.sandbox().iter().any(|flags| {
-            !flags
+        form: NodeId,
+        plan: rustomium_forms::submit::Submission,
+    ) -> Option<(String, (crate::protocol::Submission, bool))> {
+        let sandbox = self.static_policies.sandbox();
+        let lacks = |flag: &str| {
+            sandbox.iter().any(|flags| {
+                !flags
+                    .split_ascii_whitespace()
+                    .any(|f| f.eq_ignore_ascii_case(flag))
+            })
+        };
+        let new_tab = plan.target.trim().eq_ignore_ascii_case("_blank");
+        if lacks("allow-forms") || (new_tab && lacks("allow-popups")) {
+            return None;
+        }
+        let opaque = lacks("allow-same-origin");
+        let (document, nameless) = {
+            let (dom, document) = self.dom()?;
+            let rel = dom.get_attribute(form, "rel").unwrap_or("");
+            let nameless = rel
                 .split_ascii_whitespace()
-                .any(|f| f.eq_ignore_ascii_case("allow-forms"))
-        });
-        let document = self.dom().map(|(_, d)| d)?;
-        let mut target = Url::parse(url).ok()?;
+                .any(|r| r.eq_ignore_ascii_case("noreferrer"));
+            (document, nameless)
+        };
+        let mut target = Url::parse(&plan.url).ok()?;
         // (No scripts here.)
         if target.scheme() == "javascript" {
             return None;
         }
-        if sandboxed || !matches!(self.tree, Tree::Static(_)) {
-            return (!sandboxed).then(|| (url.to_owned(), None));
-        }
         let guard = self
             .check_policy(document, None, Effective::FormAction, "", &mut target)
             .ok()?;
-        Some((target.href(), guard))
+        let origin = match self.url.origin().ascii_serialization() {
+            _ if opaque => "null".to_owned(),
+            origin => origin,
+        };
+        let web = matches!(self.url.scheme(), "http" | "https");
+        let submission = crate::protocol::Submission {
+            post: plan.body.map(|body| crate::protocol::PostBody {
+                body,
+                content_type: plan.content_type.unwrap_or_default(),
+            }),
+            referrer: (web && !opaque && !nameless).then(|| self.url.href()),
+            origin,
+            nameless,
+            // (Only the user submits here.)
+            user: true,
+            hops: 0,
+            guard,
+        };
+        Some((target.href(), (submission, new_tab)))
     }
 
     /// Whether `doc` has a Content Security Policy.
@@ -1568,11 +1598,12 @@ impl Document {
     /// The request for a frame document: a navigation request (only
     /// documents may load `file:` URLs, and only from `file:` pages).
     ///
-    /// `csp` is what the frame's own document says about its redirects.
+    /// `options` is what the documents around the frame, and the form that
+    /// is submitted there, say about it.
     pub(crate) fn frame_request(
         &self,
         url: &Url,
-        csp: Option<Box<csp::Guard>>,
+        options: &mut rustomium_script::FrameOptions,
     ) -> Option<FetchRequest> {
         match url.scheme() {
             "http" | "https" | "data" => {}
@@ -1600,7 +1631,23 @@ impl Document {
         }
         request.initiator = Initiator::document(&self.url.href(), false);
         request.purpose = Some(Purpose::Iframe);
-        Some(request.with_csp(csp))
+        request.csp = options.csp.take();
+        if let Some(s) = &options.submission {
+            request.referrer = None;
+            request.initiator = crate::protocol::initiator_of(s);
+            request.form_csp.clone_from(&s.guard);
+        }
+        Some(request)
+    }
+
+    /// The form submission to a frame was redirected to another site.
+    pub(crate) fn frame_redirected(&mut self, id: FetchId, url: &str, keeps_body: bool) {
+        if !self.frame_fetches.remove(&id) {
+            return;
+        }
+        crate::stats::script(|| self.with_page(|p| p.frame_redirected(id, url, keeps_body)));
+        self.after_script();
+        self.dirty = true;
     }
 
     /// A `fetch()` / XHR response arrived.

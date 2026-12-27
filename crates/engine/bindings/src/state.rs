@@ -84,6 +84,14 @@ pub struct Sandbox {
     pub scripts: bool,
     /// `allow-same-origin` (otherwise the document gets an opaque origin).
     pub same_origin: bool,
+    /// `allow-forms`.
+    pub forms: bool,
+    /// `allow-popups`.
+    pub popups: bool,
+    /// `allow-top-navigation`.
+    pub top_navigation: bool,
+    /// `allow-top-navigation-by-user-activation`.
+    pub top_navigation_by_user: bool,
 }
 
 impl Sandbox {
@@ -100,7 +108,35 @@ impl Sandbox {
             active: true,
             scripts: has("allow-scripts"),
             same_origin: has("allow-same-origin"),
+            forms: has("allow-forms"),
+            popups: has("allow-popups"),
+            top_navigation: has("allow-top-navigation"),
+            top_navigation_by_user: has("allow-top-navigation-by-user-activation"),
         }
+    }
+
+    /// What both allow.
+    pub fn and(self, other: Sandbox) -> Sandbox {
+        if !self.active {
+            return other;
+        }
+        if !other.active {
+            return self;
+        }
+        Sandbox {
+            active: true,
+            scripts: self.scripts && other.scripts,
+            same_origin: self.same_origin && other.same_origin,
+            forms: self.forms && other.forms,
+            popups: self.popups && other.popups,
+            top_navigation: self.top_navigation && other.top_navigation,
+            top_navigation_by_user: self.top_navigation_by_user && other.top_navigation_by_user,
+        }
+    }
+
+    /// Whether forms may be submitted.
+    pub fn allows_forms(self) -> bool {
+        !self.active || self.forms
     }
 
     /// Whether scripts may run.
@@ -250,6 +286,12 @@ pub struct LoopState {
     pub frame_attributes: bool,
     /// What the navigation of a frame that is starting is.
     pub frame_navigation: crate::loadtiming::NavigationType,
+    /// What its request says, if it is a form submission.
+    pub frame_submission: Option<std::rc::Rc<crate::submission::Submission>>,
+    /// Form submissions whose task did not run yet.
+    pub planned: Vec<crate::submission::Planned>,
+    /// The number of the last one.
+    pub next_planned: u64,
     /// The next `fetch()` is `sendBeacon`'s.
     pub beacon_next: bool,
     /// The navigations that made documents whose window does not show them

@@ -453,7 +453,7 @@ pub fn submit_form(
     submitter: Option<NodeId>,
     from_submit: bool,
 ) -> JsResult<()> {
-    if !dom_r(vm, |d| d.is_connected(form)) {
+    if !dom_r(vm, |d| d.is_connected(form)) || !crate::submission::forms_allowed(vm, form) {
         return Ok(());
     }
     if !from_submit {
@@ -510,7 +510,7 @@ pub fn submit_form(
     let Some(plan) = plan else {
         return Ok(());
     };
-    navigate_to(vm, form, submitter.unwrap_or(form), plan);
+    crate::submission::plan(vm, form, submitter.unwrap_or(form), plan);
     Ok(())
 }
 
@@ -579,103 +579,6 @@ fn read_entries(vm: &mut Vm, list: ObjRef) -> JsResult<Vec<submit::Entry>> {
         entries.push(entry);
     }
     Ok(entries)
-}
-
-/// The frame a form submission navigates (its `target` names a frame, or
-/// the form is in a frame's document and targets `_self`), if any.
-pub(crate) fn target_frame(vm: &Vm, form: NodeId, target: &str) -> Option<NodeId> {
-    let env = crate::state::env(vm);
-    let t = target.trim();
-    match t.to_ascii_lowercase().as_str() {
-        "_blank" | "_top" => None,
-        "" | "_self" => {
-            let doc = env.dom.borrow().node_document(form);
-            crate::frames::window_for_document(&env, doc)?.frame
-        }
-        "_parent" => {
-            let doc = env.dom.borrow().node_document(form);
-            let w = crate::frames::window_for_document(&env, doc)?;
-            crate::frames::window_for_global(&env, w.parent?)?.frame
-        }
-        _ => {
-            let top = env.windows.borrow().first()?.global;
-            crate::frames::find_named_frame(&env, top, t)
-        }
-    }
-}
-
-/// `source`: the submitter, or the form (the `navigate` event's
-/// `sourceElement`).
-fn navigate_to(vm: &mut Vm, form: NodeId, source: NodeId, mut plan: submit::Submission) {
-    if plan.method != submit::Method::Dialog && crate::csp::form(vm, form, &mut plan.url) {
-        return;
-    }
-    if plan.method != submit::Method::Dialog
-        && let Some(frame) = target_frame(vm, form, &plan.target)
-    {
-        if plan.method == submit::Method::Post {
-            // Frame loads carry no request body yet: the frame shows an
-            // empty document at the action URL instead of sending a GET.
-            crate::dom::window::console_message(
-                vm,
-                "warn",
-                "POST form submissions into frames are not supported yet",
-            );
-            crate::frames::show_error_document(vm, frame, &plan.url);
-        } else {
-            let p = crate::navigation::NavParams {
-                source: "form",
-                source_element: Some(source),
-                ..Default::default()
-            };
-            crate::frames::navigate_frame_with(vm, frame, &plan.url, &p);
-        }
-        return;
-    }
-    let blank = plan.target.eq_ignore_ascii_case("_blank");
-    match (plan.method, plan.body) {
-        (submit::Method::Post, Some(body)) => {
-            let p = crate::navigation::NavParams {
-                source: "form",
-                source_element: Some(source),
-                post: true,
-                ..Default::default()
-            };
-            let realm = crate::state::env(vm)
-                .windows
-                .borrow()
-                .first()
-                .map(|w| w.realm);
-            if let Some(realm) = realm
-                && !crate::navigation::nav_hook(vm, realm, &plan.url, &p)
-            {
-                return;
-            }
-            if let Some(h) = crate::view::host_of(vm) {
-                if let Some(csp) = crate::csp::form_guard(vm, form) {
-                    let url = plan.url.clone();
-                    h.navigate(crate::view::NavigationRequest::Guard { url, csp });
-                }
-                h.navigate(crate::view::NavigationRequest::Post {
-                    url: plan.url,
-                    body,
-                    content_type: plan.content_type.unwrap_or_default(),
-                });
-            }
-        }
-        _ if blank => {
-            crate::view::open_window(vm, &plan.url);
-        }
-        _ => {
-            let p = crate::navigation::NavParams {
-                source: "form",
-                source_element: Some(source),
-                csp: crate::csp::form_guard(vm, form),
-                ..Default::default()
-            };
-            crate::view::navigate_with(vm, &plan.url, &p);
-        }
-    }
 }
 
 /// The reset algorithm of a form: fires `reset` and, unless canceled,
@@ -2126,7 +2029,7 @@ pub mod activation {
                     };
                     if blank {
                         crate::view::open_window(vm, &url);
-                    } else if let Some(frame) = target_frame(vm, el, &target) {
+                    } else if let Some(frame) = crate::submission::target_frame(vm, el, &target) {
                         crate::frames::navigate_frame_with(vm, frame, &url, &p);
                     } else {
                         crate::view::navigate_with(vm, &url, &p);

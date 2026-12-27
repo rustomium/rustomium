@@ -243,13 +243,13 @@ fn drive(tab: &mut Tab, mut done: impl FnMut(&str, &Tab) -> bool) -> String {
     while Instant::now() < deadline {
         for update in tab.poll() {
             match update {
-                TabUpdate::Navigate(url, replace) => {
+                TabUpdate::Navigate(url, replace, request) => {
                     let action = if replace {
                         NavAction::Replace
                     } else {
                         NavAction::Push
                     };
-                    tab.navigate(&url, action, 0.0);
+                    tab.navigate_as(&url, action, 0.0, request);
                 }
                 TabUpdate::HistoryGo(delta) => tab.go(delta, 0.0),
                 _ => {}

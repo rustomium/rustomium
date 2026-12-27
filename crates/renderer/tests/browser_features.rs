@@ -440,9 +440,9 @@ fn sign_in_forms_are_reported_captured_and_filled() {
         |m| matches!(m, FromRenderer::Title(t) if t == "p:saved-pwX"),
     );
     click(&r, 50.0, 155.0, ClickModifiers::default());
-    let msgs = wait_for(&r, |m| matches!(m, FromRenderer::Navigate { .. }));
+    let msgs = wait_for(&r, |m| matches!(m, FromRenderer::Submit { .. }));
     let next = msgs.iter().find_map(|m| match m {
-        FromRenderer::Navigate { url, .. } => Some(url.clone()),
+        FromRenderer::Submit { url, .. } => Some(url.clone()),
         _ => None,
     });
     let next = next.expect("form navigation");

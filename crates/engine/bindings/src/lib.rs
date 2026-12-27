@@ -76,6 +76,7 @@ pub mod speech;
 pub mod state;
 pub mod storage;
 pub mod streams;
+pub mod submission;
 pub mod text_tracks;
 pub mod timeline;
 pub mod trusted_types;

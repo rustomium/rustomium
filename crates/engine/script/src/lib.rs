@@ -253,6 +253,8 @@ pub struct FrameOptions {
     /// The origins of the documents the frame is in, its own first. The
     /// page checks `frame-ancestors` of a [`FrameDocument`] itself.
     pub ancestors: Vec<String>,
+    /// What the request says, if a form is submitted to the frame.
+    pub submission: Option<Rc<rustomium_bindings::submission::Submission>>,
 }
 
 /// Services provided by the embedder.
@@ -1146,6 +1148,13 @@ impl Page {
     /// (see [`FrameDocument`]), or `None` if it failed.
     pub fn frame_complete(&mut self, id: FetchId, result: Option<FrameDocument>) {
         self.guard(|vm, s| loader::frame_complete(vm, s, id, result));
+    }
+
+    /// The form submission to a frame requested with
+    /// [`Host::fetch_frame_with`] was redirected to `url`, of another site:
+    /// it goes on there, with its body if `keeps_body`.
+    pub fn frame_redirected(&mut self, id: FetchId, url: &str, keeps_body: bool) {
+        self.guard(|vm, s| loader::frame_redirected(vm, s, id, url, keeps_body));
     }
 
     /// The host's clock (ms) starts: it was `now` at `at`. What was read

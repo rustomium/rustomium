@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::protocol::{
-    FromRenderer, LoadState, NavigationId, PageReply, PageRequest, ToRenderer, Viewport,
+    FromRenderer, LoadState, NavigationId, PageReply, PageRequest, PostBody, ToRenderer, Viewport,
 };
 use crate::{Frame, RendererHandle};
 
@@ -45,7 +45,7 @@ fn follow(
     renderer: &RendererHandle,
     start: &str,
     url: &str,
-    post: Option<(Vec<u8>, String)>,
+    post: Option<PostBody>,
     outcome: &mut LoadOutcome,
 ) -> bool {
     let site = |u: &str| {
@@ -60,7 +60,7 @@ fn follow(
     }
     let id = NavigationId(outcome.navigation.map_or(1, |n| n.0) + 1);
     let msg = match post {
-        Some((body, content_type)) => ToRenderer::NavigatePost {
+        Some(PostBody { body, content_type }) => ToRenderer::NavigatePost {
             id,
             url: url.to_owned(),
             body,
@@ -227,14 +227,15 @@ pub fn load_blocking_with(
                 let from = from.to_owned();
                 follow(renderer, &from, &to, None, &mut out);
             }
-            FromRenderer::NavigatePost {
+            FromRenderer::Submit {
                 url: to,
-                body,
-                content_type,
+                submission,
+                new_tab: false,
+                ..
             } => {
                 let from = if out.url.is_empty() { url } else { &out.url };
                 let from = from.to_owned();
-                follow(renderer, &from, &to, Some((body, content_type)), &mut out);
+                follow(renderer, &from, &to, submission.post, &mut out);
             }
             FromRenderer::Reload => {
                 let from = if out.url.is_empty() { url } else { &out.url };
@@ -327,13 +328,14 @@ pub fn settle_after_load_with(
                     quiet_until = Instant::now() + quiet;
                 }
             }
-            Ok(Some(FromRenderer::NavigatePost {
+            Ok(Some(FromRenderer::Submit {
                 url,
-                body,
-                content_type,
+                submission,
+                new_tab: false,
+                ..
             })) => {
                 let from = outcome.url.clone();
-                if follow(renderer, &from, &url, Some((body, content_type)), outcome) {
+                if follow(renderer, &from, &url, submission.post, outcome) {
                     quiet_until = Instant::now() + quiet;
                 }
             }

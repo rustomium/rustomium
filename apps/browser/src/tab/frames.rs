@@ -12,13 +12,15 @@ use std::time::Duration;
 use rustomium_base::load_timing::unix_us;
 use rustomium_gfx::{Point, Rect};
 use rustomium_net::{Initiator, SiteLock};
-use rustomium_renderer::protocol::{CrossMessage, FrameContext, PageReply, ReplicatedFrame};
+use rustomium_renderer::protocol::{
+    CrossMessage, FrameContext, PageReply, ReplicatedFrame, Submission,
+};
 use rustomium_renderer::{
     ClickModifiers, Disposition, Frame, FromRenderer, LoadState, MouseButton, NavigationId,
     RendererHandle, ToRenderer, Viewport,
 };
 
-use super::{Tab, TabUpdate, allowed_page_navigation, retire};
+use super::{Request, Tab, TabUpdate, allowed_page_navigation, retire};
 use crate::frame_tree::{self, Composer, FrameContent, FrameNode, MAX_FRAME_DEPTH, Placement};
 use crate::window::secure_origin;
 
@@ -74,6 +76,9 @@ pub(crate) struct ChildFrame {
     /// What the embedding page's policies say about its navigations.
     csp: Option<Box<rustomium_csp::Guard>>,
     next_nav: u64,
+    /// What its last navigation was asked for with, if not by the page it
+    /// is in for its `src`.
+    request: Option<Request>,
     /// Its newest picture.
     last: Option<Arc<Frame>>,
     /// Its document's scroll offset (it scrolls itself and reports it).
@@ -109,6 +114,15 @@ impl ChildFrame {
     pub(super) fn end(mut self) {
         self.stop();
     }
+}
+
+/// Has `r` load `url` for `request`.
+fn load(r: &RendererHandle, id: NavigationId, url: &str, request: Option<&Request>) {
+    let post = request.and_then(|q| q.announce(r, id, url));
+    r.send(post.unwrap_or_else(|| ToRenderer::Navigate {
+        id,
+        url: url.to_owned(),
+    }));
 }
 
 /// The ASCII origin of `url` (`null` if opaque).
@@ -385,6 +399,7 @@ impl Tab {
         allow: Option<String>,
         mut ancestors: Vec<String>,
         csp: Option<Box<rustomium_csp::Guard>>,
+        submission: Option<Box<Submission>>,
     ) -> Result<(), String> {
         if tracing() {
             eprintln!(
@@ -430,7 +445,7 @@ impl Tab {
                 "rustomium: tab {}: frame {url} stays in its embedder's process (process limit)",
                 self.id
             );
-            self.send_to(sender, ToRenderer::RemoteFrameRefused { frame });
+            self.send_to(sender, ToRenderer::RemoteFrameRefused { frame, submission });
             return Ok(());
         }
         // A renderer cannot hide the tab's page from the frame.
@@ -455,6 +470,7 @@ impl Tab {
             ancestors,
             csp,
             next_nav: 1,
+            request: None,
             last: None,
             scroll: (0.0, 0.0),
             size_sent: None,
@@ -465,10 +481,11 @@ impl Tab {
             activated_at: None,
             ever_activated: false,
         });
-        if !self.start_frame(frame, lock, &url, None) {
+        let request = (submission.clone()).map(|s| self.submitted_by(sender, *s));
+        if !self.start_frame(frame, lock, &url, request) {
             // No process: the embedder keeps the frame after all.
             self.frames.retain(|f| f.node.window != frame);
-            self.send_to(sender, ToRenderer::RemoteFrameRefused { frame });
+            self.send_to(sender, ToRenderer::RemoteFrameRefused { frame, submission });
         }
         self.send_tree();
         Ok(())
@@ -476,13 +493,13 @@ impl Tab {
 
     /// Starts (or restarts) the process of frame `window` for `lock` and
     /// navigates it to `url`. Returns whether a process runs.
-    /// `by`: who started that, if not the page the frame is in.
+    /// `request`: what for, if not for the page the frame is in.
     fn start_frame(
         &mut self,
         window: u64,
         lock: SiteLock,
         url: &str,
-        by: Option<Initiator>,
+        request: Option<Request>,
     ) -> bool {
         let started = unix_us();
         let top_lock = self
@@ -579,14 +596,9 @@ impl Tab {
         r.send(ToRenderer::Permissions(Vec::new()));
         let id = NavigationId(f.next_nav);
         f.next_nav += 1;
-        if let Some(by) = by {
-            r.send(ToRenderer::NavigationInitiator(by));
-        }
         r.send(ToRenderer::NavigationStart(started));
-        r.send(ToRenderer::Navigate {
-            id,
-            url: url.to_owned(),
-        });
+        load(&r, id, url, request.as_ref());
+        f.request = request;
         f.renderer = Some(r);
         true
     }
@@ -699,8 +711,8 @@ impl Tab {
     /// Navigates frame `window` to `url` (its embedder changed its `src`,
     /// or the frame navigated itself): in its process if the site stays,
     /// back in its embedder for the embedder's site, else in a new process.
-    /// `by`: who started that, if not the page the frame is in.
-    fn navigate_frame(&mut self, window: u64, url: &str, by: Option<Initiator>) {
+    /// `request`: what for, if not for the page the frame is in.
+    fn navigate_frame(&mut self, window: u64, url: &str, request: Option<Request>) {
         if tracing() {
             eprintln!("rustomium oopif: frame {window:#x} navigates to {url}");
         }
@@ -718,6 +730,7 @@ impl Tab {
                     ToRenderer::FrameNavigateLocal {
                         frame: window,
                         url: url.to_owned(),
+                        submission: request.map(|r| r.into_submission(url)),
                     },
                 );
                 self.retire_frames(window, false);
@@ -743,6 +756,7 @@ impl Tab {
                 ToRenderer::FrameNavigateLocal {
                     frame: window,
                     url: url.to_owned(),
+                    submission: request.map(|r| r.into_submission(url)),
                 },
             );
             self.retire_frames(window, false);
@@ -756,15 +770,10 @@ impl Tab {
                 f.next_nav += 1;
                 f.url = url.to_owned();
                 if let Some(r) = &f.renderer {
-                    if let Some(by) = by {
-                        r.send(ToRenderer::NavigationInitiator(by));
-                    }
                     r.send(ToRenderer::NavigationStart(unix_us()));
-                    r.send(ToRenderer::Navigate {
-                        id,
-                        url: url.to_owned(),
-                    });
+                    load(r, id, url, request.as_ref());
                 }
+                f.request = request;
             }
             return;
         }
@@ -789,12 +798,33 @@ impl Tab {
             FRAME_PROCESSES.fetch_sub(1, Ordering::Relaxed);
             retire(r);
         }
-        if !self.start_frame(window, lock, url, by)
+        if !self.start_frame(window, lock, url, request)
             && let Some(f) = self.frame_mut(window)
         {
             f.crashed = true;
         }
         self.send_tree();
+    }
+
+    /// The navigation of frame `window` was redirected to another site.
+    fn frame_redirected(&mut self, window: u64, url: &str, keeps_body: bool) {
+        let Some(f) = self.frames.iter().find(|f| f.node.window == window) else {
+            return;
+        };
+        // (Without a request the page the frame is in started it.)
+        let embedder = f.ancestors.first().map_or("null", String::as_str);
+        let request = f.request.clone().unwrap_or_else(|| {
+            Request::by(Initiator {
+                origin: Some(embedder.to_owned()),
+                referrer: (embedder != "null").then(|| format!("{embedder}/")),
+                user: false,
+                ..Initiator::default()
+            })
+        });
+        match request.redirected(keeps_body) {
+            Some(request) => self.navigate_frame(window, url, Some(request)),
+            None => eprintln!("rustomium: tab {}: too many redirects ({url})", self.id),
+        }
     }
 
     /// A window message between renderers. `Err`: the sender lied.
@@ -858,13 +888,29 @@ impl Tab {
         Ok(())
     }
 
+    /// The request of a form that renderer `sender` says was submitted.
+    fn submitted_by(&self, sender: u64, form: Submission) -> Request {
+        let user = if self.main_id() == Some(sender) {
+            self.user_activation()
+        } else {
+            let mut frames = self.frames.iter();
+            let f = frames.find(|f| f.renderer_id() == Some(sender));
+            f.and_then(|f| f.activated_at)
+                .is_some_and(|t| t.elapsed() < super::USER_ACTIVATION)
+        };
+        let lock = self
+            .renderer_by_id(sender)
+            .and_then(RendererHandle::site_lock);
+        Request::of(form, lock, user)
+    }
+
     /// Frame `window` as the one who starts a navigation.
-    fn frame_starts(&self, window: u64) -> Option<Initiator> {
+    fn frame_starts(&self, window: u64) -> Option<Request> {
         let f = self.frames.iter().find(|f| f.node.window == window)?;
         let user = f
             .activated_at
             .is_some_and(|t| t.elapsed() < super::USER_ACTIVATION);
-        Some(Initiator::document(&f.url, user))
+        Some(Request::by(Initiator::document(&f.url, user)))
     }
 
     /// `NavigateWindow` from renderer `sender`. `Err`: it lied.
@@ -874,6 +920,7 @@ impl Tab {
         target: u64,
         url: String,
         replace: bool,
+        submission: Option<Box<Submission>>,
         out: &mut Vec<TabUpdate>,
     ) -> Result<(), String> {
         let nodes = self.nodes();
@@ -885,6 +932,7 @@ impl Tab {
             // Not an error: a script may name any window it can reach.
             return Ok(());
         }
+        let request = submission.map(|s| self.submitted_by(sender, *s));
         if target == top {
             // A frame busting out: only with user activation (or the
             // sandbox's `allow-top-navigation`), as in Chrome (D-26/Q4).
@@ -912,12 +960,12 @@ impl Tab {
                 let by = frame
                     .map(|f| f.node.window)
                     .and_then(|w| self.frame_starts(w));
-                self.set_started_by(&url, by);
-                out.push(TabUpdate::Navigate(url, replace));
+                let by = request.or(by).map(Box::new);
+                out.push(TabUpdate::Navigate(url, replace, by));
             }
             return Ok(());
         }
-        self.navigate_frame(target, &url, None);
+        self.navigate_frame(target, &url, request);
         Ok(())
     }
 
@@ -939,14 +987,16 @@ impl Tab {
                 allow,
                 ancestors,
                 csp,
+                submission,
             } => self.create_frame(
-                sender, frame, parent, url, name, sandbox, allow, ancestors, csp,
+                sender, frame, parent, url, name, sandbox, allow, ancestors, csp, submission,
             )?,
             FromRenderer::NavigateWindow {
                 target,
                 url,
                 replace,
-            } => self.navigate_window(sender, target, url, replace, out)?,
+                submission,
+            } => self.navigate_window(sender, target, url, replace, submission, out)?,
             FromRenderer::RemoteFrameDetached { frame } => {
                 let owner = self
                     .frames
@@ -1101,8 +1151,7 @@ impl Tab {
                     f.node.origin = origin_of(&url);
                     if moved {
                         // (A redirect to another site.)
-                        let by = Initiator::document("", false);
-                        self.navigate_frame(window, &url, Some(by));
+                        self.frame_redirected(window, &url, false);
                         return;
                     }
                 }
@@ -1163,9 +1212,34 @@ impl Tab {
                 out.push(TabUpdate::TakesKeys(b));
             }
             // The frame navigates itself.
-            FromRenderer::Navigate { url, .. } | FromRenderer::NavigatePost { url, .. } => {
+            FromRenderer::Navigate { url, .. } => {
                 let by = self.frame_starts(window);
                 self.navigate_frame(window, &url, by);
+            }
+            FromRenderer::Submit {
+                url,
+                replace,
+                new_tab,
+                submission,
+            } => {
+                let request = self.submitted_by(sender, *submission);
+                if !new_tab {
+                    self.navigate_frame(window, &url, Some(request));
+                } else if allowed_page_navigation(&self.url, &url) {
+                    let request = Some(Box::new(request));
+                    out.push(super::submitted(url, replace, new_tab, request));
+                }
+            }
+            FromRenderer::RedirectedAway {
+                id,
+                url,
+                keeps_body,
+            } => {
+                let f = self.frames.iter().find(|f| f.node.window == window);
+                // (Not if it is on its way elsewhere by now.)
+                if f.is_some_and(|f| id.0 + 1 == f.next_nav) {
+                    self.frame_redirected(window, &url, keeps_body);
+                }
             }
             FromRenderer::OpenUrl { url, disposition } => match disposition {
                 Disposition::CurrentTab => {
@@ -1174,9 +1248,8 @@ impl Tab {
                 }
                 _ => {
                     if allowed_page_navigation(&self.url, &url) {
-                        let by = self.frame_starts(window);
-                        self.set_started_by(&url, by);
-                        out.push(TabUpdate::Open(url, disposition));
+                        let by = self.frame_starts(window).map(Box::new);
+                        out.push(TabUpdate::Open(url, disposition, by));
                     }
                 }
             },

@@ -21,14 +21,19 @@ mod frames;
 mod kept;
 mod leaving;
 mod printing;
+mod request;
+
 pub(crate) use frames::tracing as oopif_tracing;
 pub(crate) use printing::{PrintPage, Printed};
+pub(crate) use request::Request;
 #[cfg(test)]
 mod lifecycle_tests;
 #[cfg(test)]
 mod metadata_tests;
 #[cfg(test)]
 mod oopif_tests;
+#[cfg(test)]
+mod submission_tests;
 
 /// What a navigation does to the session history when it commits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -103,10 +108,10 @@ pub(crate) enum TabUpdate {
     /// which scrolling keys scroll.
     FocusScroller(Option<u64>),
     /// The page asked to open a URL.
-    Open(String, Disposition),
+    Open(String, Disposition, Option<Box<Request>>),
     /// The page navigated itself (`location`): URL and whether the
     /// current entry is replaced.
-    Navigate(String, bool),
+    Navigate(String, bool, Option<Box<Request>>),
     /// The page asked for a reload.
     Reload,
     /// The page asked to traverse the history by this delta.
@@ -273,17 +278,9 @@ pub(crate) struct Tab {
     cleared: u64,
     /// The scroll offset last reported to the renderer.
     last_scroll: (f32, f32),
-    /// The body of a form submission for the next navigation (POST).
-    /// Reloading or going back to the result re-requests it with GET.
-    post: Option<(Vec<u8>, String)>,
-    /// What the redirects of the next navigation are checked against, if
-    /// it is to this URL (a page's policy on its form submissions).
-    navigation_guard: Option<(String, Box<rustomium_csp::Guard>)>,
-    /// Who starts the navigation to this URL that comes next, if not the
-    /// user.
-    started_by: Option<(String, Initiator)>,
-    /// Who started the last navigation.
-    initiator: Initiator,
+    /// What the last navigation was asked for with. (Reloading or going
+    /// back to the result of a form re-requests it with GET.)
+    request: Request,
     /// Renderer swaps after cross-site redirects in the current navigation
     /// (bounded, so sites redirecting to each other cannot loop forever).
     redirect_swaps: u8,
@@ -382,6 +379,20 @@ pub(crate) fn same_origin(a: &str, b: &str) -> bool {
 /// The settings page.
 const SETTINGS_URL: &str = "rustomium://settings/";
 
+/// What the window does about a form that is submitted to `url`.
+fn submitted(
+    url: String,
+    replace: bool,
+    new_tab: bool,
+    request: Option<Box<Request>>,
+) -> TabUpdate {
+    if new_tab {
+        TabUpdate::Open(url, Disposition::NewForegroundTab, request)
+    } else {
+        TabUpdate::Navigate(url, replace, request)
+    }
+}
+
 fn allowed_page_navigation(from: &str, to: &str) -> bool {
     let scheme = |u: &str| u.split(':').next().unwrap_or("").to_ascii_lowercase();
     match scheme(to).as_str() {
@@ -431,10 +442,7 @@ impl Tab {
             restored: false,
             cleared: CLEARED.load(Ordering::Relaxed),
             last_scroll: (0.0, 0.0),
-            post: None,
-            navigation_guard: None,
-            started_by: None,
-            initiator: Initiator::default(),
+            request: Request::default(),
             redirect_swaps: 0,
             nav_started: 0,
             redirect_start: None,
@@ -645,6 +653,19 @@ impl Tab {
     /// Starts a navigation. `scroll_y` is the current scroll offset, saved
     /// in the entry being left.
     pub(crate) fn navigate(&mut self, url: &str, action: NavAction, scroll_y: f32) {
+        self.navigate_as(url, action, scroll_y, None);
+    }
+
+    /// [`Tab::navigate`] with what a page asked for it with (`None`: the
+    /// user navigates, or for a reload or another entry of the history,
+    /// whoever did before).
+    pub(crate) fn navigate_as(
+        &mut self,
+        url: &str,
+        action: NavAction,
+        scroll_y: f32,
+        request: Option<Box<Request>>,
+    ) {
         // A developer tools tab shows nothing else.
         if self.frontend && !rustomium_features::devtools::is_devtools_url(url) {
             return;
@@ -653,7 +674,7 @@ impl Tab {
         // settings); their actions run here and show the updated page.
         let internal = crate::profile::internal_page(url, self.partition);
         if let Some(crate::profile::Internal::Redirect(to)) = internal {
-            self.navigate(&to, action, scroll_y);
+            self.navigate_as(&to, action, scroll_y, request);
             return;
         }
         if let Some(crate::profile::Internal::Update(updates)) = internal {
@@ -669,9 +690,9 @@ impl Tab {
             }
             return;
         }
-        if self.ask_before_navigation(url, action, scroll_y) {
+        let Some(request) = self.ask_before_navigation(url, action, scroll_y, request) else {
             return;
-        }
+        };
         self.redirect_swaps = 0;
         let started = self.redirect_start.take().unwrap_or_else(unix_us);
         self.nav_started = started;
@@ -688,24 +709,18 @@ impl Tab {
         };
         self.pending = Some((id, action, url.to_owned()));
         self.loading = true;
-        let msg = match (internal, self.post.take()) {
-            (Some(crate::profile::Internal::Html(html)), _) => ToRenderer::NavigateHtml {
+        let msg = match internal {
+            Some(crate::profile::Internal::Html(html)) => ToRenderer::NavigateHtml {
                 id,
                 url: url.to_owned(),
                 html,
             },
-            (_, Some((body, content_type))) => ToRenderer::NavigatePost {
-                id,
-                url: url.to_owned(),
-                body,
-                content_type,
-            },
-            (_, None) if action == NavAction::Reload => ToRenderer::Reload {
+            _ if action == NavAction::Reload => ToRenderer::Reload {
                 id,
                 url: url.to_owned(),
                 bypass_cache: std::mem::take(&mut self.bypass_reload),
             },
-            (_, None) => ToRenderer::Navigate {
+            _ => ToRenderer::Navigate {
                 id,
                 url: url.to_owned(),
             },
@@ -722,45 +737,25 @@ impl Tab {
             NavAction::Reload => self.history.current(),
             NavAction::Push | NavAction::Replace => None,
         };
-        let again = again.map(|e| e.initiator.clone());
-        self.initiator = (self.take_started_by(url)).or(again).unwrap_or_default();
-        let initiator = self.initiator.clone();
+        let again = again.map(|e| Request::by(e.initiator.clone()));
+        let request = request.map(|r| *r).or(again).unwrap_or_default();
+        self.request = request.clone();
         let history = self.history.for_navigation(url, step);
-        let guard = self.navigation_guard.take().filter(|(u, _)| *u == url);
         if let Some(r) = self.renderer_for(url, step) {
             r.send(ToRenderer::SessionHistory(history));
-            r.send(ToRenderer::NavigationInitiator(initiator));
             r.send(ToRenderer::NavigationStart(started));
-            if let Some((url, csp)) = guard {
-                r.send(ToRenderer::NavigationGuard { url, csp });
-            }
-            r.send(msg);
+            let post = request.announce(r, id, url);
+            r.send(post.unwrap_or(msg));
         }
     }
 
-    /// The document at `from` starts a navigation to `url`, in this tab or
-    /// (see [`Tab::take_started_by`]) in another. The browser's own pages
-    /// are its interface: there it is the user.
-    fn page_starts(&mut self, from: &str, url: &str, user: bool) {
-        self.started_by = (!from.starts_with("rustomium:"))
-            .then(|| (url.to_owned(), Initiator::document(from, user)));
-    }
-
-    /// The tab's page starts a navigation to `url`.
-    fn main_page_starts(&mut self, url: &str) {
-        let from = self.url.clone();
-        self.page_starts(&from, url, self.user_activation());
-    }
-
-    /// Who starts the navigation to `url` that comes next, if a page.
-    pub(crate) fn take_started_by(&mut self, url: &str) -> Option<Initiator> {
-        let (to, by) = self.started_by.take()?;
-        (to == url).then_some(by)
-    }
-
-    /// The next navigation, to `url`, is started `by` a page of another tab.
-    pub(crate) fn set_started_by(&mut self, url: &str, by: Option<Initiator>) {
-        self.started_by = by.map(|by| (url.to_owned(), by));
+    /// The tab's page starts a navigation. The browser's own pages are its
+    /// interface: there it is the user.
+    fn main_page_starts(&self) -> Option<Box<Request>> {
+        (!self.url.starts_with("rustomium:")).then(|| {
+            let by = Initiator::document(&self.url, self.user_activation());
+            Box::new(Request::by(by))
+        })
     }
 
     /// Has the renderer forget the documents it keeps for Back and Forward
@@ -1298,13 +1293,14 @@ impl Tab {
                     self.pending = None;
                     let scroll = self.last_scroll.1;
                     let swaps = self.redirect_swaps + 1;
-                    self.started_by = Some((url.clone(), self.initiator.clone().redirected()));
+                    let request = self.request.redirected(false).map(Box::new);
                     self.redirect_start = Some(self.nav_started);
-                    self.navigate(&url, action, scroll);
+                    self.navigate_as(&url, action, scroll, request);
                     self.redirect_swaps = swaps;
                     return;
                 }
                 self.traversing = None;
+                self.request.answered();
                 if !same_doc && keeps {
                     // (While the history is still at the page left.)
                     if let Some(id) = self.renderer.as_ref().map(RendererHandle::id) {
@@ -1338,7 +1334,7 @@ impl Tab {
                 });
                 if !same_doc {
                     if let Some(e) = self.history.current_mut() {
-                        e.initiator = self.initiator.clone();
+                        e.initiator = self.request.by.clone();
                     }
                     self.forget_parked_sites();
                     if std::mem::take(&mut self.leaving.may_ask) {
@@ -1476,29 +1472,53 @@ impl Tab {
             FromRenderer::FocusScroller(id) => out.push(TabUpdate::FocusScroller(id)),
             FromRenderer::OpenUrl { url, disposition } => {
                 if !self.frontend && allowed_page_navigation(&self.url, &url) {
-                    self.main_page_starts(&url);
-                    out.push(TabUpdate::Open(url, disposition));
+                    let by = self.main_page_starts();
+                    out.push(TabUpdate::Open(url, disposition, by));
                 }
-            }
-            FromRenderer::NavigationGuard { url, csp } => {
-                self.navigation_guard = Some((url, csp));
             }
             FromRenderer::Navigate { url, replace } => {
                 if !self.frontend && allowed_page_navigation(&self.url, &url) {
-                    self.main_page_starts(&url);
-                    out.push(TabUpdate::Navigate(url, replace));
+                    let by = self.main_page_starts();
+                    out.push(TabUpdate::Navigate(url, replace, by));
                 }
             }
-            FromRenderer::NavigatePost {
+            FromRenderer::Submit {
                 url,
-                body,
-                content_type,
+                replace,
+                new_tab,
+                submission,
             } => {
                 if !self.frontend && allowed_page_navigation(&self.url, &url) {
-                    self.post = Some((body, content_type));
-                    self.main_page_starts(&url);
-                    out.push(TabUpdate::Navigate(url, false));
+                    // (The browser's own pages are its interface: there it
+                    // is the user who submits.)
+                    let request = if self.url.starts_with("rustomium:") {
+                        None
+                    } else {
+                        let lock = self.renderer.as_ref().and_then(RendererHandle::site_lock);
+                        let request = Request::of(*submission, lock, self.user_activation());
+                        Some(Box::new(request))
+                    };
+                    out.push(submitted(url, replace, new_tab, request));
                 }
+            }
+            FromRenderer::RedirectedAway {
+                id,
+                url,
+                keeps_body,
+            } => {
+                let Some((_, action, _)) = self.pending.clone().filter(|(p, _, _)| *p == id) else {
+                    return;
+                };
+                let Some(request) = self.request.redirected(keeps_body) else {
+                    eprintln!("rustomium: tab {}: too many redirects ({url})", self.id);
+                    self.pending = None;
+                    self.loading = false;
+                    return;
+                };
+                let (swaps, scroll) = (self.redirect_swaps, self.last_scroll.1);
+                self.redirect_start = Some(self.nav_started);
+                self.navigate_confirmed(&url, action, scroll, Some(Box::new(request)));
+                self.redirect_swaps = swaps;
             }
             FromRenderer::FindResult { matches, active } => {
                 out.push(TabUpdate::FindResult(matches, active));

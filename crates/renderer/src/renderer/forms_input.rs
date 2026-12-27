@@ -25,7 +25,7 @@ use rustomium_script::InitValue;
 
 use super::Renderer;
 use crate::forms::{Bubble, Drag, OpenPopup};
-use crate::protocol::{ClickModifiers, Disposition, FromRenderer, MouseButton};
+use crate::protocol::{ClickModifiers, FromRenderer, MouseButton};
 
 thread_local! {
     /// The renderer's clipboard (the system clipboard is not reachable
@@ -1041,38 +1041,16 @@ impl Renderer {
             self.forms_dom(|d, _| submit::plan(d, form, submitter, &base, &url))
                 .flatten()
         };
-        if let Some(mut plan) = plan {
+        if let Some(plan) = plan {
             let Some(doc) = self.doc.as_mut() else { return };
-            match doc.static_submission(&plan.url) {
-                Some((url, csp)) => {
-                    plan.url = url;
-                    if let Some(csp) = csp {
-                        let url = plan.url.clone();
-                        self.send(FromRenderer::NavigationGuard { url, csp });
-                    }
-                }
-                None => return,
+            if let Some((url, submission)) = doc.static_submission(form, plan) {
+                self.send(FromRenderer::Submit {
+                    url,
+                    replace: false,
+                    new_tab: submission.1,
+                    submission: Box::new(submission.0),
+                });
             }
-            self.forms_navigate(plan);
-        }
-    }
-
-    /// Hands a planned submission to the browser.
-    pub(super) fn forms_navigate(&mut self, plan: submit::Submission) {
-        match (plan.method, plan.body) {
-            (submit::Method::Post, Some(body)) => self.send(FromRenderer::NavigatePost {
-                url: plan.url,
-                body,
-                content_type: plan.content_type.unwrap_or_default(),
-            }),
-            _ if plan.target.eq_ignore_ascii_case("_blank") => self.send(FromRenderer::OpenUrl {
-                url: plan.url,
-                disposition: Disposition::NewForegroundTab,
-            }),
-            _ => self.send(FromRenderer::Navigate {
-                url: plan.url,
-                replace: false,
-            }),
         }
     }
 

@@ -13,7 +13,7 @@ use rustomium_gfx::{
 };
 use rustomium_ipc::ThreadLauncher;
 use rustomium_net::{Initiator, SiteLock};
-use rustomium_renderer::protocol::EditCommand;
+use rustomium_renderer::protocol::{EditCommand, PostBody, Submission, initiator_of, vouched};
 use rustomium_renderer::{
     Disposition, EmbedderSettings, Frame, FromRenderer, LoadState as RLoadState, NavigationId,
     RendererHandle, RendererOptions, ScreenInfo, ToRenderer, Viewport,
@@ -125,12 +125,11 @@ pub struct WebView {
     next_eval: u64,
     replies_tx: mpsc::Sender<Reply>,
     replies_rx: mpsc::Receiver<Reply>,
-    post: Option<(Vec<u8>, String)>,
-    /// What the redirects of the next navigation are checked against, if
-    /// it is to this URL (a page's policy on its form submissions).
-    navigation_guard: Option<(String, Box<rustomium_csp::Guard>)>,
-    /// The page starts the navigation that comes next.
-    initiator: Option<Initiator>,
+    /// What the page asks the navigation that comes next for with (`None`:
+    /// the host navigates).
+    next: Option<Box<Submission>>,
+    /// The same of the last navigation.
+    request: Option<Box<Submission>>,
     redirect_swaps: u8,
     /// When the last navigation started (Unix time in µs).
     nav_started: u64,
@@ -257,9 +256,8 @@ impl WebView {
             next_eval: 1,
             replies_tx,
             replies_rx,
-            post: None,
-            navigation_guard: None,
-            initiator: None,
+            next: None,
+            request: None,
             redirect_swaps: 0,
             nav_started: 0,
             redirect_start: None,
@@ -415,13 +413,17 @@ impl WebView {
             html: html.clone(),
         });
         self.set_load_state(LoadState::Loading);
-        let msg = match (html, self.post.take()) {
+        let request = self.next.take();
+        self.request.clone_from(&request);
+        let by = request.as_deref().map(initiator_of).unwrap_or_default();
+        let (post, guard) = request.map_or((None, None), |s| (s.post, s.guard));
+        let msg = match (html, post) {
             (Some(html), _) => ToRenderer::LoadHtml {
                 id,
                 url: url.clone(),
                 html: html.to_string(),
             },
-            (None, Some((body, content_type))) => ToRenderer::NavigatePost {
+            (None, Some(PostBody { body, content_type })) => ToRenderer::NavigatePost {
                 id,
                 url: url.clone(),
                 body,
@@ -432,16 +434,25 @@ impl WebView {
                 url: url.clone(),
             },
         };
-        let guard = self.navigation_guard.take().filter(|(u, _)| *u == url);
-        let initiator = self.initiator.take().unwrap_or_default();
         if let Some(r) = self.renderer_for(&url) {
-            r.send(ToRenderer::NavigationInitiator(initiator));
+            r.send(ToRenderer::NavigationInitiator(by.towards(&url)));
             r.send(ToRenderer::NavigationStart(started));
-            if let Some((url, csp)) = guard {
+            if let Some(csp) = guard {
                 r.send(ToRenderer::NavigationGuard { url, csp });
             }
             r.send(msg);
         }
+    }
+
+    /// The page starts the navigation that comes next.
+    fn page_starts(&mut self, user: bool) {
+        let by = Initiator::document(&self.url, user);
+        self.next = Some(Box::new(Submission {
+            origin: by.origin.unwrap_or_else(|| "null".into()),
+            referrer: by.referrer,
+            user,
+            ..Submission::default()
+        }));
     }
 
     fn renderer_options(&self) -> RendererOptions {
@@ -683,7 +694,7 @@ impl WebView {
                 Disposition::CurrentTab => {
                     if self.page_navigation(&url, NavigationKind::Link) {
                         let scroll = self.scroll.1;
-                        self.initiator = Some(Initiator::document(&self.url, true));
+                        self.page_starts(true);
                         self.navigate(url, None, NavAction::Push, scroll);
                     }
                 }
@@ -696,9 +707,6 @@ impl WebView {
                     }
                 }
             },
-            FromRenderer::NavigationGuard { url, csp } => {
-                self.navigation_guard = Some((url, csp));
-            }
             FromRenderer::Navigate { url, replace } => {
                 if self.page_navigation(&url, NavigationKind::Script) {
                     let action = if replace {
@@ -707,21 +715,61 @@ impl WebView {
                         NavAction::Push
                     };
                     let scroll = self.scroll.1;
-                    self.initiator = Some(Initiator::document(&self.url, false));
+                    self.page_starts(false);
                     self.navigate(url, None, action, scroll);
                 }
             }
-            FromRenderer::NavigatePost {
+            // (A new window is the host's to open, and to fill: with a GET.)
+            FromRenderer::Submit { url, new_tab, .. } if new_tab => {
+                if builtin_allows(&self.url, &url) {
+                    self.push(WebViewEvent::NewWindowRequested {
+                        url,
+                        foreground: true,
+                    });
+                }
+            }
+            FromRenderer::Submit {
                 url,
-                body,
-                content_type,
+                replace,
+                submission,
+                ..
             } => {
                 if self.page_navigation(&url, NavigationKind::FormSubmission) {
-                    self.post = Some((body, content_type));
-                    self.initiator = Some(Initiator::document(&self.url, false));
+                    let action = if replace {
+                        NavAction::Replace
+                    } else {
+                        NavAction::Push
+                    };
                     let scroll = self.scroll.1;
-                    self.navigate(url, None, NavAction::Push, scroll);
+                    let lock = self.renderer.as_ref().and_then(RendererHandle::site_lock);
+                    // (Whether the user had a part in it is not recorded.)
+                    self.next = Some(Box::new(vouched(*submission, lock, false)));
+                    self.navigate(url, None, action, scroll);
                 }
+            }
+            FromRenderer::RedirectedAway {
+                id,
+                url,
+                keeps_body,
+            } => {
+                let Some(action) = self.pending.as_ref().filter(|p| p.id == id).map(|p| p.action)
+                else {
+                    return;
+                };
+                self.next = self
+                    .request
+                    .as_ref()
+                    .and_then(|s| s.redirected(keeps_body))
+                    .map(Box::new);
+                if self.next.is_none() {
+                    self.pending = None;
+                    self.set_load_state(LoadState::Complete);
+                    return;
+                }
+                let (swaps, scroll) = (self.redirect_swaps, self.scroll.1);
+                self.redirect_start = Some(self.nav_started);
+                self.navigate(url, None, action, scroll);
+                self.redirect_swaps = swaps;
             }
             FromRenderer::Reload => self.reload(),
             FromRenderer::HistoryGo(delta) => self.go(delta),
@@ -954,10 +1002,16 @@ impl WebView {
             let swaps = self.redirect_swaps + 1;
             let scroll = self.scroll.1;
             self.redirect_start = Some(self.nav_started);
+            self.next = self
+                .request
+                .as_ref()
+                .and_then(|s| s.redirected(false))
+                .map(Box::new);
             self.navigate(url, None, p.action, scroll);
             self.redirect_swaps = swaps;
             return;
         }
+        self.request = None;
         let same_doc = p.html.is_none() && same_document(&self.url, &url);
         let entry = Entry {
             url: url.clone(),

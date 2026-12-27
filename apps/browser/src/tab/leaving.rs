@@ -21,9 +21,7 @@ enum Then {
         url: String,
         action: NavAction,
         scroll_y: f32,
-        post: Option<(Vec<u8>, String)>,
-        guard: Option<(String, Box<rustomium_csp::Guard>)>,
-        started_by: Option<(String, rustomium_net::Initiator)>,
+        request: Option<Box<super::Request>>,
         bypass_reload: bool,
     },
     /// The tab, or its window, closes.
@@ -67,29 +65,29 @@ impl Tab {
         });
     }
 
-    /// Puts off the navigation if the page has to be asked first.
+    /// Puts off the navigation if the page has to be asked first; else
+    /// returns the request.
     pub(super) fn ask_before_navigation(
         &mut self,
         url: &str,
         action: NavAction,
         scroll_y: f32,
-    ) -> bool {
+        request: Option<Box<super::Request>>,
+    ) -> Option<Option<Box<super::Request>>> {
         let stays =
             matches!(action, NavAction::Push | NavAction::Replace) && same_document(&self.url, url);
         if self.leaving.confirmed || stays || !self.asks_before_closing() {
-            return false;
+            return Some(request);
         }
         let then = Then::Navigate {
             url: url.to_owned(),
             action,
             scroll_y,
-            post: self.post.take(),
-            guard: self.navigation_guard.take(),
-            started_by: self.started_by.take(),
+            request,
             bypass_reload: self.bypass_reload,
         };
         self.ask_page(then);
-        true
+        None
     }
 
     /// Asks the page before the tab closes: [`TabUpdate::Closable`] comes
@@ -125,6 +123,19 @@ impl Tab {
         }
     }
 
+    /// Navigates without asking the page (again).
+    pub(super) fn navigate_confirmed(
+        &mut self,
+        url: &str,
+        action: NavAction,
+        scroll_y: f32,
+        request: Option<Box<super::Request>>,
+    ) {
+        self.leaving.confirmed = true;
+        self.navigate_as(url, action, scroll_y, request);
+        self.leaving.confirmed = false;
+    }
+
     fn leave(&mut self, out: &mut Vec<TabUpdate>) {
         match self.leaving.asked.take().map(|a| a.then) {
             Some(Then::Close) => out.push(TabUpdate::Closable),
@@ -132,18 +143,11 @@ impl Tab {
                 url,
                 action,
                 scroll_y,
-                post,
-                guard,
-                started_by,
+                request,
                 bypass_reload,
             }) => {
-                self.post = post;
-                self.navigation_guard = guard;
-                self.started_by = started_by;
                 self.bypass_reload = bypass_reload;
-                self.leaving.confirmed = true;
-                self.navigate(&url, action, scroll_y);
-                self.leaving.confirmed = false;
+                self.navigate_confirmed(&url, action, scroll_y, request);
                 self.bypass_reload = false;
             }
             None => {}

@@ -501,15 +501,15 @@ fn file_inputs_choose_files_and_submit_them_as_multipart() {
     );
     // Submitting posts both files.
     click(&r, 60.0, 155.0);
-    let msgs = wait_for(&r, |m| matches!(m, FromRenderer::NavigatePost { .. }));
-    let Some(FromRenderer::NavigatePost {
-        url,
-        body,
-        content_type,
+    let msgs = wait_for(&r, |m| matches!(m, FromRenderer::Submit { .. }));
+    let Some(FromRenderer::Submit {
+        url, submission, ..
     }) = msgs.last()
     else {
         unreachable!()
     };
+    let post = submission.post.as_ref().expect("a POST");
+    let (body, content_type) = (&post.body, &post.content_type);
     assert!(url.ends_with("/submit"), "{url}");
     let boundary = content_type
         .strip_prefix("multipart/form-data; boundary=")

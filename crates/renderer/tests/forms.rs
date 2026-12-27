@@ -203,11 +203,11 @@ fn click(r: &RendererHandle, x: f32, y: f32) {
 /// Waits for the renderer to ask the browser for a navigation.
 fn wait_navigation(r: &RendererHandle) -> String {
     let (msgs, _) = wait_for(r, Duration::from_secs(10), |m| {
-        matches!(m, FromRenderer::Navigate { .. })
+        matches!(m, FromRenderer::Submit { .. })
     });
     msgs.iter()
         .find_map(|m| match m {
-            FromRenderer::Navigate { url, .. } => Some(url.clone()),
+            FromRenderer::Submit { url, .. } => Some(url.clone()),
             _ => None,
         })
         .unwrap_or_else(|| panic!("no navigation in {msgs:?}"))
@@ -330,7 +330,7 @@ fn invalid_forms_are_not_submitted() {
         assert!(
             !msgs
                 .iter()
-                .any(|m| matches!(m, FromRenderer::Navigate { .. })),
+                .any(|m| matches!(m, FromRenderer::Submit { .. })),
             "{msgs:?}"
         );
         if javascript {
@@ -416,16 +416,17 @@ fn post_submission_reaches_a_local_server() {
     settle(&r);
     key(&r, "Enter", None);
     let (msgs, _) = wait_for(&r, Duration::from_secs(10), |m| {
-        matches!(m, FromRenderer::NavigatePost { .. })
+        matches!(m, FromRenderer::Submit { .. })
     });
     let (post_url, body, content_type) = msgs
         .iter()
         .find_map(|m| match m {
-            FromRenderer::NavigatePost {
-                url,
-                body,
-                content_type,
-            } => Some((url.clone(), body.clone(), content_type.clone())),
+            FromRenderer::Submit {
+                url, submission, ..
+            } => {
+                let post = submission.post.clone()?;
+                Some((url.clone(), post.body, post.content_type))
+            }
             _ => None,
         })
         .unwrap_or_else(|| panic!("no POST navigation in {msgs:?}"));
@@ -476,25 +477,22 @@ fn real_world_duckduckgo_search() {
     type_text(&r, "rust programming language");
     key(&r, "Enter", None);
     let (msgs, _) = wait_for(&r, Duration::from_secs(15), |m| {
-        matches!(
-            m,
-            FromRenderer::NavigatePost { .. } | FromRenderer::Navigate { .. }
-        )
+        matches!(m, FromRenderer::Submit { .. })
     });
     let nav = msgs.into_iter().find_map(|m| match m {
-        FromRenderer::NavigatePost {
-            url,
-            body,
-            content_type,
-        } => Some(ToRenderer::NavigatePost {
-            id: NavigationId(2),
-            url,
-            body,
-            content_type,
-        }),
-        FromRenderer::Navigate { url, .. } => Some(ToRenderer::Navigate {
-            id: NavigationId(2),
-            url,
+        FromRenderer::Submit {
+            url, submission, ..
+        } => Some(match submission.post {
+            Some(post) => ToRenderer::NavigatePost {
+                id: NavigationId(2),
+                url,
+                body: post.body,
+                content_type: post.content_type,
+            },
+            None => ToRenderer::Navigate {
+                id: NavigationId(2),
+                url,
+            },
         }),
         _ => None,
     });

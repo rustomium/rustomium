@@ -2458,7 +2458,10 @@ pub(crate) fn handle_message(vm: &mut Vm, agent: &Rc<AgentContext>, m: ServiceMe
         }
         ServiceMessage::OpenWindow { url } => {
             if let Some(h) = crate::view::host_of(vm) {
-                h.navigate(crate::view::NavigationRequest::Open { url });
+                h.navigate(crate::view::NavigationRequest::Open {
+                    url,
+                    submission: None,
+                });
             }
         }
     }

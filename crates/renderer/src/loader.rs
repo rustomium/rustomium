@@ -144,6 +144,13 @@ pub(crate) enum Event {
         /// The decoded document.
         result: Option<rustomium_script::FrameDocument>,
     },
+    /// The form submission to a frame was redirected to another site.
+    FrameRedirected {
+        generation: u64,
+        id: rustomium_script::FetchId,
+        url: String,
+        keeps_body: bool,
+    },
     /// A `fetch()` / XHR response.
     Net {
         generation: u64,
@@ -157,6 +164,34 @@ enum FrameResult {
     Document(Box<rustomium_script::FrameDocument>),
     /// A PDF: final URL and body.
     Pdf(String, Vec<u8>),
+    /// To another site: the URL, and whether the body goes along.
+    Redirected(String, bool),
+}
+
+/// Whether a redirect with this status keeps the method and the body.
+pub(crate) fn keeps_body(status: u16) -> bool {
+    matches!(status, 307 | 308)
+}
+
+/// `request` as the `POST` of a form. `lock`: the site of this process, if
+/// another one can go on where a redirect leaves it (then this one never
+/// asks there: a submission must not be sent twice).
+pub(crate) fn with_post(
+    request: FetchRequest,
+    post: rustomium_bindings::submission::PostBody,
+    lock: Option<&rustomium_net::SiteLock>,
+) -> FetchRequest {
+    let here = lock
+        .is_some_and(|l| rustomium_url::Url::parse(&request.url).is_ok_and(|url| l.contains(&url)));
+    let request = request
+        .with_method("POST")
+        .with_header("content-type", &post.content_type)
+        .with_body(post.body);
+    if here {
+        request.with_redirect(rustomium_net::RedirectMode::WithinSite)
+    } else {
+        request
+    }
 }
 
 pub(crate) struct Loader {
@@ -525,6 +560,10 @@ impl Loader {
                     timing: timing_of(&url, started, &mut fetched),
                 });
                 let response = fetched.ok()?;
+                if response.response_type == rustomium_net::ResponseType::Elsewhere {
+                    let keeps_body = keeps_body(response.status);
+                    return Some(FrameResult::Redirected(response.url, keeps_body));
+                }
                 if !response.ok() {
                     return None;
                 }
@@ -615,6 +654,12 @@ impl Loader {
                     generation,
                     id,
                     result: Some(*d),
+                },
+                Some(FrameResult::Redirected(url, keeps_body)) => Event::FrameRedirected {
+                    generation,
+                    id,
+                    url,
+                    keeps_body,
                 },
                 None => Event::Frame {
                     generation,

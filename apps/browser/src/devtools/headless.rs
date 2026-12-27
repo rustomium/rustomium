@@ -61,7 +61,7 @@ struct Headless {
 }
 
 impl Headless {
-    fn new_tab(&mut self, url: &str, by: Option<rustomium_net::Initiator>) -> Option<u64> {
+    fn new_tab(&mut self, url: &str, request: Option<Box<crate::tab::Request>>) -> Option<u64> {
         let net = self.net()?;
         self.next_id += 1;
         let id = self.next_id;
@@ -72,8 +72,7 @@ impl Headless {
             self.renderer,
             self.viewport,
         );
-        tab.set_started_by(url, by);
-        tab.navigate(url, NavAction::Push, 0.0);
+        tab.navigate_as(url, NavAction::Push, 0.0, request);
         self.tabs.push(tab);
         if self.auto_devtools {
             self.new_frontend(id);
@@ -110,19 +109,16 @@ impl Headless {
                     TabUpdate::Url(_) if tab.is_devtools_frontend() => {
                         self.devtools_inbox.push((tab.id, None));
                     }
-                    TabUpdate::Open(url, Disposition::CurrentTab)
-                    | TabUpdate::Navigate(url, false) => {
+                    TabUpdate::Open(url, Disposition::CurrentTab, request)
+                    | TabUpdate::Navigate(url, false, request) => {
                         let scroll = tab.scroll().1;
-                        tab.navigate(&url, NavAction::Push, scroll);
+                        tab.navigate_as(&url, NavAction::Push, scroll, request);
                     }
-                    TabUpdate::Navigate(url, true) => {
+                    TabUpdate::Navigate(url, true, request) => {
                         let scroll = tab.scroll().1;
-                        tab.navigate(&url, NavAction::Replace, scroll);
+                        tab.navigate_as(&url, NavAction::Replace, scroll, request);
                     }
-                    TabUpdate::Open(url, _) => {
-                        let by = tab.take_started_by(&url);
-                        opens.push((url, by));
-                    }
+                    TabUpdate::Open(url, _, request) => opens.push((url, request)),
                     TabUpdate::Reload => {
                         let scroll = tab.scroll().1;
                         tab.reload(scroll);
@@ -205,8 +201,8 @@ impl Headless {
                 t.position(renderer, reading);
             }
         }
-        for (url, by) in opens {
-            self.new_tab(&url, by);
+        for (url, request) in opens {
+            self.new_tab(&url, request);
         }
     }
 }

@@ -37,7 +37,7 @@ use crate::loader::{DocEvent, Event, Loader};
 use crate::pages;
 use crate::protocol::{
     ClickModifiers, Disposition, FromRenderer, HistoryStep, LoadState, MouseButton, NavigationId,
-    RendererOptions, ToRenderer, TouchPhase, Viewport,
+    PostBody, RendererOptions, ToRenderer, TouchPhase, Viewport,
 };
 use crate::{Frame, Resources};
 
@@ -989,6 +989,19 @@ impl Renderer {
                     self.process_outbox();
                 }
             }
+            Event::FrameRedirected {
+                generation,
+                id,
+                url,
+                keeps_body,
+            } => {
+                if let Some(doc) = self.doc.as_mut()
+                    && doc.loads == generation
+                {
+                    doc.frame_redirected(id, &url, keeps_body);
+                    self.process_outbox();
+                }
+            }
             Event::Net {
                 generation,
                 id,
@@ -1093,7 +1106,7 @@ impl Renderer {
                 url,
                 body,
                 content_type,
-            } => self.navigate_with(id, &url, Some((body, content_type))),
+            } => self.navigate_with(id, &url, Some(PostBody { body, content_type })),
             ToRenderer::Ping(n) => self.send(FromRenderer::Pong(n)),
             ToRenderer::TaskStats => self.task_stats(),
             ToRenderer::UpdateInternalPage { element, html } => {
@@ -2292,7 +2305,7 @@ impl Renderer {
 
     /// Starts a navigation; `post` is a form submission body and its
     /// content type (POST request).
-    fn navigate_with(&mut self, id: NavigationId, url: &str, post: Option<(Vec<u8>, String)>) {
+    fn navigate_with(&mut self, id: NavigationId, url: &str, post: Option<PostBody>) {
         let submission = self.navigation_guard.take().filter(|(u, _)| u == url);
         let initiator = self.initiator.take();
         let started = self
@@ -2370,13 +2383,20 @@ impl Renderer {
         if let Some(g) = &guard {
             g.upgrade(&mut url);
             if g.blocks(&url) {
-                self.pending = None;
-                let why = "the embedding page's Content Security Policy".into();
-                let html = pages::error_page(&url.href(), &NetError::Blocked(why));
-                let ctx = self.context();
-                self.commit(Document::from_html(id, generation, url, &html, &ctx), true);
+                self.refuse_navigation(
+                    id,
+                    generation,
+                    url,
+                    "the embedding page's Content Security Policy",
+                );
                 return;
             }
+        }
+        // Mixed content: a page over HTTPS shows no frames over HTTP.
+        let context = self.oopif.context.as_ref();
+        if context.is_some_and(|c| oopif::is_mixed(c, &url)) {
+            self.refuse_navigation(id, generation, url, "mixed content");
+            return;
         }
         self.pending = Some(PendingNavigation {
             id,
@@ -2396,7 +2416,8 @@ impl Renderer {
         let request = {
             let mut request = FetchRequest::navigate(url.href())
                 .with_cache(self.features.next_cache.unwrap_or_default())
-                .with_csp(guard.or(submission.map(|(_, csp)| csp)));
+                .with_csp(guard);
+            request.form_csp = submission.map(|(_, csp)| csp);
             // A frame's navigations: the embedding page is the referrer, and
             // started them unless the browser said otherwise.
             if let Some(c) = &self.oopif.context {
@@ -2406,17 +2427,19 @@ impl Renderer {
                 request.purpose = Some(rustomium_net::Purpose::Iframe);
                 request.initiator = rustomium_net::Initiator {
                     origin: Some(c.ancestors.first().map_or("null", String::as_str).into()),
-                    user: false,
+                    ..rustomium_net::Initiator::default()
                 };
+                request.initiator.user = false;
             }
             if let Some(i) = initiator {
+                // (It says who the referrer is.)
+                request.referrer = None;
                 request.initiator = i;
             }
             match post {
-                Some((body, content_type)) => request
-                    .with_method("POST")
-                    .with_header("content-type", &content_type)
-                    .with_body(body),
+                Some(post) => {
+                    crate::loader::with_post(request, post, self.resources.net.site_lock())
+                }
                 None => request,
             }
         };
@@ -2424,6 +2447,14 @@ impl Renderer {
         if !crate::workers::intercept_navigation(generation, &request) {
             self.loader.fetch_document(generation, request);
         }
+    }
+
+    /// A frame may not show `url`: it shows why.
+    fn refuse_navigation(&mut self, id: NavigationId, generation: u64, url: Url, why: &str) {
+        self.pending = None;
+        let html = pages::error_page(&url.href(), &NetError::Blocked(why.into()));
+        let ctx = self.context();
+        self.commit(Document::from_html(id, generation, url, &html, &ctx), true);
     }
 
     /// The browser hid or showed the page ([`ToRenderer::SetHidden`]).
@@ -2544,6 +2575,15 @@ impl Renderer {
     }
 
     fn commit_response(&mut self, p: PendingNavigation, head: &ResponseHead) {
+        if head.response_type == rustomium_net::ResponseType::Elsewhere {
+            // (The document that is there stays until the other one comes.)
+            self.send(FromRenderer::RedirectedAway {
+                id: p.id,
+                url: head.url().to_owned(),
+                keeps_body: crate::loader::keeps_body(head.status),
+            });
+            return;
+        }
         self.report_auth_challenge(p.id, head);
         let url = Url::parse(head.url()).unwrap_or(p.url);
         let mime = head
@@ -2587,6 +2627,9 @@ impl Renderer {
         // `X-Frame-Options` as for in-process frames (against the
         // top-level origin).
         let refused = self.oopif.context.as_ref().and_then(|c| {
+            if oopif::is_mixed(c, &url) {
+                return Some("mixed content");
+            }
             if policies.csp.overrides_frame_options() {
                 let refused = policies.csp.frame_ancestors(&c.ancestors).blocked;
                 return refused.then_some("frame-ancestors");
@@ -2744,10 +2787,15 @@ impl Renderer {
                 return;
             }
             let generation = doc.loads;
-            for (id, url, options) in frames {
+            for (id, url, mut options) in frames {
                 let url = Url::parse(&url).ok();
-                match url.and_then(|u| doc.frame_request(&u, options.csp)) {
-                    Some(r) => {
+                match url.and_then(|u| doc.frame_request(&u, &mut options)) {
+                    Some(mut r) => {
+                        if let Some(post) = options.submission.and_then(|s| s.post.clone()) {
+                            let net = &self.resources.net;
+                            let lock = net.site_lock().filter(|_| self.oopif.id_base.is_some());
+                            r = crate::loader::with_post(r, post, lock);
+                        }
                         doc.frame_fetches.insert(id);
                         let top = doc.url.origin().ascii_serialization();
                         self.loader
@@ -2811,24 +2859,29 @@ impl Renderer {
                     NavigationRequest::Navigate { url, replace } => {
                         self.send(FromRenderer::Navigate { url, replace });
                     }
-                    NavigationRequest::Post {
+                    NavigationRequest::Submit {
                         url,
-                        body,
-                        content_type,
-                    } => self.send(FromRenderer::NavigatePost {
+                        replace,
+                        submission,
+                    } => self.send(FromRenderer::Submit {
                         url,
-                        body,
-                        content_type,
+                        replace,
+                        new_tab: false,
+                        submission,
                     }),
-                    NavigationRequest::Guard { url, mut csp } => {
-                        csp.owner = Default::default();
-                        self.send(FromRenderer::NavigationGuard { url, csp });
-                    }
                     NavigationRequest::Reload => self.send(FromRenderer::Reload),
                     NavigationRequest::History(delta) => self.send(FromRenderer::HistoryGo(delta)),
-                    NavigationRequest::Open { url } => self.send(FromRenderer::OpenUrl {
-                        url,
-                        disposition: Disposition::NewForegroundTab,
+                    NavigationRequest::Open { url, submission } => self.send(match submission {
+                        Some(submission) => FromRenderer::Submit {
+                            url,
+                            replace: false,
+                            new_tab: true,
+                            submission,
+                        },
+                        None => FromRenderer::OpenUrl {
+                            url,
+                            disposition: Disposition::NewForegroundTab,
+                        },
                     }),
                     NavigationRequest::UrlChanged { url, replace } => {
                         // A script-driven sign-in often ends with a URL change.

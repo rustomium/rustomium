@@ -166,7 +166,7 @@ pub enum WebViewEvent {
     /// `window.open` with a user gesture). Nothing happens unless the host
     /// acts, e.g. with [`WebView::load_url`](crate::WebView::load_url).
     NewWindowRequested {
-        /// The URL.
+        /// The URL (the body of a form that is posted there is not told).
         url: String,
         /// Whether it should be shown in the foreground.
         foreground: bool,

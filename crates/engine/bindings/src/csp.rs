@@ -1863,12 +1863,7 @@ pub(crate) fn sandboxed(
         return out;
     };
     for value in list.sandbox() {
-        let s = crate::state::Sandbox::parse(Some(&value));
-        out = crate::state::Sandbox {
-            active: true,
-            scripts: s.scripts && (!out.active || out.scripts),
-            same_origin: s.same_origin && (!out.active || out.same_origin),
-        };
+        out = out.and(crate::state::Sandbox::parse(Some(&value)));
     }
     out
 }

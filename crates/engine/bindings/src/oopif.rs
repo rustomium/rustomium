@@ -129,6 +129,9 @@ pub enum OopifOut {
         parent: u64,
         /// The URL.
         url: String,
+        /// What its request says, if it is not the frame's first or a plain
+        /// one.
+        submission: Option<Box<crate::submission::Submission>>,
         /// The iframe's `name`.
         name: String,
         /// The iframe's `sandbox` attribute.
@@ -149,6 +152,8 @@ pub enum OopifOut {
         url: String,
         /// Replace its current history entry.
         replace: bool,
+        /// What its request says, if a form is submitted there.
+        submission: Option<Box<crate::submission::Submission>>,
     },
     /// The remote frame `frame` is gone (removed, or loads in-process now).
     Detach {
@@ -365,6 +370,13 @@ pub(crate) fn tree_children(env: &Env, id: u64) -> Vec<(u64, String)> {
         .collect()
 }
 
+/// The window named `name` among those of other processes.
+pub(crate) fn tree_named(env: &Env, name: &str) -> Option<u64> {
+    let st = env.state.borrow();
+    let mut tree = st.oopif.tree.iter();
+    tree.find(|f| f.name == name).map(|f| f.window)
+}
+
 /// The id of the tab's top-level window.
 pub(crate) fn top_id(env: &Env) -> Option<u64> {
     if let Some(c) = &env.state.borrow().oopif.context {
@@ -446,8 +458,15 @@ fn goes_remote(env: &Env, frame: NodeId, url: &str) -> bool {
 /// the document belongs in another process, asks the browser for it and
 /// returns `true` (the caller loads nothing). A remote frame navigating
 /// back to this renderer's site becomes local again (returns `false`).
-pub(crate) fn navigate_frame(vm: &mut Vm, w: &WindowInfo, frame: NodeId, url: &str) -> bool {
+pub(crate) fn navigate_frame(
+    vm: &mut Vm,
+    w: &WindowInfo,
+    frame: NodeId,
+    url: &str,
+    form: Option<&crate::submission::Submission>,
+) -> bool {
     let env = env(vm);
+    let submission = form.map(crate::submission::Submission::exported);
     let remote = goes_remote(&env, frame, url);
     let current = w.remote.get();
     if !remote {
@@ -470,6 +489,7 @@ pub(crate) fn navigate_frame(vm: &mut Vm, w: &WindowInfo, frame: NodeId, url: &s
                 target: current,
                 url: url.to_owned(),
                 replace: false,
+                submission,
             },
         );
         return true;
@@ -505,6 +525,7 @@ pub(crate) fn navigate_frame(vm: &mut Vm, w: &WindowInfo, frame: NodeId, url: &s
             frame: id,
             parent: parent_id,
             url: url.to_owned(),
+            submission,
             name,
             sandbox,
             allow,
@@ -557,8 +578,12 @@ pub fn remote_loaded(vm: &mut Vm, id: u64) {
 }
 
 /// The browser started no process for the remote frame `id` (limits): it
-/// loads in this renderer after all.
-pub fn remote_refused(vm: &mut Vm, id: u64) {
+/// loads in this renderer after all, with the request it was asked for.
+pub fn remote_refused(
+    vm: &mut Vm,
+    id: u64,
+    submission: Option<Box<crate::submission::Submission>>,
+) {
     let env = env(vm);
     let Some(f) = frame_element(&env, id) else {
         return;
@@ -574,12 +599,35 @@ pub fn remote_refused(vm: &mut Vm, id: u64) {
             st.oopif.local_only.push(f);
         }
     }
-    crate::frames::process_frame_attributes(vm, f, false);
+    let Some(submission) = submission else {
+        crate::frames::process_frame_attributes(vm, f, false);
+        return;
+    };
+    let url = crate::frames::window_for_frame(&env, f).map(|w| w.remote_url.borrow().clone());
+    if let Some(url) = url {
+        continue_here(vm, f, &url, *submission);
+    }
+}
+
+/// Another process hands a navigation of the frame `f` over to this one.
+fn continue_here(vm: &mut Vm, f: NodeId, url: &str, submission: crate::submission::Submission) {
+    let params = crate::navigation::NavParams {
+        source: "form",
+        continued: true,
+        form: Some(std::rc::Rc::new(submission)),
+        ..Default::default()
+    };
+    crate::frames::navigate_frame_with(vm, f, url, &params);
 }
 
 /// The remote frame `id` navigated itself to `url`, of this renderer's
-/// site: it loads here now.
-pub fn navigate_local(vm: &mut Vm, id: u64, url: &str) {
+/// site: it loads here now. `submission`: what its request says.
+pub fn navigate_local(
+    vm: &mut Vm,
+    id: u64,
+    url: &str,
+    submission: Option<Box<crate::submission::Submission>>,
+) {
     let env = env(vm);
     let Some(f) = frame_element(&env, id) else {
         return;
@@ -589,7 +637,10 @@ pub fn navigate_local(vm: &mut Vm, id: u64, url: &str) {
             w.remote.set(0);
         }
     }
-    crate::frames::navigate_frame_to(vm, f, url);
+    match submission {
+        Some(s) => continue_here(vm, f, url, *s),
+        None => crate::frames::navigate_frame_to(vm, f, url),
+    }
 }
 
 /// Normalizes a `postMessage` target origin: `*`, or the ASCII
@@ -642,7 +693,13 @@ pub(crate) fn post(
 
 /// Queues a navigation of the remote window `target` to `url` (relative to
 /// the incumbent document).
-pub(crate) fn navigate_remote(vm: &mut Vm, target: u64, url: &str, replace: bool) {
+pub(crate) fn navigate_remote(
+    vm: &mut Vm,
+    target: u64,
+    url: &str,
+    replace: bool,
+    submission: Option<Box<crate::submission::Submission>>,
+) {
     let base = crate::view::document_base(vm);
     let Some(abs) = rustomium_url::Url::parse(&base)
         .ok()
@@ -677,6 +734,7 @@ pub(crate) fn navigate_remote(vm: &mut Vm, target: u64, url: &str, replace: bool
             target,
             url: abs.href(),
             replace,
+            submission,
         },
     );
 }

@@ -471,7 +471,8 @@ pub enum ToRenderer {
         url: String,
     },
     /// What the redirects of the next navigation, if it is to `url`, are
-    /// checked against ([`FromRenderer::NavigationGuard`]).
+    /// checked against: the policy of the form that was submitted
+    /// ([`Submission::guard`]).
     NavigationGuard {
         /// Its URL.
         url: String,
@@ -486,7 +487,7 @@ pub enum ToRenderer {
     /// started for it since.
     NavigationStart(u64),
     /// Load `url` with a POST request (a form submission the renderer asked
-    /// for with [`FromRenderer::NavigatePost`]).
+    /// for with [`FromRenderer::Submit`]).
     NavigatePost {
         /// Id echoed in replies.
         id: NavigationId,
@@ -841,6 +842,8 @@ pub enum ToRenderer {
     RemoteFrameRefused {
         /// The frame's window id.
         frame: u64,
+        /// The request it was asked for with, if a form's.
+        submission: Option<Box<Submission>>,
     },
     /// The out-of-process frame `frame` navigated itself to `url`, of this
     /// renderer's site: it loads here now (its process ends).
@@ -849,6 +852,8 @@ pub enum ToRenderer {
         frame: u64,
         /// The URL.
         url: String,
+        /// Who navigates it, and with what request.
+        submission: Option<Box<Submission>>,
     },
     /// What of this renderer's frame shows (out-of-process iframes): the
     /// part of its viewport inside the tab's viewport and its ancestors'
@@ -864,6 +869,7 @@ pub enum ToRenderer {
 }
 
 pub use rustomium_bindings::oopif::top_navigation_allowed;
+pub use rustomium_bindings::submission::{MAX_HOPS, PostBody, Submission};
 
 /// Where an out-of-process iframe sits (see [`ToRenderer::FrameContext`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1528,24 +1534,29 @@ pub enum FromRenderer {
         /// Replace the current history entry (`location.replace`).
         replace: bool,
     },
-    /// A form was submitted with the POST method: navigate to `url` with
-    /// this body (the browser answers with [`ToRenderer::NavigatePost`]).
-    NavigatePost {
-        /// Absolute HTTP(S) URL.
+    /// A form was submitted: navigate the tab, or a new one, to `url` with
+    /// the request `submission` (the browser says so again to the renderer
+    /// that is to load it, with [`ToRenderer::NavigatePost`] for a body).
+    Submit {
+        /// Absolute URL.
         url: String,
-        /// The request body.
-        body: Vec<u8>,
-        /// The body's `Content-Type`.
-        content_type: String,
+        /// Replace the current history entry.
+        replace: bool,
+        /// In a new tab.
+        new_tab: bool,
+        /// The request.
+        submission: Box<Submission>,
     },
-    /// What the redirects of the navigation that follows, to `url`, are
-    /// checked against: the page's Content Security Policy (`form-action`).
-    NavigationGuard {
-        /// Its URL.
+    /// The response to the form submission `id` is a redirect to another
+    /// site: the browser goes on with it in a process for that. Everything
+    /// the redirect is to be checked against was.
+    RedirectedAway {
+        /// The navigation.
+        id: NavigationId,
+        /// Where it leads.
         url: String,
-        /// The checks (nobody hears about violations: the navigation may
-        /// happen in another process).
-        csp: Box<rustomium_csp::Guard>,
+        /// The body goes along (307 and 308).
+        keeps_body: bool,
     },
     /// `location.reload()`.
     Reload,
@@ -1813,6 +1824,8 @@ pub enum FromRenderer {
         ancestors: Vec<String>,
         /// See [`FrameContext::csp`].
         csp: Option<Box<rustomium_csp::Guard>>,
+        /// The request, if a form is submitted there.
+        submission: Option<Box<Submission>>,
     },
     /// Navigate the window `target` of another process (the renderer's own
     /// remote frame, the tab's top window, its parent) to `url`.
@@ -1823,6 +1836,8 @@ pub enum FromRenderer {
         url: String,
         /// Replace the current entry.
         replace: bool,
+        /// The request, if a form is submitted there.
+        submission: Option<Box<Submission>>,
     },
     /// The out-of-process frame `frame` is gone (removed, or in-process
     /// now).
@@ -2024,14 +2039,30 @@ pub enum PageCursor {
 pub const MAX_URL_LEN: usize = 2 * 1024 * 1024;
 /// Largest form submission body accepted from a renderer (the network
 /// service's request body limit; forms with files can be this large).
-pub const MAX_POST_BODY: usize = 32 * 1024 * 1024;
+pub const MAX_POST_BODY: usize = rustomium_bindings::submission::MAX_POST_BODY;
 
-fn check_post(url: &str, body: &[u8], content_type: &str) -> Result<(), ValidationError> {
+/// Checks the URL of a navigation that goes over the network.
+fn check_web_url(url: &str) -> Result<(), ValidationError> {
     check_url(url)?;
     let scheme = url.split(':').next().unwrap_or("");
     if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
-        return Err(ValidationError::new("POST navigation to a non-HTTP URL"));
+        return Err(ValidationError::new("form request to a non-HTTP URL"));
     }
+    Ok(())
+}
+
+/// Checks the URL of a navigation a page asks for.
+fn check_page_url(url: &str) -> Result<(), ValidationError> {
+    check_url(url)?;
+    let scheme = url.split(':').next().unwrap_or("");
+    if scheme.eq_ignore_ascii_case("javascript") {
+        return Err(ValidationError::new("javascript: URL"));
+    }
+    Ok(())
+}
+
+fn check_post(url: &str, body: &[u8], content_type: &str) -> Result<(), ValidationError> {
+    check_web_url(url)?;
     if body.len() > MAX_POST_BODY {
         return Err(ValidationError::new("form body too large"));
     }
@@ -2040,6 +2071,54 @@ fn check_post(url: &str, body: &[u8], content_type: &str) -> Result<(), Validati
     }
     Ok(())
 }
+
+/// Checks a form's request to `url`.
+fn check_submission(url: &str, submission: Option<&Submission>) -> Result<(), ValidationError> {
+    let Some(s) = submission else {
+        return Ok(());
+    };
+    if s.hops > MAX_HOPS {
+        return Err(ValidationError::new("too many redirects"));
+    }
+    initiator_of(s).validate()?;
+    match &s.post {
+        Some(p) => check_post(url, &p.body, &p.content_type),
+        None => Ok(()),
+    }
+}
+
+/// `form` as far as the renderer with the site lock `lock`, which says it
+/// was submitted, is to be believed: it speaks for its own site only.
+/// `user`: the user had a part in it, by the embedder's own record.
+pub fn vouched(
+    mut form: Submission,
+    lock: Option<&rustomium_net::SiteLock>,
+    user: bool,
+) -> Submission {
+    let speaks_for = |origin: &str| lock.is_some_and(|l| l.allows_origin(origin));
+    if !speaks_for(&form.origin) {
+        form.origin = "null".into();
+    }
+    form.referrer = form.referrer.filter(|r| {
+        rustomium_url::Url::parse(r)
+            .map(|u| u.origin().ascii_serialization())
+            .is_ok_and(|o| o != "null" && speaks_for(&o))
+    });
+    form.user = user;
+    form
+}
+
+/// Who started the navigation of `submission`, as its document says.
+pub fn initiator_of(submission: &Submission) -> rustomium_net::Initiator {
+    rustomium_net::Initiator {
+        origin: Some(submission.origin.clone()),
+        user: submission.user,
+        crossed: submission.hops > 0,
+        referrer: submission.referrer.clone(),
+        nameless: submission.nameless,
+    }
+}
+
 /// Longest title accepted from a renderer.
 pub const MAX_TITLE_LEN: usize = 4096;
 /// Largest clipboard text / HTML accepted in either direction.
@@ -2142,9 +2221,11 @@ impl Validate for FromRenderer {
                 sandbox,
                 allow,
                 ancestors,
+                submission,
                 ..
             } => {
                 check_url(url)?;
+                check_submission(url, submission.as_deref())?;
                 if ancestors.len() > MAX_FRAME_ANCESTORS || ancestors.iter().any(|a| a.len() > 2048)
                 {
                     return Err(ValidationError::new("bad frame ancestors"));
@@ -2157,8 +2238,19 @@ impl Validate for FromRenderer {
                 }
                 Ok(())
             }
-            FromRenderer::NavigateWindow { url, .. }
-            | FromRenderer::NavigationGuard { url, .. } => check_url(url),
+            FromRenderer::NavigateWindow {
+                url, submission, ..
+            } => {
+                check_url(url)?;
+                check_submission(url, submission.as_deref())
+            }
+            FromRenderer::RedirectedAway { url, .. } => check_web_url(url),
+            FromRenderer::Submit {
+                url, submission, ..
+            } => {
+                check_page_url(url)?;
+                check_submission(url, Some(submission))
+            }
             FromRenderer::AxUpdate(u) => u.validate(),
             FromRenderer::FrameMessage(m) => {
                 if m.links.len() > MAX_MESSAGE_LINKS
@@ -2211,25 +2303,13 @@ impl Validate for FromRenderer {
             | FromRenderer::Navigate { url, .. }
             | FromRenderer::Traversed { url, .. }
             | FromRenderer::TraverseFailed { url, .. }
-            | FromRenderer::UrlChanged { url, .. } => {
-                check_url(url)?;
-                let scheme = url.split(':').next().unwrap_or("");
-                if scheme.eq_ignore_ascii_case("javascript") {
-                    return Err(ValidationError::new("javascript: URL"));
-                }
-                Ok(())
-            }
+            | FromRenderer::UrlChanged { url, .. } => check_page_url(url),
             FromRenderer::HistoryEntry(data) if data.len() > MAX_SESSION_DATA => {
                 Err(ValidationError::new("history entry too large"))
             }
             FromRenderer::HistoryGo(d) if d.unsigned_abs() > 1000 => {
                 Err(ValidationError::new("history delta out of range"))
             }
-            FromRenderer::NavigatePost {
-                url,
-                body,
-                content_type,
-            } => check_post(url, body, content_type),
             FromRenderer::WriteClipboard(w) => w.check(),
             FromRenderer::SetClipboard { text, html }
                 if text.len() > MAX_CLIPBOARD_LEN
@@ -2478,6 +2558,12 @@ impl Validate for ToRenderer {
             | ToRenderer::NavigationGuard { url, .. }
             | ToRenderer::Traverse { url, .. } => check_url(url),
             ToRenderer::NavigationInitiator(i) => i.validate(),
+            ToRenderer::FrameNavigateLocal {
+                url, submission, ..
+            } => {
+                check_url(url)?;
+                check_submission(url, submission.as_deref())
+            }
             ToRenderer::SessionHistory(h) | ToRenderer::Park(h) => h.check(),
             ToRenderer::NavigateHtml { url, html, .. } => {
                 check_url(url)?;
@@ -2595,6 +2681,64 @@ impl Validate for ToRenderer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A renderer describes the requests of its own site's documents only,
+    /// and within limits.
+    #[test]
+    fn forms_are_believed_within_limits() {
+        let form = |origin: &str, referrer: &str| Submission {
+            origin: origin.into(),
+            referrer: Some(referrer.into()),
+            user: true,
+            ..Submission::default()
+        };
+        let lock = rustomium_net::SiteLock::for_url_str("https://a.example/");
+        let honest = form("https://www.a.example", "https://www.a.example/x");
+        let out = vouched(honest.clone(), Some(&lock), false);
+        assert_eq!(
+            (&out.origin, &out.referrer),
+            (&honest.origin, &honest.referrer)
+        );
+        assert!(!out.user, "the browser knows better");
+        for lie in [
+            form("https://b.example", "https://b.example/x"),
+            form("null", "https://b.example/x"),
+        ] {
+            let out = vouched(lie, Some(&lock), true);
+            assert_eq!((out.origin.as_str(), out.referrer), ("null", None));
+        }
+        assert_eq!(vouched(honest.clone(), None, true).origin, "null");
+
+        let submit = |url: &str, change: &dyn Fn(&mut Submission)| {
+            let mut submission = Box::new(honest.clone());
+            change(&mut submission);
+            FromRenderer::Submit {
+                url: url.into(),
+                replace: false,
+                new_tab: false,
+                submission,
+            }
+            .validate()
+            .is_ok()
+        };
+        let post = |size: usize| {
+            move |s: &mut Submission| {
+                s.post = Some(PostBody {
+                    body: vec![0; size],
+                    content_type: "text/plain".into(),
+                });
+            }
+        };
+        assert!(submit("https://b.example/", &post(9)));
+        assert!(submit("data:text/html,x", &|_| {}));
+        assert!(!submit("javascript:1", &|_| {}));
+        assert!(!submit("data:text/html,x", &post(9)));
+        assert!(!submit("https://b.example/", &post(MAX_POST_BODY + 1)));
+        assert!(!submit("https://b.example/", &|s| s.hops = MAX_HOPS + 1));
+        let mut last = honest;
+        last.hops = MAX_HOPS;
+        assert!(last.redirected(true).is_none());
+    }
 
     #[test]
     fn messages_round_trip_through_the_wire_format() {

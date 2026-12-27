@@ -356,6 +356,7 @@ fn crashed_and_lying_frames_end_alone() {
         allow: None,
         ancestors: Vec::new(),
         csp: None,
+        submission: None,
     };
     assert!(tab.frame_request(child, forged, &mut out).is_err());
     let foreign_parent = FromRenderer::CreateRemoteFrame {
@@ -367,6 +368,7 @@ fn crashed_and_lying_frames_end_alone() {
         allow: None,
         ancestors: Vec::new(),
         csp: None,
+        submission: None,
     };
     assert!(tab.frame_request(child, foreign_parent, &mut out).is_err());
     // Messages it may send pass.
@@ -661,7 +663,7 @@ fn frames_navigate_top_only_after_user_activation() {
         for u in tab.poll() {
             match u {
                 TabUpdate::Title(t) if t == "tried" => tried = true,
-                TabUpdate::Navigate(url, _) => navigated = Some(url),
+                TabUpdate::Navigate(url, ..) => navigated = Some(url),
                 _ => {}
             }
         }
@@ -678,6 +680,7 @@ fn frames_navigate_top_only_after_user_activation() {
         target: tab.top_window(),
         url: format!("http://127.0.0.1:{port}/busted.html"),
         replace: false,
+        submission: None,
     };
     assert!(tab.frame_request(child, forged, &mut out).is_ok());
     assert!(!out.iter().any(|u| matches!(u, TabUpdate::Navigate(..))));
@@ -691,7 +694,7 @@ fn frames_navigate_top_only_after_user_activation() {
     let deadline = Instant::now() + Duration::from_secs(20);
     while Instant::now() < deadline && navigated.is_none() {
         for u in tab.poll() {
-            if let TabUpdate::Navigate(url, _) = u {
+            if let TabUpdate::Navigate(url, ..) = u {
                 navigated = Some(url);
             }
         }
@@ -930,7 +933,9 @@ fn policies_reach_the_frames_process() {
         for u in tab.poll() {
             match u {
                 TabUpdate::Title(t) if t.starts_with("end") => title = t,
-                TabUpdate::Navigate(url, _) => tab.navigate(&url, NavAction::Push, 0.0),
+                TabUpdate::Navigate(url, _, request) => {
+                    tab.navigate_as(&url, NavAction::Push, 0.0, request);
+                }
                 _ => {}
             }
         }

@@ -30,8 +30,11 @@ pub struct NavParams {
     pub source: &'static str,
     /// The element that started the navigation (link, form).
     pub source_element: Option<NodeId>,
-    /// A form submission with a request body.
-    pub post: bool,
+    /// What a form submission's request says.
+    pub form: Option<std::rc::Rc<crate::submission::Submission>>,
+    /// The navigation goes on after a redirect to another site: everybody
+    /// here was asked before.
+    pub continued: bool,
     /// Offer the navigation to the window's Navigation API first.
     pub hook: bool,
     /// Load a new document even when only the fragment differs (reloads
@@ -42,9 +45,6 @@ pub struct NavParams {
     /// The realm of the script that navigates a frame: `about:blank` gets
     /// its origin (without one, the frame's parent's).
     pub initiator: Option<oxide_js::vm::RealmId>,
-    /// What the redirects of a form submission are checked against
-    /// (`form-action`).
-    pub csp: Option<Box<crate::csp::Guard>>,
 }
 
 impl Default for NavParams {
@@ -53,13 +53,20 @@ impl Default for NavParams {
             handling: "auto",
             source: "other",
             source_element: None,
-            post: false,
+            form: None,
+            continued: false,
             hook: true,
             initiator: None,
-            csp: None,
             cross_document: false,
             user_initiated: false,
         }
+    }
+}
+
+impl NavParams {
+    /// Whether the request has a body.
+    pub fn posts(&self) -> bool {
+        self.form.as_ref().is_some_and(|f| f.post.is_some())
     }
 }
 
@@ -81,7 +88,7 @@ pub fn nav_hook(vm: &mut Vm, realm: oxide_js::vm::RealmId, url: &str, p: &NavPar
         Value::str(p.handling),
         Value::str(p.source),
         el,
-        Value::Bool(p.post),
+        Value::Bool(p.posts()),
         Value::Bool(p.user_initiated),
     ];
     let r = vm.call(&f, Value::Undefined, &args);
@@ -172,7 +179,7 @@ pub fn follow_link(vm: &mut Vm, node: NodeId, frame: Option<NodeId>) -> Option<S
         user_initiated: true,
         ..NavParams::default()
     };
-    let frame = frame.or_else(|| crate::dom::forms::target_frame(vm, link, &target));
+    let frame = frame.or_else(|| crate::submission::target_frame(vm, link, &target));
     if crate::javascript_url::is_one(&url) {
         if !target.trim().eq_ignore_ascii_case("_blank") {
             crate::javascript_url::navigate(vm, frame, &url, &p, false);

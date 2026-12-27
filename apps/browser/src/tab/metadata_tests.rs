@@ -107,13 +107,13 @@ fn expect(tab: &mut Tab, log: &Log, lines: &[&str]) {
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
         for update in tab.poll() {
-            if let TabUpdate::Navigate(url, replace) = update {
+            if let TabUpdate::Navigate(url, replace, request) = update {
                 let action = if replace {
                     NavAction::Replace
                 } else {
                     NavAction::Push
                 };
-                tab.navigate(&url, action, 0.0);
+                tab.navigate_as(&url, action, 0.0, request);
             }
         }
         let heard = log.lock().unwrap().clone();

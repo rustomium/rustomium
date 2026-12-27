@@ -86,13 +86,14 @@ enum Task {
 }
 
 /// A frame's document was asked for.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 struct FrameBegun {
     /// When ([`loadtiming::start_clock`]).
     at: u64,
     /// The document around it gets a Resource Timing entry.
     resource: bool,
     kind: loadtiming::NavigationType,
+    submission: Option<Rc<rustomium_bindings::submission::Submission>>,
 }
 
 #[derive(Debug)]
@@ -490,7 +491,7 @@ impl Shared {
         frame: NodeId,
         doc: Option<NodeId>,
         timing: Option<Box<LoadTiming>>,
-        begun: FrameBegun,
+        begun: &FrameBegun,
     ) {
         let Some(timing) = timing else { return };
         let started = begun.at;
@@ -1334,6 +1335,7 @@ impl rustomium_bindings::ScriptHooks for PageHooks {
         let options = crate::FrameOptions {
             csp: csp::frame_guard(&s.env, frame),
             ancestors: csp::ancestor_origins(&s.env, frame),
+            submission: s.env.state.borrow().frame_submission.clone(),
         };
         let at = loadtiming::start_clock(&s.env);
         let begun = {
@@ -1342,6 +1344,7 @@ impl rustomium_bindings::ScriptHooks for PageHooks {
                 at,
                 resource: st.frame_attributes,
                 kind: st.frame_navigation,
+                submission: st.frame_submission.clone(),
             }
         };
         let response = s.host.borrow_mut().fetch_frame_with(&url, id, options);
@@ -1357,7 +1360,7 @@ impl rustomium_bindings::ScriptHooks for PageHooks {
                 FetchResponse::Document(Box::new(doc))
             }
             FetchResponse::Failed => {
-                s.frame_timed(frame, None, timing, begun);
+                s.frame_timed(frame, None, timing, &begun);
                 FetchResponse::Failed
             }
             other => other,
@@ -1371,7 +1374,7 @@ impl rustomium_bindings::ScriptHooks for PageHooks {
             FetchResponse::Document(doc) if framing_refused(&s, frame, &doc) => FrameLoad::Refused,
             FetchResponse::Document(mut doc) if initial => {
                 let node = parse_frame_document(&s, &doc);
-                s.frame_timed(frame, Some(node), doc.timing.take(), begun);
+                s.frame_timed(frame, Some(node), doc.timing.take(), &begun);
                 FrameLoad::Document(node)
             }
             FetchResponse::Document(doc) => {
@@ -2565,17 +2568,50 @@ pub(crate) fn frame_complete(
         Some(mut frame_doc) => {
             let doc = parse_frame_document(s, &frame_doc);
             let timing = frame_doc.timing.take().or(timing);
-            s.frame_timed(frame, Some(doc), timing, begun);
+            s.frame_timed(frame, Some(doc), timing, &begun);
             rustomium_bindings::frames::navigate_frame(vm, frame, doc, &frame_doc.url);
         }
         None => {
             let timing = timing.unwrap_or_else(|| Box::new(loadtiming::failed(&url, begun.at)));
-            s.frame_timed(frame, None, Some(timing), begun);
+            s.frame_timed(frame, None, Some(timing), &begun);
             if !rustomium_bindings::frames::object_load_failed(vm, frame) {
                 s.state.borrow_mut().tasks.push_back(Task::FrameLoad(frame));
             }
         }
     }
+    Ok(())
+}
+
+/// See [`crate::Page::frame_redirected`].
+pub(crate) fn frame_redirected(
+    vm: &mut Vm,
+    s: &Rc<Shared>,
+    id: FetchId,
+    url: &str,
+    keeps_body: bool,
+) -> JsResult<()> {
+    let asked = {
+        let mut st = s.state.borrow_mut();
+        let i = st.frame_fetches.iter().position(|(f, _, _)| *f == id);
+        i.map(|i| (st.frame_fetches.remove(i).1, st.frame_begun.remove(&id)))
+    };
+    let Some((frame, begun)) = asked else {
+        return Ok(());
+    };
+    let submission = begun
+        .and_then(|b| b.submission)
+        .and_then(|s| s.redirected(keeps_body));
+    let Some(submission) = submission else {
+        s.state.borrow_mut().tasks.push_back(Task::FrameLoad(frame));
+        return Ok(());
+    };
+    let params = rustomium_bindings::navigation::NavParams {
+        source: "form",
+        continued: true,
+        form: Some(Rc::new(submission)),
+        ..Default::default()
+    };
+    rustomium_bindings::frames::navigate_frame_with(vm, frame, url, &params);
     Ok(())
 }
 

@@ -272,7 +272,8 @@ pub(crate) fn finish_head(
         ResponseType::Basic => "basic",
         ResponseType::Cors => "cors",
         ResponseType::Opaque => "opaque",
-        ResponseType::OpaqueRedirect => "opaqueredirect",
+        // (Only navigations ask for that one.)
+        ResponseType::OpaqueRedirect | ResponseType::Elsewhere => "opaqueredirect",
     };
     if matches!(kind, "opaque" | "opaqueredirect") {
         // The service already withheld everything; never expose more.

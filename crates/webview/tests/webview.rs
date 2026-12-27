@@ -8,6 +8,7 @@
 //! ```
 
 use std::cell::RefCell;
+use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -433,4 +434,75 @@ fn hostile_input_is_harmless() {
     eventually(&mut v, "document.title", &json!("rejected"));
     let image = v.render_to_pixels();
     assert!(image.width >= 1 && image.height >= 1);
+}
+
+/// A view keeps every frame in its renderer: a form goes to one there, and
+/// on after a redirect to another site; so does one for the view itself.
+#[test]
+fn forms_post_into_frames_and_the_view() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = listener.local_addr().expect("address").port();
+    let (heard_tx, heard) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for mut s in listener.incoming().flatten() {
+            let mut request = Vec::new();
+            let mut chunk = [0; 4096];
+            let whole = |r: &[u8]| {
+                let text = String::from_utf8_lossy(r).to_ascii_lowercase();
+                let length = text.split("content-length: ").nth(1);
+                let length = length.and_then(|l| l.lines().next()?.trim().parse().ok());
+                text.split_once("\r\n\r\n")
+                    .is_some_and(|(_, body)| body.len() >= length.unwrap_or(0))
+            };
+            while !whole(&request) {
+                match s.read(&mut chunk) {
+                    Ok(n) if n > 0 => request.extend_from_slice(&chunk[..n]),
+                    _ => break,
+                }
+            }
+            let text = String::from_utf8_lossy(&request).into_owned();
+            let first = text.lines().next().unwrap_or("").replace(" HTTP/1.1", "");
+            let body = text.split_once("\r\n\r\n").map_or("", |(_, b)| b);
+            let head = if first.contains("/go") {
+                format!("307 X\r\nLocation: http://other.localhost:{port}/end\r\n")
+            } else {
+                "200 OK\r\nContent-Type: text/html\r\n".to_owned()
+            };
+            let page = "<script>parent.postMessage('here', '*')</script>";
+            let _ = write!(
+                s,
+                "HTTP/1.1 {head}Content-Length: {}\r\nConnection: close\r\n\r\n{page}",
+                page.len()
+            );
+            if !first.contains("favicon") {
+                let _ = heard_tx.send(format!("{first} {body}"));
+            }
+        }
+    });
+    let mut v = view(300.0, 200.0);
+    let page = format!(
+        "<iframe name=f></iframe><form method=post action='http://127.0.0.1:{port}/go'><input name=a value=1></form>
+         <script>window.said = ''; addEventListener('message', (e) => said = e.data)</script>"
+    );
+    load_html(&mut v, &page, Some("app://ui/index.html"));
+    v.evaluate_js_blocking(
+        "document.forms[0].target = 'f'; document.forms[0].submit()",
+        TIMEOUT,
+    )
+    .expect("submit");
+    eventually(&mut v, "said", &json!("here"));
+    let next = || heard.recv_timeout(TIMEOUT).expect("a request");
+    assert_eq!([next(), next()], ["POST /go a=1", "POST /end a=1"]);
+    v.evaluate_js_blocking(
+        "document.forms[0].target = ''; document.forms[0].submit()",
+        TIMEOUT,
+    )
+    .expect("submit");
+    let deadline = Instant::now() + TIMEOUT;
+    while !v.url().ends_with("/end") {
+        assert!(Instant::now() < deadline, "{}", v.url());
+        let _ = v.wait_events(Duration::from_millis(20));
+    }
+    assert_eq!([next(), next()], ["POST /go a=1", "POST /end a=1"]);
+    assert!(heard.try_recv().is_err(), "once each");
 }

@@ -564,6 +564,7 @@ pub fn process_frame_attributes(vm: &mut Vm, frame: NodeId, initial: bool) {
     } else {
         base
     };
+    crate::submission::superseded(&env, crate::submission::Target::Frame(frame));
     let sandbox = crate::state::Sandbox::parse(sandbox_attr.as_deref());
     let parent_origin = w
         .parent
@@ -576,7 +577,7 @@ pub fn process_frame_attributes(vm: &mut Vm, frame: NodeId, initial: bool) {
     };
     if let Some(text) = srcdoc {
         // `srcdoc` documents are in-process (a remote frame comes back).
-        crate::oopif::navigate_frame(vm, &w, frame, "about:srcdoc");
+        crate::oopif::navigate_frame(vm, &w, frame, "about:srcdoc", None);
         let doc = srcdoc_document(vm, &text, sandbox.allows_scripts());
         let parent = env.dom.borrow().node_document(frame);
         crate::csp::inherit(&env, Some(parent), Some(doc));
@@ -627,12 +628,12 @@ pub fn process_frame_attributes(vm: &mut Vm, frame: NodeId, initial: bool) {
                 return;
             }
             if !same_document && crate::csp::frame(&env, frame, &mut u) {
-                crate::oopif::navigate_frame(vm, &w, frame, "about:blank");
+                crate::oopif::navigate_frame(vm, &w, frame, "about:blank", None);
                 refuse_frame(vm, frame, &u);
                 return;
             }
             // A cross-site document loads in its own process.
-            if crate::oopif::navigate_frame(vm, &w, frame, &u) {
+            if crate::oopif::navigate_frame(vm, &w, frame, &u, None) {
                 update_window(&env, w.global, |w| w.sandbox.set(sandbox));
                 return;
             }
@@ -669,7 +670,7 @@ pub fn process_frame_attributes(vm: &mut Vm, frame: NodeId, initial: bool) {
             }
         }
         _ => {
-            crate::oopif::navigate_frame(vm, &w, frame, "about:blank");
+            crate::oopif::navigate_frame(vm, &w, frame, "about:blank", None);
             if !initial {
                 let doc = about_blank(vm);
                 let parent = env.dom.borrow().node_document(frame);
@@ -1311,21 +1312,26 @@ pub fn navigate_frame_with(
         return;
     };
     let mut href = abs.href();
+    if params.form.is_none() {
+        crate::submission::superseded(&env, crate::submission::Target::Frame(frame));
+    }
     if crate::javascript_url::is_one(&href) {
         crate::javascript_url::navigate(vm, Some(frame), &href, params, false);
         return;
     }
-    if params.hook && !crate::navigation::nav_hook(vm, w.realm, &href, params) {
+    let asks = params.hook && !params.continued;
+    if asks && !crate::navigation::nav_hook(vm, w.realm, &href, params) {
         return;
     }
     // A fragment navigation stays in the document (and its Window).
-    let same_document = !params.cross_document && goes_to_fragment(&env, &w, &href);
+    let reloads = params.cross_document || params.continued || params.posts();
+    let same_document = !reloads && goes_to_fragment(&env, &w, &href);
     if same_document && w.remote.get() == 0 {
         let current = document_url(&env, &w).unwrap_or_default();
         navigate_frame_fragment(vm, &w, &current, &href);
         return;
     }
-    if !same_document {
+    if !same_document && !params.continued {
         crate::unload::before_unload_frame(vm, w.global);
         if window_for_frame(&env, frame).is_none_or(|now| now.realm != w.realm) {
             // Its handlers removed the frame, or showed something else there.
@@ -1333,11 +1339,11 @@ pub fn navigate_frame_with(
         }
     }
     if !same_document && crate::csp::frame(&env, frame, &mut href) {
-        crate::oopif::navigate_frame(vm, &w, frame, "about:blank");
+        crate::oopif::navigate_frame(vm, &w, frame, "about:blank", None);
         refuse_frame(vm, frame, &href);
         return;
     }
-    if crate::oopif::navigate_frame(vm, &w, frame, &href) {
+    if crate::oopif::navigate_frame(vm, &w, frame, &href, params.form.as_deref()) {
         return;
     }
     if href == "about:blank" {
@@ -1356,11 +1362,16 @@ pub fn navigate_frame_with(
     }
     env.state.borrow_mut().frame_navigation =
         crate::loadtiming::NavigationType::of(params.handling);
+    env.state
+        .borrow_mut()
+        .frame_submission
+        .clone_from(&params.form);
     let result = match env.hooks() {
         Some(h) => h.load_frame(vm, frame, &href),
         None => crate::state::FrameLoad::Failed,
     };
     env.state.borrow_mut().frame_navigation = Default::default();
+    env.state.borrow_mut().frame_submission = None;
     match result {
         crate::state::FrameLoad::Document(doc) => navigate_frame(vm, frame, doc, &href),
         crate::state::FrameLoad::Pending => {}
@@ -1372,7 +1383,7 @@ pub fn navigate_frame_with(
 }
 
 /// The URL of the document of the window `w`.
-fn document_url(env: &Env, w: &WindowInfo) -> Option<String> {
+pub(crate) fn document_url(env: &Env, w: &WindowInfo) -> Option<String> {
     let dom = env.dom.borrow();
     let url = dom.document_data(w.document.get()?)?.url.as_deref()?;
     Some(url.to_owned())
@@ -1870,7 +1881,7 @@ fn n_navigate(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
         // (the embedder decides where its document goes).
         match local_global(vm, &c.arg(0)).and_then(|w| w.frame) {
             Some(f) => navigate_frame_to(vm, f, &url),
-            None => crate::oopif::navigate_remote(vm, id, &url, replace),
+            None => crate::oopif::navigate_remote(vm, id, &url, replace, None),
         }
         return Ok(Value::Undefined);
     }
