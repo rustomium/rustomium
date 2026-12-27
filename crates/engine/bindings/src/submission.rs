@@ -257,8 +257,8 @@ fn request_of(vm: &Vm, form: NodeId, w: &WindowInfo, plan: &mut submit::Submissi
 }
 
 /// Plans the navigation of a submission of `form`: a task carries it out,
-/// unless the form is submitted again before that, or something else
-/// navigates the same window. `source`: the submitter, or the form (the
+/// unless a form is submitted to the same window before that, or something
+/// else gives it another document. `source`: the submitter, or the form (the
 /// `navigate` event's `sourceElement`).
 pub(crate) fn plan(vm: &mut Vm, form: NodeId, source: NodeId, mut plan: submit::Submission) {
     let env = env(vm);
@@ -296,7 +296,7 @@ pub(crate) fn plan(vm: &mut Vm, form: NodeId, source: NodeId, mut plan: submit::
     let id = {
         let mut st = env.state.borrow_mut();
         st.planned
-            .retain(|p| p.form != form && (p.target != target || target == Target::New));
+            .retain(|p| p.target != target || (target == Target::New && p.form != form));
         st.next_planned += 1;
         let id = st.next_planned;
         st.planned.push(Planned {
@@ -322,12 +322,22 @@ pub(crate) fn plan(vm: &mut Vm, form: NodeId, source: NodeId, mut plan: submit::
     vm.realm = saved;
 }
 
-/// Something else navigates `target`: submissions planned for it are off.
+/// Something else gives `target` another document: submissions planned for
+/// it are off. (Not so with a fragment or a script: links to `#` and
+/// `javascript:` often have a handler that submits a form.)
 pub(crate) fn superseded(env: &Env, target: Target) {
     let mut st = env.state.borrow_mut();
     if !st.planned.is_empty() {
         st.planned.retain(|p| p.target != target);
     }
+}
+
+/// Whether a form is about to navigate the window of `frame` (`None`: the
+/// page's).
+pub(crate) fn is_planned(env: &Env, frame: Option<NodeId>) -> bool {
+    let target = frame.map_or(Target::Top, Target::Frame);
+    let st = env.state.borrow();
+    st.planned.iter().any(|p| p.target == target)
 }
 
 /// The task of [`plan`].

@@ -191,7 +191,15 @@ pub fn follow_link(vm: &mut Vm, node: NodeId, frame: Option<NodeId>) -> Option<S
         return None;
     }
     let realm = env(vm).windows.borrow().first().map(|w| w.realm)?;
-    nav_hook(vm, realm, &url, &p).then_some(url)
+    if !nav_hook(vm, realm, &url, &p) {
+        return None;
+    }
+    let strip = |u: &str| u.split('#').next().unwrap_or(u).to_owned();
+    let env = env(vm);
+    if !url.contains('#') || strip(&url) != strip(&env.url.borrow()) {
+        crate::submission::superseded(&env, crate::submission::Target::Top);
+    }
+    Some(url)
 }
 
 /// `window.open(url, target)` where `target` names an existing window

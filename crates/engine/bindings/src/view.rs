@@ -2595,9 +2595,6 @@ pub fn navigate_with(vm: &mut Vm, url: &str, params: &crate::navigation::NavPara
         return;
     };
     let href = target.href();
-    if params.form.is_none() {
-        crate::submission::superseded(&env(vm), crate::submission::Target::Top);
-    }
     if crate::javascript_url::is_one(&href) {
         crate::javascript_url::navigate(vm, None, &href, params, false);
         return;
@@ -2626,6 +2623,9 @@ pub fn navigate_with(vm: &mut Vm, url: &str, params: &crate::navigation::NavPara
             h.navigate(NavigationRequest::UrlChanged { url: href, replace });
         }
         return;
+    }
+    if params.form.is_none() {
+        crate::submission::superseded(&env(vm), crate::submission::Target::Top);
     }
     if let Some(h) = host(vm) {
         h.navigate(match &params.form {

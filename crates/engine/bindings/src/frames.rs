@@ -564,7 +564,6 @@ pub fn process_frame_attributes(vm: &mut Vm, frame: NodeId, initial: bool) {
     } else {
         base
     };
-    crate::submission::superseded(&env, crate::submission::Target::Frame(frame));
     let sandbox = crate::state::Sandbox::parse(sandbox_attr.as_deref());
     let parent_origin = w
         .parent
@@ -576,6 +575,7 @@ pub fn process_frame_attributes(vm: &mut Vm, frame: NodeId, initial: bool) {
         parent_origin
     };
     if let Some(text) = srcdoc {
+        crate::submission::superseded(&env, crate::submission::Target::Frame(frame));
         // `srcdoc` documents are in-process (a remote frame comes back).
         crate::oopif::navigate_frame(vm, &w, frame, "about:srcdoc", None);
         let doc = srcdoc_document(vm, &text, sandbox.allows_scripts());
@@ -627,6 +627,9 @@ pub fn process_frame_attributes(vm: &mut Vm, frame: NodeId, initial: bool) {
                 navigate_frame_fragment(vm, &w, &current, &u);
                 return;
             }
+            if !same_document {
+                crate::submission::superseded(&env, crate::submission::Target::Frame(frame));
+            }
             if !same_document && crate::csp::frame(&env, frame, &mut u) {
                 crate::oopif::navigate_frame(vm, &w, frame, "about:blank", None);
                 refuse_frame(vm, frame, &u);
@@ -672,6 +675,7 @@ pub fn process_frame_attributes(vm: &mut Vm, frame: NodeId, initial: bool) {
         _ => {
             crate::oopif::navigate_frame(vm, &w, frame, "about:blank", None);
             if !initial {
+                crate::submission::superseded(&env, crate::submission::Target::Frame(frame));
                 let doc = about_blank(vm);
                 let parent = env.dom.borrow().node_document(frame);
                 crate::csp::inherit(&env, Some(parent), Some(doc));
@@ -1312,9 +1316,6 @@ pub fn navigate_frame_with(
         return;
     };
     let mut href = abs.href();
-    if params.form.is_none() {
-        crate::submission::superseded(&env, crate::submission::Target::Frame(frame));
-    }
     if crate::javascript_url::is_one(&href) {
         crate::javascript_url::navigate(vm, Some(frame), &href, params, false);
         return;
@@ -1330,6 +1331,9 @@ pub fn navigate_frame_with(
         let current = document_url(&env, &w).unwrap_or_default();
         navigate_frame_fragment(vm, &w, &current, &href);
         return;
+    }
+    if !same_document && params.form.is_none() {
+        crate::submission::superseded(&env, crate::submission::Target::Frame(frame));
     }
     if !same_document && !params.continued {
         crate::unload::before_unload_frame(vm, w.global);

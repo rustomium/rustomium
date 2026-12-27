@@ -854,3 +854,37 @@ fn cookies_go_by_who_submits() {
         assert_eq!(sent.join("; "), cookies, "{host}{page}");
     }
 }
+
+/// The old ways to submit with a link: its handler submits the form, and
+/// the link itself goes to a fragment or a script. One form may go to many
+/// frames.
+#[test]
+fn links_that_submit_forms_go_nowhere_themselves() {
+    for href in [
+        "#",
+        "javascript:void(0)",
+        "javascript:document.forms[0].submit()",
+    ] {
+        for target in ["f", "_self"] {
+            let page = format!(
+                "NOTES<iframe name=f></iframe><form method=post action=/echo target={target}><input name=a value=1></form>
+                 <a href='{href}' onclick=\"if (!href.includes('submit')) document.forms[0].submit()\">Go</a>
+                 <script>onload = () => setTimeout(() => document.querySelector('a').click());</script>"
+            );
+            let server = Server::new(&[("/page", "", &page)]);
+            let mut tab = open(&server, "/page");
+            until(&mut tab, &server, "echo");
+            assert_eq!(server.one("/echo").line(), "POST 127.0.0.1 /echo a=1");
+        }
+    }
+    let server = Server::new(&[(
+        "/page",
+        "",
+        "NOTES<iframe name=one></iframe><iframe name=two></iframe><form method=post action=/echo></form>
+         <script>const f = document.forms[0];
+         onload = () => setTimeout(() => { for (const t of ['one', 'two']) { f.action = '/echo-' + t; f.target = t; f.submit(); } });</script>",
+    )]);
+    let mut tab = open(&server, "/page");
+    until(&mut tab, &server, "/echo-one");
+    until(&mut tab, &server, "/echo-two");
+}
