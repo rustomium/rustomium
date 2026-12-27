@@ -2801,8 +2801,14 @@ pub(crate) fn run_one_task(vm: &mut Vm, s: &Rc<Shared>) -> JsResult<bool> {
                 if let Some(interval) = t.repeat {
                     st.timer_seq += 1;
                     let seq = st.timer_seq;
-                    st.timers[i].due = now + interval.max(1.0);
-                    st.timers[i].seq = seq;
+                    // Every run of an interval is one level deeper, so a
+                    // short one gets the minimum delay of nested timers.
+                    let nesting = t.nesting.saturating_add(1);
+                    let interval = rustomium_bindings::state::nested_delay(interval, nesting);
+                    let next = &mut st.timers[i];
+                    next.nesting = nesting;
+                    next.due = now + interval.max(1.0);
+                    next.seq = seq;
                 } else {
                     st.timers.remove(i);
                 }

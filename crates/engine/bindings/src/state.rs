@@ -201,6 +201,13 @@ pub struct Timer {
     pub priority: u8,
 }
 
+/// The delay (ms) of a timer at a nesting level: timers nested deeper than
+/// five levels, which includes the later runs of an interval, wait at least
+/// 4 ms (HTML, timer initialization steps).
+pub fn nested_delay(delay: f64, nesting: u32) -> f64 {
+    if nesting > 5 { delay.max(4.0) } else { delay }
+}
+
 impl Timer {
     /// When the timer may run: its due time, or with `alignment` (ms,
     /// hidden pages) for a throttled timer, the next multiple of it.

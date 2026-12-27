@@ -151,14 +151,12 @@ fn push_timer(
     let id = st.next_timer_id;
     st.timer_seq += 1;
     let nesting = st.timer_nesting + 1;
-    let mut t = if timeout.is_finite() {
+    let t = if timeout.is_finite() {
         timeout.max(0.0)
     } else {
         0.0
     };
-    if nesting > 5 && t < 4.0 {
-        t = 4.0;
-    }
+    let t = crate::state::nested_delay(t, nesting);
     let due = st.timer_due(t);
     let seq = st.timer_seq;
     st.timers.push(Timer {

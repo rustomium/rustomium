@@ -283,6 +283,31 @@ fn timers_microtasks_and_animation_frames() {
     assert_eq!(log(&mut p), ["raf 16"]);
 }
 
+/// `setInterval(f, 0)` settles at one run every 4 ms, as nested timers do;
+/// longer intervals keep their period.
+#[test]
+fn repeated_runs_of_an_interval_have_the_minimum_delay_of_nested_timers() {
+    let mut p = page_with(&[]);
+    p.load(
+        "<script>
+          let zero = 0, ten = 0;
+          setInterval(() => { zero++; }, 0);
+          setInterval(() => { ten++; }, 10);
+        </script>",
+        0.0,
+    );
+    for now in 1..=400 {
+        p.set_time(f64::from(now));
+        p.run_until_idle();
+    }
+    p.eval("console.log(zero, ten)").unwrap();
+    // The first runs come 1 ms apart, then 4 ms: about 100 in 400 ms.
+    let out = log(&mut p);
+    let counts: Vec<u32> = out[0].split(' ').map(|n| n.parse().unwrap()).collect();
+    assert!((100..=106).contains(&counts[0]), "{out:?}");
+    assert_eq!(counts[1], 40);
+}
+
 #[test]
 fn errors_are_reported_and_budget_halts() {
     let mut p = page_with(&[]);
