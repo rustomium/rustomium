@@ -1475,11 +1475,15 @@ impl Document {
     }
 
     /// A script fetch finished: it is delivered now, or by
-    /// [`Document::deliver_held_scripts`] if the first frame of a `shown`
-    /// page goes first (see [`Document::first_frame_near`]).
+    /// [`Document::deliver_held_scripts`] if it is long and the first frame
+    /// of a `shown` page goes first (see [`Document::first_frame_near`]).
     pub(crate) fn script_arrived(&mut self, id: FetchId, body: Option<String>, shown: bool) {
+        let long = body
+            .as_ref()
+            .is_some_and(|b| b.len() > rustomium_script::QUICK_SCRIPTS);
         if shown
-            && (!self.held_scripts.is_empty() || self.first_frame_near(Instant::now()).is_some())
+            && (!self.held_scripts.is_empty()
+                || long && self.first_frame_near(Instant::now()).is_some())
         {
             self.held_scripts.push((id, body));
         } else {

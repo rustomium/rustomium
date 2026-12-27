@@ -185,11 +185,12 @@ fn an_import_waits_for_its_modules_without_blocking_the_page() {
 }
 
 /// While nothing was painted, each deferred script and `DOMContentLoaded`
-/// are tasks of their own, in the same order.
+/// are tasks of their own, in the same order, unless they are all short.
 #[test]
 fn deferred_scripts_are_tasks_of_their_own_before_the_first_paint() {
+    let long = format!("console.log('a') //{}", "x".repeat(300_000));
     let files = [
-        ("a.js", "console.log('a')"),
+        ("a.js", long.as_str()),
         ("b.js", "console.log('b', document.readyState)"),
     ];
     let html =
@@ -215,7 +216,13 @@ fn deferred_scripts_are_tasks_of_their_own_before_the_first_paint() {
             vec!["dcl"]
         ]
     );
-    // Painted: all in one go.
+    // Short ones: all in one go.
+    let mut p = page_with(&[("a.js", "console.log('a')"), files[1]]);
+    p.set_unpainted(Some(std::time::Instant::now()));
+    p.feed(html);
+    p.finish();
+    assert_eq!(log(&mut p), ["a", "b interactive", "module", "dcl"]);
+    // Painted: likewise.
     let mut p = page_with(&files);
     p.feed(html);
     p.finish();

@@ -103,7 +103,11 @@ fn handle(mut stream: TcpStream, css: &str) {
             std::thread::sleep(Duration::from_millis(1500));
             ("font/woff2", String::new())
         }
-        p if p.starts_with("/work.js") => ("text/javascript", WORK.to_owned()),
+        // (Not as short as scripts that no frame goes between.)
+        p if p.starts_with("/work.js") => (
+            "text/javascript",
+            format!("{WORK} //{}", "x".repeat(200_000)),
+        ),
         p if p.starts_with("/slow.css") => {
             std::thread::sleep(Duration::from_millis(1500));
             ("text/css", "p { color: green }".to_owned())
@@ -118,7 +122,10 @@ fn handle(mut stream: TcpStream, css: &str) {
             // (After the sheet, before its parse is done.)
             let late = path.ends_with("late");
             std::thread::sleep(Duration::from_millis(if late { 180 } else { 30 }));
-            ("text/javascript", SCRIPT.to_owned())
+            (
+                "text/javascript",
+                format!("{SCRIPT} //{}", "x".repeat(300_000)),
+            )
         }
         _ => ("text/plain", String::new()),
     };

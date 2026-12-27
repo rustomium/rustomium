@@ -210,6 +210,12 @@ pub enum ModuleType {
     Text,
 }
 
+/// Start-up scripts of no more source than this (bytes) run before the first
+/// frame when they are ready, others give way to it: pages run some megabytes
+/// a second, so these take no longer than a few frames, and the page shows as
+/// they leave it, not once before and once after what they change.
+pub const QUICK_SCRIPTS: usize = 256 << 10;
+
 /// The type the VM means by `kind`.
 fn module_type(kind: u8) -> ModuleType {
     match kind {

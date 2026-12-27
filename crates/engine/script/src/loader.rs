@@ -955,6 +955,42 @@ impl Shared {
         url
     }
 
+    /// Whether the deferred scripts are all here and so short that running
+    /// them takes no longer than a few frames.
+    fn deferred_scripts_quick(&self) -> bool {
+        let st = self.state.borrow();
+        if !st.deferred.iter().all(PendingScript::fetched) {
+            return false;
+        }
+        let imports = self.module_imports.borrow();
+        let modules = self.modules.borrow();
+        let own = |p: &PendingScript| p.source.as_ref().map_or(0, String::len);
+        let mut size: usize = st.deferred.iter().map(own).sum();
+        // What the module scripts import runs with them.
+        let mut open: Vec<&str> = st
+            .deferred
+            .iter()
+            .filter(|p| p.module)
+            .map(|p| p.url.as_str())
+            .collect();
+        let mut seen: std::collections::HashSet<&str> = open.iter().copied().collect();
+        while let Some(m) = open.pop() {
+            for dep in imports.get(m).into_iter().flatten() {
+                if seen.insert(dep) {
+                    if st.module_fetches.iter().any(|(_, u)| u == dep) {
+                        return false;
+                    }
+                    size += modules
+                        .get(dep)
+                        .and_then(Option::as_ref)
+                        .map_or(0, String::len);
+                    open.push(dep);
+                }
+            }
+        }
+        size <= crate::QUICK_SCRIPTS
+    }
+
     /// Whether a module is still being fetched that the one with the
     /// [`module_key`] `entry` needs, or that one itself.
     fn module_pending(&self, entry: &str) -> bool {
@@ -2439,20 +2475,19 @@ fn fire_document_event(vm: &mut Vm, s: &Rc<Shared>, ty: &str, bubbles: bool) -> 
 fn continue_the_end(vm: &mut Vm, s: &Rc<Shared>) -> JsResult<()> {
     // The event loop spins before each deferred script, and
     // `DOMContentLoaded` is a task: frames may come between them, and the
-    // first ones should (<https://html.spec.whatwg.org/#the-end>).
-    {
-        let mut st = s.state.borrow_mut();
-        if st.unpainted.is_some() {
-            st.queue_the_end();
-            return Ok(());
-        }
+    // first ones should (<https://html.spec.whatwg.org/#the-end>). Not
+    // around scripts that are quick: the page shows as they leave it, not
+    // once before and once after what they change.
+    if s.state.borrow().unpainted.is_some() && !s.deferred_scripts_quick() {
+        s.state.borrow_mut().queue_the_end();
+        return Ok(());
     }
-    the_end(vm, s)
+    the_end(vm, s, false)
 }
 
-/// The rest of "the end": deferred scripts that are ready (only one while
-/// no content was painted), then `DOMContentLoaded`.
-fn the_end(vm: &mut Vm, s: &Rc<Shared>) -> JsResult<()> {
+/// The rest of "the end": deferred scripts that are ready (with `split`,
+/// only one while no content was painted), then `DOMContentLoaded`.
+fn the_end(vm: &mut Vm, s: &Rc<Shared>, split: bool) -> JsResult<()> {
     loop {
         let next = {
             // (A module script waits for what it imports, too.)
@@ -2474,7 +2509,7 @@ fn the_end(vm: &mut Vm, s: &Rc<Shared>) -> JsResult<()> {
             None => break,
         }
         let mut st = s.state.borrow_mut();
-        if st.unpainted.is_some() {
+        if split && st.unpainted.is_some() {
             st.queue_the_end();
             return Ok(());
         }
@@ -2699,7 +2734,7 @@ pub(crate) fn run_one_task(vm: &mut Vm, s: &Rc<Shared>) -> JsResult<bool> {
             Task::FrameCommit(id, doc) => {
                 frame_complete(vm, s, id, Some(*doc))?;
             }
-            Task::TheEnd => the_end(vm, s)?,
+            Task::TheEnd => the_end(vm, s, true)?,
             Task::Import(id) => vm.continue_import(id),
             Task::Load => {
                 s.state.borrow_mut().ready_state = "complete";
