@@ -92,7 +92,9 @@ impl CustomProperties {
             return;
         }
         let mut base = (*self.base).clone();
-        for (k, v) in self.overlay.drain() {
+        // (Taken, not drained: an emptied table keeps its buckets, and every
+        // map cloned from this one would allocate as many.)
+        for (k, v) in std::mem::take(&mut self.overlay) {
             match v {
                 Some(v) => {
                     base.insert(k, v);
@@ -2545,5 +2547,29 @@ pub(crate) fn patch(
             // non-inherited property.)
             None => copy_field(id, ComputedValues::initial_ref(), cv),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_folded_overlay_leaves_no_room_for_copies_to_repeat() {
+        let value: Arc<[ComponentValue]> = Arc::from(Vec::new());
+        let mut root = CustomProperties::default();
+        for i in 0..2000 {
+            root.insert(format!("--token-{i}").into(), value.clone());
+        }
+        root.compact();
+        assert_eq!(root.base.len(), 2000);
+        assert_eq!(root.overlay.capacity(), 0);
+        // An element that sets one property has a table of that size.
+        let mut child = root.clone();
+        child.insert("--own".into(), value);
+        child.compact();
+        assert!(Arc::ptr_eq(&child.base, &root.base));
+        assert!(child.overlay.capacity() < 16);
+        assert_eq!(child.iter().count(), 2001);
     }
 }
