@@ -21,6 +21,7 @@ use std::sync::Arc;
 
 use rustomium_bindings::csp::{self, Effective};
 use rustomium_bindings::loadtiming;
+use rustomium_bindings::submission::Submission;
 use rustomium_bindings::{NetRequest, NetResponse};
 use rustomium_dom::{Dom, Namespace, NodeData, NodeId};
 use rustomium_net::cookies::{CookieJar, CookieSource};
@@ -519,14 +520,41 @@ pub(crate) fn serve_page(
     url: &str,
     guard: Option<&csp::Guard>,
 ) -> Option<Served> {
-    let request = NetRequest {
+    serve_submission(root, client_url, url, guard, None)
+}
+
+/// [`serve_page`], for a form that is submitted there.
+pub(crate) fn serve_submission(
+    root: &Path,
+    client_url: &str,
+    url: &str,
+    guard: Option<&csp::Guard>,
+    form: Option<&Submission>,
+) -> Option<Served> {
+    let mut request = NetRequest {
         method: "GET".into(),
         url: url.to_owned(),
-        csp: guard.map(|g| Box::new(g.clone())),
+        csp: form
+            .and_then(|f| f.guard.clone())
+            .or_else(|| guard.map(|g| Box::new(g.clone()))),
         ..NetRequest::default()
     };
+    if let Some(post) = form.and_then(|f| f.post.as_ref()) {
+        request.method = "POST".into();
+        request.body = Some(post.body.clone());
+        let content_type = post.content_type.clone();
+        request.headers.push(("content-type".into(), content_type));
+    }
     let origin = origin_of(client_url).unwrap_or_default();
-    ask(root, &origin, &request)
+    let mut served = ask(root, &origin, &request)?;
+    // (A request has one guard here: what the page around the frame says
+    // is checked where the redirects of the form led.)
+    if form.is_some_and(|f| f.guard.is_some())
+        && let (Some(g), Ok(url)) = (guard, rustomium_url::Url::parse(&served.url))
+    {
+        served.refused |= g.blocks(&url);
+    }
+    Some(served)
 }
 
 /// The server's response to `request` (`None`: 404), once its digest and

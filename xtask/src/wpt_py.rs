@@ -384,6 +384,40 @@ pub(crate) fn handle(root: &Path, client_origin: &str, request: &NetRequest) -> 
             let body = format!("{{\"accept\": \"{accept}\"}}");
             Some(served(url, 200, headers, body.into_bytes()))
         }
+        "/html/semantics/forms/form-submission-0/form-echo.py" => {
+            let body = request.body.as_deref().unwrap_or_default();
+            let hex: Vec<String> = body.iter().map(|b| format!("{b:02x}")).collect();
+            let headers = vec![("Content-Type", "text/plain".to_owned())];
+            Some(served(url, 200, headers, hex.join(" ").into_bytes()))
+        }
+        "/html/semantics/forms/form-submission-0/resources/form-submission.py" => {
+            let body = request.body.as_deref().unwrap_or_default();
+            let content_type = request
+                .headers
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case("content-type"))
+                .map_or("", |(_, v)| v.as_str());
+            let ok = if p.text("query").as_deref() == Some("1") {
+                match content_type {
+                    "application/x-www-form-urlencoded" => body == b"foo=bara",
+                    "text/plain" => body == b"qux=baz\r\n",
+                    _ => {
+                        let part = "name=\"foo\"\r\n\r\nbar\r\n";
+                        String::from_utf8_lossy(body).contains(part)
+                    }
+                }
+            } else {
+                p.text("expected_body")
+                    .is_some_and(|b| b.as_bytes() == body)
+            };
+            let headers = vec![("Content-Type", "text/plain".to_owned())];
+            let body: &[u8] = if ok { b"OK" } else { b"FAIL" };
+            Some(served(url, 200, headers, body.to_vec()))
+        }
+        "/html/semantics/forms/form-submission-target/form-target-iframe-helper.py" => {
+            let headers = vec![("Content-Type", "text/plain".to_owned())];
+            Some(served(url, 200, headers, b"OK".to_vec()))
+        }
         "/common/redirect.py" | "/common/redirect-opt-in.py" => {
             if path.ends_with("opt-in.py") {
                 crate::wpt_timing::allow_next(Some("*".into()));

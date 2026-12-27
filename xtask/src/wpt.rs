@@ -684,7 +684,9 @@ impl Host for WptHost {
             return encoding_document(url);
         }
         let guard = options.csp.as_deref();
-        let Some(served) = crate::wpt_serve::serve_page(&self.root, &self.url, url, guard) else {
+        let form = options.submission.as_deref();
+        let served = crate::wpt_serve::serve_submission(&self.root, &self.url, url, guard, form);
+        let Some(served) = served else {
             // A file that is not there has a page that says so.
             let target = crate::wpt_timing::target(url);
             let response = if target == url {
@@ -733,7 +735,8 @@ impl Host for WptHost {
             }
         }
         let html = served.content_type().starts_with("text/html");
-        if policies.is_empty() && !html {
+        let posted = form.is_some_and(|f| f.post.is_some());
+        if policies.is_empty() && !html && !posted {
             return self.fetch(url, id);
         }
         // HTML documents in a legacy encoding (`<meta charset>`) are decoded
