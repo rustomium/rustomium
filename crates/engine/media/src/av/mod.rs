@@ -145,6 +145,8 @@ pub(crate) struct VideoState {
     pub prerolled: Option<u64>,
     /// When each finished epoch's last frame ends, seconds.
     pub ends: VecDeque<(u64, f64)>,
+    /// How often the video thread gave up its decoder while paused.
+    pub rests: u32,
     /// Display size of the latest presented frame.
     pub size: Option<(u32, u32)>,
     /// Decoding failed for good.
@@ -368,7 +370,7 @@ mod native {
     use symphonia::core::packet::Packet as SymphoniaPacket;
     use symphonia::core::units::{Duration as Ticks, Timestamp};
 
-    use super::video::{Decoder, VideoTrack};
+    use super::video::{PlayerDecoder, VideoTrack};
     use super::{
         MediaClock, OpenedVideo, VIDEO_AHEAD, VIDEO_MAX_BYTES, VIDEO_MAX_PACKETS, VItem, VideoOut,
         VideoShared,
@@ -400,7 +402,7 @@ mod native {
     pub(crate) struct Setup {
         demuxer: Box<dyn Demuxer>,
         /// The video track and its decoder (a media source may have none).
-        video: Option<(VideoTrack, Decoder)>,
+        video: Option<(VideoTrack, PlayerDecoder)>,
         audio: Option<AudioTrack>,
     }
 
@@ -556,7 +558,7 @@ mod native {
         let TrackCodec::Video(codec) = vtrack.codec else {
             return AvOpen::NotAv;
         };
-        let decoder = match Decoder::new(codec, vtrack) {
+        let decoder = match PlayerDecoder::new(codec, vtrack) {
             Ok(d) => d,
             Err(e) => return AvOpen::Failed(DecodeError::Unsupported(e.to_string())),
         };
@@ -632,7 +634,7 @@ mod native {
                 let TrackCodec::Video(codec) = t.codec else {
                     return AvOpen::NotAv;
                 };
-                match Decoder::new(codec, t) {
+                match PlayerDecoder::new(codec, t) {
                     Ok(d) => Some((VideoTrack::from_info(t), d)),
                     Err(e) => return AvOpen::Failed(DecodeError::Unsupported(e.to_string())),
                 }

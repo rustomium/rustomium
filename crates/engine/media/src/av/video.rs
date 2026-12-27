@@ -16,10 +16,16 @@
 //! load (the first frame, so a paused element shows a picture), and when
 //! the page becomes visible again (catching up with the running clock from
 //! the kept packets since the last keyframe).
+//!
+//! *Resting*: after [`REST_AFTER`] without playing (paused, ended, hidden)
+//! the thread gives up its decoder and the frames decoded ahead, which take
+//! hundreds of megabytes for a large video. The picture stays (it is in the
+//! ring), and playing on starts like becoming visible again; a seek starts
+//! from a keyframe anyway.
 
 use std::collections::VecDeque;
 use std::sync::{Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rustomium_media_native::OsCodec;
 use rustomium_media_native::av1::Av1Decoder;
@@ -47,6 +53,8 @@ const MAX_BAD: u32 = 16;
 /// Packets remembered as in the decoder (more than any decoder's
 /// reordering depth: H.264 holds at most 16 frames).
 const MAX_INFLIGHT: usize = 32;
+/// A video that has not played for this long rests (see the module docs).
+const REST_AFTER: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 15 });
 /// Longest sleep while frames are pending (a bound on missed wake-ups).
 const MAX_SLEEP: Duration = Duration::from_millis(250);
 
@@ -179,6 +187,57 @@ impl Decoder {
     }
 }
 
+/// A player's decoder, which can be given up and made again.
+pub(crate) struct PlayerDecoder {
+    /// `None`: given up, made again by the next packet.
+    live: Option<Decoder>,
+    codec: VideoCodec,
+    track: TrackInfo,
+}
+
+impl PlayerDecoder {
+    pub(crate) fn new(codec: VideoCodec, track: &TrackInfo) -> Result<PlayerDecoder, VideoError> {
+        Ok(PlayerDecoder {
+            live: Some(Decoder::new(codec, track)?),
+            codec,
+            track: track.clone(),
+        })
+    }
+
+    fn decode(&mut self, packet: &Packet) -> Result<Vec<Picture>, VideoError> {
+        let decoder = match &mut self.live {
+            Some(d) => d,
+            none => none.insert(Decoder::new(self.codec, &self.track)?),
+        };
+        decoder.decode(packet)
+    }
+
+    fn drain(&mut self) -> Result<Vec<Picture>, VideoError> {
+        self.live.as_mut().map_or(Ok(Vec::new()), Decoder::drain)
+    }
+
+    fn flush(&mut self) {
+        if let Some(d) = &mut self.live {
+            d.flush();
+        }
+    }
+
+    /// Takes a new configuration of the track. Returns whether that took a
+    /// new decoder.
+    fn update(&mut self, codec: VideoCodec, track: &TrackInfo) -> Result<bool, VideoError> {
+        let follows = match &mut self.live {
+            Some(d) => codec == self.codec && d.update(codec, track),
+            None => true,
+        };
+        if !follows {
+            self.live = Some(Decoder::new(codec, track)?);
+        }
+        self.codec = codec;
+        self.track = track.clone();
+        Ok(!follows)
+    }
+}
+
 /// What the video thread needs from the container's track.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct VideoTrack {
@@ -240,7 +299,7 @@ struct Target {
 
 struct Worker<'a> {
     shared: &'a VideoShared,
-    decoder: Decoder,
+    decoder: PlayerDecoder,
     track: VideoTrack,
     clock: &'a MediaClock,
     out: &'a Mutex<VideoOut>,
@@ -253,6 +312,10 @@ struct Worker<'a> {
     gop_bytes: usize,
     gop_lost: bool,
     hidden: bool,
+    /// Since when there has been nothing to do and the clock stood still.
+    idle_since: Option<Instant>,
+    /// The decoder and the frames ahead were given up (see [`REST_AFTER`]).
+    resting: bool,
     target: Option<Target>,
     /// The last frame before the target (shown if none starts at it).
     candidate: Option<Frame>,
@@ -269,7 +332,7 @@ struct Worker<'a> {
 /// Runs the video thread until `shared` says stop.
 pub(crate) fn run(
     shared: &VideoShared,
-    decoder: Decoder,
+    decoder: PlayerDecoder,
     track: VideoTrack,
     clock: &MediaClock,
     out: &Mutex<VideoOut>,
@@ -289,6 +352,8 @@ pub(crate) fn run(
         gop_bytes: 0,
         gop_lost: false,
         hidden: false,
+        idle_since: None,
+        resting: false,
         // The first frame is shown at once, so a paused element has a
         // picture.
         target: Some(Target {
@@ -341,11 +406,11 @@ impl<'a> Worker<'a> {
                     }
                     self.keep(item);
                 }
-                st = self
-                    .shared
-                    .cv
-                    .wait(st)
-                    .unwrap_or_else(PoisonError::into_inner);
+                // (Shown again, decoding starts from the kept packets.)
+                if self.idle_for() >= REST_AFTER {
+                    self.decoder.live = None;
+                }
+                st = self.wait_idle(st);
                 continue;
             }
             if self.hidden {
@@ -353,13 +418,29 @@ impl<'a> Worker<'a> {
                 continue;
             }
             let now = self.clock.now();
+            if now.running {
+                self.idle_since = None;
+            }
+            if self.resting {
+                if now.running {
+                    self.resting = false;
+                    self.show(&mut st);
+                } else {
+                    st = self.wait_idle(st);
+                }
+                continue;
+            }
             if self.present_due(&mut st, &now) {
                 continue;
             }
             if self.decoded.len() < DECODED_AHEAD
                 && let Some(item) = self.next_item(&mut st, &now)
             {
+                self.idle_since = None;
                 st = self.process(st, item);
+                continue;
+            }
+            if !now.running && self.idle_for() >= REST_AFTER && self.rest(&mut st, &now) {
                 continue;
             }
             // Sleep until the next frame is due, or until something changes.
@@ -378,13 +459,61 @@ impl<'a> Worker<'a> {
                         .unwrap_or_else(PoisonError::into_inner)
                         .0
                 }
-                None => self
+                None if now.running => self
                     .shared
                     .cv
                     .wait(st)
                     .unwrap_or_else(PoisonError::into_inner),
+                None => self.wait_idle(st),
             };
         }
+    }
+
+    /// How long there has been nothing to do.
+    fn idle_for(&mut self) -> Duration {
+        self.idle_since.get_or_insert_with(Instant::now).elapsed()
+    }
+
+    /// Waits for a change, or until it is time to rest.
+    fn wait_idle(&mut self, st: MutexGuard<'a, VideoState>) -> MutexGuard<'a, VideoState> {
+        let left = REST_AFTER.saturating_sub(self.idle_for());
+        if left.is_zero() || self.decoder.live.is_none() {
+            return self
+                .shared
+                .cv
+                .wait(st)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+        self.shared
+            .cv
+            .wait_timeout(st, left.max(Duration::from_millis(1)))
+            .unwrap_or_else(PoisonError::into_inner)
+            .0
+    }
+
+    /// Gives up the decoder and the frames ahead of the stopped clock.
+    /// Returns whether it did: not when the packets kept do not lead up to
+    /// the clock (too many, or the next keyframe is decoded already).
+    fn rest(&mut self, st: &mut VideoState, now: &Now) -> bool {
+        let covered = matches!(
+            self.gop.first(),
+            Some(VItem::Packet { packet, epoch })
+                if packet.keyframe && due(*epoch, packet.pts_us as f64 / 1e6, now)
+        );
+        if self.decoder.live.is_none()
+            || self.gop_lost
+            || !covered
+            || self.target.is_some()
+            || self.skip_to_key
+        {
+            return false;
+        }
+        self.decoder.live = None;
+        self.decoded = VecDeque::new();
+        self.inflight.clear();
+        self.resting = true;
+        st.rests += 1;
+        true
     }
 
     /// Starts over after a seek: decode from the queued keyframe and show
@@ -400,6 +529,8 @@ impl<'a> Worker<'a> {
         self.skip_to_key = false;
         self.last_out = None;
         self.end = (f.epoch, 0.0);
+        self.idle_since = None;
+        self.resting = false;
         st.presented = false;
         st.ends.clear();
         if st.hidden {
@@ -418,6 +549,8 @@ impl<'a> Worker<'a> {
 
     fn hide(&mut self, st: &mut VideoState) {
         self.hidden = true;
+        self.resting = false;
+        self.idle_since = None;
         self.decoded.clear();
         self.inflight.clear();
         self.candidate = None;
@@ -431,6 +564,7 @@ impl<'a> Worker<'a> {
     /// catch up with the clock.
     fn show(&mut self, st: &mut VideoState) {
         self.hidden = false;
+        self.idle_since = None;
         self.decoder.flush();
         self.last_out = None;
         if self.gop_lost {
@@ -640,6 +774,8 @@ impl<'a> Worker<'a> {
                 let result = self.decoder.drain();
                 self.decoder.flush();
                 self.inflight.clear();
+                // (Decoding the kept packets again must also drain.)
+                self.keep_decoded(VItem::End { epoch });
                 let frames = self.convert(result.as_deref().unwrap_or_default(), epoch);
                 let mut st = self.shared.lock();
                 self.accept(&mut st, frames);
@@ -660,14 +796,10 @@ impl<'a> Worker<'a> {
     /// new decoder when the codec changed (the packet is a keyframe).
     fn reconfigure(&mut self, info: &TrackInfo) {
         let track = VideoTrack::from_info(info);
-        if let Some(codec) = track.codec
-            && (track.codec != self.track.codec || !self.decoder.update(codec, info))
-        {
-            match Decoder::new(codec, info) {
-                Ok(d) => {
-                    self.decoder = d;
-                    self.inflight.clear();
-                }
+        if let Some(codec) = track.codec {
+            match self.decoder.update(codec, info) {
+                Ok(true) => self.inflight.clear(),
+                Ok(false) => {}
                 Err(e) => eprintln!("rustomium: media: cannot switch the video decoder: {e}"),
             }
         }
@@ -813,7 +945,7 @@ mod tests {
             let shared = Arc::new(VideoShared::new(false));
             let clock = Arc::new(MediaClock::new(1.0));
             let out = Arc::new(Mutex::new(VideoOut::new(Arc::new(|_, _, _| {}))));
-            let decoder = Decoder::new(codec, &TrackInfo::video(1, codec, 8, 8)).unwrap();
+            let decoder = PlayerDecoder::new(codec, &TrackInfo::video(1, codec, 8, 8)).unwrap();
             let track = VideoTrack {
                 id: 1,
                 codec: Some(codec),
@@ -938,5 +1070,59 @@ mod tests {
         rig.clock.set(0.25, false);
         rig.shared.update(|v| v.hidden = false);
         rig.wait("caught up", |_| rig.last_pts() == Some(7 * 33_333));
+    }
+
+    #[test]
+    fn a_paused_video_gives_up_its_decoder_and_plays_on_from_the_same_frame() {
+        let frames = ivf("vp90-2-02-size-08x08.ivf");
+        let rig = Rig::new(VideoCodec::Vp9);
+        rig.push(&frames, 0, frames.len());
+        rig.wait("the first frame", |v| v.presented);
+        rig.clock.set(3.0 * 0.033_333, false);
+        rig.shared.cv.notify_all();
+        rig.wait("frame 3", |_| rig.last_pts() == Some(3 * 33_333));
+        rig.wait("resting", |v| v.rests == 1);
+        // News for a paused video does not wake the decoder.
+        rig.shared.cv.notify_all();
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(rig.last_pts(), Some(3 * 33_333));
+        // Playing on: the frames after it, up to the last one (which the
+        // decoder may hold back until it is drained).
+        rig.shared
+            .update(|v| v.items.push_back(VItem::End { epoch: 0 }));
+        rig.clock.set(3.0 * 0.033_333, true);
+        rig.shared.cv.notify_all();
+        let last = (frames.len() as i64 - 1) * 33_333;
+        rig.wait("the last frame", |_| rig.last_pts() == Some(last));
+        rig.wait("the end", |v| v.ends.iter().any(|(e, _)| *e == 0));
+        assert!(rig.shared.lock().error.is_none());
+        // A seek of a resting video starts over as always.
+        rig.clock.set(0.4, false);
+        rig.shared.cv.notify_all();
+        rig.wait("resting again", |v| v.rests == 2);
+        let epoch = rig.clock.seek(0.0);
+        rig.shared.update(|v| {
+            v.flush = Some(Flush {
+                seq: 7,
+                target: 0.0,
+                epoch,
+            });
+            for (n, data) in frames.iter().enumerate() {
+                v.bytes += data.len();
+                v.items.push_back(VItem::Packet {
+                    packet: Packet {
+                        track: 1,
+                        pts_us: n as i64 * 33_333,
+                        duration_us: Some(33_333),
+                        keyframe: n == 0,
+                        data: data.clone(),
+                        ..Packet::default()
+                    },
+                    epoch,
+                });
+            }
+        });
+        rig.wait("the seek's frame", |v| v.prerolled == Some(7));
+        assert_eq!(rig.last_pts(), Some(0));
     }
 }
