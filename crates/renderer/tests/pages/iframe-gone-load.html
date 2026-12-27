@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>loading</title>
+</head>
+<body>
+<script>
+  // Frames that are gone before their `load`: removed while their document
+  // says that it is parsed, and showing another document by then.
+  addEventListener('load', () => { document.title = 'load: done'; });
+  function parsed(w) {
+    const f = [...document.querySelectorAll('iframe')].find(f => f.contentWindow === w);
+    if (f.id === 'removed') f.remove();
+    else if (f.id === 'replaced') { f.id = ''; f.src = 'iframe-load-child.html'; }
+  }
+  const html = '<script>addEventListener("DOMContentLoaded", () => parent.parsed(window))<' + '/script><p>first';
+  for (const id of ['removed', 'replaced']) {
+    const f = document.createElement('iframe');
+    f.id = id;
+    f.srcdoc = html;
+    document.body.append(f);
+  }
+</script>
+</body>
+</html>

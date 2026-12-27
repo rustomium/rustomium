@@ -318,9 +318,20 @@ impl Shared {
 
     /// See [`FrameLoadGate`].
     pub(crate) fn set_frame_load_gate(&self, discovered: Vec<NodeId>, pending: Vec<NodeId>) {
-        self.state.borrow_mut().frame_gate = Some(FrameLoadGate {
+        let mut st = self.state.borrow_mut();
+        st.frame_gate = Some(FrameLoadGate {
             discovered,
             pending,
+        });
+        // A document that its frame no longer shows (the frame was removed,
+        // or shows another one) has no `load`, and is never looked at: the
+        // window's `load` must not wait for it.
+        st.tasks.retain(|t| match t {
+            Task::FrameDocLoad(frame, doc, _) => {
+                rustomium_bindings::frames::window_for_frame(&self.env, *frame)
+                    .is_some_and(|w| w.document.get() == Some(*doc))
+            }
+            _ => true,
         });
     }
 

@@ -897,6 +897,25 @@ fn frame_documents_load_their_own_stylesheets() {
     let _ = r.shutdown();
 }
 
+/// The window's `load` does not wait for the `load` of a frame document
+/// that is gone: it used to come 30 s late, when that wait timed out.
+#[test]
+fn load_does_not_wait_for_frame_documents_that_are_gone() {
+    let r = renderer(true);
+    r.send(ToRenderer::Resize(VIEWPORT));
+    r.send(ToRenderer::Navigate {
+        id: NavigationId(1),
+        url: page_url("iframe-gone-load.html"),
+    });
+    let (msgs, _) = wait_for(
+        &r,
+        Duration::from_secs(20),
+        |m| matches!(m, FromRenderer::Title(t) if t.starts_with("load:")),
+    );
+    assert_eq!(title_of(&msgs).as_deref(), Some("load: done"), "{msgs:?}");
+    let _ = r.shutdown();
+}
+
 /// A frame's `load` events (its window's, then the frame element's) wait
 /// for the frame document's stylesheets and images, as in browsers: they
 /// used to fire right after its `DOMContentLoaded`, before any of them
