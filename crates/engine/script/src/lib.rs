@@ -742,13 +742,18 @@ impl Page {
                 None => Err("the page is gone".into()),
             },
         ));
-        let weak = Rc::downgrade(&shared);
-        rt.vm_mut().import_gate = Some(Box::new(
-            move |referrer: &str, specifier: &str, kind: u8, id: u64| {
-                weak.upgrade()
-                    .is_some_and(|s| s.import_waits(referrer, specifier, module_type(kind), id))
-            },
-        ));
+        // (Workers fetch their modules when the VM asks for them: they have no
+        // rendering to go on with, and the requests carry the worker's origin
+        // and policy.)
+        if !worker {
+            let weak = Rc::downgrade(&shared);
+            rt.vm_mut().import_gate = Some(Box::new(
+                move |referrer: &str, specifier: &str, kind: u8, id: u64| {
+                    weak.upgrade()
+                        .is_some_and(|s| s.import_waits(referrer, specifier, module_type(kind), id))
+                },
+            ));
+        }
         let hooks: Rc<dyn rustomium_bindings::ScriptHooks> =
             Rc::new(loader::PageHooks::new(&shared));
         *env.hooks.borrow_mut() = Some(hooks);

@@ -484,6 +484,30 @@ fn import_scripts_and_module_workers() {
     );
 }
 
+/// What an `import()` in a worker requests is a module script: in CORS mode,
+/// and refused if its type is not a script's.
+#[test]
+fn dynamic_imports_of_workers_are_module_requests() {
+    let (mut page, env) = page_with(&[(
+        "mod.mjs",
+        "import('./dep.txt').then(() => postMessage('loaded'), () => postMessage('refused'));",
+    )]);
+    env.insert(
+        &format!("{ORIGIN}/dep.txt"),
+        "text/plain",
+        &b"export default 1;"[..],
+    );
+    let out = run(
+        &mut page,
+        r#"<script>
+        new Worker('mod.mjs', { type: 'module' }).onmessage = (e) => {
+          console.log(e.data); console.log('DONE');
+        };
+        </script>"#,
+    );
+    assert!(out.contains(&"refused".to_owned()), "{}", lines(&out));
+}
+
 #[test]
 fn fetch_works_in_workers() {
     let (mut page, env) = page_with(&[(
