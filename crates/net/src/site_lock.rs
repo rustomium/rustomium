@@ -17,9 +17,10 @@
 //! - refuses `file:` URLs unless the lock is [`SiteLock::File`];
 //! - drops a `Referer` from another site;
 //! - attaches and stores cookies only for URLs of the locked site
-//!   (third-party cookies are blocked, NET-004), so every cookie a renderer
-//!   can trigger is same-site and `SameSite` holds trivially; documents with
-//!   opaque origins and `file:` documents get no cookies at all.
+//!   (third-party cookies are blocked, NET-004), so `SameSite` holds
+//!   trivially for all but navigations, whose [`crate::Initiator`] decides
+//!   (see [`crate::cookies::Distance`]); documents with opaque origins and
+//!   `file:` documents get no cookies at all.
 //!
 //! The connection the browser itself uses is unlocked.
 
@@ -211,6 +212,7 @@ impl BoundLock {
         Some(crate::cookies::CookieContext {
             top_site: Some(site(self.top_level())),
             third_party: self.third_party(),
+            distance: crate::cookies::Distance::SameSite,
         })
     }
 

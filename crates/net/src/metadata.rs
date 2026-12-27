@@ -11,7 +11,7 @@ use rustomium_ipc::ValidationError;
 use rustomium_url::{Origin, Url};
 use serde::{Deserialize, Serialize};
 
-use crate::cookies::is_secure_scheme;
+use crate::cookies::{Distance, is_secure_scheme};
 use crate::protocol::{Destination, FetchRequest, RequestMode};
 
 /// Who started a navigation.
@@ -23,6 +23,17 @@ pub struct Initiator {
     /// The user had a part in it (a click on a link; not a script or an
     /// `<iframe>` by itself).
     pub user: bool,
+    /// It went through another site before: a redirect there is loaded as a
+    /// request of its own, in the process of the site it leads to.
+    #[serde(default)]
+    pub crossed: bool,
+    /// The URL of the document that did, or its origin where the URL is
+    /// nobody's business: the `Referer`, for a navigation that has one.
+    #[serde(default)]
+    pub referrer: Option<String>,
+    /// The document says not to be named (`noreferrer`).
+    #[serde(default)]
+    pub nameless: bool,
 }
 
 impl Default for Initiator {
@@ -30,6 +41,9 @@ impl Default for Initiator {
         Initiator {
             origin: None,
             user: true,
+            crossed: false,
+            referrer: None,
+            nameless: false,
         }
     }
 }
@@ -42,6 +56,7 @@ impl Initiator {
         Initiator {
             origin: Some(origin),
             user,
+            ..Initiator::default()
         }
     }
 
@@ -49,13 +64,81 @@ impl Initiator {
     /// redirect is loaded as a request of its own.
     pub fn redirected(mut self) -> Initiator {
         if self.origin.is_some() {
-            self.origin = Some("null".into());
+            self.crossed = true;
         }
         self
     }
 
+    /// The same as the process that loads `url` may know it: only documents
+    /// of the initiator's origin learn more of its URL than that origin.
+    pub fn towards(mut self, url: &str) -> Initiator {
+        self.referrer = Url::parse(url).ok().and_then(|u| self.referer(&u));
+        self
+    }
+
+    /// The `Referer` at `url`, by the default referrer policy
+    /// (`strict-origin-when-cross-origin`).
+    pub(crate) fn referer(&self, url: &Url) -> Option<String> {
+        let from = Url::parse(self.referrer.as_deref()?).ok()?;
+        if self.nameless || !matches!(from.scheme(), "http" | "https") {
+            return None;
+        }
+        if from.origin() == url.origin() {
+            let mut from = from.without_fragment();
+            from.set_username("");
+            from.set_password("");
+            return Some(from.href());
+        }
+        (from.scheme() != "https" || is_secure_scheme(url))
+            .then(|| format!("{}/", from.origin().ascii_serialization()))
+    }
+
+    /// The `Origin` of a request that is not a `GET` at the last of `urls`,
+    /// the URLs it went through
+    /// (<https://fetch.spec.whatwg.org/#append-a-request-origin-header>).
+    pub(crate) fn origin_header(&self, urls: &[Url]) -> Option<String> {
+        let origin = self.origin.as_deref()?;
+        let parsed = Url::parse(origin).ok().map(|u| u.origin());
+        // A redirect from another origin to a third one taints it.
+        let tainted = self.crossed
+            || urls
+                .windows(2)
+                .any(|w| w[0].origin() != w[1].origin() && Some(w[0].origin()) != parsed);
+        let downgrade = origin.starts_with("https:") && !urls.last().is_some_and(is_secure_scheme);
+        Some(if tainted || downgrade || self.nameless {
+            "null".into()
+        } else {
+            origin.into()
+        })
+    }
+
+    /// How far `url` is from who started the navigation to it, for its
+    /// cookies (<https://datatracker.ietf.org/doc/html/draft-ietf-httpbis-rfc6265bis#section-5.2>).
+    /// Like other browsers do, the redirects before it do not count.
+    pub(crate) fn distance(&self, url: &Url, method: &str, frame: bool) -> Distance {
+        let Some(origin) = self.origin.as_deref() else {
+            return Distance::SameSite;
+        };
+        let origin = Url::parse(origin).ok().map(|u| u.origin());
+        if origin.is_some_and(|o| !o.is_opaque() && o.is_same_site(&url.origin())) {
+            Distance::SameSite
+        } else if frame {
+            Distance::CrossSite
+        } else if matches!(method, "GET" | "HEAD" | "OPTIONS" | "TRACE") {
+            Distance::TopLevel
+        } else {
+            Distance::TopLevelUnsafe
+        }
+    }
+
     /// Checks that one received in a message is well-formed.
     pub fn validate(&self) -> Result<(), ValidationError> {
+        if let Some(r) = &self.referrer
+            && (r.len() > crate::protocol::MAX_URL_LENGTH
+                || !Url::parse(r).is_ok_and(|u| matches!(u.scheme(), "http" | "https")))
+        {
+            return Err(ValidationError::new("invalid referrer"));
+        }
         match self.origin.as_deref() {
             Some(o) if o != "null" && (o.len() > 4096 || Url::parse(o).is_err()) => {
                 Err(ValidationError::new("invalid initiator"))
@@ -139,6 +222,7 @@ pub(crate) fn headers(request: &FetchRequest, urls: &[Url]) -> Vec<(&'static str
     } else {
         request.origin.as_deref()
     };
+    let crossed = navigates && request.initiator.crossed;
     let mode = match request.mode {
         RequestMode::Navigate => "navigate",
         RequestMode::SameOrigin => "same-origin",
@@ -146,7 +230,14 @@ pub(crate) fn headers(request: &FetchRequest, urls: &[Url]) -> Vec<(&'static str
         RequestMode::Cors => "cors",
     };
     let mut out = vec![
-        ("sec-fetch-site", site(origin, urls)),
+        (
+            "sec-fetch-site",
+            if crossed {
+                "cross-site"
+            } else {
+                site(origin, urls)
+            },
+        ),
         ("sec-fetch-mode", mode),
     ];
     if navigates && request.initiator.user {
@@ -257,6 +348,7 @@ mod tests {
             let i = Initiator {
                 origin: Some(bad),
                 user: false,
+                ..Initiator::default()
             };
             assert!(i.validate().is_err());
         }

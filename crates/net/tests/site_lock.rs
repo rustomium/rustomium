@@ -19,8 +19,8 @@ use rustomium_ipc::{
     Transport, os,
 };
 use rustomium_net::{
-    CredentialsMode, Destination, FetchRequest, NetClient, NetConfig, NetError, RequestMode,
-    SiteLock, network_service_main,
+    CredentialsMode, Destination, FetchRequest, Initiator, NetClient, NetConfig, NetError, Purpose,
+    RedirectMode, RequestMode, ResponseType, SiteLock, network_service_main,
 };
 
 fn handle(req: &Request<hyper::body::Incoming>) -> Response<Full<Bytes>> {
@@ -43,9 +43,34 @@ fn handle(req: &Request<hyper::body::Incoming>) -> Response<Full<Bytes>> {
             .header("set-cookie", "sid=1; Path=/")
             .body(Full::new(Bytes::from("set")))
             .unwrap(),
+        "/set-all" => b
+            .header("set-cookie", "s=1; Path=/; SameSite=Strict")
+            .header("set-cookie", "l=1; Path=/; SameSite=Lax")
+            .header("set-cookie", "d=1; Path=/")
+            .header("set-cookie", "n=1; Path=/; Secure; SameSite=None")
+            .body(Full::new(Bytes::from("set")))
+            .unwrap(),
+        // `/to/<status>/<port>/<host>`: a redirect.
+        p if p.starts_with("/to/") => {
+            let mut parts = p[4..].split('/');
+            let (status, port, host) = (
+                parts.next().unwrap(),
+                parts.next().unwrap(),
+                parts.next().unwrap(),
+            );
+            Response::builder()
+                .status(status.parse::<u16>().unwrap())
+                .header("location", format!("http://{host}:{port}/there"))
+                .body(Full::new(Bytes::new()))
+                .unwrap()
+        }
         _ => b
             .body(Full::new(Bytes::from(format!(
-                "cookie={} origin={} referer={}",
+                "{}cookie={} origin={} referer={}",
+                match req.method().as_str() {
+                    "GET" => "",
+                    _ => "POST ",
+                },
                 header("cookie"),
                 header("origin"),
                 header("referer")
@@ -333,4 +358,137 @@ fn site_locks_with_service_process() {
     assert_eq!(r.text(), "hello");
     check_locks(&browser);
     assert_eq!(browser.shutdown(), rustomium_ipc::ChildExit::Normal);
+}
+
+/// What navigations take along: `SameSite` goes by who started them, and
+/// requests that are not `GET` name that origin.
+#[test]
+fn navigations_answer_for_their_initiator() {
+    let addr = server();
+    let ip = format!("http://127.0.0.1:{}", addr.port());
+    let other = format!("http://localhost:{}/page?q", addr.port());
+    let browser = NetClient::launch(
+        &ThreadLauncher {
+            transport: Transport::InProcessSerialized,
+        },
+        config(),
+    )
+    .unwrap();
+    let (_, tab) = browser
+        .connect(SiteLock::for_url_str(&format!("{ip}/")))
+        .unwrap();
+    let text = |r: FetchRequest| tab.fetch(r).unwrap().text();
+    text(FetchRequest::navigate(format!("{ip}/set-all")));
+    let from = |url: &str| Initiator {
+        referrer: Some(url.into()),
+        ..Initiator::document(url, false)
+    };
+    let get = || FetchRequest::navigate(format!("{ip}/x"));
+    let post = || get().with_method("POST").with_body(&b"a=b"[..]);
+    let with = |mut r: FetchRequest, i: Initiator, frame: bool| {
+        r.initiator = i;
+        r.purpose = frame.then_some(Purpose::Iframe);
+        text(r)
+    };
+    let foreign = other.trim_end_matches("/page?q").to_owned();
+    let page = format!("{ip}/page#f");
+
+    // The user, and the site itself: everything.
+    assert_eq!(text(get()), "cookie=s=1; l=1; d=1; n=1 origin=- referer=-");
+    for frame in [false, true] {
+        assert_eq!(
+            with(post(), from(&page), frame),
+            format!("POST cookie=s=1; l=1; d=1; n=1 origin={ip} referer={ip}/page")
+        );
+        assert_eq!(
+            with(get(), from(&page), frame),
+            format!("cookie=s=1; l=1; d=1; n=1 origin=- referer={ip}/page")
+        );
+    }
+    // Another site: `Lax` ones only with a `GET` of the tab; those without
+    // the attribute also with a `POST` while they are new.
+    assert_eq!(
+        with(get(), from(&other), false),
+        format!("cookie=l=1; d=1; n=1 origin=- referer={foreign}/")
+    );
+    assert_eq!(
+        with(post(), from(&other), false),
+        format!("POST cookie=d=1; n=1 origin={foreign} referer={foreign}/")
+    );
+    assert_eq!(
+        with(get(), from(&other), true),
+        format!("cookie=n=1 origin=- referer={foreign}/")
+    );
+    assert_eq!(
+        with(post(), from(&other), true),
+        format!("POST cookie=n=1 origin={foreign} referer={foreign}/")
+    );
+    // An opaque origin is of no site.
+    assert_eq!(
+        with(post(), Initiator::document("data:text/html,x", false), true),
+        "POST cookie=n=1 origin=null referer=-"
+    );
+    // After another site it is not known whose request it is, but the
+    // cookies still go by who started it.
+    assert_eq!(
+        with(post(), from(&page).redirected(), false),
+        format!("POST cookie=s=1; l=1; d=1; n=1 origin=null referer={ip}/page")
+    );
+    let nameless = Initiator {
+        nameless: true,
+        ..from(&page)
+    };
+    assert_eq!(
+        with(post(), nameless, false),
+        "POST cookie=s=1; l=1; d=1; n=1 origin=null referer=-"
+    );
+    // Nor may another site's frame navigation set others.
+    let mut r = FetchRequest::navigate(format!("{ip}/set-all"));
+    browser.clear_cookies(None);
+    r.initiator = from(&other);
+    r.purpose = Some(Purpose::Iframe);
+    text(r);
+    assert_eq!(text(get()), "cookie=n=1 origin=- referer=-");
+}
+
+/// A form's request goes to the site its redirect leads to once, from the
+/// process that is to show it.
+#[test]
+fn submissions_stop_where_they_leave_the_site() {
+    let addr = server();
+    let port = addr.port();
+    let ip = format!("http://127.0.0.1:{port}");
+    let browser = NetClient::launch(
+        &ThreadLauncher {
+            transport: Transport::InProcessSerialized,
+        },
+        config(),
+    )
+    .unwrap();
+    let (_, tab) = browser
+        .connect(SiteLock::for_url_str(&format!("{ip}/")))
+        .unwrap();
+    let post = |path: &str| {
+        FetchRequest::navigate(format!("{ip}{path}"))
+            .with_method("POST")
+            .with_body(&b"a=b"[..])
+            .with_redirect(RedirectMode::WithinSite)
+    };
+    for (status, method) in [(302, ""), (303, ""), (307, "POST "), (308, "POST ")] {
+        let r = tab
+            .fetch(post(&format!("/to/{status}/{port}/127.0.0.1")))
+            .unwrap();
+        assert_eq!(r.response_type, ResponseType::Basic);
+        assert_eq!(
+            r.text(),
+            format!("{method}cookie=- origin=- referer=-"),
+            "{status}"
+        );
+        let r = tab
+            .fetch(post(&format!("/to/{status}/{port}/localhost")))
+            .unwrap();
+        assert_eq!(r.response_type, ResponseType::Elsewhere);
+        assert_eq!((r.status, r.body.len()), (status, 0));
+        assert_eq!(r.url, format!("http://localhost:{port}/there"));
+    }
 }

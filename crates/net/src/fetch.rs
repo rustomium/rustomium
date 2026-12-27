@@ -112,8 +112,12 @@ pub(crate) enum Event {
         headers: Headers,
         from_cache: bool,
     },
-    /// A redirect violates these of the requester's policies.
-    CspViolation(Vec<u32>),
+    /// A redirect violates these of the requester's policies (`form`: of
+    /// [`FetchRequest::form_csp`]).
+    CspViolation {
+        policies: Vec<u32>,
+        form: bool,
+    },
     /// When its steps happened (HTTP only), before the end.
     Timing(Box<LoadTiming>),
 }
@@ -275,10 +279,14 @@ fn cookie_context(
     url: &Url,
     lock: Option<&BoundLock>,
 ) -> Option<crate::cookies::CookieContext> {
-    let ctx = match lock {
+    let mut ctx = match lock {
         Some(l) => l.cookie_context(url)?,
         None => crate::cookies::CookieContext::default(),
     };
+    if request.mode == RequestMode::Navigate {
+        let frame = request.purpose == Some(crate::metadata::Purpose::Iframe);
+        ctx.distance = request.initiator.distance(url, &request.method, frame);
+    }
     let applies = match request.credentials {
         CredentialsMode::Omit => false,
         CredentialsMode::Include => true,
@@ -313,12 +321,13 @@ fn default_accept(destination: Destination) -> &'static str {
 fn build_request(
     ctx: &FetchContext,
     request: &FetchRequest,
-    url: &Url,
+    urls: &[Url],
     cors_origin: Option<&str>,
     lock: Option<&BoundLock>,
     authorization: Option<&str>,
     fetch_metadata: &[(&str, &str)],
 ) -> Result<http::Request<Full<Bytes>>, NetError> {
+    let url = urls.last().ok_or(NetError::Cancelled)?;
     let invalid = |e: &dyn std::fmt::Display| NetError::InvalidRequest(e.to_string());
     let method = http::Method::from_bytes(request.method.as_bytes()).map_err(|e| invalid(&e))?;
     let mut builder = http::Request::builder()
@@ -363,13 +372,23 @@ fn build_request(
         headers.set(name, value.as_bytes());
     }
     headers.set("accept-encoding", ACCEPT_ENCODING);
-    if let Some(referrer) = &request.referrer {
+    // (A navigation's initiator knows better than the document it is in.)
+    let referrer = if request.mode == RequestMode::Navigate && request.initiator.referrer.is_some()
+    {
+        request.initiator.referer(url)
+    } else {
+        request.referrer.clone()
+    };
+    if let Some(referrer) = referrer.filter(|_| !request.initiator.nameless) {
         headers.set("referer", referrer.as_bytes());
     }
     // https://fetch.spec.whatwg.org/#append-a-request-origin-header
+    let navigation_origin = (request.mode == RequestMode::Navigate)
+        .then(|| request.initiator.origin_header(urls))
+        .flatten();
     if let Some(origin) = cors_origin {
         headers.set("origin", origin.as_bytes());
-    } else if let Some(origin) = &request.origin
+    } else if let Some(origin) = navigation_origin.as_deref().or(request.origin.as_deref())
         && !matches!(request.method.as_str(), "GET" | "HEAD")
     {
         headers.set("origin", origin.as_bytes());
@@ -444,7 +463,7 @@ async fn preflight(
     let http_request = build_request(
         ctx,
         &pre,
-        url,
+        urls,
         Some(origin),
         None,
         None,
@@ -719,7 +738,7 @@ async fn http_fetch_timed(
         let http_request = build_request(
             ctx,
             &request,
-            &current,
+            &url_list,
             cors_origin.as_deref(),
             lock,
             authorization.as_deref(),
@@ -830,7 +849,7 @@ async fn http_fetch_timed(
         {
             location_url.set_hash(f);
         }
-        if let Some(guard) = &request.csp {
+        for guard in [&request.csp, &request.form_csp].into_iter().flatten() {
             guard.upgrade(&mut location_url);
         }
         if !matches!(location_url.scheme(), "http" | "https") {
@@ -886,9 +905,10 @@ async fn http_fetch_timed(
             validating_hop = false;
         }
         // Before anything goes to the target ("main fetch" step 7).
-        if let Some(guard) = &request.csp {
+        for (guard, form) in [(&request.csp, false), (&request.form_csp, true)] {
+            let Some(guard) = guard else { continue };
             let (blocked, policies) = guard.redirect(&location_url);
-            if !policies.is_empty() && !emit(Event::CspViolation(policies)) {
+            if !policies.is_empty() && !emit(Event::CspViolation { policies, form }) {
                 return Err(NetError::Cancelled);
             }
             if blocked {
@@ -898,7 +918,21 @@ async fn http_fetch_timed(
             }
         }
         timer.redirected(&current, &hop_headers);
+        let leaves = request.redirect == RedirectMode::WithinSite
+            && lock.is_some_and(|l| !l.contains(&location_url));
         url_list.push(location_url);
+        if leaves {
+            emit(Event::Head(ResponseHead {
+                url_list: url_list.iter().map(Url::href).collect(),
+                status,
+                status_text: String::new(),
+                headers: Headers::new(),
+                http_version: String::new(),
+                response_type: ResponseType::Elsewhere,
+                timing: Box::new(timer.shown()),
+            }));
+            return Ok(());
+        }
     };
 
     let status = response.status();

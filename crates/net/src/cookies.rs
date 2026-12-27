@@ -66,7 +66,30 @@ pub struct Cookie {
     /// under that top-level site. `None`: an ordinary cookie.
     pub partition: Option<String>,
     creation: SystemTime,
+    /// When it was set last (its creation stays that of the first time).
+    written: SystemTime,
     last_access: SystemTime,
+}
+
+/// How long a cookie without `SameSite` also goes with cross-site `POST`
+/// navigations of a tab: sign-ins that answer with a form find the cookies
+/// set when they began (the "Lax-allowing-unsafe" mode).
+/// <https://datatracker.ietf.org/doc/html/draft-ietf-httpbis-rfc6265bis#section-5.6.7.2>
+pub const LAX_POST_AGE: Duration = Duration::from_secs(120);
+
+/// How far a request is from the site of its cookies, for `SameSite`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Distance {
+    /// Its own site asks: every cookie.
+    #[default]
+    SameSite,
+    /// Another site navigated the tab here: no `Strict` cookies.
+    TopLevel,
+    /// The same with a method that changes something (`POST`): `None`, and
+    /// those without the attribute that are not older than [`LAX_POST_AGE`].
+    TopLevelUnsafe,
+    /// Another site has it in a frame, or navigated that: `None` only.
+    CrossSite,
 }
 
 /// The context a cookie is read or written in: the site of the top-level
@@ -85,6 +108,8 @@ pub struct CookieContext {
     pub top_site: Option<String>,
     /// The request is a third party of the top-level site.
     pub third_party: bool,
+    /// Who asks, for `SameSite`.
+    pub distance: Distance,
 }
 
 impl CookieContext {
@@ -93,6 +118,7 @@ impl CookieContext {
         CookieContext {
             top_site: Some(top_site.into()),
             third_party: true,
+            distance: Distance::SameSite,
         }
     }
 
@@ -454,6 +480,10 @@ impl CookieJar {
         if same_site == SameSite::None && !secure {
             return false;
         }
+        // (Navigations of a tab may set any.)
+        if ctx.distance == Distance::CrossSite && same_site != SameSite::None {
+            return false;
+        }
         // CHIPS: `Partitioned` needs `Secure`; third parties get nothing
         // else.
         if partitioned && !secure {
@@ -508,6 +538,7 @@ impl CookieJar {
             same_site,
             partition,
             creation,
+            written: now,
             last_access: now,
         });
         self.evict(now);
@@ -566,6 +597,18 @@ impl CookieJar {
                     && match &c.partition {
                         None => !ctx.third_party,
                         Some(p) => Some(p) == key.as_ref(),
+                    }
+                    && match ctx.distance {
+                        Distance::SameSite => true,
+                        Distance::TopLevel => c.same_site != SameSite::Strict,
+                        Distance::TopLevelUnsafe => {
+                            c.same_site == SameSite::None
+                                || (c.same_site == SameSite::Default
+                                    && now
+                                        .duration_since(c.written)
+                                        .is_ok_and(|age| age < LAX_POST_AGE))
+                        }
+                        Distance::CrossSite => c.same_site == SameSite::None,
                     }
             })
             .collect();

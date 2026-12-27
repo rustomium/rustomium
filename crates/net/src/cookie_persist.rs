@@ -142,6 +142,7 @@ impl CookieJar {
                 },
                 partition: (!p.partition.is_empty()).then(|| p.partition.clone()),
                 creation: from_ms(p.creation_ms),
+                written: from_ms(p.creation_ms),
                 last_access: from_ms(p.last_access_ms),
             });
         }

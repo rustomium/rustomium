@@ -59,6 +59,11 @@ pub enum RedirectMode {
     Error,
     /// Return the redirect response itself.
     Manual,
+    /// Follow redirects, but not out of the connection's site: such a one
+    /// ends the request with a [`ResponseType::Elsewhere`] response. For
+    /// form submissions, which must not be sent twice when another process
+    /// is to show their result.
+    WithinSite,
 }
 
 /// <https://fetch.spec.whatwg.org/#concept-request-credentials-mode>
@@ -111,6 +116,10 @@ pub enum ResponseType {
     Opaque,
     /// A redirect returned for redirect mode "manual".
     OpaqueRedirect,
+    /// A redirect to another site that was not followed
+    /// ([`RedirectMode::WithinSite`]), after all checks: the last URL is
+    /// where it leads. Only 307 and 308 take the request's body there.
+    Elsewhere,
 }
 
 /// <https://fetch.spec.whatwg.org/#concept-request-destination> (subset).
@@ -197,6 +206,10 @@ pub struct FetchRequest {
     /// Content Security Policy).
     #[serde(default)]
     pub csp: Option<Box<rustomium_csp::Guard>>,
+    /// The same for the form that is submitted (`form-action`), where the
+    /// frame's `frame-src` is [`FetchRequest::csp`].
+    #[serde(default)]
+    pub form_csp: Option<Box<rustomium_csp::Guard>>,
     /// Who started it, for navigations (others have [`FetchRequest::origin`]).
     #[serde(default)]
     pub initiator: Initiator,
@@ -226,6 +239,7 @@ impl FetchRequest {
             long_lived: false,
             signed_by: Vec::new(),
             csp: None,
+            form_csp: None,
             initiator: Initiator::default(),
             purpose: None,
         }
@@ -782,6 +796,8 @@ pub enum FromNetwork {
         id: RequestId,
         /// The policies.
         policies: Vec<u32>,
+        /// They are those of [`FetchRequest::form_csp`].
+        form: bool,
     },
     /// When the steps of the fetch happened, right before its end
     /// ([`FromNetwork::Done`] or [`FromNetwork::Failed`]).

@@ -568,8 +568,8 @@ impl Connection {
                                 FromNetwork::Body { id, chunk }
                             }
                             Event::Timing(timing) => FromNetwork::Timing { id, timing },
-                            Event::CspViolation(policies) => {
-                                FromNetwork::CspViolation { id, policies }
+                            Event::CspViolation { policies, form } => {
+                                FromNetwork::CspViolation { id, policies, form }
                             }
                             Event::Sent { .. } | Event::Remote(_) | Event::Raw { .. } => {
                                 return true;
@@ -1006,7 +1006,7 @@ impl RequestObserver {
                 });
             }
             Event::Remote(addr) => self.remote = Some(addr.clone()),
-            Event::CspViolation(_) | Event::Timing(_) => {}
+            Event::CspViolation { .. } | Event::Timing(_) => {}
             Event::Raw {
                 headers,
                 from_cache,
