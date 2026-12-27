@@ -413,6 +413,25 @@ fn overridden<'a>(
         .or_else(|| dom.get_attribute(form, form_attr))
 }
 
+/// The name of the window a submission of `form` navigates: what the form
+/// or the button says, else what the document's `<base>` does.
+///
+/// <https://html.spec.whatwg.org/multipage/semantics.html#get-an-element's-target>
+fn target_of(dom: &Dom, form: NodeId, submitter: Option<NodeId>) -> String {
+    let own = overridden(dom, form, submitter, "formtarget", "target");
+    let target = own.or_else(|| {
+        let document = dom.node_document(form);
+        dom.descendants(document)
+            .filter(|&n| crate::types::is_html(dom, n, "base"))
+            .find_map(|n| dom.get_attribute(n, "target"))
+    });
+    match target {
+        // (Markup left open by an injection: its name tells nobody.)
+        Some(t) if t.contains(['\n', '\t']) && t.contains('<') => "_blank".to_owned(),
+        t => t.unwrap_or("").to_owned(),
+    }
+}
+
 /// The form's method (`form.method`).
 pub fn form_method(dom: &Dom, form: NodeId, submitter: Option<NodeId>) -> Method {
     parse_method(overridden(dom, form, submitter, "formmethod", "method"))
@@ -503,9 +522,7 @@ pub fn plan_with(
         return None;
     }
     let enctype = form_enctype(dom, form, submitter);
-    let target = overridden(dom, form, submitter, "formtarget", "target")
-        .unwrap_or("")
-        .to_owned();
+    let target = target_of(dom, form, submitter);
     let encoding = form_encoding(dom, form);
     let scheme = url.scheme().to_ascii_lowercase();
     // Schemes the table in the spec does not list behave "in a manner
@@ -555,7 +572,7 @@ pub fn plan_with(
                 ),
                 Enctype::TextPlain => (
                     encode(&text_plain(entries), encoding),
-                    format!("text/plain;charset={}", encoding.name()),
+                    Enctype::TextPlain.as_str().to_owned(),
                 ),
                 Enctype::Multipart => {
                     let b = new_boundary();
@@ -644,5 +661,24 @@ mod tests {
         // The other encodings use the file name.
         assert_eq!(urlencode(&list), "f=a%22b.bin&g=");
         assert_eq!(text_plain(&list[..1]), "f=a\"b.bin\r\n");
+    }
+
+    #[test]
+    fn targets() {
+        let (dom, document) = Dom::parse_html(
+            "<base target=kid><form id=a></form><form id=b target=_self><button formtarget=other></button></form>\
+             <form id=c target='x\n<'></form>",
+            rustomium_dom::ParseOptions::default(),
+        );
+        let named = |tag: &str| -> Vec<NodeId> {
+            let all = dom.descendants(document);
+            all.filter(|&n| crate::types::is_html(&dom, n, tag))
+                .collect()
+        };
+        let (forms, button) = (named("form"), named("button")[0]);
+        assert_eq!(target_of(&dom, forms[0], None), "kid");
+        assert_eq!(target_of(&dom, forms[1], None), "_self");
+        assert_eq!(target_of(&dom, forms[1], Some(button)), "other");
+        assert_eq!(target_of(&dom, forms[2], None), "_blank");
     }
 }
