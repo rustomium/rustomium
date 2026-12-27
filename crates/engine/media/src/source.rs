@@ -33,6 +33,13 @@ use crate::protocol::{CorsMode, Preload};
 /// Most bytes kept in memory per resource; older data behind the read
 /// position is dropped beyond this (and fetched again if needed).
 pub const MAX_CACHED_BYTES: u64 = 64 * 1024 * 1024;
+/// A resource up to this size is kept whole once read: dropping a part
+/// would download it again at every round of a looping video.
+const KEEP_WHOLE: u64 = 2 * MAX_CACHED_BYTES;
+/// The downloaded bytes are kept in pieces of this size (at multiples of
+/// it): data behind the read position can be dropped, and a growing
+/// download is neither copied nor given twice its size.
+const PIECE: u64 = 1024 * 1024;
 /// Smallest credit grant (fewer round trips to the network service).
 const MIN_GRANT: u64 = 64 * 1024;
 /// How far ahead to download before the bit rate is known.
@@ -50,6 +57,10 @@ const METADATA_AHEAD: u64 = 64 * 1024;
 const NEAR: u64 = 512 * 1024;
 /// No data for this long while the download should progress: `stalled`.
 pub const STALL_AFTER: Duration = Duration::from_secs(3);
+/// A request paused this long (nothing plays, or what does has enough) is
+/// ended: it occupies a connection the page may need, and servers close
+/// idle ones. The download goes on with a new Range request.
+const HOLD_PAUSED: Duration = Duration::from_secs(20);
 /// `progress` events at most this often.
 pub const PROGRESS_EVERY: Duration = Duration::from_millis(350);
 /// Waiting threads wake at least this often (every awaited change
@@ -124,13 +135,17 @@ struct Active {
     control: Option<FetchControl>,
     last_data: Instant,
     stalled: bool,
-    suspended: bool,
+    /// Paused (out of credit) since then.
+    suspended: Option<Instant>,
 }
 
 #[derive(Debug)]
 struct State {
-    /// Downloaded bytes: non-overlapping runs by start offset.
+    /// Downloaded bytes: non-overlapping runs by start offset, each within
+    /// one [`PIECE`].
     runs: BTreeMap<u64, Vec<u8>>,
+    /// Everything up to here was downloaded and dropped again.
+    dropped_to: u64,
     total: Option<u64>,
     ranges: bool,
     /// The response type of the first response (`true`: opaque).
@@ -139,6 +154,9 @@ struct State {
     active: Option<Active>,
     /// The position the fetch thread should (re)start from.
     restart: Option<u64>,
+    /// The running request was ended after a long pause (see
+    /// [`HOLD_PAUSED`]).
+    parked: bool,
     started: bool,
     complete: bool,
     error: Option<SourceError>,
@@ -163,6 +181,19 @@ impl State {
         (pos < start + run.len() as u64).then_some((start, run))
     }
 
+    /// The byte ranges held, `[start, end)`.
+    fn buffered(&self) -> Vec<(u64, u64)> {
+        let mut out: Vec<(u64, u64)> = Vec::new();
+        for (&start, run) in &self.runs {
+            let end = start + run.len() as u64;
+            match out.last_mut() {
+                Some(last) if last.1 == start => last.1 = end,
+                _ => out.push((start, end)),
+            }
+        }
+        out
+    }
+
     /// End of the contiguous data from `pos` (pos itself if none).
     fn contiguous_end(&self, pos: u64) -> u64 {
         let mut end = pos;
@@ -176,16 +207,27 @@ impl State {
         end
     }
 
-    fn store(&mut self, at: u64, bytes: &[u8]) {
-        if bytes.is_empty() {
-            return;
+    fn store(&mut self, mut at: u64, mut bytes: &[u8]) {
+        while !bytes.is_empty() {
+            let room = PIECE - at % PIECE;
+            let (now, later) = bytes.split_at(bytes.len().min(room as usize));
+            self.store_piece(at, now);
+            at += now.len() as u64;
+            bytes = later;
         }
+        self.evict();
+    }
+
+    /// Stores bytes that lie within one piece.
+    fn store_piece(&mut self, at: u64, bytes: &[u8]) {
         let end = at + bytes.len() as u64;
-        // Every run overlapping or touching [at, end] merges into one;
-        // where data overlaps, the copy already stored is kept.
+        let first = at - at % PIECE;
+        let last = (first + PIECE - 1).min(end);
+        // Every run of the piece overlapping or touching [at, end] merges
+        // into one; where data overlaps, the copy already stored is kept.
         let touching: Vec<u64> = self
             .runs
-            .range(..=end)
+            .range(first..=last)
             .filter(|(s, r)| **s + r.len() as u64 >= at)
             .map(|(s, _)| *s)
             .collect();
@@ -221,20 +263,33 @@ impl State {
             }
         }
         if !placed {
+            // (The rest of the piece usually follows.)
+            let rest = first + PIECE - at;
+            let known = self.total.map_or(rest, |t| t.saturating_sub(at).min(rest));
+            merged.reserve_exact(bytes.len().max(known as usize));
             merged.extend_from_slice(bytes);
         }
         self.runs.insert(start, merged);
-        self.evict();
     }
 
     /// Drops data far behind the read position when over the memory cap.
+    /// (Only what the server can send again: it answers ranges.)
     fn evict(&mut self) {
-        while self.cached_bytes() > MAX_CACHED_BYTES {
+        if !self.ranges || self.total.is_some_and(|t| t <= KEEP_WHOLE) {
+            return;
+        }
+        let mut cached = self.cached_bytes();
+        while cached > MAX_CACHED_BYTES {
             let Some((&start, run)) = self.runs.iter().next() else {
                 return;
             };
-            if start + run.len() as u64 + MAX_AHEAD > self.read_pos {
+            let end = start + run.len() as u64;
+            if end + MAX_AHEAD > self.read_pos {
                 return;
+            }
+            cached -= end - start;
+            if start <= self.dropped_to {
+                self.dropped_to = self.dropped_to.max(end);
             }
             self.runs.remove(&start);
         }
@@ -259,8 +314,19 @@ impl State {
         let ahead = self.ahead();
         let total = self.total;
         let read = self.read_pos;
+        let ranges = self.ranges;
         let a = self.active.as_mut()?;
-        let mut want = read.max(a.pos).saturating_add(ahead);
+        // A paused download goes on once half of what was ahead is read,
+        // not for every few bytes.
+        if a.suspended.is_some() && a.pos.saturating_sub(read) > ahead / 2 {
+            return None;
+        }
+        // The window starts at the read position: a download that does not
+        // wait for it fetches, and keeps, resources of any length whole.
+        // Without ranges it does run on: a connection lost in a pause
+        // could only be made up for from the start.
+        let from = if ranges { read } else { read.max(a.pos) };
+        let mut want = from.saturating_add(ahead);
         // A read waiting at or just after the download position needs
         // its bytes whatever the preload.
         if read >= a.pos {
@@ -274,8 +340,29 @@ impl State {
         }
         let bytes = want - a.granted_to;
         a.granted_to = want;
-        a.suspended = false;
+        a.suspended = None;
         a.control.clone().map(|c| (c, bytes))
+    }
+
+    /// Where to go on downloading when no request runs although playback
+    /// will need more than is here (one was ended in a pause or lost).
+    fn refill(&self) -> Option<u64> {
+        if !self.ranges
+            || self.active.is_some()
+            || self.restart.is_some()
+            || self.complete
+            || self.closed
+            || self.error.is_some()
+            || self.preload != Preload::Auto
+        {
+            return None;
+        }
+        let end = self.contiguous_end(self.read_pos);
+        // (With nothing at the read position, the read itself asks.)
+        (end > self.read_pos
+            && end - self.read_pos <= self.ahead() / 2
+            && self.total.is_some_and(|t| end < t))
+        .then_some(end)
     }
 }
 
@@ -292,6 +379,10 @@ impl Shared {
     fn grant(&self, st: &mut State) {
         if let Some((control, bytes)) = st.grant() {
             control.grant_credit(bytes);
+        }
+        if let Some(from) = st.refill() {
+            st.restart = Some(from);
+            self.cv.notify_all();
         }
     }
 }
@@ -320,12 +411,14 @@ pub fn open(
     let shared = Arc::new(Shared {
         state: Mutex::new(State {
             runs: BTreeMap::new(),
+            dropped_to: 0,
             total: None,
             ranges: false,
             opaque: None,
             mime: None,
             active: None,
             restart: Some(0),
+            parked: false,
             started: false,
             complete: false,
             error: None,
@@ -412,11 +505,13 @@ impl SourceHandle {
 
     /// Byte ranges downloaded, `[start, end)`.
     pub fn buffered(&self) -> Vec<(u64, u64)> {
+        self.shared.lock().buffered()
+    }
+
+    /// Whether a paused request is held that [`check_stall`] ends in time.
+    pub fn holds_paused(&self) -> bool {
         let st = self.shared.lock();
-        st.runs
-            .iter()
-            .map(|(&s, r)| (s, s + r.len() as u64))
-            .collect()
+        st.ranges && !st.parked && st.active.as_ref().is_some_and(|a| a.suspended.is_some())
     }
 
     /// Whether the whole resource is downloaded.
@@ -651,6 +746,7 @@ fn fetch_thread(
         {
             let mut st = shared.lock();
             st.started = true;
+            st.parked = false;
             st.error = None;
             st.active = Some(Active {
                 pos: from,
@@ -659,7 +755,7 @@ fn fetch_thread(
                 control: Some(handle.control()),
                 last_data: Instant::now(),
                 stalled: false,
-                suspended: false,
+                suspended: None,
             });
             shared.grant(&mut st);
         }
@@ -673,6 +769,20 @@ fn fetch_thread(
             // Superseded (a read wanted another range and canceled us).
             if st.restart.is_some() && !matches!(event, Some(FetchEvent::Body(_))) {
                 st.active = None;
+                break;
+            }
+            // Ended in a pause, or lost after it delivered something: a
+            // new range request goes on from there when playback needs it.
+            let lost = matches!(event, Some(FetchEvent::Failed(_)))
+                && st.ranges
+                && !st.interrupt
+                && st.active.as_ref().is_some_and(|a| a.pos > from);
+            if (st.parked && !matches!(event, Some(FetchEvent::Body(_)))) || lost {
+                st.active = None;
+                st.parked = false;
+                shared.grant(&mut st);
+                drop(st);
+                shared.cv.notify_all();
                 break;
             }
             match event {
@@ -763,9 +873,9 @@ fn fetch_thread(
                     let suspended = st.active.as_mut().is_some_and(|a| {
                         let out = a.pos >= a.granted_to
                             && total.is_none_or(|t| a.pos < t)
-                            && !a.suspended;
+                            && a.suspended.is_none();
                         if out {
-                            a.suspended = true;
+                            a.suspended = Some(Instant::now());
                         }
                         out
                     });
@@ -785,7 +895,7 @@ fn fetch_thread(
                     if st.total.is_none() || st.total.is_some_and(|t| reached >= t) {
                         st.total.get_or_insert(reached);
                         let total = st.total.unwrap_or(reached);
-                        st.complete = st.contiguous_end(0) >= total;
+                        st.complete = st.contiguous_end(st.dropped_to) >= total;
                     }
                     let complete = st.complete;
                     drop(st);
@@ -819,6 +929,16 @@ pub fn check_stall(handle: &SourceHandle, notify: &dyn Fn(SourceEvent)) {
     let mut st = handle.shared.lock();
     let ahead = st.ahead();
     let read = st.read_pos;
+    if st.ranges
+        && !st.parked
+        && let Some(a) = &st.active
+        && a.suspended.is_some_and(|t| t.elapsed() >= HOLD_PAUSED)
+        && let Some(control) = a.control.clone()
+    {
+        st.parked = true;
+        control.cancel();
+        return;
+    }
     let Some(a) = st.active.as_mut() else {
         return;
     };
@@ -829,8 +949,8 @@ pub fn check_stall(handle: &SourceHandle, notify: &dyn Fn(SourceEvent)) {
             drop(st);
             notify(SourceEvent::Stalled);
         }
-    } else if !a.suspended && a.pos >= read.saturating_add(ahead) {
-        a.suspended = true;
+    } else if a.suspended.is_none() && a.pos >= read.saturating_add(ahead) {
+        a.suspended = Some(Instant::now());
         drop(st);
         notify(SourceEvent::Suspended);
     }
@@ -853,12 +973,14 @@ mod tests {
     fn state() -> State {
         State {
             runs: BTreeMap::new(),
+            dropped_to: 0,
             total: None,
             ranges: true,
             opaque: None,
             mime: None,
             active: None,
             restart: None,
+            parked: false,
             started: false,
             complete: false,
             error: None,
@@ -889,6 +1011,39 @@ mod tests {
     }
 
     #[test]
+    fn a_long_download_keeps_what_is_near_the_read_position() {
+        const MIB: u64 = 1024 * 1024;
+        let data = |at: u64| -> Vec<u8> { (at..at + 300_000).map(|i| (i / 1000) as u8).collect() };
+        let play = |total: u64, ranges: bool| {
+            let mut st = state();
+            st.total = Some(total);
+            st.ranges = ranges;
+            let mut at = 0;
+            while at < 150 * MIB {
+                st.store(at, &data(at));
+                at += 300_000;
+                st.read_pos = at.saturating_sub(MIB);
+            }
+            (st, at)
+        };
+        let (st, end) = play(400 * MIB, true);
+        assert!(st.cached_bytes() <= MAX_CACHED_BYTES + PIECE);
+        // One range, up to the last byte, without holes.
+        assert_eq!(st.buffered(), [(st.dropped_to, end)]);
+        assert_eq!(st.contiguous_end(st.dropped_to), end);
+        for pos in [st.dropped_to, end - 40 * MIB - 1, end - 1] {
+            let (start, run) = st.run_at(pos).unwrap();
+            assert_eq!(run[(pos - start) as usize], (pos / 1000) as u8);
+        }
+        // No run has more room than its piece.
+        assert!(st.runs.values().all(|r| r.capacity() as u64 <= PIECE));
+        // A server without ranges could only send it all again, and a
+        // resource that is not much larger than the cache is kept whole.
+        assert_eq!(play(400 * MIB, false).0.dropped_to, 0);
+        assert_eq!(play(KEEP_WHOLE, true).0.dropped_to, 0);
+    }
+
+    #[test]
     fn credit_follows_the_read_position() {
         let mut st = state();
         st.total = Some(100 * 1024 * 1024);
@@ -899,7 +1054,7 @@ mod tests {
             control: None,
             last_data: Instant::now(),
             stalled: false,
-            suspended: false,
+            suspended: None,
         });
         assert!(st.grant().is_none(), "no control, nothing sent");
         assert_eq!(st.active.as_ref().unwrap().granted_to, DEFAULT_AHEAD);
@@ -915,5 +1070,53 @@ mod tests {
         st.active.as_mut().unwrap().granted_to = 0;
         let _ = st.grant();
         assert_eq!(st.active.as_ref().unwrap().granted_to, METADATA_AHEAD);
+    }
+
+    #[test]
+    fn the_download_waits_for_the_read_position() {
+        const MIB: u64 = 1024 * 1024;
+        let mut st = state();
+        st.total = Some(400 * MIB);
+        // 1 MB/s: 16 MiB ahead at most.
+        st.bytes_per_second = Some(1_000_000.0);
+        let active = |pos| {
+            Some(Active {
+                pos,
+                granted_to: pos,
+                discard_until: 0,
+                control: None,
+                last_data: Instant::now(),
+                stalled: false,
+                suspended: None,
+            })
+        };
+        let granted = |st: &mut State| {
+            let _ = st.grant();
+            st.active.as_ref().unwrap().granted_to
+        };
+        st.active = active(0);
+        assert_eq!(granted(&mut st), MAX_AHEAD);
+        // Everything granted arrived: no more until half of it is read.
+        st.active = active(MAX_AHEAD);
+        assert_eq!(granted(&mut st), MAX_AHEAD);
+        st.active.as_mut().unwrap().suspended = Some(Instant::now());
+        st.read_pos = 4 * MIB;
+        assert_eq!(granted(&mut st), MAX_AHEAD);
+        st.read_pos = 8 * MIB;
+        assert_eq!(granted(&mut st), 24 * MIB);
+        // A server without ranges is not made to wait.
+        st.ranges = false;
+        st.active = active(MAX_AHEAD);
+        assert_eq!(granted(&mut st), 32 * MIB);
+        // Without a running request, a new one follows on what is here.
+        st.ranges = true;
+        st.active = None;
+        st.store(0, &vec![0; 10 * MIB as usize]);
+        st.read_pos = 0;
+        assert_eq!(st.refill(), None);
+        st.read_pos = 3 * MIB;
+        assert_eq!(st.refill(), Some(10 * MIB));
+        st.preload = Preload::Metadata;
+        assert_eq!(st.refill(), None);
     }
 }

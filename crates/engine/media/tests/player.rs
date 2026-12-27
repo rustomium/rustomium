@@ -99,6 +99,7 @@ fn server(files: Vec<(&'static str, Vec<u8>)>) -> (String, Log) {
                     let stall = path.starts_with("/stall/");
                     let name = path
                         .trim_start_matches("/norange")
+                        .trim_start_matches("/cut")
                         .trim_start_matches("/stall");
                     let Some((_, body)) = files.iter().find(|(n, _)| *n == name) else {
                         let _ = s.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n");
@@ -139,6 +140,11 @@ fn server(files: Vec<(&'static str, Vec<u8>)>) -> (String, Log) {
                             r
                         }
                     };
+                    // `/cut/…` loses the connection after 40 kB of body.
+                    if path.starts_with("/cut/") {
+                        let _ = s.write_all(&response[..response.len().min(40_000)]);
+                        return;
+                    }
                     let (now, later) = response.split_at(if stall {
                         response.len() - body.len() / 2
                     } else {
@@ -501,3 +507,44 @@ fn preload_none_fetches_nothing_until_play() {
 #[cfg(feature = "native")]
 #[path = "player/video.rs"]
 mod video;
+
+#[test]
+fn a_long_download_stays_a_window_ahead_of_playback() {
+    // 96 kB/s: 30 s ahead are 2.9 MB of 11.5.
+    let (base, _) = server(vec![("/long.wav", wav(48_000, 120.0))]);
+    for (preload, most) in [(Preload::Auto, 45.0), (Preload::Metadata, 5.0)] {
+        let mut p = page(931);
+        let key = p.player();
+        p.load(key, 1, &format!("{base}/long.wav"), preload, false);
+        let mut end = 0.0f64;
+        p.until(1, "the pause of the download", |e| {
+            if let PlayerEvent::Buffered(r) = e {
+                end = r.iter().fold(end, |m, r| m.max(r.1));
+            }
+            *e == PlayerEvent::Network(NetworkActivity::Suspended)
+        });
+        // Nothing more arrives while nothing plays.
+        while let Some(m) = p.client.recv_timeout(Duration::from_millis(700)) {
+            if let PlayerEvent::Buffered(r) = &m.event {
+                end = r.iter().fold(end, |m, r| m.max(r.1));
+            }
+        }
+        assert!(end < most, "{preload:?}: {end} s are buffered");
+        p.host.shutdown();
+    }
+}
+
+#[test]
+fn a_connection_lost_on_the_way_is_followed_by_another() {
+    let (base, log) = server(vec![("/tone.wav", wav(22_050, 3.0))]);
+    let mut p = page(932);
+    let key = p.player();
+    p.load(key, 1, &format!("{base}/cut/tone.wav"), Preload::Auto, true);
+    p.until(1, "the end", |e| {
+        assert!(!matches!(e, PlayerEvent::Error { .. }), "{e:?}");
+        *e == PlayerEvent::Ended
+    });
+    let log = log.lock().unwrap().clone();
+    assert!(log.len() >= 4, "{log:?}");
+    p.host.shutdown();
+}

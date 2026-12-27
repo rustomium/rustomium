@@ -59,6 +59,8 @@ const TIME_EVERY: Duration = Duration::from_millis(250);
 const PUMP_EVERY: Duration = Duration::from_millis(40);
 /// How often the download is checked for stalls while loading.
 const STALL_CHECK: Duration = Duration::from_millis(500);
+/// How often a player at rest looks at its paused download.
+const HOLD_CHECK: Duration = Duration::from_secs(5);
 /// Buffered media for `HAVE_FUTURE_DATA` and `HAVE_ENOUGH_DATA`.
 const FUTURE_SECONDS: f64 = 0.25;
 const ENOUGH_SECONDS: f64 = 1.0;
@@ -1833,6 +1835,10 @@ impl Player {
         // waits for messages only (no timer).
         if session.seeking || (self.playing && !session.complete) {
             return Some(STALL_CHECK);
+        }
+        // A paused download is ended after a while.
+        if matches!(&session.source, Feed::Net(net) if net.holds_paused()) {
+            return Some(HOLD_CHECK);
         }
         None
     }
