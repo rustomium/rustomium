@@ -259,8 +259,15 @@ fn request_of(vm: &Vm, form: NodeId, w: &WindowInfo, plan: &mut submit::Submissi
 /// Plans the navigation of a submission of `form`: a task carries it out,
 /// unless a form is submitted to the same window before that, or something
 /// else gives it another document. `source`: the submitter, or the form (the
-/// `navigate` event's `sourceElement`).
-pub(crate) fn plan(vm: &mut Vm, form: NodeId, source: NodeId, mut plan: submit::Submission) {
+/// `navigate` event's `sourceElement`). `default`: not by `form.submit()`,
+/// which a handler calls before a button does the same: only that counts.
+pub(crate) fn plan(
+    vm: &mut Vm,
+    form: NodeId,
+    source: NodeId,
+    mut plan: submit::Submission,
+    default: bool,
+) {
     let env = env(vm);
     let document = env.dom.borrow().node_document(form);
     let Some(w) = crate::frames::window_for_document(&env, document) else {
@@ -295,8 +302,10 @@ pub(crate) fn plan(vm: &mut Vm, form: NodeId, source: NodeId, mut plan: submit::
     let submission = Rc::new(request_of(vm, form, &w, &mut plan));
     let id = {
         let mut st = env.state.borrow_mut();
-        st.planned
-            .retain(|p| p.target != target || (target == Target::New && p.form != form));
+        st.planned.retain(|p| {
+            let elsewhere = p.target != target || (target == Target::New && p.form != form);
+            elsewhere && !(default && p.form == form)
+        });
         st.next_planned += 1;
         let id = st.next_planned;
         st.planned.push(Planned {
@@ -332,12 +341,14 @@ pub(crate) fn superseded(env: &Env, target: Target) {
     }
 }
 
-/// Whether a form is about to navigate the window of `frame` (`None`: the
-/// page's).
+/// Whether a form is about to give the window of `frame` (`None`: the
+/// page's) another document.
 pub(crate) fn is_planned(env: &Env, frame: Option<NodeId>) -> bool {
     let target = frame.map_or(Target::Top, Target::Frame);
     let st = env.state.borrow();
-    st.planned.iter().any(|p| p.target == target)
+    st.planned
+        .iter()
+        .any(|p| p.target == target && !crate::javascript_url::is_one(&p.url))
 }
 
 /// The task of [`plan`].

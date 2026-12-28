@@ -467,7 +467,7 @@ fn base_urls_forms_and_upgrades() {
         r.log,
         [
             "base-uri https://evil.test/",
-            "form-action https://evil.test/post",
+            "form-action https://evil.test/post?",
             "https://a.test/dir/x.js",
             "https://a.test/dir/y.html",
             "ran https://a.test/dir/x.js",

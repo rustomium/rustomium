@@ -553,8 +553,8 @@ pub fn plan_with(
         ("http" | "https", Method::Get) | ("data" | "file", Method::Post) => {
             // "Mutate action URL" (POST to file:/data: just gets the action).
             if method == Method::Get {
-                let q = urlencode_in(entries, encoding);
-                url.set_search(&q);
+                // (Without entries the query is empty, but there.)
+                url.set_search(&format!("?{}", urlencode_in(entries, encoding)));
             }
             Some(Submission {
                 url: url.href(),

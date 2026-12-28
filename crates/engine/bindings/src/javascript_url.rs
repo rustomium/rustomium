@@ -64,19 +64,13 @@ pub(crate) fn navigate(
 /// The task of [`navigate`].
 fn run(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     let slots = vm.native_slots(c.callee).to_vec();
-    // (A form that was submitted to the window since goes first.)
-    if let Some(Value::Object(target)) = slots.get(1) {
-        let env = env(vm);
-        let w = window_for_global(&env, *target);
-        if w.is_some_and(|w| crate::submission::is_planned(&env, w.frame)) {
-            return Ok(Value::Undefined);
-        }
-    }
     let shown = run_url(vm, &slots)?;
     let env = env(vm);
     if (shown || matches!(slots.get(3), Some(Value::Bool(true))))
         && let Some(Value::Object(target)) = slots.get(1)
         && let Some(frame) = window_for_global(&env, *target).and_then(|w| w.frame)
+        // (The `load` event comes with what a form submitted since shows.)
+        && !crate::submission::is_planned(&env, Some(frame))
         && let Some(h) = env.hooks()
     {
         h.frame_loaded(vm, frame);
@@ -131,7 +125,7 @@ fn run_url(vm: &mut Vm, slots: &[Value]) -> JsResult<bool> {
     }
     let source = rustomium_url::percent::percent_decode_str(&url["javascript:".len()..]);
     match evaluate(vm, &source, target.realm)? {
-        // (The script submitted a form: that is what is shown.)
+        // (A form was submitted since, often by the script: that is shown.)
         Some(_) if crate::submission::is_planned(&env, target.frame) => Ok(false),
         Some(html) => show(vm, document, html).map(|()| true),
         None => Ok(false),

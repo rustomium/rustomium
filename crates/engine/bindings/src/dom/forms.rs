@@ -510,7 +510,7 @@ pub fn submit_form(
     let Some(plan) = plan else {
         return Ok(());
     };
-    crate::submission::plan(vm, form, submitter.unwrap_or(form), plan);
+    crate::submission::plan(vm, form, submitter.unwrap_or(form), plan, !from_submit);
     Ok(())
 }
 

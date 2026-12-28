@@ -888,3 +888,25 @@ fn links_that_submit_forms_go_nowhere_themselves() {
     until(&mut tab, &server, "/echo-one");
     until(&mut tab, &server, "/echo-two");
 }
+
+/// A handler of the button that submits the form itself, to another frame:
+/// what the button does then replaces it.
+#[test]
+fn a_button_submits_once() {
+    let server = Server::new(&[(
+        "/page",
+        "",
+        "NOTES<iframe name=one></iframe><iframe name=two></iframe>
+         <form method=post action=/echo-one target=one><input name=a value=1><button>Go</button></form>
+         <script>const f = document.forms[0], b = document.querySelector('button');
+         b.onclick = () => { f.submit(); f.action = '/echo-two'; f.target = 'two'; };
+         onload = () => setTimeout(() => b.click());</script>",
+    )]);
+    let mut tab = open(&server, "/page");
+    until(&mut tab, &server, "/echo-two");
+    assert_eq!(
+        server.one("/echo-two").line(),
+        "POST 127.0.0.1 /echo-two a=1"
+    );
+    assert!(server.lines("/echo-one").is_empty());
+}
