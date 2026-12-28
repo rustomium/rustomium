@@ -42,14 +42,6 @@ fn essence(headers: &Headers) -> Option<String> {
     MimeType::parse(&ct).map(|m| m.essence())
 }
 
-/// <https://fetch.spec.whatwg.org/#determine-nosniff>
-pub(crate) fn nosniff(headers: &Headers) -> bool {
-    headers
-        .get_combined("x-content-type-options")
-        .and_then(|v| v.split(',').next().map(|s| s.trim().to_owned()))
-        .is_some_and(|v| v.eq_ignore_ascii_case("nosniff"))
-}
-
 /// <https://mimesniff.spec.whatwg.org/#javascript-mime-type>
 pub(crate) fn is_javascript_mime(essence: &str) -> bool {
     matches!(
@@ -75,7 +67,7 @@ pub(crate) fn is_javascript_mime(essence: &str) -> bool {
 
 /// <https://fetch.spec.whatwg.org/#should-response-to-request-be-blocked-due-to-nosniff?>
 pub(crate) fn blocked_by_nosniff(destination: Destination, headers: &Headers) -> bool {
-    if !nosniff(headers) {
+    if !headers.nosniff() {
         return false;
     }
     let mime = essence(headers);
@@ -145,7 +137,7 @@ pub(crate) fn check(status: u16, headers: &Headers) -> Verdict {
     if !protected {
         return Verdict::Allow;
     }
-    if nosniff(headers) || status == 206 {
+    if headers.nosniff() || status == 206 {
         return Verdict::Block;
     }
     Verdict::Sniff

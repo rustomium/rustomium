@@ -105,6 +105,14 @@ impl Headers {
         (!values.is_empty()).then(|| values.join(", "))
     }
 
+    /// Whether the response asks that its type is not guessed.
+    /// <https://fetch.spec.whatwg.org/#determine-nosniff>
+    pub fn nosniff(&self) -> bool {
+        self.get_combined("x-content-type-options")
+            .and_then(|v| v.split(',').next().map(|s| s.trim().to_owned()))
+            .is_some_and(|v| v.eq_ignore_ascii_case("nosniff"))
+    }
+
     /// Iterates over `(name, value)` pairs in order.
     pub fn iter(&self) -> impl Iterator<Item = (&str, &[u8])> {
         self.entries.iter().map(|(n, v)| (n.as_str(), v.as_slice()))

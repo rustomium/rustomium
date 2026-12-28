@@ -1418,9 +1418,25 @@ impl FetchHandle {
     }
 
     /// Collects the whole response.
-    pub async fn response(mut self) -> Result<Response, NetError> {
+    pub async fn response(self) -> Result<Response, NetError> {
+        self.response_if(|_| true).await
+    }
+
+    /// [`FetchHandle::response`], but the fetch ends at the head, without a
+    /// body, if that is not `wanted`.
+    pub async fn response_if(
+        mut self,
+        wanted: impl FnOnce(&ResponseHead) -> bool,
+    ) -> Result<Response, NetError> {
         let mut collector = Collector::default();
-        while let Some(event) = self.next_event().await {
+        let mut wanted = Some(wanted);
+        while let Some(mut event) = self.next_event().await {
+            if let FetchEvent::Head(head) = &event
+                && wanted.take().is_some_and(|wanted| !wanted(head))
+            {
+                collector.add(event);
+                event = FetchEvent::Done;
+            }
             if let Some(result) = collector.add(event) {
                 return result;
             }
