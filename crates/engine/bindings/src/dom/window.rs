@@ -596,6 +596,7 @@ impl WindowMethods for Imp {
         let realm = crate::frames::window_for_global(&env, this).map(|w| w.realm);
         if let Some(realm) = realm {
             crate::netstream::abort_realm(&env, realm);
+            crate::frames::stop_navigations(&env, this);
             drop(env);
             // The Navigation API aborts its ongoing navigation.
             if let Some(f) = crate::frames::realm_hook(vm, realm, "stop") {

@@ -58,6 +58,12 @@ pub(crate) fn navigate(
             Value::Bool(initial),
         ],
     );
+    if frame.is_some() {
+        let windows = env.windows.borrow();
+        if let Some(w) = windows.iter().find(|w| w.global == target.global) {
+            w.script_url.set(Some(f));
+        }
+    }
     crate::workers::queue_task(vm, Value::Object(f), Vec::new());
 }
 

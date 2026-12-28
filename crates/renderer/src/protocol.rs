@@ -837,6 +837,19 @@ pub enum ToRenderer {
         /// The frame's window id.
         frame: u64,
     },
+    /// The out-of-process frame `frame` is on its way to a document, or not
+    /// any more: it has one that loaded, stays with the one it has, or its
+    /// process is gone. The documents around it wait for it with their
+    /// `load`.
+    RemoteFrameBusy {
+        /// The frame's window id.
+        frame: u64,
+        /// How many navigations of it this renderer asked for after its
+        /// first that the browser had heard of.
+        asked: u64,
+        /// Whether it is.
+        busy: bool,
+    },
     /// The out-of-process frame `frame` got no document (`204`, a download,
     /// an `<object>` that cannot be shown) and never had one there: its
     /// process is gone, and the frame is the embedder's again.
@@ -1507,6 +1520,12 @@ pub enum FromRenderer {
         id: NavigationId,
         /// The state.
         state: LoadState,
+    },
+    /// Everything of the document is there but some of its frames, which
+    /// its `load` event waits for.
+    WaitsForFrames {
+        /// The navigation.
+        id: NavigationId,
     },
     /// A new frame is in the frame slot.
     FrameReady {
@@ -2581,6 +2600,7 @@ impl ToRenderer {
             ToRenderer::FrameTree(_) => "FrameTree",
             ToRenderer::FrameMessage(_) => "FrameMessage",
             ToRenderer::RemoteFrameLoaded { .. } => "RemoteFrameLoaded",
+            ToRenderer::RemoteFrameBusy { .. } => "RemoteFrameBusy",
             ToRenderer::RemoteFrameEmpty { .. } => "RemoteFrameEmpty",
             ToRenderer::RemoteFrameRefused { .. } => "RemoteFrameRefused",
             ToRenderer::FrameNavigateLocal { .. } => "FrameNavigateLocal",

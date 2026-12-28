@@ -226,6 +226,11 @@ pub fn enable(env: &Env, id_base: u64, site: Option<String>) {
     let mut st = env.state.borrow_mut();
     st.oopif.enabled = true;
     st.oopif.site = site;
+    drop(st);
+    // (Messages for the top-level window name it, whoever embeds the frame.)
+    if let Some(w) = env.windows.borrow().first() {
+        id_of(env, w);
+    }
 }
 
 /// Whether out-of-process iframes are on for this page.
@@ -268,9 +273,47 @@ pub fn take_out(env: &Env) -> Vec<OopifOut> {
 
 fn push(env: &Env, out: OopifOut) {
     let mut st = env.state.borrow_mut();
-    if st.oopif.out.len() < 4096 {
-        st.oopif.out.push(out);
+    if st.oopif.out.len() >= 4096 {
+        return;
     }
+    // A frame of this page goes somewhere: the page waits for it.
+    let goes = match &out {
+        OopifOut::CreateFrame { frame, .. } => Some((*frame, true)),
+        OopifOut::Navigate { target, .. } => Some((*target, false)),
+        _ => None,
+    };
+    st.oopif.out.push(out);
+    drop(st);
+    if let Some((frame, new)) = goes {
+        with_remote(env, frame, |w| {
+            let asked = w.remote_load.get().asked + 1;
+            w.remote_load.set(crate::state::RemoteLoad {
+                busy: true,
+                asked: if new { 0 } else { asked },
+            });
+        });
+    }
+}
+
+/// Calls `f` with the window of the out-of-process frame `id`, if it is one
+/// of this page.
+fn with_remote(env: &Env, id: u64, f: impl FnOnce(&WindowInfo)) {
+    let windows = env.windows.borrow();
+    if let Some(w) = windows.iter().find(|w| id != 0 && w.remote.get() == id) {
+        f(w);
+    }
+}
+
+/// The browser says whether the remote frame `id` is on its way to a
+/// document (`busy`), having heard of `asked` navigations from here: if
+/// another one is on its way to the browser, the frame is not done.
+pub fn remote_busy(vm: &mut Vm, id: u64, asked: u64, busy: bool) {
+    with_remote(&env(vm), id, |w| {
+        let load = w.remote_load.get();
+        if busy || load.asked == asked {
+            w.remote_load.set(crate::state::RemoteLoad { busy, ..load });
+        }
+    });
 }
 
 /// The window id of the local window `w` (allocated on first use; `w`

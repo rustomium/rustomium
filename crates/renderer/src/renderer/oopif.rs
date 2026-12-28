@@ -183,6 +183,9 @@ impl Renderer {
             ToRenderer::RemoteFrameLoaded { frame } => {
                 self.oopif_task(move |vm| bind::remote_loaded(vm, frame));
             }
+            ToRenderer::RemoteFrameBusy { frame, asked, busy } => {
+                self.oopif_task(move |vm| bind::remote_busy(vm, frame, asked, busy));
+            }
             ToRenderer::RemoteFrameEmpty { frame } => {
                 self.oopif_task(move |vm| bind::remote_empty(vm, frame));
             }

@@ -54,6 +54,9 @@ pub trait ScriptHooks: std::fmt::Debug {
     fn frame_document_ready(&self, _vm: &mut Vm, _frame: NodeId, _scripting: bool) {}
     /// Queue the frame element's `load` event as a task.
     fn frame_loaded(&self, _vm: &mut Vm, _frame: NodeId) {}
+    /// The document the frame was waiting for ([`FrameLoad::Pending`]) is
+    /// not wanted any more: the frame goes elsewhere, or was stopped.
+    fn frame_load_dropped(&self, _frame: NodeId) {}
     /// Runs `callback(args)` as a task (`postMessage`).
     fn queue_task(&self, _vm: &mut Vm, _callback: Value, _args: Vec<Value>) {}
     /// Reports the nodes the script runtime keeps between tasks (pending
@@ -162,6 +165,17 @@ impl Sandbox {
     }
 }
 
+/// Whether an out-of-process frame is on its way to a document.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RemoteLoad {
+    /// It is: the documents around it wait with their `load`.
+    pub busy: bool,
+    /// How many navigations the browser was asked for from here since the
+    /// frame has a process (it says how many of them it knows when it says
+    /// that the frame is done).
+    pub asked: u64,
+}
+
 /// A window: a realm with its global object and document.
 #[derive(Debug, Clone)]
 pub struct WindowInfo {
@@ -194,6 +208,10 @@ pub struct WindowInfo {
     /// The URL an out-of-process frame was last sent to from here (its own
     /// navigations are not known).
     pub remote_url: RefCell<String>,
+    /// What an out-of-process frame loads (`remote` is not 0).
+    pub remote_load: Cell<RemoteLoad>,
+    /// The task that runs the `javascript:` URL the frame was last sent to.
+    pub script_url: Cell<Option<oxide_js::vm::ObjRef>>,
     /// It shows the error document of a refused navigation: any other
     /// navigation loads something, also to another place of the same URL.
     pub refused: Cell<bool>,

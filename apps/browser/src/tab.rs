@@ -29,6 +29,8 @@ pub(crate) use request::Request;
 #[cfg(test)]
 mod frame_document_tests;
 #[cfg(test)]
+mod frame_load_tests;
+#[cfg(test)]
 mod lifecycle_tests;
 #[cfg(test)]
 mod metadata_tests;
@@ -902,6 +904,16 @@ impl Tab {
             self.probe.stop_sent = Some(now);
         }
         self.send(ToRenderer::Stop);
+        self.stop_frames();
+    }
+
+    /// The page that is shown again scrolls to where it was.
+    fn scroll_back(&mut self, out: &mut Vec<TabUpdate>) {
+        if let Some(y) = self.restore_scroll.take()
+            && y > 0.0
+        {
+            out.push(TabUpdate::ScrollTo(0.0, y));
+        }
     }
 
     /// When [`Tab::poll`] must run next to probe the renderer.
@@ -1420,12 +1432,14 @@ impl Tab {
                         }
                         self.loading = false;
                         out.push(TabUpdate::Loading(false));
-                        if let Some(y) = self.restore_scroll.take()
-                            && y > 0.0
-                        {
-                            out.push(TabUpdate::ScrollTo(0.0, y));
-                        }
+                        self.scroll_back(out);
                     }
+                }
+            }
+            // (Its frames move nothing in the page.)
+            FromRenderer::WaitsForFrames { id } => {
+                if self.pending.as_ref().is_none_or(|p| p.0 == id) {
+                    self.scroll_back(out);
                 }
             }
             // Consumed by the renderer handle (renderer processes).

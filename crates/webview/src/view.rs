@@ -669,6 +669,11 @@ impl WebView {
                 }
             }
             FromRenderer::LoadState { id, state } => self.renderer_load_state(id, state),
+            FromRenderer::WaitsForFrames { id } => {
+                if self.pending.as_ref().is_none_or(|p| p.id == id) {
+                    self.scroll_back();
+                }
+            }
             FromRenderer::Frame(_) => {}
             FromRenderer::FrameReady { .. } => {
                 let Some(frame) = self.renderer.as_ref().and_then(|r| r.frames().take()) else {
@@ -1055,13 +1060,18 @@ impl WebView {
                     self.pending = None;
                 }
                 self.set_load_state(LoadState::Complete);
-                if let Some(y) = self.restore_scroll.take()
-                    && y > 0.0
-                {
-                    self.scroll_to(0.0, y);
-                }
+                self.scroll_back();
             }
             RLoadState::Settled => {}
+        }
+    }
+
+    /// The page that is shown again scrolls to where it was.
+    fn scroll_back(&mut self) {
+        if let Some(y) = self.restore_scroll.take()
+            && y > 0.0
+        {
+            self.scroll_to(0.0, y);
         }
     }
 

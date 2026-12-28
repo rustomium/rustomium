@@ -71,6 +71,10 @@ enum Task {
     /// element `.0`) once its subresources loaded (see
     /// [`FrameLoadGate`]), then queue the frame element's `load`.
     FrameDocLoad(NodeId, NodeId, std::time::Instant),
+    /// Fire the window `load` of frame document `.1` (shown by frame
+    /// element `.0`), which scripts wrote and closed, once the frames in it
+    /// loaded.
+    FrameWritten(NodeId, NodeId),
     /// Install a frame document the host fetched synchronously (a
     /// navigation's document always arrives in a later task, so a newer
     /// navigation of the frame started meanwhile replaces it).
@@ -167,14 +171,6 @@ impl LoaderState {
                 || since.elapsed() >= FRAME_LOAD_WAIT
         })
     }
-
-    /// Whether task `t` can run now (a frame document's `load` may wait).
-    fn runnable(&self, t: &Task) -> bool {
-        match t {
-            Task::FrameDocLoad(_, doc, since) => self.frame_doc_ready(*doc, *since),
-            _ => true,
-        }
-    }
 }
 
 /// State shared between the [`crate::Page`] and the script hooks.
@@ -218,6 +214,10 @@ pub(crate) struct Shared {
     /// Frame documents whose parser is running one of their scripts, with
     /// the text those scripts `document.write()` meanwhile.
     frame_writes: RefCell<std::collections::HashMap<NodeId, String>>,
+    /// Frame documents that scripts opened and did not close yet.
+    opened: RefCell<std::collections::HashSet<NodeId>>,
+    /// Frame documents whose own scripts are run, the innermost last.
+    running: RefCell<Vec<NodeId>>,
 }
 
 impl Shared {
@@ -272,6 +272,8 @@ impl Shared {
             module_integrity: RefCell::new(Vec::new()),
             frame_parsers: RefCell::new(std::collections::HashMap::new()),
             frame_writes: RefCell::new(std::collections::HashMap::new()),
+            opened: RefCell::default(),
+            running: RefCell::default(),
         })
     }
 
@@ -287,34 +289,128 @@ impl Shared {
     /// subresources does not count).
     pub(crate) fn has_tasks(&self) -> bool {
         let st = self.state.borrow();
-        // So do frames whose document or `load` event is queued.
-        let waiting = !st.waiting_async.is_empty()
-            || st.load_delayed
-            || st.tasks.iter().any(|t| {
-                matches!(
-                    t,
-                    Task::FrameCommit(..) | Task::FrameLoad(_) | Task::FrameDocLoad(..)
-                )
-            });
-        st.tasks
-            .iter()
-            .any(|t| !(waiting && matches!(t, Task::Load)) && st.runnable(t))
+        st.tasks.iter().any(|t| self.runnable(&st, t))
             || !self.env.state.borrow().net_failures.is_empty()
             || rustomium_bindings::reporting::has_reports(&self.env)
+    }
+
+    /// Whether task `t` can run now: a `load` event may have to wait.
+    fn runnable(&self, st: &LoaderState, t: &Task) -> bool {
+        match t {
+            Task::Load => {
+                st.waiting_async.is_empty()
+                    && !st.load_delayed
+                    && !self.frames_delay(st, self.document)
+            }
+            Task::FrameDocLoad(frame, doc, since) => {
+                !self.shows(*frame, *doc)
+                    || st.frame_doc_ready(*doc, *since) && !self.frames_delay(st, *doc)
+            }
+            Task::FrameWritten(frame, doc) => {
+                !self.shows(*frame, *doc) || !self.frames_delay(st, *doc)
+            }
+            // (Its window's comes first.)
+            Task::FrameLoad(frame) => {
+                let mut tasks = st.tasks.iter();
+                !tasks.any(|t| matches!(t, Task::FrameWritten(f, _) if f == frame))
+            }
+            _ => true,
+        }
+    }
+
+    /// Whether frame element `frame` shows the document `doc`.
+    fn shows(&self, frame: NodeId, doc: NodeId) -> bool {
+        let windows = self.env.windows.borrow();
+        let mut windows = windows.iter();
+        windows.any(|w| w.frame == Some(frame) && w.document.get() == Some(doc))
+    }
+
+    /// Whether the `load` event of `document` waits for a frame in it, or
+    /// in the frames there: one that is on its way to a document, or whose
+    /// document or element did not get its own `load` event yet
+    /// (<https://html.spec.whatwg.org/multipage/iframe-embed-object.html#potentially-delays-the-load-event>).
+    fn frames_delay(&self, st: &LoaderState, document: NodeId) -> bool {
+        let queued = st.tasks.iter().filter_map(|t| match t {
+            Task::FrameLoad(f) | Task::FrameDocLoad(f, ..) | Task::FrameWritten(f, _) => Some(*f),
+            _ => None,
+        });
+        let asked = st.frame_fetches.iter().map(|(_, f, _)| *f);
+        if queued.chain(asked).any(|f| self.delays(f, document)) {
+            return true;
+        }
+        let elsewhere: Vec<NodeId> = {
+            let opened = self.opened.borrow();
+            let windows = self.env.windows.borrow();
+            let of = windows.iter().filter(|w| {
+                w.document.get().is_some_and(|d| opened.contains(&d))
+                    || rustomium_bindings::frames::loads_elsewhere(&self.env, w)
+            });
+            of.filter_map(|w| w.frame).collect()
+        };
+        elsewhere.into_iter().any(|f| self.delays(f, document))
+    }
+
+    /// Whether what `frame` loads delays the `load` event of `document`: it
+    /// is in it, or in a frame there, and none of them is a lazy one.
+    fn delays(&self, mut frame: NodeId, document: NodeId) -> bool {
+        let windows = self.env.windows.borrow();
+        let dom = self.env.dom.borrow();
+        // (Each step is a window further up.)
+        for _ in 0..windows.len() {
+            let there = windows.iter().any(|w| w.frame == Some(frame))
+                && dom.contains(frame)
+                && dom.is_connected(frame);
+            let lazy = || {
+                dom.is_html_element(frame, "iframe")
+                    && dom
+                        .get_attribute(frame, "loading")
+                        .is_some_and(|v| v.eq_ignore_ascii_case("lazy"))
+            };
+            if !there || lazy() {
+                return false;
+            }
+            let around = dom.node_document(frame);
+            if around == document {
+                return true;
+            }
+            let window = windows.iter().find(|w| w.document.get() == Some(around));
+            match window.and_then(|w| w.frame) {
+                Some(f) => frame = f,
+                None => return false,
+            }
+        }
+        false
+    }
+
+    /// Whether everything is there that the window's `load` event waits
+    /// for, but the frames.
+    pub(crate) fn waits_for_frames(&self) -> bool {
+        let st = self.state.borrow();
+        st.tasks.iter().any(|t| matches!(t, Task::Load))
+            && st.waiting_async.is_empty()
+            && !st.load_delayed
+            && self.frames_delay(&st, self.document)
+    }
+
+    /// The load was stopped: no `load` event waits for frames in other
+    /// processes, or for scripts to close a document.
+    pub(crate) fn stop_waiting(&self) {
+        rustomium_bindings::frames::stop_remote_loads(&self.env);
+        self.opened.borrow_mut().clear();
     }
 
     /// When the first frame document `load` waiting for its subresources
     /// stops waiting (see [`FRAME_LOAD_WAIT`]).
     pub(crate) fn frame_load_deadline(&self) -> Option<std::time::Instant> {
-        self.state
-            .borrow()
-            .tasks
-            .iter()
-            .filter_map(|t| match t {
-                Task::FrameDocLoad(_, _, since) => Some(*since + FRAME_LOAD_WAIT),
-                _ => None,
-            })
-            .min()
+        let st = self.state.borrow();
+        let waiting = st.tasks.iter().filter_map(|t| match t {
+            // (Frames in it are waited for as long as they take.)
+            Task::FrameDocLoad(_, doc, since) if !self.frames_delay(&st, *doc) => {
+                Some(*since + FRAME_LOAD_WAIT)
+            }
+            _ => None,
+        });
+        waiting.min()
     }
 
     /// See [`FrameLoadGate`].
@@ -1172,7 +1268,9 @@ impl rustomium_bindings::ScriptHooks for PageHooks {
         for t in &st.tasks {
             match t {
                 Task::Script(p) => report(p.element),
-                Task::FrameLoad(n) | Task::FrameDocLoad(n, _, _) => report(*n),
+                Task::FrameLoad(n) | Task::FrameDocLoad(n, ..) | Task::FrameWritten(n, _) => {
+                    report(*n);
+                }
                 Task::Load
                 | Task::Net(..)
                 | Task::FrameCommit(..)
@@ -1415,6 +1513,18 @@ impl rustomium_bindings::ScriptHooks for PageHooks {
             s.state.borrow_mut().tasks.push_back(Task::FrameLoad(frame));
         }
     }
+
+    fn frame_load_dropped(&self, frame: NodeId) {
+        let Some(s) = self.shared.upgrade() else {
+            return;
+        };
+        let mut st = s.state.borrow_mut();
+        let st = &mut *st;
+        st.frame_fetches.retain(|(_, f, _)| *f != frame);
+        let fetches = &st.frame_fetches;
+        st.frame_begun
+            .retain(|id, _| fetches.iter().any(|(i, _, _)| i == id));
+    }
 }
 
 /// What becomes of a frame its document was requested for.
@@ -1564,7 +1674,9 @@ fn run_frame_document(vm: &mut Vm, s: &Rc<Shared>, frame: NodeId, scripting: boo
                 .unwrap_or_else(|| "about:blank".into());
             for el in scripts {
                 let before = csp::set_parsing(&s.env, Some(el));
+                s.running.borrow_mut().push(doc);
                 let run = run_frame_script(vm, s, el, &base, &doc_url, w.realm);
+                s.running.borrow_mut().pop();
                 csp::set_parsing(&s.env, before);
                 run?;
             }
@@ -1578,7 +1690,7 @@ fn run_frame_document(vm: &mut Vm, s: &Rc<Shared>, frame: NodeId, scripting: boo
     let mut st = s.state.borrow_mut();
     st.tasks
         .retain(|t| !matches!(t, Task::FrameLoad(f) | Task::FrameDocLoad(f, _, _) if *f == frame));
-    let gated = st.frame_gate.is_some();
+    let gated = st.frame_gate.is_some() || s.frames_delay(&st, doc);
     if r.is_err() {
         st.tasks.push_back(Task::FrameLoad(frame));
         drop(st);
@@ -1604,18 +1716,27 @@ fn frame_document_load(vm: &mut Vm, s: &Rc<Shared>, frame: NodeId, doc: NodeId) 
     if w.document.get() != Some(doc) {
         return Ok(());
     }
-    let saved = vm.realm;
-    vm.realm = w.realm;
-    let r = events::fire_event(vm, w.global, "load", false, false)
-        .and_then(|_| microtask_checkpoint(vm, s))
-        .and_then(|_| events::fire_pageshow(vm, w.global))
-        .and_then(|_| microtask_checkpoint(vm, s));
-    vm.realm = saved;
+    let r = fire_frame_load(vm, s, &w);
     let mut st = s.state.borrow_mut();
     st.tasks
         .retain(|t| !matches!(t, Task::FrameLoad(f) if *f == frame));
     st.tasks.push_back(Task::FrameLoad(frame));
     drop(st);
+    r
+}
+
+/// Fires `load` and `pageshow` at the window `w` of a frame.
+fn fire_frame_load(
+    vm: &mut Vm,
+    s: &Rc<Shared>,
+    w: &rustomium_bindings::state::WindowInfo,
+) -> JsResult<()> {
+    let saved = std::mem::replace(&mut vm.realm, w.realm);
+    let r = events::fire_event(vm, w.global, "load", false, false)
+        .and_then(|_| microtask_checkpoint(vm, s))
+        .and_then(|_| events::fire_pageshow(vm, w.global))
+        .and_then(|_| microtask_checkpoint(vm, s));
+    vm.realm = saved;
     r
 }
 
@@ -1716,6 +1837,13 @@ fn open_frame_document(vm: &mut Vm, s: &Rc<Shared>, doc: NodeId) {
         iframe_srcdoc: false,
         pause_on_scripts: s.scripting,
     };
+    // Those around it wait until it is closed, as in Chrome. (Not for what
+    // its own scripts write while it loads: its end is the document's.)
+    if !s.running.borrow().contains(&doc) {
+        let mut opened = s.opened.borrow_mut();
+        opened.retain(|d| frame_window(s, *d).is_some());
+        opened.insert(doc);
+    }
     s.frame_parsers
         .borrow_mut()
         .insert(doc, HtmlParser::for_document(sink, opts));
@@ -1860,17 +1988,21 @@ fn drive_frame_parser(
         s.frame_parsers.borrow_mut().insert(doc, parser);
         return Ok(());
     }
-    let r = (|| -> JsResult<()> {
-        let d = rustomium_bindings::rt::wrap_node(vm, doc);
-        events::fire_event(vm, d, "DOMContentLoaded", true, false)?;
-        microtask_checkpoint(vm, s)?;
-        events::fire_event(vm, w.global, "load", false, false)?;
-        microtask_checkpoint(vm, s)?;
-        events::fire_pageshow(vm, w.global)?;
-        microtask_checkpoint(vm, s)
-    })();
+    s.opened.borrow_mut().remove(&doc);
+    let d = rustomium_bindings::rt::wrap_node(vm, doc);
+    let r = events::fire_event(vm, d, "DOMContentLoaded", true, false)
+        .and_then(|_| microtask_checkpoint(vm, s));
     vm.realm = saved;
-    r
+    r?;
+    let mut st = s.state.borrow_mut();
+    if let Some(frame) = w.frame
+        && s.frames_delay(&st, doc)
+    {
+        st.tasks.push_back(Task::FrameWritten(frame, doc));
+        return Ok(());
+    }
+    drop(st);
+    fire_frame_load(vm, s, w)
 }
 
 /// `document.open()`: replaces the document's children and starts a new
@@ -2815,16 +2947,9 @@ pub(crate) fn run_one_task(vm: &mut Vm, s: &Rc<Shared>) -> JsResult<bool> {
     }
     let task = {
         let mut st = s.state.borrow_mut();
-        // `load` waits for async scripts (and the embedder's subresources);
-        // other tasks and timers keep running meanwhile.
-        // (So does it for frame documents' `load`.)
-        let waiting = !st.waiting_async.is_empty()
-            || st.load_delayed
-            || st.tasks.iter().any(|t| matches!(t, Task::FrameDocLoad(..)));
-        let pos = st
-            .tasks
-            .iter()
-            .position(|t| !(waiting && matches!(t, Task::Load)) && st.runnable(t));
+        // `load` waits for async scripts, the embedder's subresources and
+        // frames; other tasks and timers keep running meanwhile.
+        let pos = st.tasks.iter().position(|t| s.runnable(&st, t));
         pos.and_then(|i| st.tasks.remove(i))
     };
     if let Some(task) = task {
@@ -2833,7 +2958,9 @@ pub(crate) fn run_one_task(vm: &mut Vm, s: &Rc<Shared>) -> JsResult<bool> {
             match &task {
                 Task::Script(_) => "Task: script",
                 Task::FrameLoad(_) => "Task: frame load event",
-                Task::FrameDocLoad(..) => "Task: frame document load event",
+                Task::FrameDocLoad(..) | Task::FrameWritten(..) => {
+                    "Task: frame document load event"
+                }
                 Task::FrameCommit(..) => "Task: frame document",
                 Task::Net(..) => "Task: network response",
                 Task::Load => "Task: load event",
@@ -2857,6 +2984,12 @@ pub(crate) fn run_one_task(vm: &mut Vm, s: &Rc<Shared>) -> JsResult<bool> {
                 rustomium_bindings::view::deliver_net_response(vm, id, result)?;
             }
             Task::FrameDocLoad(frame, doc, _) => frame_document_load(vm, s, frame, doc)?,
+            Task::FrameWritten(frame, doc) => {
+                let w = rustomium_bindings::frames::window_for_frame(&s.env, frame);
+                if let Some(w) = w.filter(|w| w.document.get() == Some(doc)) {
+                    fire_frame_load(vm, s, &w)?;
+                }
+            }
             Task::FrameCommit(id, doc) => {
                 frame_complete(vm, s, id, Some(*doc))?;
             }
