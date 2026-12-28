@@ -27,6 +27,8 @@ pub(crate) use frames::tracing as oopif_tracing;
 pub(crate) use printing::{PrintPage, Printed};
 pub(crate) use request::Request;
 #[cfg(test)]
+mod frame_document_tests;
+#[cfg(test)]
 mod lifecycle_tests;
 #[cfg(test)]
 mod metadata_tests;
