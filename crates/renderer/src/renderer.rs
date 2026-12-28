@@ -2545,9 +2545,14 @@ impl Renderer {
     }
 
     fn doc_event(&mut self, generation: u64, event: DocEvent) {
+        // (A fetch that failed says before how long it took.)
+        let answered = matches!(event, DocEvent::Head(_) | DocEvent::Failed(_));
         if let Some(p) = &self.pending
             && p.generation == generation
         {
+            if !answered {
+                return;
+            }
             let p = self.pending.take().expect("checked");
             match event {
                 DocEvent::Head(head) => self.commit_response(p, &head),
