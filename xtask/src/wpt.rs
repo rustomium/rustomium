@@ -462,8 +462,9 @@ pub(crate) struct WptHost {
     pub(crate) url: String,
     /// The page's agent, once it is there (its service workers).
     pub(crate) agent: AgentSlot,
-    /// The last document of a frame that was not there.
-    pub(crate) missing: String,
+    /// The last document of a frame that was not there, and how often it
+    /// was asked for.
+    pub(crate) missing: (String, u32),
 }
 
 /// The agent of a page that is made after its host.
@@ -586,6 +587,9 @@ fn blocked_script_type(content_type: &str) -> bool {
         || essence == "text/csv"
 }
 
+/// How often in a row a document of a frame is answered with 404.
+const MAX_MISSING: u32 = 20;
+
 impl Host for WptHost {
     fn fetch(&mut self, url: &str, _id: FetchId) -> FetchResponse {
         let path = url.split(['?', '#']).next().unwrap_or(url);
@@ -694,22 +698,43 @@ impl Host for WptHost {
             } else {
                 FetchResponse::Failed
             };
-            let path = target.split(['?', '#']).next().unwrap_or("");
-            if matches!(response, FetchResponse::Failed)
-                && !path.ends_with(".py")
-                && target.starts_with("http")
-                && crate::wpt_serve::listens(&target)
+            let ours = target.starts_with("http") && crate::wpt_serve::listens(&target);
+            if matches!(response, FetchResponse::Failed) && ours {
+                let path = target.split(['?', '#']).next().unwrap_or("");
+                let file = self.path_for(&target).filter(|p| p.is_file());
+                // (What a handler that is there would say is not known.)
+                if path.ends_with(".py") && file.is_some() {
+                    return FetchResponse::Document(Box::new(rustomium_script::FrameDocument {
+                        content_type: Some("text/html".into()),
+                        ..rustomium_script::FrameDocument::new(target, "")
+                    }));
+                }
                 // (Loads are over at once here: a window whose `load` handler
                 // navigates it stays, and would do so for ever.)
-                && self.missing != target
-            {
-                self.missing.clone_from(&target);
-                let text = r#"{"error": {"code": 404, "message": ""}}"#;
-                return FetchResponse::Document(Box::new(rustomium_script::FrameDocument {
-                    content_type: Some("text/html".into()),
-                    error_status: true,
-                    ..rustomium_script::FrameDocument::new(target, text)
-                }));
+                if self.missing.0 != target {
+                    self.missing = (target.clone(), 0);
+                }
+                self.missing.1 += 1;
+                if self.missing.1 <= MAX_MISSING {
+                    let text = r#"{"error": {"code": 404, "message": ""}}"#;
+                    return FetchResponse::Document(Box::new(rustomium_script::FrameDocument {
+                        content_type: Some("text/html".into()),
+                        error_status: true,
+                        ..rustomium_script::FrameDocument::new(target, text)
+                    }));
+                }
+                return FetchResponse::Document(Box::new(rustomium_script::FrameDocument::none(
+                    target,
+                    rustomium_script::FrameContent::Stays,
+                )));
+            }
+            // (It fails at once here, where the page would first see the blank
+            // document.)
+            if matches!(response, FetchResponse::Failed) && target.starts_with("data:") {
+                return FetchResponse::Document(Box::new(rustomium_script::FrameDocument::none(
+                    target,
+                    rustomium_script::FrameContent::Stays,
+                )));
             }
             return response;
         };
@@ -1432,7 +1457,7 @@ fn run_test(root: &Path, job: &Job) -> Vec<(String, Outcome)> {
             root: root.to_path_buf(),
             url: page_url.clone(),
             agent: agent.clone(),
-            missing: String::new(),
+            missing: Default::default(),
         }),
         console_to_stderr: std::env::var_os("WPT_LOG").is_some(),
         view: Some(view_host),

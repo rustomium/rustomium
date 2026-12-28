@@ -107,6 +107,7 @@ fn mime_for(ext: &str) -> &'static str {
         "xml" => "application/xml",
         "svg" => "image/svg+xml",
         "css" => "text/css",
+        "csv" => "text/csv",
         "txt" => "text/plain",
         "png" => "image/png",
         "jpg" | "jpeg" => "image/jpeg",
@@ -278,7 +279,7 @@ pub(crate) fn serve(root: &Path, url: &str) -> Option<Served> {
             root: root.to_path_buf(),
             url: String::new(),
             agent: crate::wpt::AgentSlot::default(),
-            missing: String::new(),
+            missing: Default::default(),
         };
         let file = host.path_for(url)?;
         if !file.is_file() {
