@@ -462,8 +462,8 @@ pub(crate) struct WptHost {
     pub(crate) url: String,
     /// The page's agent, once it is there (its service workers).
     pub(crate) agent: AgentSlot,
-    /// The last document of a frame that was not there, and how often it
-    /// was asked for.
+    /// The last document of a frame that could not be served, and how often
+    /// it was asked for.
     pub(crate) missing: (String, u32),
 }
 
@@ -587,8 +587,9 @@ fn blocked_script_type(content_type: &str) -> bool {
         || essence == "text/csv"
 }
 
-/// How often in a row a document of a frame is answered with 404.
-const MAX_MISSING: u32 = 20;
+/// How often in a row a document of a frame that is not there, or that only
+/// a handler could make, is answered (some tests ask 62 times).
+const MAX_MISSING: u32 = 100;
 
 impl Host for WptHost {
     fn fetch(&mut self, url: &str, _id: FetchId) -> FetchResponse {
@@ -702,6 +703,20 @@ impl Host for WptHost {
             if matches!(response, FetchResponse::Failed) && ours {
                 let path = target.split(['?', '#']).next().unwrap_or("");
                 let file = self.path_for(&target).filter(|p| p.is_file());
+                // (Loads are over at once here: a window whose `load` handler
+                // navigates it stays, and would do so for ever.)
+                if self.missing.0 != target {
+                    self.missing = (target.clone(), 0);
+                }
+                self.missing.1 += 1;
+                if self.missing.1 > MAX_MISSING {
+                    return FetchResponse::Document(Box::new(
+                        rustomium_script::FrameDocument::none(
+                            target,
+                            rustomium_script::FrameContent::Stays,
+                        ),
+                    ));
+                }
                 // (What a handler that is there would say is not known.)
                 if path.ends_with(".py") && file.is_some() {
                     return FetchResponse::Document(Box::new(rustomium_script::FrameDocument {
@@ -709,24 +724,12 @@ impl Host for WptHost {
                         ..rustomium_script::FrameDocument::new(target, "")
                     }));
                 }
-                // (Loads are over at once here: a window whose `load` handler
-                // navigates it stays, and would do so for ever.)
-                if self.missing.0 != target {
-                    self.missing = (target.clone(), 0);
-                }
-                self.missing.1 += 1;
-                if self.missing.1 <= MAX_MISSING {
-                    let text = r#"{"error": {"code": 404, "message": ""}}"#;
-                    return FetchResponse::Document(Box::new(rustomium_script::FrameDocument {
-                        content_type: Some("text/html".into()),
-                        error_status: true,
-                        ..rustomium_script::FrameDocument::new(target, text)
-                    }));
-                }
-                return FetchResponse::Document(Box::new(rustomium_script::FrameDocument::none(
-                    target,
-                    rustomium_script::FrameContent::Stays,
-                )));
+                let text = r#"{"error": {"code": 404, "message": ""}}"#;
+                return FetchResponse::Document(Box::new(rustomium_script::FrameDocument {
+                    content_type: Some("text/html".into()),
+                    error_status: true,
+                    ..rustomium_script::FrameDocument::new(target, text)
+                }));
             }
             // (It fails at once here, where the page would first see the blank
             // document.)
