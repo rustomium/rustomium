@@ -5,6 +5,70 @@ libraries have their own changelogs and versions.
 
 ## [Unreleased]
 
+## [0.1.0-alpha.20] - 2026-12-28
+
+### Security
+
+- **Content Security Policy Level 3** is enforced, in pages, frames and
+  workers and through redirects, with reports; so are **Trusted Types**.
+- **Subresource Integrity:** scripts, style sheets and fonts that do not
+  match their `integrity` digest are refused. Also `Integrity-Policy` and
+  signed responses.
+- **`SameSite` cookies** follow the site that started a navigation: one that
+  comes from another site carries no `Strict` cookies, and a frame of another
+  site only gets `SameSite=None` ones.
+- Requests carry the `Sec-Fetch-*` headers, and requests that are not `GET`
+  their `Origin`.
+
+### Added
+
+- **Back and Forward at once:** pages you left are kept for a while and shown
+  as they were, also across sites and with frames of other sites.
+- **Pages may ask before they are left** (`beforeunload`), and hear that they
+  are (`pagehide`, `unload`).
+- **Forms that post into frames**, parent windows and new tabs, as sign-in
+  and payment pages use them. A submission that is redirected to another site
+  is sent once.
+- **Animations:** Web Animations with groups, keyframes and events as
+  specified, and scroll and view timelines (`animation-timeline`).
+- **Picture-in-Picture** for videos, geolocation, and speech synthesis,
+  `EyeDropper` and `IdleDetector` on Windows.
+- **More Web APIs:** CSS Typed OM, `Observable`, XPath
+  (`document.evaluate`), form-associated custom elements, ARIA reflection,
+  `FontFace` and `document.fonts` on the fonts text is drawn with, more of
+  CSSOM and of the SVG DOM, `unhandledrejection`, resource and navigation
+  timing with the times of the network.
+
+### Changed
+
+- **Pages show sooner:** the first paint no longer waits for style sheets
+  that scripts insert, for late web fonts or for all deferred scripts, and
+  the next page of a site reuses its compiled scripts and style sheets.
+- **Faster JavaScript:** calls, computed property access, array iteration,
+  strings and `TextDecoder`; full garbage collections of a page run in small
+  steps.
+- **Less work for each frame:** layout, painting, filters, inline SVG and
+  `getComputedStyle()` redo only what changed.
+- **Less memory and idle work:** media is downloaded about 30 seconds ahead
+  instead of completely, videos at rest free their decoder, and videos that
+  play by themselves without sound rest while they are off screen.
+
+### Fixed
+
+- The hidden sign-in frame of live.com loaded a second copy of the page,
+  which kept the processor busy.
+- The loading indicator could stay for half a minute after a frame had been
+  removed.
+- `aspect-ratio` with percentage heights, the width of block-level buttons,
+  the end of scrollable areas, `scrollIntoView()`, and `<base href>` in
+  frames.
+
+### Known issues
+
+- Going back to or reloading the result of a posted form requests it again
+  with `GET`; the form is not sent again.
+- In frames, error responses and documents that are not HTML can stay blank.
+
 ## [0.1.0-alpha.19] - 2026-12-22
 
 ### Security
