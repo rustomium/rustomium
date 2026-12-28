@@ -837,6 +837,13 @@ pub enum ToRenderer {
         /// The frame's window id.
         frame: u64,
     },
+    /// The out-of-process frame `frame` got no document (`204`, a download,
+    /// an `<object>` that cannot be shown) and never had one there: its
+    /// process is gone, and the frame is the embedder's again.
+    RemoteFrameEmpty {
+        /// The frame's window id.
+        frame: u64,
+    },
     /// The browser starts no process for the frame `frame` (process
     /// limits): it loads in this renderer.
     RemoteFrameRefused {
@@ -882,6 +889,8 @@ pub struct FrameContext {
     pub top: u64,
     /// The frame's name (its `<iframe name>`).
     pub name: String,
+    /// Its element.
+    pub element: rustomium_bindings::oopif::FrameElement,
     /// The `<iframe sandbox>` attribute, if any.
     pub sandbox: Option<String>,
     /// The `<iframe allow>` attribute, if any (permissions policy).
@@ -1367,6 +1376,20 @@ pub struct LoginField {
     pub max_length: Option<u32>,
 }
 
+/// Most bytes of a [`DownloadBody`] (a message holds 64 MiB).
+pub const MAX_DOWNLOAD_BODY: usize = 48 * 1024 * 1024;
+
+/// A response that is a download, as the renderer received it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DownloadBody {
+    /// Its `Content-Type`.
+    pub mime: String,
+    /// Its `Content-Disposition`.
+    pub disposition: Option<String>,
+    /// The bytes, or why they are not there.
+    pub bytes: Result<Vec<u8>, String>,
+}
+
 /// Loading progress of the current document.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum LoadState {
@@ -1736,6 +1759,8 @@ pub enum FromRenderer {
         suggested_name: Option<String>,
         /// The page that asked.
         referrer: Option<String>,
+        /// The response, if it answered a `POST`: it is not asked for again.
+        body: Option<Box<DownloadBody>>,
     },
     /// The top-level document at `url` has a visible sign-in form: the
     /// browser may fill saved credentials of exactly this origin.
@@ -1810,6 +1835,8 @@ pub enum FromRenderer {
     CreateRemoteFrame {
         /// The frame's window id.
         frame: u64,
+        /// See [`FrameContext::element`].
+        element: rustomium_bindings::oopif::FrameElement,
         /// The window id of the iframe's document.
         parent: u64,
         /// The URL (HTTP(S), another site).
@@ -2350,8 +2377,19 @@ impl Validate for FromRenderer {
                 url,
                 suggested_name,
                 referrer,
+                body,
             } => {
                 check_url(url)?;
+                if body.as_ref().is_some_and(|b| {
+                    b.mime.len() > 1024
+                        || b.disposition.as_ref().is_some_and(|d| d.len() > 8192)
+                        || match &b.bytes {
+                            Ok(bytes) => bytes.len() > MAX_DOWNLOAD_BODY,
+                            Err(why) => why.len() > 4096,
+                        }
+                }) {
+                    return Err(ValidationError::new("download too large"));
+                }
                 let scheme = url.split(':').next().unwrap_or("").to_ascii_lowercase();
                 if !matches!(scheme.as_str(), "http" | "https" | "data") {
                     return Err(ValidationError::new("download of a non-HTTP URL"));
@@ -2543,6 +2581,7 @@ impl ToRenderer {
             ToRenderer::FrameTree(_) => "FrameTree",
             ToRenderer::FrameMessage(_) => "FrameMessage",
             ToRenderer::RemoteFrameLoaded { .. } => "RemoteFrameLoaded",
+            ToRenderer::RemoteFrameEmpty { .. } => "RemoteFrameEmpty",
             ToRenderer::RemoteFrameRefused { .. } => "RemoteFrameRefused",
             ToRenderer::FrameNavigateLocal { .. } => "FrameNavigateLocal",
             ToRenderer::FrameVisibility { .. } => "FrameVisibility",

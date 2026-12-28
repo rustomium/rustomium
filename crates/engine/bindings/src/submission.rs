@@ -164,6 +164,17 @@ fn sandbox_of(env: &Env, w: &WindowInfo) -> Sandbox {
     out
 }
 
+/// Whether the sandbox around what `window` shows lets it start a download.
+pub(crate) fn downloads_allowed(vm: &mut Vm, window: &WindowInfo) -> bool {
+    let env = env(vm);
+    let allowed = sandbox_of(&env, window).allows_downloads();
+    if !allowed {
+        let message = "Download is disallowed. The frame initiating or instantiating the download is sandboxed, but the flag 'allow-downloads' is not set.";
+        crate::dom::window::console_message(vm, "error", message);
+    }
+    allowed
+}
+
 /// Whether the sandbox of the document of `form` lets it submit.
 pub(crate) fn forms_allowed(vm: &mut Vm, form: NodeId) -> bool {
     let env = env(vm);

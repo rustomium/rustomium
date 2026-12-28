@@ -10,17 +10,21 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use rustomium_base::load_timing::unix_us;
+use rustomium_bindings::oopif::FrameElement;
+use rustomium_bindings::state::Sandbox;
 use rustomium_gfx::{Point, Rect};
 use rustomium_net::{Initiator, SiteLock};
 use rustomium_renderer::protocol::{
-    CrossMessage, FrameContext, PageReply, ReplicatedFrame, Submission,
+    CrossMessage, DownloadBody, FrameContext, PageReply, ReplicatedFrame, Submission,
 };
 use rustomium_renderer::{
     ClickModifiers, Disposition, Frame, FromRenderer, LoadState, MouseButton, NavigationId,
     RendererHandle, ToRenderer, Viewport,
 };
 
-use super::{Request, Tab, TabUpdate, allowed_page_navigation, retire};
+use super::{
+    DOWNLOAD_WINDOW, MAX_PAGE_DOWNLOADS, Request, Tab, TabUpdate, allowed_page_navigation, retire,
+};
 use crate::frame_tree::{self, Composer, FrameContent, FrameNode, MAX_FRAME_DEPTH, Placement};
 use crate::window::secure_origin;
 
@@ -75,7 +79,13 @@ pub(crate) struct ChildFrame {
     ancestors: Vec<String>,
     /// What the embedding page's policies say about its navigations.
     csp: Option<Box<rustomium_csp::Guard>>,
+    element: FrameElement,
     next_nav: u64,
+    /// The navigation its document is of.
+    committed: Option<NavigationId>,
+    /// It had no document in any process of its own yet: the embedder still
+    /// has the one from before.
+    fresh: bool,
     /// What its last navigation was asked for with, if not by the page it
     /// is in for its `src`.
     request: Option<Request>,
@@ -392,6 +402,7 @@ impl Tab {
         &mut self,
         sender: u64,
         frame: u64,
+        element: FrameElement,
         parent: u64,
         url: String,
         name: String,
@@ -469,7 +480,10 @@ impl Tab {
             allow,
             ancestors,
             csp,
+            element,
             next_nav: 1,
+            committed: None,
+            fresh: true,
             request: None,
             last: None,
             scroll: (0.0, 0.0),
@@ -566,6 +580,11 @@ impl Tab {
             parent: f.node.parent,
             top,
             name: f.node.name.clone(),
+            element: if f.fresh {
+                f.element
+            } else {
+                FrameElement::Frame
+            },
             sandbox: f.sandbox.clone(),
             allow: f.allow.clone(),
             top_origin,
@@ -888,6 +907,40 @@ impl Tab {
         Ok(())
     }
 
+    /// The download of `url` a renderer locked to `lock` asks for, if it
+    /// may start: HTTP(S) and data: only, and a few per page at a time.
+    /// `from` is the page the browser knows is there (not what the renderer
+    /// claims).
+    pub(super) fn download(
+        &mut self,
+        url: String,
+        suggested_name: Option<String>,
+        body: Option<Box<DownloadBody>>,
+        from: String,
+        lock: Option<&SiteLock>,
+    ) -> Option<TabUpdate> {
+        let now = std::time::Instant::now();
+        self.download_times
+            .retain(|t| now.duration_since(*t) < DOWNLOAD_WINDOW);
+        let scheme = url.split(':').next().unwrap_or("").to_ascii_lowercase();
+        if !matches!(scheme.as_str(), "http" | "https" | "data")
+            || self.download_times.len() >= MAX_PAGE_DOWNLOADS
+        {
+            return None;
+        }
+        self.download_times.push(now);
+        // (Nor is a file said to come from where the renderer cannot have
+        // it from.)
+        let vouched = body.is_none() || lock.is_none_or(|l| *l == SiteLock::for_url_str(&url));
+        let web = from.starts_with("http://") || from.starts_with("https://");
+        Some(TabUpdate::Download {
+            url: if vouched { url } else { from.clone() },
+            suggested_name,
+            referrer: web.then_some(from),
+            body,
+        })
+    }
+
     /// The request of a form that renderer `sender` says was submitted.
     fn submitted_by(&self, sender: u64, form: Submission) -> Request {
         let user = if self.main_id() == Some(sender) {
@@ -980,6 +1033,7 @@ impl Tab {
         match msg {
             FromRenderer::CreateRemoteFrame {
                 frame,
+                element,
                 parent,
                 url,
                 name,
@@ -989,7 +1043,8 @@ impl Tab {
                 csp,
                 submission,
             } => self.create_frame(
-                sender, frame, parent, url, name, sandbox, allow, ancestors, csp, submission,
+                sender, frame, element, parent, url, name, sandbox, allow, ancestors, csp,
+                submission,
             )?,
             FromRenderer::NavigateWindow {
                 target,
@@ -1134,7 +1189,7 @@ impl Tab {
                 self.frames_presented += 1;
                 self.recompose(out);
             }
-            FromRenderer::Committed { url, error, .. } => {
+            FromRenderer::Committed { id, url, error, .. } => {
                 let same_doc = self
                     .frames
                     .iter()
@@ -1148,7 +1203,14 @@ impl Tab {
                     // loaded again in a process for its site.
                     let moved = !error && SiteLock::for_url_str(&url) != f.lock;
                     f.url = url.clone();
-                    f.node.origin = origin_of(&url);
+                    (f.committed, f.fresh) = (Some(id), false);
+                    // (An error page is nobody's, whatever kept the document
+                    // away.)
+                    f.node.origin = if error {
+                        "null".to_owned()
+                    } else {
+                        origin_of(&url)
+                    };
                     if moved {
                         // (A redirect to another site.)
                         self.frame_redirected(window, &url, false);
@@ -1159,15 +1221,32 @@ impl Tab {
             }
             FromRenderer::LoadState {
                 state: LoadState::Complete,
-                ..
+                id,
             } => {
-                if let Some(embedder) = self
-                    .frames
-                    .iter()
-                    .find(|f| f.node.window == window)
-                    .map(|f| f.node.embedder)
-                {
+                let Some(f) = self.frames.iter().find(|f| f.node.window == window) else {
+                    return;
+                };
+                let embedder = f.node.embedder;
+                if f.committed == Some(id) {
                     self.send_to(embedder, ToRenderer::RemoteFrameLoaded { frame: window });
+                } else if f.fresh && id.0 + 1 == f.next_nav {
+                    // (No document came of its first navigation.)
+                    self.send_to(embedder, ToRenderer::RemoteFrameEmpty { frame: window });
+                    self.retire_frames(window, false);
+                }
+            }
+            FromRenderer::Download {
+                url,
+                suggested_name,
+                referrer: _,
+                body,
+            } => {
+                let Some(f) = self.frames.iter().find(|f| f.node.window == window) else {
+                    return;
+                };
+                if Sandbox::parse(f.sandbox.as_deref()).allows_downloads() {
+                    let (lock, from) = (f.lock.clone(), f.url.clone());
+                    out.extend(self.download(url, suggested_name, body, from, Some(&lock)));
                 }
             }
             FromRenderer::ScrollTo { x, y } => {

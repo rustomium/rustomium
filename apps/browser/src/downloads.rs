@@ -37,6 +37,7 @@ use std::time::{Duration, Instant};
 use rustomium_features::downloads as dl;
 use rustomium_net::{CacheMode, FetchEvent, FetchRequest, NetClient};
 use rustomium_renderer::Waker;
+use rustomium_renderer::protocol::DownloadBody;
 use rustomium_storage::download_store::{DownloadRecord, DownloadState, DownloadStore};
 
 /// What a running worker should do.
@@ -62,6 +63,8 @@ struct State {
     live: HashMap<i64, DownloadRecord>,
     /// Stop flags of running workers.
     running: HashMap<i64, Arc<AtomicU8>>,
+    /// The answers to a `POST`: nobody asks for them again.
+    answers: std::collections::HashSet<i64>,
     /// Bumped on every change (the UI refreshes when it moves).
     version: u64,
     /// Downloads folder for tests (never the user's real folder).
@@ -164,6 +167,7 @@ pub(crate) fn manager() -> &'static Manager {
                 next_private: -1,
                 live: HashMap::new(),
                 running: HashMap::new(),
+                answers: Default::default(),
                 version: 1,
                 dir_override: None,
                 targets: HashMap::new(),
@@ -300,13 +304,42 @@ impl Manager {
         suggested_name: Option<String>,
         referrer: Option<String>,
     ) -> i64 {
+        let id = self.add(partition, url, suggested_name.as_deref(), referrer);
+        self.spawn(net, id, suggested_name);
+        self.changed(true);
+        id
+    }
+
+    /// Saves `answer`, which came from `url` for a form that was posted by
+    /// a tab of `partition`; returns the download's id.
+    pub(crate) fn save_answer(
+        &'static self,
+        partition: crate::partition::Partition,
+        url: &str,
+        answer: DownloadBody,
+        referrer: Option<String>,
+    ) -> i64 {
+        let id = self.add(partition, url, None, referrer);
+        lock(&self.state).answers.insert(id);
+        self.run(id, move |stop| self.write_answer(id, answer, stop));
+        self.changed(true);
+        id
+    }
+
+    /// A new download, as one that runs.
+    fn add(
+        &self,
+        partition: crate::partition::Partition,
+        url: &str,
+        suggested_name: Option<&str>,
+        referrer: Option<String>,
+    ) -> i64 {
         let rec = DownloadRecord {
             id: 0,
             url: url.to_owned(),
             referrer,
             path: String::new(),
             file_name: suggested_name
-                .as_deref()
                 .map(dl::sanitize_filename)
                 .unwrap_or_else(|| dl::suggested_filename(None, None, url, "")),
             mime: String::new(),
@@ -320,20 +353,19 @@ impl Manager {
             last_modified: None,
             error: None,
         };
-        let id = {
-            let mut st = lock(&self.state);
-            let id = st.insert(&rec, partition.is_private());
-            let mut rec = rec;
-            rec.id = id;
-            st.live.insert(id, rec);
-            id
-        };
-        self.spawn(net, id, suggested_name);
-        self.changed(true);
+        let mut st = lock(&self.state);
+        let id = st.insert(&rec, partition.is_private());
+        st.live.insert(id, DownloadRecord { id, ..rec });
         id
     }
 
     fn spawn(&'static self, net: &NetClient, id: i64, suggested_name: Option<String>) {
+        let net = net.clone();
+        self.run(id, move |stop| self.work(&net, id, suggested_name, stop));
+    }
+
+    /// Has a thread do the `work` of the download `id`, unless one does.
+    fn run(&'static self, id: i64, work: impl FnOnce(&AtomicU8) + Send + 'static) {
         let stop = Arc::new(AtomicU8::new(RUN));
         {
             let mut st = lock(&self.state);
@@ -345,11 +377,10 @@ impl Manager {
                 st.live.entry(id).or_insert(rec);
             }
         }
-        let net = net.clone();
         let spawned = std::thread::Builder::new()
             .name("rustomium-download".into())
             .spawn(move || {
-                self.work(&net, id, suggested_name, &stop);
+                work(&stop);
                 let mut st = lock(&self.state);
                 st.running.remove(&id);
                 st.live.remove(&id);
@@ -370,6 +401,9 @@ impl Manager {
 
     /// Resumes a paused or interrupted download.
     pub(crate) fn resume(&'static self, net: &NetClient, id: i64) {
+        if lock(&self.state).answers.contains(&id) {
+            return;
+        }
         let Some(mut rec) = self.get(id) else { return };
         if !matches!(
             rec.state,
@@ -386,6 +420,9 @@ impl Manager {
 
     /// Restarts a failed or cancelled download from the beginning.
     pub(crate) fn retry(&'static self, net: &NetClient, id: i64) {
+        if lock(&self.state).answers.contains(&id) {
+            return;
+        }
         let Some(mut rec) = self.get(id) else { return };
         if !matches!(rec.state, DownloadState::Failed | DownloadState::Cancelled) {
             return self.resume(net, id);
@@ -601,6 +638,67 @@ impl Manager {
         rec.end_ms = Some(now_ms());
     }
 
+    /// The worker of an answer that is here already: writes, finishes.
+    fn write_answer(&self, id: i64, answer: DownloadBody, stop: &AtomicU8) {
+        let Some(mut rec) = self.get(id) else { return };
+        let written = answer.bytes.and_then(|bytes| {
+            rec.total = Some(bytes.len() as u64);
+            self.name_file(
+                &mut rec,
+                answer.disposition.as_deref(),
+                None,
+                None,
+                answer.mime,
+            )?;
+            self.save(&rec, true);
+            let part = dl::partial_path(Path::new(&rec.path));
+            std::fs::write(&part, &bytes)
+                .map_err(|e| format!("cannot write {}: {e}", part.display()))?;
+            rec.received = bytes.len() as u64;
+            Ok(())
+        });
+        if stop.load(Ordering::Acquire) == CANCEL {
+            if !rec.path.is_empty() {
+                let _ = std::fs::remove_file(dl::partial_path(Path::new(&rec.path)));
+            }
+            rec.state = DownloadState::Cancelled;
+            rec.end_ms = Some(now_ms());
+        } else if let Err(e) = written {
+            rec.state = DownloadState::Failed;
+            rec.error = Some(e);
+            rec.end_ms = Some(now_ms());
+        } else if rec.dangerous {
+            rec.state = DownloadState::Dangerous;
+        } else {
+            self.finalize(&mut rec);
+        }
+        self.save(&rec, true);
+    }
+
+    /// Decides where a download is written, by what its response says.
+    fn name_file(
+        &self,
+        rec: &mut DownloadRecord,
+        disposition: Option<&str>,
+        suggested: Option<&str>,
+        url: Option<&str>,
+        mime: String,
+    ) -> Result<(), String> {
+        rec.mime = mime;
+        if rec.path.is_empty() {
+            let url = url.unwrap_or(&rec.url);
+            let name = dl::suggested_filename(disposition, suggested, url, &rec.mime);
+            let dir = downloads_dir();
+            std::fs::create_dir_all(&dir)
+                .map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+            let path = dl::unique_path(&dir, &name, &|p: &Path| p.exists());
+            rec.file_name = name;
+            rec.path = path.to_string_lossy().into_owned();
+        }
+        rec.dangerous = dl::is_dangerous(&rec.file_name);
+        Ok(())
+    }
+
     /// The worker of one download: fetches, writes, finishes.
     fn work(&self, net: &NetClient, id: i64, suggested: Option<String>, stop: &AtomicU8) {
         let Some(mut rec) = self.get(id) else { return };
@@ -684,24 +782,15 @@ impl Manager {
                                 .and_then(|l| l.trim().parse().ok())
                                 .filter(|_| !h.contains("content-encoding"));
                         }
-                        rec.mime = h.get("content-type").unwrap_or_default();
                         rec.etag = h.get("etag");
                         rec.last_modified = h.get("last-modified");
-                        if rec.path.is_empty() {
-                            let name = dl::suggested_filename(
-                                h.get("content-disposition").as_deref(),
-                                suggested.as_deref(),
-                                head.url(),
-                                &rec.mime,
-                            );
-                            let dir = downloads_dir();
-                            std::fs::create_dir_all(&dir)
-                                .map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
-                            let path = dl::unique_path(&dir, &name, &|p: &Path| p.exists());
-                            rec.file_name = name;
-                            rec.path = path.to_string_lossy().into_owned();
-                        }
-                        rec.dangerous = dl::is_dangerous(&rec.file_name);
+                        self.name_file(
+                            &mut rec,
+                            h.get("content-disposition").as_deref(),
+                            suggested.as_deref(),
+                            Some(head.url()),
+                            h.get("content-type").unwrap_or_default(),
+                        )?;
                         let part = dl::partial_path(Path::new(&rec.path));
                         let f = std::fs::OpenOptions::new()
                             .create(true)
@@ -1077,6 +1166,24 @@ mod tests {
         let id = m.start(&net, &format!("{base}/missing"), None, None);
         let rec = wait_for(id, |r| r.state == DownloadState::Failed);
         assert!(rec.error.unwrap().contains("404"));
+
+        // The answer to a form is saved as it came, and never asked for.
+        let answer = |bytes| DownloadBody {
+            mime: "text/csv".into(),
+            disposition: Some("attachment; filename=\"re/port.csv\"".into()),
+            bytes,
+        };
+        let normal = crate::partition::Partition::Normal;
+        let form = format!("{base}/nowhere");
+        let id = m.save_answer(normal, &form, answer(Ok(b"a,b".to_vec())), None);
+        let rec = wait_for(id, |r| r.state == DownloadState::Complete);
+        assert_eq!(std::fs::read(&rec.path).unwrap(), b"a,b");
+        assert_eq!(Path::new(&rec.path).parent(), Some(dir.as_path()));
+        let id = m.save_answer(normal, &form, answer(Err("too large".into())), None);
+        let rec = wait_for(id, |r| r.state == DownloadState::Failed);
+        assert_eq!(rec.error.as_deref(), Some("too large"));
+        m.retry(&net, id);
+        assert_eq!(m.get(id).unwrap().state, DownloadState::Failed);
 
         // The list and the shell's view.
         assert!(m.list(LIST_LIMIT).len() >= 6);

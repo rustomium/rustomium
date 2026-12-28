@@ -348,6 +348,7 @@ fn crashed_and_lying_frames_end_alone() {
     // Creating a frame with an id outside its range, or for a parent that
     // is not its own: terminated.
     let forged = FromRenderer::CreateRemoteFrame {
+        element: Default::default(),
         frame: main.unwrap() << 32 | 77,
         parent: window,
         url: "http://example.test/".into(),
@@ -360,6 +361,7 @@ fn crashed_and_lying_frames_end_alone() {
     };
     assert!(tab.frame_request(child, forged, &mut out).is_err());
     let foreign_parent = FromRenderer::CreateRemoteFrame {
+        element: Default::default(),
         frame: child << 32 | 5,
         parent: main.unwrap() << 32,
         url: "http://example.test/".into(),

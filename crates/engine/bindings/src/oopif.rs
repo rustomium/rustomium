@@ -36,6 +36,18 @@ use rustomium_dom::NodeId;
 
 use crate::state::{Env, WindowInfo, env};
 
+/// The element of an out-of-process frame.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum FrameElement {
+    /// An `<iframe>` or `<frame>`.
+    #[default]
+    Frame,
+    /// An `<object>`: it has fallback content.
+    Object,
+    /// An `<embed>`.
+    Embed,
+}
+
 /// Where this renderer's frame sits in the tab (sent by the browser to a
 /// renderer that runs an out-of-process iframe, before its navigation).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -125,6 +137,8 @@ pub enum OopifOut {
     CreateFrame {
         /// The frame's window id.
         frame: u64,
+        /// Its element, if that loads its own attributes.
+        element: FrameElement,
         /// The window id of the iframe's document.
         parent: u64,
         /// The URL.
@@ -502,9 +516,17 @@ pub(crate) fn navigate_frame(
     if let Some(x) = env.windows.borrow().iter().find(|x| x.global == w.global) {
         x.remote.set(id);
     }
-    let (name, sandbox, allow) = {
+    let own = form.is_none();
+    let (element, name, sandbox, allow) = {
         let dom = env.dom.borrow();
         (
+            if own && dom.is_html_element(frame, "object") {
+                FrameElement::Object
+            } else if own && dom.is_html_element(frame, "embed") {
+                FrameElement::Embed
+            } else {
+                FrameElement::Frame
+            },
             dom.get_attribute(frame, "name").unwrap_or("").to_owned(),
             dom.get_attribute(frame, "sandbox").map(str::to_owned),
             dom.get_attribute(frame, "allow")
@@ -523,6 +545,7 @@ pub(crate) fn navigate_frame(
             ancestors,
             csp,
             frame: id,
+            element,
             parent: parent_id,
             url: url.to_owned(),
             submission,
@@ -575,6 +598,22 @@ pub fn remote_loaded(vm: &mut Vm, id: u64) {
     if let (Some(f), Some(h)) = (frame_element(&env, id), env.hooks()) {
         h.frame_loaded(vm, f);
     }
+}
+
+/// The remote frame `id` got no document, and never had one there: the one
+/// it showed here before stays, and an `<object>` shows its fallback
+/// content.
+pub fn remote_empty(vm: &mut Vm, id: u64) {
+    let env = env(vm);
+    let Some(f) = frame_element(&env, id) else {
+        return;
+    };
+    for w in env.windows.borrow().iter() {
+        if w.remote.get() == id {
+            w.remote.set(0);
+        }
+    }
+    crate::frames::object_load_failed(vm, f);
 }
 
 /// The browser started no process for the remote frame `id` (limits): it

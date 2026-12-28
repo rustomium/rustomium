@@ -958,11 +958,12 @@ pub(crate) fn intercept_navigation(generation: u64, request: &FetchRequest) -> b
 
 /// Fetches the document of an `iframe` navigation: through the service
 /// worker controlling its URL, if any (falling back to the network), else
-/// from the network.
+/// from the network, there without the body if the head is not `wanted`.
 pub(crate) async fn fetch_navigation(
     net: &NetClient,
     interception: Option<&Interception>,
     request: FetchRequest,
+    wanted: impl FnOnce(&rustomium_net::ResponseHead) -> bool,
 ) -> Result<rustomium_net::Response, rustomium_net::NetError> {
     if let Some(i) = interception.filter(|_| interceptable_navigation(&request))
         && let Some(version) = i.registry.controller_for_navigation(&request.url)
@@ -982,7 +983,7 @@ pub(crate) async fn fetch_navigation(
             return r;
         }
     }
-    net.fetch_async(request).await
+    net.start(request).response_if(wanted).await
 }
 
 /// The renderer is exiting: stops its service workers (dedicated and shared

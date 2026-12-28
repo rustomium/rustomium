@@ -32,6 +32,7 @@ use rustomium_script::{InitValue, NavigationRequest};
 use rustomium_text::FontContext;
 use rustomium_url::Url;
 
+use crate::answer::{Answer, Shown, frame_options_refuse};
 use crate::document::{BodyKind, Document, DocumentContext};
 use crate::loader::{DocEvent, Event, Loader};
 use crate::pages;
@@ -964,28 +965,28 @@ impl Renderer {
                     self.process_outbox();
                 }
             }
-            Event::FramePdf {
+            Event::Downloaded {
                 generation,
-                id,
                 url,
-                bytes,
-            } => {
-                if let Some(doc) = self.doc.as_mut()
-                    && doc.loads == generation
-                {
-                    doc.frame_pdf_loaded(id, url, bytes);
-                    self.process_outbox();
-                }
-            }
+                body,
+            } => self.downloaded(generation, url, body),
             Event::Frame {
                 generation,
                 id,
-                result,
+                answer,
             } => {
                 if let Some(doc) = self.doc.as_mut()
                     && doc.loads == generation
                 {
-                    doc.frame_loaded(id, result);
+                    let crate::loader::FrameAnswer {
+                        document,
+                        body,
+                        download,
+                    } = *answer;
+                    let url = document.url.clone();
+                    if doc.frame_answered(id, document, body) {
+                        self.request_download(url, download);
+                    }
                     self.process_outbox();
                 }
             }
@@ -1065,6 +1066,7 @@ impl Renderer {
             | ToRenderer::FrameTree(_)
             | ToRenderer::FrameMessage(_)
             | ToRenderer::RemoteFrameLoaded { .. }
+            | ToRenderer::RemoteFrameEmpty { .. }
             | ToRenderer::RemoteFrameRefused { .. }
             | ToRenderer::FrameNavigateLocal { .. }
             | ToRenderer::FrameVisibility { .. } => {}
@@ -2452,6 +2454,10 @@ impl Renderer {
     /// A frame may not show `url`: it shows why.
     fn refuse_navigation(&mut self, id: NavigationId, generation: u64, url: Url, why: &str) {
         self.pending = None;
+        if self.has_fallback() {
+            self.keep_document(id);
+            return;
+        }
         let html = pages::error_page(&url.href(), &NetError::Blocked(why.into()));
         let ctx = self.context();
         self.commit(Document::from_html(id, generation, url, &html, &ctx), true);
@@ -2556,6 +2562,7 @@ impl Renderer {
             let p = self.pending.take().expect("checked");
             match event {
                 DocEvent::Head(head) => self.commit_response(p, &head),
+                DocEvent::Failed(_) if self.has_fallback() => self.keep_document(p.id),
                 DocEvent::Failed(error) => {
                     let html = pages::error_page(&p.url.href(), &error);
                     let ctx = self.context();
@@ -2590,39 +2597,11 @@ impl Renderer {
             return;
         }
         self.report_auth_challenge(p.id, head);
-        let url = Url::parse(head.url()).unwrap_or(p.url);
-        let mime = head
-            .headers
-            .get("content-type")
-            .and_then(|c| rustomium_net::MimeType::parse(&c));
-        let charset = mime
-            .as_ref()
-            .and_then(|m| m.parameter("charset").map(str::to_owned));
-        let essence = mime.as_ref().map(|m| m.essence()).unwrap_or_default();
-        let kind =
-            if essence.is_empty() || essence == "text/html" || essence == "application/xhtml+xml" {
-                BodyKind::Html
-            } else if crate::pdf::is_pdf_mime(&essence) {
-                BodyKind::Pdf
-            } else if essence.starts_with("text/")
-                || essence == "application/json"
-                || essence == "application/javascript"
-                || essence.ends_with("+json")
-                || essence == "application/xml"
-                || essence.ends_with("+xml")
-            {
-                BodyKind::Text
-            } else {
-                BodyKind::Ignore
-            };
-        // An attachment, or a type we cannot show (except images): a
-        // download, which the browser decides on and carries out.
-        let attachment = head
-            .headers
-            .get("content-disposition")
-            .is_some_and(|d| features::is_attachment(&d));
-        if attachment || (kind == BodyKind::Ignore && !essence.starts_with("image/")) {
-            self.request_download_of_response(p.id, &url);
+        let url = Url::parse(head.url()).unwrap_or_else(|_| p.url.clone());
+        let answer = Answer::of(head.status, &head.headers);
+        // The browser decides on a download, and carries it out.
+        if answer.shown == Shown::Download {
+            self.download_response(&p, &url);
             return;
         }
         let policies = rustomium_bindings::policies::Policies::from_headers(&url.href(), &|name| {
@@ -2639,9 +2618,13 @@ impl Renderer {
                 let refused = policies.csp.frame_ancestors(&c.ancestors).blocked;
                 return refused.then_some("frame-ancestors");
             }
-            let xfo = head.headers.get("x-frame-options")?;
-            oopif::frame_options_block(&xfo, &url, &c.top_origin).then_some("X-Frame-Options")
+            frame_options_refuse(&head.headers, &policies, &url.href(), &c.ancestors)
+                .then_some("X-Frame-Options")
         });
+        if self.has_fallback() && (refused.is_some() || head.status >= 400) {
+            self.keep_document(p.id);
+            return;
+        }
         if let Some(why) = refused {
             let ctx = self.context();
             let generation = self.new_generation();
@@ -2652,6 +2635,18 @@ impl Renderer {
             );
             return;
         }
+        let kind = match answer.shown {
+            Shown::Nothing | Shown::Download => {
+                self.keep_document(p.id);
+                return;
+            }
+            Shown::Html => BodyKind::Html,
+            // (Other XML shows its source.)
+            Shown::Xml if answer.essence == "application/xhtml+xml" => BodyKind::Html,
+            Shown::Xml | Shown::Text => BodyKind::Text,
+            Shown::Image => BodyKind::Image,
+            Shown::Pdf => BodyKind::Pdf,
+        };
         let mut ctx = self.context();
         // (Without scripts, `<noscript>` shows.)
         let sandbox = policies.csp.sandbox();
@@ -2661,24 +2656,14 @@ impl Renderer {
         {
             ctx.javascript = false;
         }
-        if kind == BodyKind::Ignore {
-            // Not displayable as a document: show an internal page and
-            // cancel the body download.
-            let generation = self.new_generation();
-            let html = if essence.starts_with("image/") {
-                pages::image_document(&url.href())
-            } else {
-                pages::unsupported_type_page(&url.href(), &essence)
-            };
-            self.commit(
-                Document::from_html(p.id, generation, url, &html, &ctx),
-                false,
-            );
-            return;
-        }
         let html = kind == BodyKind::Html;
+        // (They would keep the image from the page made for it.)
+        let image = kind == BodyKind::Image;
+        let charset = answer.charset;
         let mut doc = Document::new(p.id, p.generation, url, kind, charset, head.status, &ctx);
-        doc.set_policies(policies);
+        if !image {
+            doc.set_policies(policies);
+        }
         doc.made_by = Some(Box::new(Navigation {
             timing: (*head.timing).clone(),
             ..p.navigation
@@ -2793,20 +2778,24 @@ impl Renderer {
             }
             let generation = doc.loads;
             for (id, url, mut options) in frames {
-                let url = Url::parse(&url).ok();
-                match url.and_then(|u| doc.frame_request(&u, &mut options)) {
-                    Some(mut r) => {
+                let request = match Url::parse(&url) {
+                    Ok(u) => doc.frame_request(&u, &mut options),
+                    Err(_) => Err(Box::new(rustomium_script::FrameDocument::error(url, ""))),
+                };
+                match request {
+                    Ok(mut r) => {
                         if let Some(post) = options.submission.and_then(|s| s.post.clone()) {
                             let net = &self.resources.net;
                             let lock = net.site_lock().filter(|_| self.oopif.id_base.is_some());
                             r = crate::loader::with_post(r, post, lock);
                         }
                         doc.frame_fetches.insert(id);
-                        let top = doc.url.origin().ascii_serialization();
                         self.loader
-                            .fetch_frame(generation, id, r, top, options.ancestors);
+                            .fetch_frame(generation, id, r, options.ancestors);
                     }
-                    None => doc.frame_loaded(id, None),
+                    Err(instead) => {
+                        doc.frame_loaded(id, *instead);
+                    }
                 }
             }
             for script in scripts {

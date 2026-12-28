@@ -200,6 +200,7 @@ impl Renderer {
                 url,
                 suggested_name: None,
                 referrer: None,
+                body: None,
             });
             return true;
         };

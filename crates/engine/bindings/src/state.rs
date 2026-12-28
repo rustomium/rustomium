@@ -38,10 +38,15 @@ pub trait ScriptHooks: std::fmt::Debug {
     }
     /// Starts loading the document of an `iframe` (or `frame`) at `url`
     /// (absolute). The result is a document right away, a load that
-    /// completes later with [`crate::frames::navigate_frame`], or a failure
-    /// (the frame keeps `about:blank`).
+    /// completes later with [`crate::frames::navigate_frame`], or that
+    /// there is none.
     fn load_frame(&self, _vm: &mut Vm, _frame: NodeId, _url: &str) -> FrameLoad {
         FrameLoad::Failed
+    }
+    /// The markup of the page a frame shows instead of the document at
+    /// `url`, which a policy keeps from it (`None`: an empty one).
+    fn error_page(&self, _url: &str) -> Option<String> {
+        None
     }
     /// A frame's new document is in place: run its scripts (in the frame's
     /// realm, when `scripting`), fire `DOMContentLoaded` and the window's
@@ -69,6 +74,9 @@ pub enum FrameLoad {
     Document(NodeId),
     /// The load continues asynchronously.
     Pending,
+    /// The answer is no document (`204`, a download): the one that is there
+    /// stays, and nobody hears of it.
+    Nothing,
     /// The load failed.
     Failed,
     /// The document may not be shown there (`frame-ancestors`).
@@ -92,6 +100,8 @@ pub struct Sandbox {
     pub top_navigation: bool,
     /// `allow-top-navigation-by-user-activation`.
     pub top_navigation_by_user: bool,
+    /// `allow-downloads`.
+    pub downloads: bool,
 }
 
 impl Sandbox {
@@ -112,6 +122,7 @@ impl Sandbox {
             popups: has("allow-popups"),
             top_navigation: has("allow-top-navigation"),
             top_navigation_by_user: has("allow-top-navigation-by-user-activation"),
+            downloads: has("allow-downloads"),
         }
     }
 
@@ -131,6 +142,7 @@ impl Sandbox {
             popups: self.popups && other.popups,
             top_navigation: self.top_navigation && other.top_navigation,
             top_navigation_by_user: self.top_navigation_by_user && other.top_navigation_by_user,
+            downloads: self.downloads && other.downloads,
         }
     }
 
@@ -142,6 +154,11 @@ impl Sandbox {
     /// Whether scripts may run.
     pub fn allows_scripts(self) -> bool {
         !self.active || self.scripts
+    }
+
+    /// Whether downloads may start.
+    pub fn allows_downloads(self) -> bool {
+        !self.active || self.downloads
     }
 }
 

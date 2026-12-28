@@ -111,19 +111,6 @@ pub fn http_error_page(url: &str, status: u16) -> String {
     )
 }
 
-/// A page for a resource type we cannot display.
-pub fn unsupported_type_page(url: &str, mime: &str) -> String {
-    page(
-        url,
-        "This file can\u{2019}t be displayed",
-        &format!(
-            "<p>rustOmium cannot show files of type <code>{}</code> yet, and downloads are not supported yet.</p><p class=detail>{}</p>",
-            escape(mime),
-            escape(url)
-        ),
-    )
-}
-
 /// The page shown instead of a PDF that cannot be displayed.
 pub fn pdf_error_page(url: &str, error: crate::pdf::PdfError) -> String {
     let (heading, detail) = error.message();
@@ -166,8 +153,9 @@ a {{ display: inline-block; padding: 10px 16px; border-radius: 18px; background:
 
 /// Wraps plain text in a document.
 pub fn text_document(text: &str) -> String {
+    // (The parser drops the line break that follows `<pre>`.)
     format!(
-        "<!DOCTYPE html><html><head><meta charset=utf-8></head><body><pre style=\"word-wrap: break-word; white-space: pre-wrap; margin: 8px;\">{}</pre></body></html>",
+        "<!DOCTYPE html><html><head><meta charset=utf-8></head><body><pre style=\"word-wrap: break-word; white-space: pre-wrap; margin: 8px;\">\n{}</pre></body></html>",
         escape(text)
     )
 }

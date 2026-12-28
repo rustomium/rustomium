@@ -19,7 +19,7 @@ use rustomium_dom::{Dom, DomHolder, GenericDomSink, NodeId};
 use rustomium_html_parser::tokenizer::RunOutcome;
 use rustomium_html_parser::{HtmlParser, TreeBuilderOptions};
 
-use crate::{FetchResponse, Host, ModuleType, PageOptions};
+use crate::{FetchResponse, FrameContent, Host, ModuleType, PageOptions};
 
 /// Identifies a fetch request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -1371,11 +1371,16 @@ impl rustomium_bindings::ScriptHooks for PageHooks {
             // after inserting the frame see it (and its WindowProxy-less
             // Window keeps its identity); later navigations complete in a
             // later task.
-            FetchResponse::Document(doc) if framing_refused(&s, frame, &doc) => FrameLoad::Refused,
             FetchResponse::Document(mut doc) if initial => {
-                let node = parse_frame_document(&s, &doc);
-                s.frame_timed(frame, Some(node), doc.timing.take(), &begun);
-                FrameLoad::Document(node)
+                let outcome = frame_outcome(&s, frame, &doc, begun.resource);
+                let node = (outcome == FrameOutcome::Shown).then(|| parse_frame_document(&s, &doc));
+                s.frame_timed(frame, node, doc.timing.take(), &begun);
+                match (node, outcome) {
+                    (Some(node), _) => FrameLoad::Document(node),
+                    (_, FrameOutcome::Refused) => FrameLoad::Refused,
+                    (_, FrameOutcome::Failed) => FrameLoad::Failed,
+                    _ => FrameLoad::Nothing,
+                }
             }
             FetchResponse::Document(doc) => {
                 let mut st = s.state.borrow_mut();
@@ -1395,6 +1400,10 @@ impl rustomium_bindings::ScriptHooks for PageHooks {
         }
     }
 
+    fn error_page(&self, url: &str) -> Option<String> {
+        self.shared.upgrade()?.host.borrow().error_page(url)
+    }
+
     fn frame_document_ready(&self, vm: &mut Vm, frame: NodeId, scripting: bool) {
         if let Some(s) = self.shared.upgrade() {
             let _ = run_frame_document(vm, &s, frame, scripting);
@@ -1405,6 +1414,48 @@ impl rustomium_bindings::ScriptHooks for PageHooks {
         if let Some(s) = self.shared.upgrade() {
             s.state.borrow_mut().tasks.push_back(Task::FrameLoad(frame));
         }
+    }
+}
+
+/// What becomes of a frame its document was requested for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FrameOutcome {
+    Shown,
+    /// `frame-ancestors` forbids it.
+    Refused,
+    /// An error page, or the fallback content of an `<object>`.
+    Failed,
+    Nothing,
+    Download,
+    Stays,
+}
+
+/// What becomes of `frame` when `doc` arrives. `own`: it was asked for by
+/// the element's attributes.
+fn frame_outcome(
+    s: &Rc<Shared>,
+    frame: NodeId,
+    doc: &crate::FrameDocument,
+    own: bool,
+) -> FrameOutcome {
+    let is = |name| s.env.dom.borrow().is_html_element(frame, name);
+    match doc.content {
+        FrameContent::Error => return FrameOutcome::Failed,
+        FrameContent::Stays => return FrameOutcome::Stays,
+        // (These two only try what they can show.)
+        FrameContent::Download if own && is("object") => return FrameOutcome::Failed,
+        FrameContent::Download if own && is("embed") => return FrameOutcome::Nothing,
+        FrameContent::Download => return FrameOutcome::Download,
+        FrameContent::Page | FrameContent::Made | FrameContent::Nothing => {}
+    }
+    if framing_refused(s, frame, doc) {
+        FrameOutcome::Refused
+    } else if own && doc.error_status && is("object") {
+        FrameOutcome::Failed
+    } else if doc.content == FrameContent::Nothing {
+        FrameOutcome::Nothing
+    } else {
+        FrameOutcome::Shown
     }
 }
 
@@ -1431,7 +1482,10 @@ fn parse_frame_document(s: &Rc<Shared>, frame_doc: &crate::FrameDocument) -> Nod
     let doc = {
         let (url, source) = (frame_doc.url.as_str(), frame_doc.source.as_str());
         let path = url.split(['?', '#']).next().unwrap_or(url);
-        let ct = if let Some(ct) = frame_doc.content_type.as_deref() {
+        let made = frame_doc.content == FrameContent::Made;
+        let ct = if made {
+            None
+        } else if let Some(ct) = frame_doc.content_type.as_deref() {
             is_xml_mime(ct).then_some(ct)
         } else if path.ends_with(".xml") {
             Some("application/xml")
@@ -1458,9 +1512,15 @@ fn parse_frame_document(s: &Rc<Shared>, frame_doc: &crate::FrameDocument) -> Nod
             d.url = Some(url.into());
             d.xml_document_interface = false;
             d.encoding = frame_doc.encoding;
+            if made {
+                d.content_type = frame_doc.content_type.as_deref().map(Into::into);
+            }
         }
         doc
     };
+    if frame_doc.content == FrameContent::Made && !frame_doc.policies.is_empty() {
+        csp::exempt_content(&s.env, doc);
+    }
     rustomium_bindings::policies::set_policies(&s.env, Some(doc), frame_doc.policies.clone());
     doc
 }
@@ -2541,13 +2601,14 @@ fn the_end(vm: &mut Vm, s: &Rc<Shared>, split: bool) -> JsResult<()> {
     Ok(())
 }
 
-/// A frame document arrived (or failed).
+/// A frame document arrived (or failed). Returns whether the answer is a
+/// download that may start.
 pub(crate) fn frame_complete(
     vm: &mut Vm,
     s: &Rc<Shared>,
     id: FetchId,
     result: Option<crate::FrameDocument>,
-) -> JsResult<()> {
+) -> JsResult<bool> {
     let frame = {
         let mut st = s.state.borrow_mut();
         let i = st.frame_fetches.iter().position(|(f, _, _)| *f == id);
@@ -2558,28 +2619,46 @@ pub(crate) fn frame_complete(
         (st.frame_begun.remove(&id), st.frame_timings.remove(&id))
     };
     let Some((_, frame, url)) = frame else {
-        return Ok(());
+        return Ok(false);
     };
     let begun = begun.unwrap_or_default();
-    match result {
-        Some(frame_doc) if framing_refused(s, frame, &frame_doc) => {
-            rustomium_bindings::frames::refuse_frame(vm, frame, &frame_doc.url);
+    let own = begun.resource;
+    let answered = result.is_some();
+    let mut frame_doc = result.unwrap_or_else(|| crate::FrameDocument::error(url, ""));
+    let mut timing = frame_doc.timing.take().or(timing);
+    if !answered && timing.is_none() {
+        timing = Some(Box::new(loadtiming::failed(&frame_doc.url, begun.at)));
+    }
+    let outcome = frame_outcome(s, frame, &frame_doc, own);
+    let doc = (outcome == FrameOutcome::Shown).then(|| parse_frame_document(s, &frame_doc));
+    s.frame_timed(frame, doc, timing, &begun);
+    if let Some(doc) = doc {
+        rustomium_bindings::frames::navigate_frame(vm, frame, doc, &frame_doc.url);
+        return Ok(false);
+    }
+    let url = &frame_doc.url;
+    match outcome {
+        FrameOutcome::Refused => {
+            rustomium_bindings::frames::fail_frame(vm, frame, url, None, own);
         }
-        Some(mut frame_doc) => {
-            let doc = parse_frame_document(s, &frame_doc);
-            let timing = frame_doc.timing.take().or(timing);
-            s.frame_timed(frame, Some(doc), timing, &begun);
-            rustomium_bindings::frames::navigate_frame(vm, frame, doc, &frame_doc.url);
+        FrameOutcome::Failed => {
+            let page = Some(&*frame_doc.source).filter(|p| !p.is_empty());
+            rustomium_bindings::frames::fail_frame(vm, frame, url, page, own);
         }
-        None => {
-            let timing = timing.unwrap_or_else(|| Box::new(loadtiming::failed(&url, begun.at)));
-            s.frame_timed(frame, None, Some(timing), &begun);
-            if !rustomium_bindings::frames::object_load_failed(vm, frame) {
+        FrameOutcome::Stays => {
+            if !(own && rustomium_bindings::frames::object_load_failed(vm, frame)) {
                 s.state.borrow_mut().tasks.push_back(Task::FrameLoad(frame));
             }
         }
+        FrameOutcome::Nothing if own => {
+            rustomium_bindings::frames::object_load_failed(vm, frame);
+        }
+        FrameOutcome::Download => {
+            return Ok(rustomium_bindings::frames::download_allowed(vm, frame));
+        }
+        FrameOutcome::Nothing | FrameOutcome::Shown => {}
     }
-    Ok(())
+    Ok(false)
 }
 
 /// See [`crate::Page::frame_redirected`].
@@ -2602,7 +2681,7 @@ pub(crate) fn frame_redirected(
         .and_then(|b| b.submission)
         .and_then(|s| s.redirected(keeps_body));
     let Some(submission) = submission else {
-        s.state.borrow_mut().tasks.push_back(Task::FrameLoad(frame));
+        rustomium_bindings::frames::fail_frame(vm, frame, url, None, false);
         return Ok(());
     };
     let params = rustomium_bindings::navigation::NavParams {
@@ -2629,15 +2708,15 @@ pub(crate) fn fetch_complete(
         i.map(|i| st.frame_fetches.remove(i))
     };
     if let Some((_, frame, url)) = frame {
+        let begun = s.state.borrow_mut().frame_begun.remove(&id);
         match body {
             Some(src) => {
                 let doc = parse_frame_document(s, &crate::FrameDocument::new(url.clone(), src));
                 rustomium_bindings::frames::navigate_frame(vm, frame, doc, &url);
             }
             None => {
-                if !rustomium_bindings::frames::object_load_failed(vm, frame) {
-                    s.state.borrow_mut().tasks.push_back(Task::FrameLoad(frame));
-                }
+                let own = begun.is_some_and(|b| b.resource);
+                rustomium_bindings::frames::fail_frame(vm, frame, &url, None, own);
             }
         }
         return Ok(());

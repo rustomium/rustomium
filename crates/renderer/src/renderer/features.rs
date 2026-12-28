@@ -14,14 +14,19 @@ use rustomium_net::CacheMode;
 use rustomium_script::InitValue;
 use rustomium_url::Url;
 
-use super::Renderer;
-use crate::protocol::{ClickModifiers, FromRenderer, LoginField, LoginFieldKind, NavigationId};
+use super::{PendingNavigation, Renderer};
+use crate::protocol::{
+    ClickModifiers, DownloadBody, FromRenderer, LoginField, LoginFieldKind, NavigationId,
+};
 
 /// Per-renderer state of these features.
 #[derive(Debug, Default)]
 pub(super) struct FeatureState {
     /// The cache mode of the next document request (reloads).
     pub(super) next_cache: Option<CacheMode>,
+    /// The answers to a `POST` that go on as downloads, by the generation
+    /// of their navigation, which is over with them if it is given.
+    receiving: Vec<(u64, Option<NavigationId>)>,
     /// The user typed into the current document (credentials are only
     /// reported after real input).
     typed: bool,
@@ -31,14 +36,6 @@ pub(super) struct FeatureState {
     forms_reported: Option<u64>,
     /// The last credentials reported (no duplicates per document).
     last_reported: Option<(u64, String, String)>,
-}
-
-/// Whether a `Content-Disposition` value asks for a download.
-pub(super) fn is_attachment(value: &str) -> bool {
-    value
-        .split(';')
-        .next()
-        .is_some_and(|t| t.trim().eq_ignore_ascii_case("attachment"))
 }
 
 fn http_url(url: &Url) -> Option<String> {
@@ -62,19 +59,60 @@ impl Renderer {
         self.features.next_cache = None;
     }
 
-    /// A navigation response that is a download: asks the browser, keeps
-    /// the current document and drops the response body.
-    pub(super) fn request_download_of_response(&mut self, id: NavigationId, url: &Url) {
-        let referrer = self.doc.as_ref().and_then(|d| http_url(&d.url));
+    /// Asks the browser to download `url`, whose answer is `body` if that
+    /// is here.
+    pub(super) fn request_download(&self, url: String, body: Option<DownloadBody>) {
         self.send(FromRenderer::Download {
-            url: url.href(),
+            url,
             suggested_name: None,
-            referrer,
+            referrer: self.doc.as_ref().and_then(|d| http_url(&d.url)),
+            body: body.map(Box::new),
         });
+    }
+
+    /// The answer to the navigation `id` is no document: the current one
+    /// stays, and its loads continue under their generation.
+    pub(super) fn keep_document(&mut self, id: NavigationId) {
         self.send_complete(id);
-        // The current document's loads continue under its generation.
         if let Some(doc) = self.doc.as_ref() {
             self.loader.set_generation(doc.loads);
+        }
+    }
+
+    /// The answer to the navigation `p` is a download.
+    pub(super) fn download_response(&mut self, p: &PendingNavigation, url: &Url) {
+        let allowed = self.may_download();
+        if !p.post {
+            if allowed {
+                self.request_download(url.href(), None);
+            }
+            self.keep_document(p.id);
+            return;
+        }
+        // (A frame's process may go once its navigation is over: that is
+        // when the body is there.)
+        let waits = allowed && self.is_frame();
+        if allowed {
+            let id = waits.then_some(p.id);
+            self.features.receiving.push((p.generation, id));
+        }
+        if !waits {
+            self.keep_document(p.id);
+        } else if let Some(doc) = self.doc.as_ref() {
+            self.loader.set_generation(doc.loads);
+        }
+    }
+
+    /// The answer to a `POST` that is a download is complete.
+    pub(super) fn downloaded(&mut self, generation: u64, url: String, body: DownloadBody) {
+        let receiving = &mut self.features.receiving;
+        let Some(i) = receiving.iter().position(|(g, _)| *g == generation) else {
+            return;
+        };
+        let (_, id) = receiving.remove(i);
+        self.request_download(url, Some(body));
+        if let Some(id) = id {
+            self.send_complete(id);
         }
     }
 
@@ -110,10 +148,18 @@ impl Renderer {
             return false;
         }
         let referrer = http_url(&doc.url);
+        if !self
+            .doc
+            .as_mut()
+            .is_some_and(|d| target.is_none() || d.may_download(target))
+        {
+            return true;
+        }
         self.send(FromRenderer::Download {
             url: link.href(),
             suggested_name: attribute.filter(|n| !n.trim().is_empty()),
             referrer,
+            body: None,
         });
         true
     }

@@ -137,6 +137,8 @@ pub(crate) enum TabUpdate {
         suggested_name: Option<String>,
         /// The page it came from.
         referrer: Option<String>,
+        /// The answer to a `POST`, which is not asked for again.
+        body: Option<Box<rustomium_renderer::protocol::DownloadBody>>,
     },
     /// A password manager report from the renderer (checked against the
     /// renderer's site lock by `passwords.rs`).
@@ -1592,27 +1594,11 @@ impl Tab {
                 url,
                 suggested_name,
                 referrer: _,
+                body,
             } => {
-                // The browser decides: HTTP(S) and data: only, a few per
-                // page at a time, and the referrer is what the tab shows
-                // (not what the renderer claims).
-                let now = std::time::Instant::now();
-                self.download_times
-                    .retain(|t| now.duration_since(*t) < DOWNLOAD_WINDOW);
-                let scheme = url.split(':').next().unwrap_or("").to_ascii_lowercase();
-                if matches!(scheme.as_str(), "http" | "https" | "data")
-                    && self.download_times.len() < MAX_PAGE_DOWNLOADS
-                {
-                    self.download_times.push(now);
-                    let referrer = (self.url.starts_with("http://")
-                        || self.url.starts_with("https://"))
-                    .then(|| self.url.clone());
-                    out.push(TabUpdate::Download {
-                        url,
-                        suggested_name,
-                        referrer,
-                    });
-                }
+                let lock = self.renderer.as_ref().and_then(RendererHandle::site_lock);
+                let (lock, from) = (lock.cloned(), self.url.clone());
+                out.extend(self.download(url, suggested_name, body, from, lock.as_ref()));
             }
             FromRenderer::LoginFormsFound { url } => {
                 out.push(TabUpdate::Login(LoginEvent::FormsFound(url)));

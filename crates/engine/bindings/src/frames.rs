@@ -632,7 +632,7 @@ pub fn process_frame_attributes(vm: &mut Vm, frame: NodeId, initial: bool) {
             }
             if !same_document && crate::csp::frame(&env, frame, &mut u) {
                 crate::oopif::navigate_frame(vm, &w, frame, "about:blank", None);
-                refuse_frame(vm, frame, &u);
+                fail_frame(vm, frame, &u, None, true);
                 return;
             }
             // A cross-site document loads in its own process.
@@ -658,18 +658,7 @@ pub fn process_frame_attributes(vm: &mut Vm, frame: NodeId, initial: bool) {
                 crate::state::FrameLoad::Document(doc) => {
                     navigate_frame(vm, frame, doc, &u);
                 }
-                crate::state::FrameLoad::Pending => {}
-                crate::state::FrameLoad::Refused => refuse_frame(vm, frame, &u),
-                crate::state::FrameLoad::Failed => {
-                    // A failed load still fires `load` (with an error page in
-                    // browsers; `about:blank` here); an `<object>` shows its
-                    // fallback content.
-                    if !object_load_failed(vm, frame)
-                        && let Some(h) = env.hooks()
-                    {
-                        h.frame_loaded(vm, frame);
-                    }
-                }
+                result => frame_not_loaded(vm, frame, &u, result, true),
             }
         }
         _ => {
@@ -741,34 +730,80 @@ pub fn navigate_frame(vm: &mut Vm, frame: NodeId, doc: NodeId, url: &str) {
             .filter(|u| u.starts_with("http") && url.starts_with("http"))
             .map(str::to_owned)
     };
-    navigate_frame_as(vm, frame, doc, led.as_deref().unwrap_or(url), None);
+    navigate_frame_as(vm, frame, doc, led.as_deref().unwrap_or(url), None, false);
 }
 
-/// A policy forbids showing `url` in the frame: it shows an error page (an
-/// empty document of an opaque origin), and an `<object>` its fallback
-/// content.
-pub fn refuse_frame(vm: &mut Vm, frame: NodeId, url: &str) {
-    if object_load_failed(vm, frame) {
+/// The frame cannot or may not show `url`: it shows an error page (`page`;
+/// `None`: the embedder's, if it has one) of an opaque origin, with the
+/// usual load events. An `<object>` shows its fallback content instead if
+/// this is the load of its `own` attributes.
+pub fn fail_frame(vm: &mut Vm, frame: NodeId, url: &str, page: Option<&str>, own: bool) {
+    if own && object_load_failed(vm, frame) {
         return;
     }
-    show_error_document(vm, frame, url);
-    if let Some(w) = window_for_frame(&env(vm), frame) {
-        update_window(&env(vm), w.global, |w| {
-            *w.origin.borrow_mut() = opaque_origin();
-            w.refused.set(true);
-        });
+    let theirs = match page {
+        Some(_) => None,
+        None => env(vm).hooks().and_then(|h| h.error_page(url)),
+    };
+    let doc = match page.or(theirs.as_deref()) {
+        Some(page) => crate::dom::node::with_dom_mut(vm, |d| {
+            rustomium_dom::parse_document(d, page, rustomium_dom::ParseOptions::default())
+        }),
+        None => about_blank(vm),
+    };
+    crate::dom::node::with_dom_mut(vm, |d| {
+        if let Some(data) = d.document_data_mut(doc) {
+            data.url = Some(url.into());
+        }
+    });
+    navigate_frame_as(vm, frame, doc, url, None, true);
+}
+
+/// What the frame does when [`crate::ScriptHooks::load_frame`] had no
+/// document for `url`.
+fn frame_not_loaded(
+    vm: &mut Vm,
+    frame: NodeId,
+    url: &str,
+    result: crate::state::FrameLoad,
+    own: bool,
+) {
+    use crate::state::FrameLoad;
+    match result {
+        FrameLoad::Refused | FrameLoad::Failed => fail_frame(vm, frame, url, None, own),
+        FrameLoad::Nothing => {
+            if own {
+                object_load_failed(vm, frame);
+            }
+        }
+        FrameLoad::Document(_) | FrameLoad::Pending => {}
     }
+}
+
+/// Whether the answer to a navigation of `frame` may be downloaded.
+pub fn download_allowed(vm: &mut Vm, frame: NodeId) -> bool {
+    let window = window_for_frame(&env(vm), frame);
+    window.is_some_and(|w| crate::submission::downloads_allowed(vm, &w))
+}
+
+/// Whether `node`'s document may start a download (`<a download>`).
+pub fn download_allowed_from(vm: &mut Vm, node: NodeId) -> bool {
+    let env = env(vm);
+    let document = env.dom.borrow().node_document(node);
+    let window = window_for_document(&env, document);
+    window.is_none_or(|w| crate::submission::downloads_allowed(vm, &w))
 }
 
 /// [`navigate_frame`]; an `about:blank` document gets the origin and the
 /// policies of `initiator`, who navigated the frame, or without one its
-/// parent's.
+/// parent's. `error`: the document says why there is none at `url`.
 fn navigate_frame_as(
     vm: &mut Vm,
     frame: NodeId,
     doc: NodeId,
     url: &str,
     initiator: Option<WindowInfo>,
+    error: bool,
 ) {
     let env = env(vm);
     let Some(mut w) = window_for_frame(&env, frame) else {
@@ -786,9 +821,10 @@ fn navigate_frame_as(
     if !initial {
         w = new_window_for(vm, &w);
     }
-    if ["about:", "blob:", "data:"]
-        .iter()
-        .any(|s| url.starts_with(s))
+    if !error
+        && ["about:", "blob:", "data:"]
+            .iter()
+            .any(|s| url.starts_with(s))
     {
         let from = initiator
             .as_ref()
@@ -802,7 +838,7 @@ fn navigate_frame_as(
         crate::state::Sandbox::parse(dom.get_attribute(frame, "sandbox"))
     };
     let sandbox = crate::csp::sandboxed(&env, doc, sandbox);
-    let origin = if sandbox.active && !sandbox.same_origin {
+    let origin = if error || (sandbox.active && !sandbox.same_origin) {
         opaque_origin()
     } else {
         let creator = initiator
@@ -824,7 +860,10 @@ fn navigate_frame_as(
         crate::loadtiming::unloaded(&env, doc, since, last == origin);
     }
     set_frame_document(vm, frame, doc, &origin, sandbox);
-    update_window(&env, w.global, |w| w.provisional.set(initial));
+    update_window(&env, w.global, |w| {
+        w.provisional.set(initial);
+        w.refused.set(error);
+    });
     if initial {
         crate::workers::service::replace_client_document(vm, w.realm);
     }
@@ -1344,7 +1383,7 @@ pub fn navigate_frame_with(
     }
     if !same_document && crate::csp::frame(&env, frame, &mut href) {
         crate::oopif::navigate_frame(vm, &w, frame, "about:blank", None);
-        refuse_frame(vm, frame, &href);
+        fail_frame(vm, frame, &href, None, false);
         return;
     }
     if crate::oopif::navigate_frame(vm, &w, frame, &href, params.form.as_deref()) {
@@ -1353,7 +1392,7 @@ pub fn navigate_frame_with(
     if href == "about:blank" {
         let initiator = params.initiator.and_then(|r| window_for_realm(&env, r));
         let doc = about_blank(vm);
-        navigate_frame_as(vm, frame, doc, &href, initiator);
+        navigate_frame_as(vm, frame, doc, &href, initiator, false);
         return;
     }
     // The document of the frame's `srcdoc`, again.
@@ -1378,11 +1417,7 @@ pub fn navigate_frame_with(
     env.state.borrow_mut().frame_submission = None;
     match result {
         crate::state::FrameLoad::Document(doc) => navigate_frame(vm, frame, doc, &href),
-        crate::state::FrameLoad::Pending => {}
-        crate::state::FrameLoad::Refused => refuse_frame(vm, frame, &href),
-        // An error page (an empty document at the URL) as in browsers;
-        // the frame still fires `load`.
-        crate::state::FrameLoad::Failed => show_error_document(vm, frame, &href),
+        result => frame_not_loaded(vm, frame, &href, result, false),
     }
 }
 
@@ -1475,18 +1510,6 @@ fn navigate_frame_fragment(vm: &mut Vm, w: &WindowInfo, old: &str, new: &str) {
         realm: Some(w.realm),
         priority: crate::scheduler::PRIORITY_NORMAL,
     });
-}
-
-/// Shows an empty document at `url` in the frame (an error page), with
-/// the usual load events.
-pub fn show_error_document(vm: &mut Vm, frame: NodeId, url: &str) {
-    let doc = about_blank(vm);
-    crate::dom::node::with_dom_mut(vm, |d| {
-        if let Some(data) = d.document_data_mut(doc) {
-            data.url = Some(url.into());
-        }
-    });
-    navigate_frame(vm, frame, doc, url);
 }
 
 /// Connects every `iframe` in `root`'s subtree, and every `<object>` with

@@ -971,7 +971,7 @@ impl App {
         let mut first_frame = false;
         let mut clipboard_reads: Vec<(u64, u64)> = Vec::new();
         let mut clipboard_writes = Vec::new();
-        let mut downloads: Vec<(String, Option<String>, Option<String>)> = Vec::new();
+        let mut downloads = Vec::new();
         let mut page_requests = Vec::new();
         let mut committed = Vec::new();
         let mut asks_to_stay = Vec::new();
@@ -1110,7 +1110,8 @@ impl App {
                         url,
                         suggested_name,
                         referrer,
-                    } => downloads.push((url, suggested_name, referrer)),
+                        body,
+                    } => downloads.push((url, suggested_name, referrer, body)),
                     TabUpdate::Login(event) => features::login_event(&mut state.shell, tab, event),
                     TabUpdate::PageRequest(request, what, url) => {
                         page_requests.push((id, request, what, url));
@@ -1234,8 +1235,8 @@ impl App {
         if state.shell.needs_redraw() {
             state.request_redraw();
         }
-        for (url, name, referrer) in downloads {
-            self.page_download(&url, name, referrer);
+        for (url, name, referrer, body) in downloads {
+            self.page_download(&url, name, referrer, body);
         }
     }
 

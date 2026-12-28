@@ -14,12 +14,15 @@ use encoding_rs::Encoding;
 use rustomium_base::load_timing::{LoadTiming, unix_us};
 use rustomium_gfx::Image;
 use rustomium_net::{FetchEvent, FetchRequest, NetClient, NetError, ResponseHead};
+use rustomium_script::FrameDocument;
 use tokio::sync::{Semaphore, watch};
 
+use crate::answer::{Answer, FrameBody, Shown, frame_document};
 use crate::document::ResourceRequest;
 use crate::encoding;
 use crate::image_decode;
-use crate::protocol::ToRenderer;
+use crate::pages;
+use crate::protocol::{DownloadBody, ToRenderer};
 
 /// Image downloads running at once (stylesheets and fonts are not limited).
 const MAX_CONCURRENT_SUBRESOURCES: usize = 8;
@@ -98,6 +101,13 @@ pub(crate) enum Event {
     /// A media player's event (from the media process's link).
     Media(rustomium_media::MediaToRenderer),
     BrowserGone,
+    /// The answer to a `POST` of the tab, or of this renderer's frame, is a
+    /// download, and complete.
+    Downloaded {
+        generation: u64,
+        url: String,
+        body: DownloadBody,
+    },
     Doc {
         generation: u64,
         event: DocEvent,
@@ -128,21 +138,11 @@ pub(crate) enum Event {
         /// metadata (for the page's console).
         refused: Option<String>,
     },
-    /// A frame's response is a PDF (shown by the viewer, see
-    /// `Document::frame_pdf_loaded`).
-    FramePdf {
-        generation: u64,
-        id: rustomium_script::FetchId,
-        /// The final URL.
-        url: String,
-        bytes: Vec<u8>,
-    },
-    /// A frame document arrived (`None`: failed or not displayable).
+    /// The answer to a frame's navigation arrived.
     Frame {
         generation: u64,
         id: rustomium_script::FetchId,
-        /// The decoded document.
-        result: Option<rustomium_script::FrameDocument>,
+        answer: Box<FrameAnswer>,
     },
     /// The form submission to a frame was redirected to another site.
     FrameRedirected {
@@ -159,13 +159,49 @@ pub(crate) enum Event {
     },
 }
 
-/// What a frame's response becomes.
-enum FrameResult {
-    Document(Box<rustomium_script::FrameDocument>),
-    /// A PDF: final URL and body.
-    Pdf(String, Vec<u8>),
-    /// To another site: the URL, and whether the body goes along.
-    Redirected(String, bool),
+/// The answer to a frame's navigation.
+#[derive(Debug)]
+pub(crate) struct FrameAnswer {
+    pub(crate) document: FrameDocument,
+    pub(crate) body: FrameBody,
+    /// The rest of a download that cannot be asked for again.
+    pub(crate) download: Option<DownloadBody>,
+}
+
+/// The rest of the answer to a `POST` that is a download.
+async fn receive_download(
+    mut handle: rustomium_net::FetchHandle,
+    head: &ResponseHead,
+) -> DownloadBody {
+    let mut bytes = Vec::new();
+    let bytes = loop {
+        match handle.next_event().await {
+            Some(FetchEvent::Body(b)) => bytes.extend_from_slice(&b),
+            Some(FetchEvent::Head(_) | FetchEvent::Timing(_)) => {}
+            Some(FetchEvent::Done) => break Ok(bytes),
+            Some(FetchEvent::Failed(e)) => break Err(e.to_string()),
+            None => break Err("the download stopped".to_owned()),
+        }
+        if bytes.len() > crate::protocol::MAX_DOWNLOAD_BODY {
+            break Ok(bytes);
+        }
+    };
+    download_body(&head.headers, bytes)
+}
+
+/// The answer to a `POST` that is a download, for the browser, or why there
+/// is none (a message holds only so much).
+fn download_body(headers: &rustomium_net::Headers, bytes: Result<Vec<u8>, String>) -> DownloadBody {
+    DownloadBody {
+        mime: headers.get("content-type").unwrap_or_default(),
+        disposition: headers.get("content-disposition"),
+        bytes: match bytes {
+            Ok(b) if b.len() > crate::protocol::MAX_DOWNLOAD_BODY => {
+                Err("the answer to a form is too large to save".to_owned())
+            }
+            bytes => bytes,
+        },
+    }
 }
 
 /// Whether a redirect with this status keeps the method and the body.
@@ -251,6 +287,15 @@ pub(crate) fn timing_of(url: &str, started: u64, fetched: &mut Fetched) -> Box<L
             )),
         },
         Err(_) => Box::new(loadtiming::failed(url, started)),
+    }
+}
+
+/// Decodes an image on the blocking pool; `clean` as in [`Payload::Image`].
+async fn decoded_image(body: Vec<u8>, clean: bool) -> Payload {
+    match tokio::task::spawn_blocking(move || image_decode::decode_image(&body)).await {
+        Ok(Ok((img, ratio))) => Payload::Image(img, ratio, clean),
+        Ok(Err(e)) => Payload::Failed(e.to_string()),
+        Err(_) => Payload::Failed("image decoder crashed".into()),
     }
 }
 
@@ -436,7 +481,11 @@ impl Loader {
     }
 
     /// Streams the main document.
+    ///
+    /// If the answer to a `POST` is a download, the body goes there: nobody
+    /// may ask for it again. That goes on whatever is loaded next.
     pub(crate) fn fetch_document(&self, generation: u64, request: FetchRequest) {
+        let posted = request.method == "POST";
         let net = self.net.clone();
         let events = self.events.clone();
         let cancel = self.generation.subscribe();
@@ -451,7 +500,25 @@ impl Loader {
                 };
                 let Some(event) = event else { return };
                 let (event, last) = match event {
-                    FetchEvent::Head(h) => (DocEvent::Head(Box::new(h)), false),
+                    FetchEvent::Head(h) => {
+                        let download = posted
+                            && h.response_type != rustomium_net::ResponseType::Elsewhere
+                            && Answer::of(h.status, &h.headers).shown == Shown::Download;
+                        let head = download.then(|| h.clone());
+                        let event = DocEvent::Head(Box::new(h));
+                        if let Some(head) = head {
+                            let _ = events.send(Event::Doc { generation, event });
+                            let url = head.url().to_owned();
+                            let body = receive_download(handle, &head).await;
+                            let _ = events.send(Event::Downloaded {
+                                generation,
+                                url,
+                                body,
+                            });
+                            return;
+                        }
+                        (event, false)
+                    }
                     FetchEvent::Body(b) => (DocEvent::Body(b), false),
                     FetchEvent::Timing(t) => (DocEvent::Timing(t), false),
                     FetchEvent::Done => (DocEvent::Done, true),
@@ -531,15 +598,13 @@ impl Loader {
         });
     }
 
-    /// Fetches a frame document (`<iframe src>`): HTML or XML only, decoded
-    /// with the HTML encoding sniffing rules. `X-Frame-Options: DENY` (and
-    /// `SAMEORIGIN` from another origin than `top_origin`) blocks it.
+    /// Fetches the document of a frame. `X-Frame-Options: DENY` (and
+    /// `SAMEORIGIN` below documents of another origin) blocks it.
     pub(crate) fn fetch_frame(
         &self,
         generation: u64,
         id: rustomium_script::FetchId,
         request: FetchRequest,
-        top_origin: String,
         ancestors: Vec<String>,
     ) {
         let net = self.net.clone();
@@ -550,121 +615,57 @@ impl Loader {
         // its URL, if any.
         let sw = crate::workers::interception();
         let (url, started) = (request.url.clone(), unix_us());
+        let posted = request.method == "POST";
         self.runtime.spawn(async move {
             let work = async {
+                // (The browser asks for a download again.)
+                let wanted = |head: &ResponseHead| {
+                    posted || Answer::of(head.status, &head.headers).shown != Shown::Download
+                };
                 let mut fetched =
-                    crate::workers::fetch_navigation(&net, sw.as_deref(), request).await;
+                    crate::workers::fetch_navigation(&net, sw.as_deref(), request, wanted).await;
                 let _ = events.send(Event::Timed {
                     generation,
                     load: Load::Frame(id),
                     timing: timing_of(&url, started, &mut fetched),
                 });
-                let response = fetched.ok()?;
-                if response.response_type == rustomium_net::ResponseType::Elsewhere {
-                    let keeps_body = keeps_body(response.status);
-                    return Some(FrameResult::Redirected(response.url, keeps_body));
-                }
-                if !response.ok() {
-                    return None;
-                }
-                let policies = crate::workers::policies_of(&response);
-                // (`frame-ancestors` replaces it: the page checks that.)
-                if !policies.csp.overrides_frame_options()
-                    && let Some(xfo) = response.headers.get("x-frame-options")
-                {
-                    let v = xfo.trim().to_ascii_lowercase();
-                    let same = rustomium_url::Url::parse(&response.url)
-                        .is_ok_and(|u| u.origin().ascii_serialization() == top_origin);
-                    if v == "deny" || (v == "sameorigin" && !same) {
-                        return None;
-                    }
-                }
-                let mime = response.mime_type();
-                let essence = mime.as_ref().map(|m| m.essence()).unwrap_or_default();
-                // A PDF (not an attachment) goes to the viewer.
-                if crate::pdf::is_pdf_mime(&essence)
-                    && !response
-                        .headers
-                        .get("content-disposition")
-                        .is_some_and(|d| {
-                            d.split(';')
-                                .next()
-                                .is_some_and(|t| t.trim().eq_ignore_ascii_case("attachment"))
-                        })
-                {
-                    // (The viewer is not the response's document: checked
-                    // here.)
-                    if policies.csp.frame_ancestors(&ancestors).blocked {
-                        return None;
-                    }
-                    return Some(FrameResult::Pdf(response.url, response.body));
-                }
-                let displayable = essence.is_empty()
-                    || matches!(
-                        essence.as_str(),
-                        "text/html"
-                            | "application/xhtml+xml"
-                            | "text/xml"
-                            | "application/xml"
-                            | "image/svg+xml"
-                    );
-                if !displayable {
-                    return None;
-                }
-                let charset = mime
-                    .as_ref()
-                    .and_then(|m| m.parameter("charset").map(str::to_owned));
-                let xml = essence == "text/xml"
-                    || essence == "application/xml"
-                    || essence.ends_with("+xml");
-                let (source, decode_error, used) = if xml {
-                    encoding::decode_xml(&response.body, charset.as_deref())
-                } else {
-                    let sniffed = encoding::sniff_html(
-                        &response.body[..response.body.len().min(encoding::PRESCAN_BYTES)],
-                        charset.as_deref(),
-                    );
-                    let (text, _, _) = sniffed.encoding.decode(&response.body);
-                    (text.into_owned(), None, sniffed.encoding)
-                };
-                Some(FrameResult::Document(Box::new(
-                    rustomium_script::FrameDocument {
-                        policies,
-                        url: response.url,
-                        source,
-                        content_type: (!essence.is_empty()).then_some(essence),
-                        decode_error,
-                        encoding: (used != encoding_rs::UTF_8).then(|| used.name()),
-                        timing: None,
-                    },
-                )))
+                fetched
             };
-            let result = tokio::select! {
+            let fetched = tokio::select! {
                 r = work => r,
                 () = cancelled(cancel, generation) => return,
             };
-            let _ = events.send(match result {
-                Some(FrameResult::Pdf(url, bytes)) => Event::FramePdf {
+            let _ = events.send(match fetched {
+                Ok(r) if r.response_type == rustomium_net::ResponseType::Elsewhere => {
+                    Event::FrameRedirected {
+                        generation,
+                        id,
+                        keeps_body: keeps_body(r.status),
+                        url: r.url,
+                    }
+                }
+                fetched => Event::Frame {
                     generation,
                     id,
-                    url,
-                    bytes,
-                },
-                Some(FrameResult::Document(d)) => Event::Frame {
-                    generation,
-                    id,
-                    result: Some(*d),
-                },
-                Some(FrameResult::Redirected(url, keeps_body)) => Event::FrameRedirected {
-                    generation,
-                    id,
-                    url,
-                    keeps_body,
-                },
-                None => Event::Frame {
-                    generation,
-                    id,
-                    result: None,
+                    answer: Box::new(match fetched {
+                        Ok(r) => {
+                            let (document, body, download) =
+                                frame_document(r.status, &r.headers, r.url, r.body, &ancestors);
+                            let download = download
+                                .filter(|_| posted)
+                                .map(|bytes| download_body(&r.headers, Ok(bytes)));
+                            FrameAnswer {
+                                document,
+                                body,
+                                download,
+                            }
+                        }
+                        Err(e) => FrameAnswer {
+                            document: FrameDocument::error(&*url, pages::error_page(&url, &e)),
+                            body: FrameBody::None,
+                            download: None,
+                        },
+                    }),
                 },
             });
             results.fetch_add(1, std::sync::atomic::Ordering::Release);
@@ -737,6 +738,7 @@ impl Loader {
             request,
             kind,
             integrity,
+            answer,
         } = resource;
         let net = self.net.clone();
         let events = self.events.clone();
@@ -749,9 +751,15 @@ impl Loader {
         };
         let here = pre.as_ref().is_some_and(|rx| rx.borrow().is_some());
         let (url, started) = (request.url.clone(), unix_us());
+        let same_origin = answer.is_some()
+            && rustomium_url::Url::parse(&url)
+                .is_ok_and(|u| Some(u.origin().ascii_serialization()) == request.origin);
         let sheets = self.sheets.clone();
         self.runtime.spawn(async move {
             let work = async {
+                if let Some(body) = answer {
+                    return decoded_image(body, same_origin).await;
+                }
                 // Images take turns; stylesheets and fonts (render-blocking,
                 // few) never wait behind them.
                 let permit = match kind {
@@ -830,15 +838,7 @@ impl Loader {
                     }
                     ResourceKind::Image => {
                         let clean = response.response_type != rustomium_net::ResponseType::Opaque;
-                        let body = response.body;
-                        let decoded =
-                            tokio::task::spawn_blocking(move || image_decode::decode_image(&body))
-                                .await;
-                        match decoded {
-                            Ok(Ok((img, ratio))) => Payload::Image(img, ratio, clean),
-                            Ok(Err(e)) => Payload::Failed(e.to_string()),
-                            Err(_) => Payload::Failed("image decoder crashed".into()),
-                        }
+                        decoded_image(response.body, clean).await
                     }
                 }
             };

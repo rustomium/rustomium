@@ -82,6 +82,29 @@ use rustomium_dom::{Dom, NodeId};
 
 pub use loader::FetchId;
 
+/// What a [`FrameDocument`] is.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum FrameContent {
+    /// The document of the response.
+    #[default]
+    Page,
+    /// HTML the embedder made to show the response (a text, an image): the
+    /// document has the response's origin, type and policies, but the
+    /// markup is not under them.
+    Made,
+    /// HTML that says why there is no document (empty: the embedder's
+    /// [`Host::error_page`]). It has an opaque origin.
+    Error,
+    /// The answer is no document (`204`): the frame keeps the one it has.
+    Nothing,
+    /// The answer is a download: the same, once the embedder heard of it
+    /// ([`Page::frame_complete`]).
+    Download,
+    /// There was no answer to wait for: the frame keeps its document, and
+    /// its element gets the `load` event.
+    Stays,
+}
+
 /// A frame document delivered with [`Page::frame_complete`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FrameDocument {
@@ -89,6 +112,11 @@ pub struct FrameDocument {
     pub url: String,
     /// The decoded markup.
     pub source: String,
+    /// What it is.
+    pub content: FrameContent,
+    /// The response has an error status: an `<object>` shows its fallback
+    /// content.
+    pub error_status: bool,
     /// The MIME type essence of the response: an XML MIME type makes it an
     /// XML document; `None` decides by the URL's extension.
     pub content_type: Option<String>,
@@ -113,7 +141,25 @@ impl FrameDocument {
             ..FrameDocument::default()
         }
     }
+
+    /// A frame that cannot or may not show `url`, and the `page` that says
+    /// so (may be empty).
+    pub fn error(url: impl Into<String>, page: impl Into<String>) -> FrameDocument {
+        FrameDocument {
+            content: FrameContent::Error,
+            ..FrameDocument::new(url, page)
+        }
+    }
+
+    /// The answer of `url` is not a document, as `content` says.
+    pub fn none(url: impl Into<String>, content: FrameContent) -> FrameDocument {
+        FrameDocument {
+            content,
+            ..FrameDocument::new(url, "")
+        }
+    }
 }
+
 /// From now on, pages of this process leave the bytecode of the scripts
 /// they compile for the pages after them (`oxide_js_vm::imagestore`).
 pub fn keep_code_images() {
@@ -286,10 +332,15 @@ pub trait Host: std::fmt::Debug {
     }
     /// Fetches the document of an `iframe`: a [`FetchResponse::Ready`] body
     /// is used right away; a [`FetchResponse::Pending`] one is delivered
-    /// later with [`Page::fetch_complete`] (with the same id); a failure
-    /// leaves the frame at `about:blank`.
+    /// later with [`Page::fetch_complete`] (with the same id); after a
+    /// failure the frame shows an error page.
     fn fetch_frame(&mut self, url: &str, id: FetchId) -> FetchResponse {
         self.fetch(url, id)
+    }
+    /// The markup of the page a frame shows instead of the document at
+    /// `url`, which it cannot or may not show (`None`: an empty one).
+    fn error_page(&self, _url: &str) -> Option<String> {
+        None
     }
     /// When the steps of the last fetch happened that was answered at once
     /// (or failed), if it was one of HTTP. Asked right after it.
@@ -1145,9 +1196,15 @@ impl Page {
     }
 
     /// Delivers a frame document requested with [`Host::fetch_frame`]
-    /// (see [`FrameDocument`]), or `None` if it failed.
-    pub fn frame_complete(&mut self, id: FetchId, result: Option<FrameDocument>) {
-        self.guard(|vm, s| loader::frame_complete(vm, s, id, result));
+    /// (see [`FrameDocument`]), or `None` if it failed. Returns whether a
+    /// [`FrameContent::Download`] may start.
+    pub fn frame_complete(&mut self, id: FetchId, result: Option<FrameDocument>) -> bool {
+        let mut downloads = false;
+        self.guard(|vm, s| {
+            downloads = loader::frame_complete(vm, s, id, result)?;
+            Ok(())
+        });
+        downloads
     }
 
     /// The form submission to a frame requested with

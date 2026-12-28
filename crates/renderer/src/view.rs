@@ -366,6 +366,11 @@ impl Host for ScriptHost {
         self.timing.take()
     }
 
+    fn error_page(&self, url: &str) -> Option<String> {
+        let why = rustomium_net::NetError::Blocked("the page's or the document's policy".into());
+        Some(crate::pages::error_page(url, &why))
+    }
+
     fn fetch_frame(&mut self, url: &str, id: FetchId) -> FetchResponse {
         self.fetch_frame_with(url, id, rustomium_script::FrameOptions::default())
     }

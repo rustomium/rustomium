@@ -282,7 +282,7 @@ impl App {
             PdfAction::FitWidth => PdfCommand::FitWidth,
             PdfAction::Download => {
                 let url = t.url.clone();
-                self.page_download(&url, None, None);
+                self.page_download(&url, None, None, None);
                 return;
             }
         };
@@ -294,9 +294,13 @@ impl App {
         url: &str,
         suggested_name: Option<String>,
         referrer: Option<String>,
+        body: Option<Box<rustomium_renderer::protocol::DownloadBody>>,
     ) {
         let partition = self.current_partition();
-        if let Some(net) = self.net_for(partition) {
+        if let Some(body) = body {
+            let id = crate::downloads::manager().save_answer(partition, url, *body, referrer);
+            self.after_download_started(id);
+        } else if let Some(net) = self.net_for(partition) {
             let id = crate::downloads::manager().start_in(
                 partition,
                 &net,

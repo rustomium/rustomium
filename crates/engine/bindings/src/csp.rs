@@ -138,6 +138,14 @@ pub fn set_policies(env: &Env, owner: Owner, list: PolicyList) {
     }
 }
 
+/// Nothing that is in `document` now is under the policies it gets next:
+/// the browser wrote it, not the server. (`sandbox` holds all the same.)
+pub fn exempt_content(env: &Env, document: NodeId) {
+    let dom = env.dom.borrow();
+    let exempt = &mut env.state.borrow_mut().csp.exempt;
+    exempt.extend(dom.descendants(document).map(|n| (n, 0)));
+}
+
 fn set_entry(env: &Env, owner: Owner, list: Rc<PolicyList>, from_header: bool) {
     env.dom.borrow_mut().watch_for_policies();
     let dom = env.dom.borrow();

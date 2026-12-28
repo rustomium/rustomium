@@ -12,7 +12,7 @@
 //!   transparent, unused wheel input goes back to the browser, and
 //!   `X-Frame-Options` is checked against the top-level origin.
 
-use rustomium_bindings::oopif::{self as bind, OopifOut};
+use rustomium_bindings::oopif::{self as bind, FrameElement, OopifOut};
 
 use super::Renderer;
 use crate::protocol::{CrossMessage, FrameContext, FromRenderer, ReplicatedFrame, ToRenderer};
@@ -88,13 +88,6 @@ pub(crate) fn sandbox_stops_scripts(flags: Option<&str>) -> bool {
     s.active && !s.allows_scripts()
 }
 
-/// Whether `X-Frame-Options` (`value`) forbids showing the document at
-/// `url` in a frame of a page whose top-level origin is `top_origin`.
-pub(crate) fn frame_options_block(value: &str, url: &rustomium_url::Url, top_origin: &str) -> bool {
-    let v = value.trim().to_ascii_lowercase();
-    v == "deny" || (v == "sameorigin" && url.origin().ascii_serialization() != top_origin)
-}
-
 /// Whether a frame at `c` with a document from `url` were mixed content:
 /// one of the pages it is in came over HTTPS, and it did not.
 pub(crate) fn is_mixed(c: &FrameContext, url: &rustomium_url::Url) -> bool {
@@ -122,6 +115,38 @@ impl Renderer {
     /// Whether this renderer runs an out-of-process iframe.
     pub(crate) fn is_frame(&self) -> bool {
         self.oopif.context.is_some()
+    }
+
+    /// The element whose attributes this renderer's first document is
+    /// loaded for, while there is none.
+    fn loads_for(&self) -> Option<FrameElement> {
+        let context = self.oopif.context.as_ref()?;
+        self.doc.is_none().then_some(context.element)
+    }
+
+    /// Whether an answer that is an error, or none at all, is no document:
+    /// an `<object>` has its own.
+    pub(crate) fn has_fallback(&self) -> bool {
+        self.loads_for() == Some(FrameElement::Object)
+    }
+
+    /// Whether the answer to a navigation may be downloaded: not one that
+    /// an `<object>` or `<embed>` is to show, or in a sandbox without
+    /// `allow-downloads`.
+    pub(crate) fn may_download(&mut self) -> bool {
+        if !self.is_frame() {
+            return true;
+        }
+        if self.loads_for().is_some_and(|e| e != FrameElement::Frame) {
+            return false;
+        }
+        let sandbox = self
+            .oopif
+            .context
+            .as_ref()
+            .and_then(|c| c.sandbox.as_deref());
+        rustomium_bindings::state::Sandbox::parse(sandbox).allows_downloads()
+            && self.doc.as_mut().is_none_or(|d| d.may_download(None))
     }
 
     /// Handles the OOPIF messages of the browser; returns the message if it
@@ -157,6 +182,9 @@ impl Renderer {
             }
             ToRenderer::RemoteFrameLoaded { frame } => {
                 self.oopif_task(move |vm| bind::remote_loaded(vm, frame));
+            }
+            ToRenderer::RemoteFrameEmpty { frame } => {
+                self.oopif_task(move |vm| bind::remote_empty(vm, frame));
             }
             ToRenderer::RemoteFrameRefused { frame, submission } => {
                 self.oopif_task(move |vm| bind::remote_refused(vm, frame, submission));
@@ -219,6 +247,7 @@ impl Renderer {
             self.send(match out {
                 OopifOut::CreateFrame {
                     frame,
+                    element,
                     parent,
                     url,
                     name,
@@ -229,6 +258,7 @@ impl Renderer {
                     submission,
                 } => FromRenderer::CreateRemoteFrame {
                     frame,
+                    element,
                     parent,
                     url,
                     name,

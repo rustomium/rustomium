@@ -26,14 +26,15 @@ use rustomium_dom::{Dom, DomChange, Namespace, NodeData, NodeId, OwnedDomSink};
 use rustomium_gfx::Image;
 use rustomium_html_parser::{HtmlParser, TreeBuilderOptions};
 use rustomium_layout::Size;
-use rustomium_net::{Destination, FetchRequest, Initiator, NetClient, Purpose};
-use rustomium_script::{FetchId, Page, PageOptions};
+use rustomium_net::{Destination, FetchRequest, Initiator, NetClient, NetError, Purpose};
+use rustomium_script::{FetchId, FrameContent, FrameDocument, Page, PageOptions};
 use rustomium_style::computed::{ColorScheme, Device};
 use rustomium_style::media::{MediaContext, MediaQueryList};
 use rustomium_style::stylesheet::{ImportSource, Origin, Stylesheet, UrlModifiers};
 use rustomium_text::FontContext;
 use rustomium_url::Url;
 
+use crate::answer::FrameBody;
 use crate::encoding::{self, PRESCAN_BYTES, StreamDecoder};
 use crate::engine::{Engine, Rendered};
 use crate::forms::with_shadow_trees;
@@ -135,7 +136,7 @@ const MAX_IMPORT_DEPTH: u32 = 8;
 /// document's count separately; CSS images count apart).
 const MAX_IMAGES: usize = 512;
 /// Largest non-HTML text body shown.
-const MAX_TEXT_BODY: usize = 8 * 1024 * 1024;
+pub(crate) const MAX_TEXT_BODY: usize = 8 * 1024 * 1024;
 /// How long render-blocking stylesheets may delay the first paint.
 pub(crate) const STYLESHEET_TIMEOUT: Duration = Duration::from_millis(3000);
 
@@ -192,6 +193,8 @@ pub(crate) enum BodyKind {
     Html,
     /// Show as plain text.
     Text,
+    /// An image, shown once complete.
+    Image,
     /// A PDF, shown by the viewer once complete (`crate::pdf`).
     Pdf,
     /// Not displayable; the document was replaced by an internal page.
@@ -255,6 +258,7 @@ enum Input {
         decoder: Option<StreamDecoder>,
     },
     Text(Vec<u8>),
+    Image(Vec<u8>),
     /// PDF bytes (whole file; `None` once over the size limit).
     Pdf(Option<Vec<u8>>),
     Ignore,
@@ -268,6 +272,9 @@ pub(crate) struct ResourceRequest {
     pub(crate) kind: ResourceKind,
     /// Its integrity metadata (empty: none).
     pub(crate) integrity: String,
+    /// The bytes, if they are here: the answer to a navigation that is an
+    /// image.
+    pub(crate) answer: Option<Vec<u8>>,
 }
 
 struct SheetEntry {
@@ -346,6 +353,9 @@ pub(crate) struct Document {
     /// The key of each image, by its URL (and its document, if that has a
     /// policy: a redirect may be allowed in one and not in another).
     image_keys: HashMap<String, u64>,
+    /// The images some documents were made to show, by the URL they have in
+    /// common, until they are decoded.
+    image_answers: HashMap<String, Vec<u8>>,
     /// The Content Security Policies of the response, for a document whose
     /// scripts do not run (else the page has them).
     static_policies: PolicyList,
@@ -593,6 +603,7 @@ impl Document {
                 decoder: None,
             },
             BodyKind::Text => Input::Text(Vec::new()),
+            BodyKind::Image => Input::Image(Vec::new()),
             BodyKind::Pdf => Input::Pdf(Some(Vec::new())),
             BodyKind::Ignore => Input::Ignore,
         };
@@ -682,6 +693,7 @@ impl Document {
             next_key: 1,
             resources: HashMap::new(),
             image_keys: HashMap::new(),
+            image_answers: HashMap::new(),
             static_policies: PolicyList::default(),
             scanned_policies: None,
             checked_css_images: HashMap::new(),
@@ -1395,6 +1407,7 @@ impl Document {
                     buf.extend_from_slice(&bytes[..bytes.len().min(MAX_TEXT_BODY - buf.len())]);
                 }
             }
+            Input::Image(buf) => buf.extend_from_slice(bytes),
             Input::Pdf(buf) => {
                 if let Some(b) = buf {
                     if b.len() + bytes.len() > crate::pdf::MAX_PDF_BYTES {
@@ -1448,12 +1461,14 @@ impl Document {
                 }
             },
             Input::Text(bytes) => {
-                let charset = self.charset.as_deref();
-                let encoding = encoding::bom(&bytes)
-                    .or_else(|| charset.and_then(|c| Encoding::for_label(c.trim().as_bytes())))
-                    .unwrap_or(UTF_8);
-                let (text, _, _) = encoding.decode(&bytes);
+                let (text, _) = crate::answer::decode_text(&bytes, self.charset.as_deref());
                 let html = crate::pages::text_document(&text);
+                self.feed_text(&html);
+            }
+            Input::Image(bytes) => {
+                let url = self.url.href();
+                let html = crate::pages::image_document(&url);
+                self.image_answers.insert(url, bytes);
                 self.feed_text(&html);
             }
             Input::Pdf(bytes) => {
@@ -1492,7 +1507,8 @@ impl Document {
             self.with_page(|p| p.fetch_complete(id, None));
         }
         for id in std::mem::take(&mut self.frame_fetches) {
-            self.with_page(|p| p.frame_complete(id, None));
+            let stays = FrameDocument::none("", FrameContent::Stays);
+            self.with_page(|p| p.frame_complete(id, Some(stays)));
         }
         for id in std::mem::take(&mut self.net_inflight) {
             self.with_page(|p| p.net_response(id, Err("the load was stopped".into())));
@@ -1542,80 +1558,103 @@ impl Document {
         self.after_script();
     }
 
-    /// A frame's PDF arrived (see `Loader::fetch_frame`): parsed here, in
-    /// the renderer, and shown by a viewer document with its own toolbar
-    /// (or an error page) that the page installs in the frame.
-    pub(crate) fn frame_pdf_loaded(&mut self, id: FetchId, url: String, bytes: Vec<u8>) {
-        if !self.frame_fetches.contains(&id) {
-            return;
-        }
-        let source = match crate::pdf::PdfFile::open(bytes) {
+    /// The viewer document (or an error page) for a frame's PDF, which is
+    /// parsed here, in the renderer.
+    fn frame_pdf(&mut self, url: &str, bytes: Vec<u8>) -> String {
+        match crate::pdf::PdfFile::open(bytes) {
             Ok(file) => {
                 let engine = self.engine.borrow();
                 let token = crate::pdf::new_token();
                 let html = crate::pdf::viewer_html(
                     &file,
-                    &url,
+                    url,
                     &mut engine.fonts.borrow_mut(),
                     Some(&token),
                 );
                 let view = Rc::new(crate::pdf::PdfView::embedded(file, token));
-                engine.pdf_frames.borrow_mut().expect(url.clone(), view);
+                engine.pdf_frames.borrow_mut().expect(url.to_owned(), view);
                 html
             }
-            Err(e) => crate::pages::pdf_error_page(&url, e),
-        };
-        self.frame_loaded(
-            id,
-            Some(rustomium_script::FrameDocument {
-                url,
-                source,
-                content_type: Some("text/html".to_owned()),
-                ..Default::default()
-            }),
-        );
+            Err(e) => crate::pages::pdf_error_page(url, e),
+        }
     }
 
-    /// A frame document arrived (see `Loader::fetch_frame`).
-    pub(crate) fn frame_loaded(
+    /// The answer to a frame's navigation arrived (see
+    /// `Loader::fetch_frame`). Returns whether it is a download that may
+    /// start.
+    pub(crate) fn frame_answered(
         &mut self,
         id: FetchId,
-        result: Option<rustomium_script::FrameDocument>,
-    ) {
+        mut document: FrameDocument,
+        body: FrameBody,
+    ) -> bool {
+        if !self.frame_fetches.contains(&id) {
+            return false;
+        }
+        match body {
+            FrameBody::Pdf(bytes) => document.source = self.frame_pdf(&document.url, bytes),
+            FrameBody::Image(bytes) => {
+                self.image_answers.insert(document.url.clone(), bytes);
+            }
+            FrameBody::None => {}
+        }
+        self.frame_loaded(id, document)
+    }
+
+    /// A frame document is there (or says why it is not). Returns whether
+    /// it is a download that may start.
+    pub(crate) fn frame_loaded(&mut self, id: FetchId, document: FrameDocument) -> bool {
         self.frame_fetches.remove(&id);
         // The frame navigated: links to its URL are now `:visited`.
-        if let Some(doc) = &result {
+        if matches!(document.content, FrameContent::Page | FrameContent::Made) {
             let mut engine = self.engine.borrow_mut();
-            if engine.visited_links.insert(doc.url.clone()) {
+            if engine.visited_links.insert(document.url.clone()) {
                 engine.invalidate_style();
             }
         }
-        crate::stats::script(|| self.with_page(|p| p.frame_complete(id, result)));
+        let downloads = crate::stats::script(|| {
+            self.with_page(|p| p.frame_complete(id, Some(document)))
+                .unwrap_or(false)
+        });
         self.after_script();
         self.dirty = true;
+        downloads
     }
 
     /// The request for a frame document: a navigation request (only
     /// documents may load `file:` URLs, and only from `file:` pages).
     ///
     /// `options` is what the documents around the frame, and the form that
-    /// is submitted there, say about it.
+    /// is submitted there, say about it. `Err`: what the frame shows
+    /// instead.
     pub(crate) fn frame_request(
         &self,
         url: &Url,
         options: &mut rustomium_script::FrameOptions,
-    ) -> Option<FetchRequest> {
+    ) -> Result<FetchRequest, Box<FrameDocument>> {
+        let refused = |why: &str| {
+            let href = url.href();
+            let page = crate::pages::error_page(&href, &NetError::Blocked(why.into()));
+            Box::new(FrameDocument::error(href, page))
+        };
         match url.scheme() {
             "http" | "https" | "data" => {}
-            "file" => return crate::renderer::local_subresource_request(&self.url, url),
+            "file" => {
+                return crate::renderer::local_subresource_request(&self.url, url)
+                    .ok_or_else(|| refused("local file"));
+            }
             s if rustomium_net::is_custom_scheme(s) => {
                 return crate::renderer::custom_scheme_request(&self.url, url)
-                    .map(|r| r.with_destination(Destination::Document));
+                    .map(|r| r.with_destination(Destination::Document))
+                    .ok_or_else(|| refused("scheme"));
             }
-            _ => return None,
+            _ => {
+                let stays = FrameDocument::none(url.href(), FrameContent::Stays);
+                return Err(Box::new(stays));
+            }
         }
         if self.url.scheme() == "https" && url.scheme() == "http" {
-            return None;
+            return Err(refused("mixed content"));
         }
         let mut request = FetchRequest::navigate(url.href());
         if matches!(self.url.scheme(), "http" | "https") {
@@ -1637,7 +1676,19 @@ impl Document {
             request.initiator = crate::protocol::initiator_of(s);
             request.form_csp.clone_from(&s.guard);
         }
-        Some(request)
+        Ok(request)
+    }
+
+    /// Whether the sandbox of the document of `node` (`None`: the top-level
+    /// one) lets it start a download.
+    pub(crate) fn may_download(&mut self, node: Option<NodeId>) -> bool {
+        self.with_page(|p| {
+            let node = node.or(p.env().document.get());
+            p.with_vm(|vm| {
+                node.is_none_or(|n| rustomium_bindings::frames::download_allowed_from(vm, n))
+            })
+        })
+        .unwrap_or(true)
     }
 
     /// The form submission to a frame was redirected to another site.
@@ -2626,6 +2677,7 @@ impl Document {
                         request,
                         kind: ResourceKind::Stylesheet(self.encoding),
                         integrity,
+                        answer: None,
                     });
                 }
                 Found::Style {
@@ -2713,10 +2765,13 @@ impl Document {
                         continue;
                     };
                     let mut href = url.href();
+                    let answer = self.image_answer(doc, &href);
                     if self.has_policy(doc) {
                         href = format!("{} {href}", doc.to_bits());
                     }
-                    if let Some(&key) = self.image_keys.get(&href) {
+                    if answer.is_none()
+                        && let Some(&key) = self.image_keys.get(&href)
+                    {
                         if let Some(Resource::Image { targets }) = self.resources.get_mut(&key) {
                             targets.push((node, density));
                         }
@@ -2757,13 +2812,17 @@ impl Document {
                     };
                     let request = with_cors(request, cors).with_csp(guard);
                     let key = self.key();
-                    let initiator = self
-                        .with_page(|p| rustomium_bindings::loadtiming::initiator_of(p.env(), node));
-                    if let Some(initiator) = initiator {
-                        self.timed.insert(key, (doc, initiator, false));
-                    }
                     *self.image_counts.entry(doc).or_default() += 1;
-                    self.image_keys.insert(href, key);
+                    // (An answer is of its navigation only.)
+                    if answer.is_none() {
+                        let initiator = self.with_page(|p| {
+                            rustomium_bindings::loadtiming::initiator_of(p.env(), node)
+                        });
+                        if let Some(initiator) = initiator {
+                            self.timed.insert(key, (doc, initiator, false));
+                        }
+                        self.image_keys.insert(href, key);
+                    }
                     self.resources.insert(
                         key,
                         Resource::Image {
@@ -2777,6 +2836,7 @@ impl Document {
                         request,
                         kind: ResourceKind::Image,
                         integrity: String::new(),
+                        answer,
                     });
                 }
             }
@@ -2786,6 +2846,21 @@ impl Document {
         }
         self.fire_image_events(image_events);
         requests
+    }
+
+    /// The image at `url`, if `doc` was made to show it and it is still to
+    /// be decoded.
+    fn image_answer(&mut self, doc: NodeId, url: &str) -> Option<Vec<u8>> {
+        if self.image_answers.is_empty() {
+            return None;
+        }
+        let own = self.dom().is_some_and(|(dom, document)| {
+            doc == document && self.url.href() == url
+                || dom
+                    .document_data(doc)
+                    .is_some_and(|d| d.url.as_deref() == Some(url))
+        });
+        own.then(|| self.image_answers.remove(url)).flatten()
     }
 
     /// Whether the stylesheet of `node` blocks rendering in the terms of
@@ -2895,6 +2970,7 @@ impl Document {
             request: request.with_csp(guard),
             kind: ResourceKind::Stylesheet(self.encoding),
             integrity: integrity.to_owned(),
+            answer: None,
         })
     }
 
@@ -3109,6 +3185,7 @@ impl Document {
                 request,
                 kind: ResourceKind::Image,
                 integrity: String::new(),
+                answer: None,
             });
             Some(key)
         });
@@ -3818,6 +3895,7 @@ impl Document {
             request,
             kind: ResourceKind::Font,
             integrity: integrity.to_owned(),
+            answer: None,
         })
     }
 

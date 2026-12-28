@@ -707,6 +707,7 @@ impl Host for WptHost {
                 let text = r#"{"error": {"code": 404, "message": ""}}"#;
                 return FetchResponse::Document(Box::new(rustomium_script::FrameDocument {
                     content_type: Some("text/html".into()),
+                    error_status: true,
                     ..rustomium_script::FrameDocument::new(target, text)
                 }));
             }
@@ -715,52 +716,34 @@ impl Host for WptHost {
         if served.refused {
             return FetchResponse::Failed;
         }
-        if served
-            .content_type()
-            .starts_with("application/octet-stream")
-        {
-            // (A download: the frame gets no document.)
-            crate::wpt_timing::take();
+        let mut headers = rustomium_net::Headers::new();
+        for (name, value) in &served.headers {
+            headers.append(name, value.as_str());
         }
-        let policies = policies_of(&served);
-        // (`frame-ancestors` replaces it: the page checks that.)
-        if !policies.csp.overrides_frame_options()
-            && let Some(value) = served.header("x-frame-options")
-        {
-            let value = value.trim().to_ascii_lowercase();
-            let top = crate::wpt_serve::origin_of(&self.url);
-            let same = crate::wpt_serve::origin_of(&served.url) == top;
-            if value == "deny" || (value == "sameorigin" && !same) {
-                return FetchResponse::Failed;
-            }
-        }
-        let html = served.content_type().starts_with("text/html");
-        let posted = form.is_some_and(|f| f.post.is_some());
-        if policies.is_empty() && !html && !posted {
-            return self.fetch(url, id);
-        }
-        // HTML documents in a legacy encoding (`<meta charset>`) are decoded
-        // with it, which becomes the frame document's encoding.
-        let (text, encoding) = match charset_of(&served) {
-            Some(charset) => {
-                let (text, _, _) = charset.decode(&served.body);
-                let other = charset != encoding_rs::UTF_8;
-                (text.into_owned(), other.then(|| charset.name()))
-            }
-            None if html => decode_html(&served.body),
-            None => (String::from_utf8_lossy(&served.body).into_owned(), None),
-        };
+        let charset = charset_of(&served);
         let fragment = url.split_once('#').map(|(_, f)| f);
         let url = match fragment {
             Some(f) if !served.url.contains('#') => format!("{}#{f}", served.url),
             _ => served.url,
         };
-        FetchResponse::Document(Box::new(rustomium_script::FrameDocument {
-            policies,
-            encoding,
-            content_type: html.then(|| "text/html".to_owned()),
-            ..rustomium_script::FrameDocument::new(url, text)
-        }))
+        let (mut document, _, download) = rustomium_renderer::answer::frame_document(
+            served.status,
+            &headers,
+            url,
+            served.body.clone(),
+            &options.ancestors,
+        );
+        if document.content == rustomium_script::FrameContent::Page
+            && document.content_type.as_deref() == Some("text/html")
+            && charset.is_none()
+        {
+            (document.source, document.encoding) = decode_html(&served.body);
+        }
+        if download.is_some() {
+            crate::wpt_timing::take();
+        }
+
+        FetchResponse::Document(Box::new(document))
     }
 
     fn fetch_sync(&mut self, url: &str) -> Option<String> {
