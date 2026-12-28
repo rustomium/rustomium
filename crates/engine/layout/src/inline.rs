@@ -1847,6 +1847,8 @@ fn pending_after_clamp(
                 slot: Some((id, slot)),
                 in_slot: false,
                 crossed_clip: false,
+                nested: false,
+                confined: false,
             });
         }
     }
@@ -2132,6 +2134,8 @@ fn emit_line(
                 slot: Some((st.id, u32::try_from(st.out.len()).unwrap_or(u32::MAX))),
                 in_slot: false,
                 crossed_clip: false,
+                nested: false,
+                confined: false,
             });
         }
         return 0.0;
@@ -3216,6 +3220,8 @@ fn build_fragments(
                 slot: Some((st.id, u32::try_from(st.out.len()).unwrap_or(u32::MAX))),
                 in_slot: false,
                 crossed_clip: false,
+                nested: false,
+                confined: false,
             });
         }
     }

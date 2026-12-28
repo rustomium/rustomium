@@ -578,6 +578,8 @@ pub(crate) fn layout_flex(
             slot,
             in_slot: false,
             crossed_clip: false,
+            nested: false,
+            confined: false,
         });
     }
     let rect = Rect::new(

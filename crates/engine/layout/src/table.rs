@@ -1204,6 +1204,8 @@ pub(crate) fn layout_table(
             slot: None,
             in_slot: false,
             crossed_clip: false,
+            nested: false,
+            confined: false,
         });
     }
     // Columns and column groups (backgrounds only; CSS 2 §17.5.1 layers).

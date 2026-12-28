@@ -53,8 +53,13 @@ pub(crate) fn resolve_pending(
             .is_some_and(|r| ctx.tree.get(r).node == frag.node);
     let clips =
         (frag.clips_overflow() && !root_element) || (frag.is_abspos && frag.style.clip.is_some());
+    let confines = frag.confines_escaping();
+    let shaped = frag.style.svg.clip_shape.is_some() && frag.kind != BoxFragmentKind::Inline;
+    let layer = crate::fragment::may_layer(&frag.style);
     let pass_up = |mut p: PendingAbs| {
-        p.crossed_clip |= clips;
+        p.crossed_clip |= clips && !p.confined && (p.nested || !confines);
+        p.confined |= shaped && !p.crossed_clip;
+        p.nested |= layer;
         p
     };
     if pending.is_empty() || (frag.style.position == Position::Static && !transformed) {

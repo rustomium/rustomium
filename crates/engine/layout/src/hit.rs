@@ -58,6 +58,9 @@ pub(crate) struct Layer<'a> {
     /// A real stacking context (else a positioned `z-index: auto` box).
     real: bool,
     owner: Owner,
+    /// Not clipped by the overflow of the stacking context's root (see
+    /// [`BoxFragment::confines_escaping`]).
+    escapes: bool,
 }
 
 pub(crate) struct HitTester<'t> {
@@ -177,6 +180,12 @@ impl<'t> HitTester<'t> {
         owner: Owner,
         depth: usize,
     ) -> Option<HitTestResult> {
+        // Boxes whose containing block is outside `sc`.
+        let escaping: Vec<SlotKey> = if sc.confines_escaping() {
+            self.stash.keys().copied().collect()
+        } else {
+            Vec::new()
+        };
         let mut entries = Vec::new();
         self.collect(
             &sc.children,
@@ -188,7 +197,7 @@ impl<'t> HitTester<'t> {
             depth,
         );
         let mut layers = Vec::new();
-        self.fill_slots(entries, &mut layers, depth);
+        self.fill_slots(entries, &escaping, &mut layers, depth);
         let inside = self.inside_clip(sc, abs);
         if inside {
             // Positive z-index, highest (and, for equal values, last) first.
@@ -218,11 +227,12 @@ impl<'t> HitTester<'t> {
             }
         } else {
             // Top-layer boxes escape the clip.
-            for l in layers
+            let mut outside: Vec<&Layer<'_>> = layers
                 .iter()
-                .rev()
-                .filter(|l| l.clip.is_none() && l.z > (1 << 30))
-            {
+                .filter(|l| l.escapes || l.clip.is_none() && l.z > (1 << 30))
+                .collect();
+            outside.sort_by_key(|l| l.z);
+            for l in outside.iter().rev() {
                 if let Some(h) = self.layer(l, depth) {
                     return Some(h);
                 }
@@ -516,6 +526,7 @@ impl<'t> HitTester<'t> {
                 z: i,
                 real: true,
                 owner,
+                escapes: false,
             }));
             return;
         }
@@ -527,6 +538,7 @@ impl<'t> HitTester<'t> {
                 z: b.style.z_index.unwrap_or(0),
                 real: true,
                 owner,
+                escapes: false,
             }));
             return;
         }
@@ -538,6 +550,7 @@ impl<'t> HitTester<'t> {
                 z: 0,
                 real: false,
                 owner,
+                escapes: false,
             }));
         }
         let abs = b.rect.translate(origin.x, origin.y);
@@ -562,7 +575,13 @@ impl<'t> HitTester<'t> {
     /// their boxes (the slot of a box not hit at its slot is dropped). A
     /// box's fragment is in its containing block, which is collected before
     /// or with the box's parent (the slot).
-    fn fill_slots(&mut self, entries: Vec<Entry<'t>>, out: &mut Vec<Layer<'t>>, depth: usize) {
+    fn fill_slots(
+        &mut self,
+        entries: Vec<Entry<'t>>,
+        escaping: &[SlotKey],
+        out: &mut Vec<Layer<'t>>,
+        depth: usize,
+    ) {
         for e in entries {
             match e {
                 Entry::Layer(l) => out.push(l),
@@ -570,7 +589,11 @@ impl<'t> HitTester<'t> {
                     if depth < MAX_DEPTH
                         && let Some(own) = self.stash.remove(&key)
                     {
-                        self.fill_slots(own, out, depth + 1);
+                        let start = out.len();
+                        self.fill_slots(own, escaping, out, depth + 1);
+                        if escaping.contains(&key) {
+                            out[start..].iter_mut().for_each(|l| l.escapes = true);
+                        }
                     }
                 }
             }
