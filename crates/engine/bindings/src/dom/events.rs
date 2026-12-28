@@ -635,24 +635,84 @@ const WINDOW_FORWARDED: &[&str] = &[
     "scroll",
 ];
 
+/// Event handler content attributes of every element besides those of
+/// `HTMLElement` in the interface definitions: of other specifications, and
+/// those that browsers have in addition.
+const MORE_HANDLERS: &[&str] = &[
+    "animationcancel",
+    "animationend",
+    "animationiteration",
+    "animationstart",
+    "beforecopy",
+    "beforecut",
+    "beforepaste",
+    "contentvisibilityautostatechange",
+    "focusin",
+    "focusout",
+    "mousewheel",
+    "scrollsnapchange",
+    "scrollsnapchanging",
+    "touchcancel",
+    "touchend",
+    "touchmove",
+    "touchstart",
+    "transitioncancel",
+    "transitionend",
+    "transitionrun",
+    "transitionstart",
+    "webkitfullscreenchange",
+    "webkitfullscreenerror",
+];
+
+/// The event that the attribute `name` (in no namespace) of `e` is the
+/// handler of, if it is an event handler content attribute: `onfoo` is an
+/// attribute like any other.
+///
+/// <https://html.spec.whatwg.org/#event-handler-content-attributes>
+pub(crate) fn handler_attribute<'a>(
+    e: &rustomium_dom::ElementData,
+    name: &'a str,
+) -> Option<&'a str> {
+    use rustomium_dom::Namespace;
+    let event = name.strip_prefix("on")?;
+    let tag = &*e.local_name;
+    let own = match e.namespace {
+        Some(Namespace::Html) => match tag {
+            "body" | "frameset" => WINDOW_FORWARDED.contains(&event),
+            "audio" | "video" => matches!(event, "encrypted" | "waitingforkey"),
+            "input" => event == "search",
+            _ => false,
+        },
+        Some(Namespace::Svg) => {
+            matches!(
+                tag,
+                "animate" | "animateMotion" | "animateTransform" | "set"
+            ) && matches!(event, "begin" | "end" | "repeat")
+        }
+        Some(Namespace::MathMl) => false,
+        _ => return None,
+    };
+    let global = || {
+        let shared = crate::generated::HTML_ELEMENT_SPEC.attributes;
+        shared.iter().any(|a| a.name == name) || MORE_HANDLERS.contains(&event)
+    };
+    (own || global()).then_some(event)
+}
+
 /// The object whose handler a content attribute `on<event>` on `el` sets
 /// (the element, or the window for forwarded `body` handlers).
 fn content_handler_target(vm: &mut Vm, el: NodeId, event: &str) -> Option<ObjRef> {
     let env = env(vm);
-    let (is_html, forwarded, doc) = {
+    let (forwarded, doc) = {
         let dom = env.dom.borrow();
         let e = dom.element(el)?;
         let html = e.namespace == Some(rustomium_dom::Namespace::Html);
         let body_like = html && matches!(&*e.local_name, "body" | "frameset");
         (
-            html || e.namespace == Some(rustomium_dom::Namespace::Svg),
             body_like && WINDOW_FORWARDED.contains(&event),
             dom.node_document(el),
         )
     };
-    if !is_html {
-        return None;
-    }
     if forwarded {
         return crate::frames::window_ids_for_document(&env, doc).map(|(_, g)| g);
     }
@@ -733,8 +793,18 @@ fn compile_handler(
     vm.call(&f, this, &[d, fo]).unwrap_or(Value::Null)
 }
 
-/// Re-reads the content attribute `on<event>` of `el` into its handler.
+/// Re-reads the content attribute `on<event>` of `el` into its handler, if
+/// it is one.
+///
+/// <https://html.spec.whatwg.org/#event-handler-attributes>
 pub fn content_handler_changed(vm: &mut Vm, el: NodeId, event: &str) {
+    let known = crate::dom::node::with_dom(vm, |d| {
+        d.element(el)
+            .is_some_and(|e| handler_attribute(e, &format!("on{event}")).is_some())
+    });
+    if !known {
+        return;
+    }
     let Some(target) = content_handler_target(vm, el, event) else {
         return;
     };
@@ -743,10 +813,13 @@ pub fn content_handler_changed(vm: &mut Vm, el: NodeId, event: &str) {
             .and_then(|e| e.attribute_ns(None, &format!("on{event}")))
             .map(str::to_owned)
     });
+    // (What a policy refuses leaves the handler there is.)
+    if source.is_some() && crate::csp::handler_refused(vm, el, event) {
+        return;
+    }
     let window_error =
         event == "error" && crate::frames::window_for_global(&env(vm), target).is_some();
     let handler = match source {
-        Some(_) if crate::csp::handler_refused(vm, el, event) => Value::Null,
         Some(s) => compile_handler(vm, el, event, &s, window_error),
         None => Value::Null,
     };
@@ -769,7 +842,9 @@ fn ensure_content_handler(vm: &mut Vm, item: ObjRef, type_: &str) {
         d.contains(node)
             && d.element(node).is_some_and(|e| {
                 e.attributes.iter().any(|a| {
-                    a.namespace.is_none() && a.local_name.strip_prefix("on") == Some(type_)
+                    a.namespace.is_none()
+                        && a.local_name.strip_prefix("on") == Some(type_)
+                        && handler_attribute(e, &a.local_name).is_some()
                 })
             })
     });
