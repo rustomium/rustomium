@@ -87909,6 +87909,7 @@ html/dom/documents/resource-metadata-management/document-promises-with-defer-scr
 html/dom/documents/resource-metadata-management/document-promises-with-document-open-inside-domcontentloaded-of-parsed-document.tentative.html
 html/dom/documents/resource-metadata-management/document-promises-with-document-open-inside-domcontentloaded-of-parsed-document.tentative.html#The original document.loaded promise never fulfills
 html/dom/documents/resource-metadata-management/document-promises-with-document-open-inside-domcontentloaded-of-parsed-document.tentative.html#document.open() inside DOMContentLoaded resets the promises without affecting the fulfilled ones
+html/dom/documents/resource-metadata-management/document-promises-with-document-open-inside-domcontentloaded.tentative.html
 html/dom/documents/resource-metadata-management/document-promises-with-document-open-inside-domcontentloaded.tentative.html#document.parsed, document.contentLoaded, and document.loaded when document.open() happens inside DOMContentLoaded
 html/dom/documents/resource-metadata-management/document-promises-with-document-open.tentative.html#document.parsed, document.contentLoaded, and document.loaded with document.open()
 html/dom/documents/resource-metadata-management/document-promises.tentative.html#Setup code
