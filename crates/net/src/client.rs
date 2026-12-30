@@ -1588,7 +1588,15 @@ impl RtcHandle {
     }
 
     /// Sends a command; an invalid one ends the connection with an error.
-    pub fn send(&self, command: crate::rtc_protocol::RtcCommand) {
+    /// On a renderer's client, an origin outside the site lock is left out:
+    /// the opaque one, as for fetches (see [`NetClient::set_site_lock`]).
+    pub fn send(&self, mut command: crate::rtc_protocol::RtcCommand) {
+        if let crate::rtc_protocol::RtcCommand::Create(config) = &mut command
+            && let (Some(lock), Some(origin)) = (self.client.inner.lock.get(), &config.origin)
+            && !lock.allows_origin(origin)
+        {
+            config.origin = None;
+        }
         if let Err(e) = command.validate() {
             let sink = self
                 .client

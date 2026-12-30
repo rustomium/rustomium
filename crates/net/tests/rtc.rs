@@ -367,6 +367,27 @@ fn a_foreign_origin_is_a_violation() {
     ));
 }
 
+/// A cross-site frame that stays in its embedder's process (beyond the
+/// limit of frame processes) may open connections: a renderer's client,
+/// which knows its lock, leaves the frame's origin out, and the renderer
+/// is not taken for one that lies.
+#[test]
+fn a_frame_in_its_embedders_process_is_no_violation() {
+    let service = NetClient::launch_in_process(NetConfig::default()).unwrap();
+    let r = renderer(&service, "https://a.test/");
+    r.set_site_lock(rustomium_net::SiteLock::for_url_str("https://a.test/"));
+    for origin in ["https://frame.test", "https://a.test"] {
+        let p = open(
+            &r,
+            PeerConfig {
+                origin: Some(origin.into()),
+                ..PeerConfig::default()
+            },
+        );
+        assert!(!p.fingerprint.is_empty(), "{origin}");
+    }
+}
+
 #[test]
 fn unreachable_stun_servers_report_errors() {
     let service = NetClient::launch_in_process(NetConfig::default()).unwrap();
