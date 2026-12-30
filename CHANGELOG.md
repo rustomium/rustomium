@@ -5,6 +5,20 @@ libraries have their own changelogs and versions.
 
 ## [Unreleased]
 
+### Fixed
+
+- A tab with many frames of other sites could end with "Aw, Snap!" when many
+  tabs were opened at once, for example on twitch.tv: one of its frames opened
+  a WebRTC connection from the page's own process.
+- The `load` event and the loading indicator wait for the frames of a page.
+- Pages show the error page, texts and images that a frame gets as an answer.
+- Boxes with `position: fixed` stay inside an ancestor's `clip-path`: on x.com
+  the shimmer of loading avatars swept over the whole page.
+- More event handler attributes work, and the developer tools show the errors
+  of Content Security Policy and `integrity`.
+- Numbers with units and currency names take the right plural ("1E4 bits",
+  "1 million US dollars"). imdb.com showed only an error because of it.
+
 ## [0.1.0-alpha.20] - 2026-12-28
 
 ### Security
