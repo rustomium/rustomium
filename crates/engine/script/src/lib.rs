@@ -1671,6 +1671,17 @@ impl Page {
         self.shared.frame_load_deadline()
     }
 
+    /// Whether the window `load` event waits for nothing but frames.
+    pub fn waits_for_frames(&self) -> bool {
+        self.shared.waits_for_frames()
+    }
+
+    /// The load was stopped: no `load` event waits for frames in other
+    /// processes any more, or for scripts to close a frame's document.
+    pub fn stop_waiting(&mut self) {
+        self.shared.stop_waiting();
+    }
+
     /// Whether the window `load` event has fired.
     pub fn load_fired(&self) -> bool {
         self.shared.load_fired()

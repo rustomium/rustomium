@@ -500,6 +500,8 @@ pub fn connect_frame(vm: &mut Vm, frame: NodeId) {
         id: std::cell::Cell::new(0),
         remote: std::cell::Cell::new(0),
         remote_url: std::cell::RefCell::default(),
+        remote_load: std::cell::Cell::default(),
+        script_url: std::cell::Cell::new(None),
         refused: std::cell::Cell::new(false),
         fallback: std::cell::Cell::new(false),
         domain: std::cell::RefCell::new(None),
@@ -564,6 +566,10 @@ pub fn process_frame_attributes(vm: &mut Vm, frame: NodeId, initial: bool) {
     } else {
         base
     };
+    if initial {
+        // (The element had another window before, which waited for one.)
+        drop_frame_load(&env, frame);
+    }
     let sandbox = crate::state::Sandbox::parse(sandbox_attr.as_deref());
     let parent_origin = w
         .parent
@@ -576,6 +582,7 @@ pub fn process_frame_attributes(vm: &mut Vm, frame: NodeId, initial: bool) {
     };
     if let Some(text) = srcdoc {
         crate::submission::superseded(&env, crate::submission::Target::Frame(frame));
+        drop_frame_load(&env, frame);
         // `srcdoc` documents are in-process (a remote frame comes back).
         crate::oopif::navigate_frame(vm, &w, frame, "about:srcdoc", None);
         let doc = srcdoc_document(vm, &text, sandbox.allows_scripts());
@@ -629,6 +636,7 @@ pub fn process_frame_attributes(vm: &mut Vm, frame: NodeId, initial: bool) {
             }
             if !same_document {
                 crate::submission::superseded(&env, crate::submission::Target::Frame(frame));
+                drop_frame_load(&env, frame);
             }
             if !same_document && crate::csp::frame(&env, frame, &mut u) {
                 crate::oopif::navigate_frame(vm, &w, frame, "about:blank", None);
@@ -665,6 +673,7 @@ pub fn process_frame_attributes(vm: &mut Vm, frame: NodeId, initial: bool) {
             crate::oopif::navigate_frame(vm, &w, frame, "about:blank", None);
             if !initial {
                 crate::submission::superseded(&env, crate::submission::Target::Frame(frame));
+                drop_frame_load(&env, frame);
                 let doc = about_blank(vm);
                 let parent = env.dom.borrow().node_document(frame);
                 crate::csp::inherit(&env, Some(parent), Some(doc));
@@ -686,6 +695,65 @@ pub fn process_frame_attributes(vm: &mut Vm, frame: NodeId, initial: bool) {
                 h.frame_loaded(vm, frame);
             }
         }
+    }
+}
+
+/// Another navigation of `frame` replaces the one that loads.
+fn drop_frame_load(env: &Env, frame: NodeId) {
+    if let Some(h) = env.hooks() {
+        h.frame_load_dropped(frame);
+    }
+}
+
+/// Whether the frame window `w` is on its way to a document that the script
+/// runtime has not heard of: one in another process, or what a
+/// `javascript:` URL makes.
+pub fn loads_elsewhere(env: &Env, w: &WindowInfo) -> bool {
+    if w.remote.get() != 0 && w.remote_load.get().busy {
+        return true;
+    }
+    // (The task may have gone with the window it was for.)
+    w.script_url.get().is_some_and(|f| {
+        let st = env.state.borrow();
+        let mut timers = st.timers.iter();
+        timers.any(|t| matches!(t.callback, Value::Object(o) if o == f))
+    })
+}
+
+/// The frames in other processes are not waited for any more.
+pub fn stop_remote_loads(env: &Env) {
+    for w in env.windows.borrow().iter() {
+        stop_remote_load(w);
+    }
+}
+
+fn stop_remote_load(w: &WindowInfo) {
+    let load = w.remote_load.get();
+    w.remote_load.set(crate::state::RemoteLoad {
+        busy: false,
+        ..load
+    });
+}
+
+/// `window.stop()`: the navigations of the window `global`, if it is a
+/// frame's, and of the frames in it are given up.
+pub(crate) fn stop_navigations(env: &Env, global: ObjRef) {
+    let mut inside = vec![global];
+    let mut frames = Vec::new();
+    // (A window comes after its parent.)
+    for w in env.windows.borrow().iter() {
+        if w.parent.is_some_and(|p| inside.contains(&p)) {
+            inside.push(w.global);
+        }
+        if inside.contains(&w.global)
+            && let Some(f) = w.frame
+        {
+            stop_remote_load(w);
+            frames.push(f);
+        }
+    }
+    for f in frames {
+        drop_frame_load(env, f);
     }
 }
 
@@ -916,6 +984,7 @@ fn new_window_for(vm: &mut Vm, w: &WindowInfo) -> WindowInfo {
         slot.realm = realm;
         slot.global = global;
         slot.provisional.set(false);
+        slot.script_url.set(None);
         out = slot.clone();
     }
     // Windows whose parent was the replaced one follow it (their documents
@@ -1380,6 +1449,9 @@ pub fn navigate_frame_with(
             // Its handlers removed the frame, or showed something else there.
             return;
         }
+    }
+    if !same_document {
+        drop_frame_load(&env, frame);
     }
     if !same_document && crate::csp::frame(&env, frame, &mut href) {
         crate::oopif::navigate_frame(vm, &w, frame, "about:blank", None);

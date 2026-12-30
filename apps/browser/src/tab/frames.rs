@@ -81,6 +81,8 @@ pub(crate) struct ChildFrame {
     csp: Option<Box<rustomium_csp::Guard>>,
     element: FrameElement,
     next_nav: u64,
+    /// How many of its navigations but the first the embedder asked for.
+    asked: u64,
     /// The navigation its document is of.
     committed: Option<NavigationId>,
     /// It had no document in any process of its own yet: the embedder still
@@ -482,6 +484,7 @@ impl Tab {
             csp,
             element,
             next_nav: 1,
+            asked: 0,
             committed: None,
             fresh: true,
             request: None,
@@ -794,6 +797,7 @@ impl Tab {
                 }
                 f.request = request;
             }
+            self.tell_busy(window, true);
             return;
         }
         // Another site: a new process (the old one and its frames go).
@@ -817,11 +821,11 @@ impl Tab {
             FRAME_PROCESSES.fetch_sub(1, Ordering::Relaxed);
             retire(r);
         }
-        if !self.start_frame(window, lock, url, request)
-            && let Some(f) = self.frame_mut(window)
-        {
+        let started = self.start_frame(window, lock, url, request);
+        if !started && let Some(f) = self.frame_mut(window) {
             f.crashed = true;
         }
+        self.tell_busy(window, started);
         self.send_tree();
     }
 
@@ -842,7 +846,10 @@ impl Tab {
         });
         match request.redirected(keeps_body) {
             Some(request) => self.navigate_frame(window, url, Some(request)),
-            None => eprintln!("rustomium: tab {}: too many redirects ({url})", self.id),
+            None => {
+                eprintln!("rustomium: tab {}: too many redirects ({url})", self.id);
+                self.tell_busy(window, false);
+            }
         }
     }
 
@@ -981,7 +988,13 @@ impl Tab {
         let Some(root) = self.root_of(sender) else {
             return Ok(());
         };
+        if let Some(f) = self.frame_mut(target)
+            && f.node.embedder == sender
+        {
+            f.asked += 1;
+        }
         if !frame_tree::may_navigate(&nodes, sender, root, top, target) {
+            self.tell_busy(target, false);
             // Not an error: a script may name any window it can reach.
             return Ok(());
         }
@@ -1080,6 +1093,7 @@ impl Tab {
             retire(r);
             f.crashed = true;
         }
+        self.tell_busy(window, false);
         self.recompose(out);
     }
 
@@ -1141,6 +1155,7 @@ impl Tab {
                     f.crashed = true;
                     f.video_players.clear();
                 }
+                self.tell_busy(window, false);
                 self.recompose(out);
             }
             i += 1;
@@ -1227,12 +1242,17 @@ impl Tab {
                     return;
                 };
                 let embedder = f.node.embedder;
-                if f.committed == Some(id) {
+                let latest = id.0 + 1 == f.next_nav;
+                let committed = f.committed == Some(id);
+                if committed {
                     self.send_to(embedder, ToRenderer::RemoteFrameLoaded { frame: window });
-                } else if f.fresh && id.0 + 1 == f.next_nav {
+                }
+                if !committed && f.fresh && latest {
                     // (No document came of its first navigation.)
                     self.send_to(embedder, ToRenderer::RemoteFrameEmpty { frame: window });
                     self.retire_frames(window, false);
+                } else if latest {
+                    self.tell_busy(window, false);
                 }
             }
             FromRenderer::Download {
@@ -1491,6 +1511,25 @@ impl Tab {
             | FromRenderer::Cursor(_)
             | FromRenderer::TakesKeys(_) => {}
             _ => {}
+        }
+    }
+
+    /// Tells the embedder of frame `window` whether the frame is on its way
+    /// to a document: the documents around it wait for it.
+    fn tell_busy(&self, window: u64, busy: bool) {
+        if let Some(f) = self.frames.iter().find(|f| f.node.window == window) {
+            let (frame, asked) = (window, f.asked);
+            self.send_to(
+                f.node.embedder,
+                ToRenderer::RemoteFrameBusy { frame, asked, busy },
+            );
+        }
+    }
+
+    /// Stops what the frames load.
+    pub(super) fn stop_frames(&self) {
+        for r in self.frames.iter().filter_map(|f| f.renderer.as_ref()) {
+            r.send(ToRenderer::Stop);
         }
     }
 

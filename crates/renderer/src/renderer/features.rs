@@ -74,9 +74,14 @@ impl Renderer {
     /// stays, and its loads continue under their generation.
     pub(super) fn keep_document(&mut self, id: NavigationId) {
         self.send_complete(id);
-        if let Some(doc) = self.doc.as_ref() {
-            self.loader.set_generation(doc.loads);
-        }
+        self.go_on_loading();
+    }
+
+    fn go_on_loading(&mut self) {
+        let Some(doc) = self.doc.as_mut() else { return };
+        self.loader.set_generation(doc.loads);
+        // The answers to its frames were given up for the navigation.
+        doc.fail_frames();
     }
 
     /// The answer to the navigation `p` is a download.
@@ -98,8 +103,8 @@ impl Renderer {
         }
         if !waits {
             self.keep_document(p.id);
-        } else if let Some(doc) = self.doc.as_ref() {
-            self.loader.set_generation(doc.loads);
+        } else {
+            self.go_on_loading();
         }
     }
 

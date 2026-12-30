@@ -1066,6 +1066,7 @@ impl Renderer {
             | ToRenderer::FrameTree(_)
             | ToRenderer::FrameMessage(_)
             | ToRenderer::RemoteFrameLoaded { .. }
+            | ToRenderer::RemoteFrameBusy { .. }
             | ToRenderer::RemoteFrameEmpty { .. }
             | ToRenderer::RemoteFrameRefused { .. }
             | ToRenderer::FrameNavigateLocal { .. }
@@ -3364,6 +3365,13 @@ impl Renderer {
             return;
         }
         let navigation = doc.navigation;
+        if !doc.complete_sent && !doc.frames_awaited && doc.waits_for_frames() {
+            // (It can be used already.)
+            doc.frames_awaited = true;
+            self.send(FromRenderer::WaitsForFrames { id: navigation });
+            self.report_login_forms();
+        }
+        let Some(doc) = self.doc.as_mut() else { return };
         let settled = doc.is_settled();
         if (settled || doc.is_complete()) && !std::mem::replace(&mut doc.complete_sent, true) {
             // A document that finished before its parse was reported

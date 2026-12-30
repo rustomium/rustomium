@@ -446,6 +446,8 @@ pub(crate) struct Document {
     pub(crate) stopped: bool,
     /// When the window `load` event was seen to have fired.
     pub(crate) load_seen_at: Option<Instant>,
+    /// The browser knows that nothing but frames is missing.
+    pub(crate) frames_awaited: bool,
     /// Recent console messages (at most [`MAX_CONSOLE`]).
     pub(crate) console: Vec<ConsoleEntry>,
     logging: bool,
@@ -737,6 +739,7 @@ impl Document {
             fragment_scrolled: false,
             stopped: false,
             load_seen_at: None,
+            frames_awaited: false,
             console: Vec::new(),
             logging: ctx.logging,
             forward_console: ctx.embedder.forward_console,
@@ -1493,6 +1496,7 @@ impl Document {
         self.pending.clear();
         self.blocking.clear();
         self.frame_blocking.clear();
+        self.with_page(|p| p.stop_waiting());
         self.fail_loads_in_flight();
         self.update_load_delay();
         self.after_script();
@@ -1506,10 +1510,7 @@ impl Document {
         for id in std::mem::take(&mut self.script_fetches) {
             self.with_page(|p| p.fetch_complete(id, None));
         }
-        for id in std::mem::take(&mut self.frame_fetches) {
-            let stays = FrameDocument::none("", FrameContent::Stays);
-            self.with_page(|p| p.frame_complete(id, Some(stays)));
-        }
+        self.fail_frames();
         for id in std::mem::take(&mut self.net_inflight) {
             self.with_page(|p| p.net_response(id, Err("the load was stopped".into())));
         }
@@ -1518,6 +1519,15 @@ impl Document {
             rustomium_bindings::netstream::fail_busy(p.env(), "the load was stopped");
         }
         self.after_script();
+    }
+
+    /// The answers to the frames' requests will not come: the frames stay
+    /// as they are.
+    pub(crate) fn fail_frames(&mut self) {
+        for id in std::mem::take(&mut self.frame_fetches) {
+            let stays = FrameDocument::none("", FrameContent::Stays);
+            self.with_page(|p| p.frame_complete(id, Some(stays)));
+        }
     }
 
     /// A script fetch finished: it is delivered now, or by
@@ -2157,6 +2167,14 @@ impl Document {
         let fired = matches!(&self.tree, Tree::Scripted(p) if p.load_fired());
         self.parse_done() && fired
             || self.nothing_loading() && (self.stopped || self.page_load_fired())
+    }
+
+    /// Whether the document is there but for some of its frames.
+    pub(crate) fn waits_for_frames(&self) -> bool {
+        matches!(&self.tree, Tree::Scripted(p) if p.waits_for_frames())
+            && self.parse_done()
+            && self.pending.is_empty()
+            && self.script_fetches.is_empty()
     }
 
     /// Whether the document is parsed and nothing it asked for is on its
