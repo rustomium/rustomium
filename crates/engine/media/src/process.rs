@@ -15,7 +15,7 @@
 //! Player keys are checked like capabilities. The process exits after the
 //! idle time without players, and blocks (no timer) while it has some.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
@@ -71,6 +71,13 @@ struct MediaProcess {
     renderer: Option<u64>,
     out: RendererOut,
     players: HashMap<PlayerKey, Player>,
+    /// Players that were destroyed: the renderer's last commands for them
+    /// may still come in, as they take another way than the browser's
+    /// [`ToMedia::DestroyPlayer`].
+    destroyed: HashSet<PlayerKey>,
+    /// The renderer's commands from the first one on that names a player
+    /// not known yet, until the browser's answer to [`FromMedia::Fence`].
+    held: Vec<RendererToMedia>,
     /// The site-locked network connection the players fetch through.
     net: Option<NetClient>,
     idle_exit: Option<Duration>,
@@ -155,7 +162,9 @@ impl MediaProcess {
                 }
             }
             ToMedia::DestroyPlayer { key } => {
-                self.players.remove(&key);
+                if self.players.remove(&key).is_some() {
+                    self.destroyed.insert(key);
+                }
                 self.idle_since = Instant::now();
             }
             ToMedia::AudioRing { key, ring } => {
@@ -199,12 +208,29 @@ impl MediaProcess {
                     let _ = self.control.send(FromMedia::Trace(Box::new(chunk)));
                 }
             }
+            ToMedia::Fence => {
+                // The browser's messages from before the question are in:
+                // the first command's player is known now, or made up. (The
+                // others came later, maybe with players of their own.)
+                for (i, msg) in std::mem::take(&mut self.held).into_iter().enumerate() {
+                    if self.renderer.is_none() {
+                        break;
+                    }
+                    self.renderer(msg, i == 0);
+                }
+            }
             ToMedia::Shutdown => return Next::Exit,
         }
         Next::Continue
     }
 
-    fn renderer(&mut self, msg: RendererToMedia) {
+    /// Handles a command of the renderer. `settled`: a player it names that
+    /// is not known now was never created for it.
+    fn renderer(&mut self, msg: RendererToMedia, settled: bool) {
+        if !self.held.is_empty() {
+            self.held.push(msg);
+            return;
+        }
         if let Err(e) = msg.validate() {
             self.violation(format!("invalid media command: {}", e.reason()));
             return;
@@ -216,6 +242,15 @@ impl MediaProcess {
         };
         let key = msg.key();
         if !self.players.contains_key(&key) {
+            if self.destroyed.contains(&key) {
+                return;
+            }
+            if !settled {
+                // Its creation may still be on the way.
+                self.held.push(msg);
+                let _ = self.control.send(FromMedia::Fence);
+                return;
+            }
             // Keys are capabilities: the browser never created this one for
             // the renderer.
             self.violation(format!("unknown player key {}", key.0));
@@ -375,6 +410,8 @@ pub fn media_process_main(endpoint: Endpoint<FromMedia, ToMedia>) {
         renderer: None,
         out: Arc::default(),
         players: HashMap::new(),
+        destroyed: HashSet::new(),
+        held: Vec::new(),
         net: None,
         idle_exit: None,
         idle_since: Instant::now(),
@@ -420,7 +457,7 @@ pub fn media_process_main(endpoint: Endpoint<FromMedia, ToMedia>) {
                     continue;
                 }
                 match msg {
-                    Ok(msg) => process.renderer(msg),
+                    Ok(msg) => process.renderer(msg, false),
                     // The renderer is gone: so is this process.
                     Err(RecvError::Disconnected) => {
                         let _ = process.control.send(FromMedia::RendererGone);

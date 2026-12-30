@@ -133,6 +133,7 @@ fn serve(listener: TcpListener, port: u16, log: Log) {
                     "<!doctype html><title>plain</title>",
                 ),
                 "/data" => respond(&mut stream, "text/plain", "same-origin-ok"),
+                p if p.starts_with("/deep.html") => respond(&mut stream, "text/html", DEEP),
                 _ => respond(&mut stream, "text/plain", ""),
             }
         });
@@ -396,6 +397,49 @@ fn crashed_and_lying_frames_end_alone() {
     assert!(
         !has_placeholder(&frame.list),
         "the sad frame is drawn instead"
+    );
+    tab.close();
+}
+
+/// A page whose frames nest, each of another site; every one greets the top.
+const DEEP: &str = r#"<!doctype html><title>-</title><body><script>
+  const n = Number(location.search.slice(1) || 0);
+  if (n === 0) {
+    const from = {};
+    addEventListener('message', (e) => {
+      const own = e.origin === `http://s${e.data}.localhost:${location.port}`;
+      from[e.data] = own ? 'own' : e.origin;
+      document.title = Object.keys(from).length + ' ' + (from[10] || '-') + ' ' + from[1];
+    });
+  } else {
+    top.postMessage(n, '*');
+  }
+  if (n < 10) {
+    const f = document.createElement('iframe');
+    f.src = `http://s${n + 1}.localhost:${location.port}/deep.html?${n + 1}`;
+    document.body.append(f);
+  }
+</script>"#;
+
+/// Frames that stay in their embedder's process (nested too deeply here;
+/// the limit of frame processes does the same) may post to windows of
+/// other processes. They do so as an opaque origin: their real one would
+/// be a lie of the renderer to the browser, which ended it.
+#[test]
+fn a_frame_in_its_embedders_process_can_post_to_other_processes() {
+    let (port, _) = server();
+    let mut tab = tab();
+    tab.navigate(
+        &format!("http://127.0.0.1:{port}/deep.html"),
+        NavAction::Push,
+        0.0,
+    );
+    let title = pump_until(&mut tab, 40, |t, _| t.starts_with("10 "));
+    assert_eq!(title, "10 null own");
+    assert!(tab.renderer.is_some(), "the page lives");
+    assert!(
+        tab.frames.iter().all(|f| f.renderer.is_some()),
+        "no frame's renderer was ended"
     );
     tab.close();
 }

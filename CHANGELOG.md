@@ -8,8 +8,10 @@ libraries have their own changelogs and versions.
 ### Fixed
 
 - A tab with many frames of other sites could end with "Aw, Snap!" when many
-  tabs were opened at once, for example on twitch.tv: one of its frames opened
-  a WebRTC connection from the page's own process.
+  tabs were opened at once, for example on twitch.tv: a frame that shared the
+  page's process opened a WebRTC connection or wrote to another window.
+- A tab that plays videos could end the same way on a busy computer, for
+  example on ikea.com.
 - The `load` event and the loading indicator wait for the frames of a page.
 - Pages show the error page, texts and images that a frame gets as an answer.
 - Boxes with `position: fixed` stay inside an ancestor's `clip-path`: on x.com

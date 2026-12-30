@@ -187,6 +187,91 @@ fn players_are_brokered_and_keys_are_capabilities() {
     assert!(!host.is_running());
 }
 
+/// The renderer's link and the browser's are not ordered with each other:
+/// commands that come in before their player, or after its end, are no
+/// violation (they ended pages that opened many videos under load).
+#[test]
+fn commands_may_overtake_the_browsers_messages() {
+    let mut child = ThreadLauncher::default()
+        .launch::<ToMedia, FromMedia>(ProcessKind::Utility, media_process_main)
+        .expect("media process");
+    let control = child.endpoint.sender.clone();
+    let recv = |child: &mut rustomium_ipc::ChildProcess<ToMedia, FromMedia>| {
+        child
+            .endpoint
+            .receiver
+            .recv_timeout(WAIT)
+            .expect("link")
+            .expect("message")
+    };
+    let (media_end, renderer_end) = rustomium_ipc::os::local_link();
+    let link = Transferer::local().link(media_end).unwrap();
+    control
+        .send(ToMedia::Init {
+            lock: SiteLock::Site("https://example.com".into()),
+            net: None,
+            idle_exit_ms: 0,
+        })
+        .unwrap();
+    control.send(ToMedia::Renderer { link }).unwrap();
+    let renderer: Endpoint<RendererToMedia, MediaToRenderer> =
+        renderer_end.into_endpoint().unwrap();
+    let pause = |k: u64| {
+        let key = PlayerKey(k);
+        renderer
+            .sender
+            .send(RendererToMedia::Pause { key })
+            .unwrap();
+    };
+    assert_eq!(recv(&mut child), FromMedia::Ready);
+    // Two players are named before they are known, the second one also
+    // before the answer to the first question.
+    pause(1);
+    assert_eq!(recv(&mut child), FromMedia::Fence);
+    pause(2);
+    std::thread::sleep(Duration::from_millis(100));
+    control
+        .send(ToMedia::CreatePlayer { key: PlayerKey(1) })
+        .unwrap();
+    control.send(ToMedia::Fence).unwrap();
+    assert_eq!(recv(&mut child), FromMedia::Fence);
+    control
+        .send(ToMedia::CreatePlayer { key: PlayerKey(2) })
+        .unwrap();
+    control.send(ToMedia::Fence).unwrap();
+    // A destroyed player's last commands do nothing.
+    control
+        .send(ToMedia::DestroyPlayer { key: PlayerKey(1) })
+        .unwrap();
+    control.send(ToMedia::ProbeDecoders).unwrap();
+    assert!(matches!(recv(&mut child), FromMedia::Decoders(_)));
+    pause(1);
+    pause(2);
+    // One that was never created still is a violation.
+    pause(3);
+    assert_eq!(recv(&mut child), FromMedia::Fence);
+    control.send(ToMedia::Fence).unwrap();
+    match recv(&mut child) {
+        FromMedia::RendererViolation(r) => assert!(r.contains("unknown player key 3"), "{r}"),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Players that went with a crashed media process may still be named until
+/// the renderer hears of it.
+#[test]
+fn players_of_a_dead_media_process_can_be_destroyed() {
+    let (host, mut r) = host_with(real_media(), Duration::ZERO, 3);
+    let (key, other) = (r.create(&host), r.create(&host));
+    r.client.disconnect();
+    assert_eq!(r.reply(), MediaReply::ProcessGone { crashed: false });
+    assert!(host.handle(MediaRequest::CaptureAudio { key }).is_ok());
+    assert!(host.handle(MediaRequest::DestroyPlayer { key }).is_ok());
+    assert!(host.handle(MediaRequest::DestroyPlayer { key }).is_err());
+    let msg = r.client.destroy_player(other);
+    assert!(host.handle(msg).is_ok());
+}
+
 #[test]
 fn the_media_process_exits_with_its_renderer_link_and_when_idle() {
     let (host, mut r) = host_with(real_media(), Duration::from_millis(300), 2);

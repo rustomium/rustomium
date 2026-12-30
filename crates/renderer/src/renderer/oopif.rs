@@ -286,7 +286,14 @@ impl Renderer {
                 OopifOut::Post(m) => FromRenderer::FrameMessage(CrossMessage {
                     target: m.target,
                     source: m.source,
-                    source_origin: m.source_origin,
+                    // A frame of another site that stays in this process
+                    // (beyond the limit of frame processes) is opaque to
+                    // the others, as in its requests: the browser ends a
+                    // renderer that claims an origin outside its lock.
+                    source_origin: match self.resources.net.site_lock() {
+                        Some(lock) if !lock.allows_origin(&m.source_origin) => "null".into(),
+                        _ => m.source_origin,
+                    },
                     target_origin: m.target_origin,
                     payload: m.payload,
                     links: m.links,

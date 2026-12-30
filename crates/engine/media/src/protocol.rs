@@ -225,6 +225,9 @@ pub enum ToMedia {
     /// Performance tracing: start, or send what was recorded as
     /// [`FromMedia::Trace`] chunks.
     Trace(rustomium_base::trace::Control),
+    /// The answer to [`FromMedia::Fence`]: everything the browser sent
+    /// before the question has been received.
+    Fence,
     /// Exit now.
     Shutdown,
 }
@@ -272,6 +275,10 @@ pub enum FromMedia {
     /// The renderer broke the protocol (e.g. named a key it does not own):
     /// the browser terminates it.
     RendererViolation(String),
+    /// Asks for a [`ToMedia::Fence`]. The renderer's link and the browser's
+    /// are not ordered with each other: a command for a player can come in
+    /// before the player itself. After the answer it must be known.
+    Fence,
     /// Exiting: no players for the idle time.
     Idle,
     /// Exiting: the renderer's link closed (the renderer is gone).
@@ -283,7 +290,9 @@ pub enum FromMedia {
 impl Validate for FromMedia {
     fn validate(&self) -> Result<(), ValidationError> {
         match self {
-            FromMedia::Ready | FromMedia::Idle | FromMedia::RendererGone => Ok(()),
+            FromMedia::Ready | FromMedia::Fence | FromMedia::Idle | FromMedia::RendererGone => {
+                Ok(())
+            }
             FromMedia::NeedAudioRing { format, .. } => {
                 check(format.validate().is_ok(), "bad audio format")
             }

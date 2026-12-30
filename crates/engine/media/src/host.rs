@@ -11,7 +11,7 @@
 //! a media process naming a key that is not its own, or sending an invalid
 //! message, is terminated.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
@@ -106,6 +106,9 @@ struct State {
     media: Option<Running>,
     generation: u64,
     players: HashMap<PlayerKey, PlayerResources>,
+    /// Players that went with their media process: the renderer may still
+    /// name them until it hears of it ([`MediaReply::ProcessGone`]).
+    lost: HashSet<PlayerKey>,
     /// `AudioContext` outputs: request → stream.
     outputs: HashMap<u64, Option<StreamId>>,
     decoders: Option<Vec<DecoderSupport>>,
@@ -187,6 +190,9 @@ impl MediaHost {
             MediaRequest::DestroyPlayer { key } => {
                 let mut state = self.shared.lock();
                 let Some(res) = state.players.remove(&key) else {
+                    if state.lost.remove(&key) {
+                        return Ok(());
+                    }
                     return Err(ValidationError::new(format!(
                         "unknown player key {}",
                         key.0
@@ -206,6 +212,9 @@ impl MediaHost {
             }
             MediaRequest::CaptureAudio { key } => {
                 let mut state = self.shared.lock();
+                if state.lost.contains(&key) {
+                    return Ok(());
+                }
                 let Some(p) = state.players.get_mut(&key) else {
                     return Err(ValidationError::new(format!(
                         "unknown player key {}",
@@ -584,7 +593,9 @@ fn pump(receiver: &Receiver<FromMedia>, weak: &Weak<Shared>, generation: u64, pi
         {
             return;
         }
-        (state.media.take(), std::mem::take(&mut state.players))
+        let players = std::mem::take(&mut state.players);
+        state.lost.extend(players.keys());
+        (state.media.take(), players)
     };
     for (_, res) in players {
         shared.release(res);
@@ -659,6 +670,9 @@ fn media_message(shared: &Shared, generation: u64, msg: FromMedia) -> Result<(),
             let _ = sender.send(ToMedia::VideoRing { key, ring });
         }
         FromMedia::Decoders(list) => state.decoders = Some(list),
+        FromMedia::Fence => {
+            let _ = sender.send(ToMedia::Fence);
+        }
         FromMedia::RendererViolation(reason) => {
             drop(state);
             (shared.port.terminate)(reason);
