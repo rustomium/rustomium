@@ -5,6 +5,11 @@ libraries have their own changelogs and versions.
 
 ## [Unreleased]
 
+## [0.2.0-beta.1] - 2026-12-31
+
+The first public beta. Packages for Windows (installer and portable ZIP) and
+Linux (AppImage).
+
 ### Fixed
 
 - A tab with many frames of other sites could end with "Aw, Snap!" when many
@@ -20,6 +25,18 @@ libraries have their own changelogs and versions.
   of Content Security Policy and `integrity`.
 - Numbers with units and currency names take the right plural ("1E4 bits",
   "1 million US dollars"). imdb.com showed only an error because of it.
+
+### Known issues
+
+- The packages are not signed: Windows warns about an unknown publisher. There
+  is no package for macOS yet.
+- Pages with a lot of JavaScript are slower than in Chrome, and H.264 video is
+  decoded on the CPU.
+- Some sites that check the browser before they show anything do not open.
+- Files that a page makes itself (`blob:` URLs, for example some exports)
+  cannot be downloaded yet.
+- Going back to or reloading the result of a posted form requests it again
+  with `GET`; the form is not sent again.
 
 ## [0.1.0-alpha.20] - 2026-12-28
 

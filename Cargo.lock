@@ -4998,7 +4998,7 @@ dependencies = [
 
 [[package]]
 name = "rustomium"
-version = "0.1.0-alpha.20"
+version = "0.2.0-beta.1"
 dependencies = [
  "accesskit",
  "accesskit_winit",
@@ -5066,7 +5066,7 @@ dependencies = [
 
 [[package]]
 name = "rustomium-base"
-version = "0.1.0-alpha.20"
+version = "0.2.0-beta.1"
 dependencies = [
  "serde",
 ]
