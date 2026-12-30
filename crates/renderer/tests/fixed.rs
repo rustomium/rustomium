@@ -248,3 +248,46 @@ fn clip_path_clips_fixed_descendants() {
     }
     let _ = r.shutdown();
 }
+
+/// A fixed descendant escapes the overflow clip of a box, not its
+/// `clip-path` (the shimmer of the avatars on x.com, which swept over the
+/// whole page).
+#[test]
+fn clip_path_confines_what_escapes_overflow() {
+    let r = renderer();
+    let out = load(&r, &page_url("fixed-clip-overflow.html"));
+    assert_eq!(out.title, "ready");
+    let list = Arc::clone(&out.frame.as_ref().expect("frame").list);
+    let img = composite(&list, 0.0);
+    // Per box (40 px wide at 20): left of it, in it, right of it (the
+    // shapes of the odd ones reach 20 px further), further right.
+    let red = [255, 0, 0, 255];
+    let row = |y: u32| [5, 30, 70, 90].map(|x| img.pixel(x, y) == red);
+    let boxes = [("visible", 0), ("hidden", 2), ("clip", 4), ("auto", 6)];
+    for (overflow, i) in boxes {
+        assert_eq!(row(i * 50 + 25), [false, true, false, false], "{overflow}");
+        let wide = i * 50 + 75;
+        assert_eq!(row(wide), [false, true, true, false], "{overflow}, wide");
+        // The overflow clip holds for the other content.
+        if overflow != "visible" {
+            assert_ne!(img.pixel(70, wide - 13), GREEN, "{overflow}");
+        }
+    }
+    // Without a `clip-path` nothing confines it.
+    assert_eq!(row(425), [true; 4]);
+    // The overflow clips around the `clip-path` change nothing.
+    for y in [475, 525] {
+        assert_eq!(row(y), [false, true, false, false], "at {y}");
+    }
+    // It is hit where it shows, also beyond the overflow clip.
+    for (x, hit) in [(30.0, "f3"), (70.0, "f3"), (90.0, "")] {
+        click(&r, x, 175.0);
+        assert_eq!(
+            wait_title(&r, "clicked"),
+            format!("clicked {hit}").trim_end()
+        );
+        click(&r, 700.0, 500.0);
+        assert_eq!(wait_title(&r, "reset"), "reset");
+    }
+    let _ = r.shutdown();
+}

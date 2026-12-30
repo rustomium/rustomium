@@ -261,6 +261,7 @@ pub fn would_block(
 
 /// Logs an error about a resource or script that was refused.
 pub fn console_error(env: &Env, text: String) {
+    crate::inspector::log_entry(env, "error", &text);
     let mut st = env.state.borrow_mut();
     if st.console_to_stderr {
         eprintln!("[console.error] {text}");

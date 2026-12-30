@@ -767,6 +767,9 @@ struct Layer<'a> {
     clip: Clip,
     z: i32,
     real: bool,
+    /// Not clipped by the overflow of the stacking context's root (see
+    /// [`BoxFragment::confines_escaping`]).
+    escapes: bool,
 }
 
 struct Painter<'l, 'o> {
@@ -1209,9 +1212,15 @@ impl<'o> Painter<'_, 'o> {
         }
         let mut entries = Vec::new();
         let own_clip = sc.clips_overflow();
+        // Boxes whose containing block is outside `sc`.
+        let escaping: Vec<SlotKey> = if sc.confines_escaping() {
+            self.stash.keys().copied().collect()
+        } else {
+            Vec::new()
+        };
         self.collect(sc, origin, Clip::default(), &mut entries, depth);
         let mut layers = Vec::new();
-        self.fill_slots(entries, &mut layers, depth);
+        self.fill_slots(entries, &escaping, &mut layers, depth);
         let own_pushes = if own_clip {
             self.push_overflow_clip(sc, abs)
         } else {
@@ -1219,15 +1228,32 @@ impl<'o> Painter<'_, 'o> {
         };
         let mut negative: Vec<&Layer<'_>> = layers.iter().filter(|l| l.real && l.z < 0).collect();
         negative.sort_by_key(|l| l.z);
-        self.layers(&negative, depth);
+        self.own_layers(sc, abs, &negative, depth);
         self.contents(sc, abs, depth);
         let level: Vec<&Layer<'_>> = layers.iter().filter(|l| !l.real || l.z == 0).collect();
-        self.layers(&level, depth);
+        self.own_layers(sc, abs, &level, depth);
         let mut positive: Vec<&Layer<'_>> = layers.iter().filter(|l| l.real && l.z > 0).collect();
         positive.sort_by_key(|l| l.z);
-        self.layers(&positive, depth);
+        self.own_layers(sc, abs, &positive, depth);
         for _ in 0..own_pushes {
             self.list.pop();
+        }
+    }
+
+    /// [`Painter::layers`] of stacking context `sc`, inside its overflow
+    /// clip: those that escape it are painted outside.
+    fn own_layers(&mut self, sc: &BoxFragment, abs: Rect, seq: &[&Layer<'o>], depth: usize) {
+        for run in seq.chunk_by(|a, b| a.escapes == b.escapes) {
+            if !run[0].escapes {
+                self.layers(run, depth);
+                continue;
+            }
+            // (They only escape a box that clips.)
+            for _ in 0..1 + usize::from(scroller(sc).is_some()) {
+                self.list.pop();
+            }
+            self.layers(run, depth);
+            self.push_overflow_clip(sc, abs);
         }
     }
 
@@ -1620,6 +1646,7 @@ impl<'o> Painter<'_, 'o> {
                 clip: Clip::default(),
                 z: i,
                 real: true,
+                escapes: false,
             }));
             return;
         }
@@ -1630,6 +1657,7 @@ impl<'o> Painter<'_, 'o> {
                 clip,
                 z: b.style.z_index.unwrap_or(0),
                 real: true,
+                escapes: false,
             }));
             return;
         }
@@ -1640,6 +1668,7 @@ impl<'o> Painter<'_, 'o> {
                 clip: clip.clone(),
                 z: 0,
                 real: false,
+                escapes: false,
             }));
         }
         if !self.has_layers(b) {
@@ -1687,7 +1716,13 @@ impl<'o> Painter<'_, 'o> {
     /// their boxes (the slot of a box not painted at its slot is dropped).
     /// A box's fragment is in its containing block, which is collected
     /// before or with the box's parent (the slot).
-    fn fill_slots(&mut self, entries: Vec<Entry<'o>>, out: &mut Vec<Layer<'o>>, depth: usize) {
+    fn fill_slots(
+        &mut self,
+        entries: Vec<Entry<'o>>,
+        escaping: &[SlotKey],
+        out: &mut Vec<Layer<'o>>,
+        depth: usize,
+    ) {
         for e in entries {
             match e {
                 Entry::Layer(l) => out.push(l),
@@ -1696,7 +1731,11 @@ impl<'o> Painter<'_, 'o> {
                         && let Some(own) = self.stash.remove(&key)
                     {
                         self.stash_ops += 1;
-                        self.fill_slots(own, out, depth + 1);
+                        let start = out.len();
+                        self.fill_slots(own, escaping, out, depth + 1);
+                        if escaping.contains(&key) {
+                            out[start..].iter_mut().for_each(|l| l.escapes = true);
+                        }
                     }
                 }
             }

@@ -30,6 +30,7 @@ pub use rustomium_csp::{Effective, Guard, Inline, PolicyList, Request, pending};
 use rustomium_dom::{Dom, DomChange, Namespace, NodeData, NodeId};
 use rustomium_url::Url;
 
+use crate::dom::events::handler_attribute;
 use crate::integrity::{Owner, console_error, owner_of_realm, url_of};
 use crate::reporting::{self, Queued, Report, Violation};
 use crate::state::{Env, LoopState, env};
@@ -445,14 +446,9 @@ fn is_candidate(dom: &Dom, n: NodeId) -> bool {
         matches!(&*e.local_name, "style" | "object" | "embed")
             || e.attributes.iter().any(|a| {
                 matches!(&*a.local_name, "style" | "nonce")
-                    || handler_event(&a.local_name).is_some()
+                    || handler_attribute(e, &a.local_name).is_some()
             })
     })
-}
-
-/// The event an attribute is the handler of.
-fn handler_event(name: &str) -> Option<&str> {
-    name.strip_prefix("on").filter(|e| !e.is_empty())
 }
 
 fn is_style_element(dom: &Dom, n: NodeId) -> bool {
@@ -503,13 +499,14 @@ fn check_element(env: &Env, n: NodeId) {
         let dom = env.dom.borrow();
         let mut handlers = Vec::new();
         let mut style = None;
-        for a in dom.element(n).iter().flat_map(|e| &e.attributes) {
+        let attributes = dom.element(n).into_iter();
+        for (e, a) in attributes.flat_map(|e| e.attributes.iter().map(move |a| (e, a))) {
             if a.namespace.is_some() {
                 continue;
             }
             if &*a.local_name == "style" {
                 style = Some(a.value.clone());
-            } else if let Some(event) = handler_event(&a.local_name) {
+            } else if let Some(event) = handler_attribute(e, &a.local_name) {
                 handlers.push((event.to_owned(), a.value.clone()));
             }
         }
@@ -808,6 +805,10 @@ pub(crate) fn attribute_changed(vm: &Vm, el: NodeId, local: &str, cssom: bool) {
         return;
     }
     let before = queued(&env);
+    let handler = {
+        let dom = env.dom.borrow();
+        dom.element(el).and_then(|e| handler_attribute(e, local))
+    };
     if local == "style" {
         {
             let csp = &mut env.state.borrow_mut().csp;
@@ -818,7 +819,7 @@ pub(crate) fn attribute_changed(vm: &Vm, el: NodeId, local: &str, cssom: bool) {
             Some(text) if !cssom && has_policy(&env, el) => check_style_attribute(&env, el, text),
             _ => env.dom.borrow_mut().allow_style(el),
         }
-    } else if let Some(event) = handler_event(local) {
+    } else if let Some(event) = handler {
         {
             let csp = &mut env.state.borrow_mut().csp;
             csp.checked.insert(el);

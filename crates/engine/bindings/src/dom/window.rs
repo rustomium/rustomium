@@ -65,7 +65,7 @@ pub fn console_message(vm: &Vm, level: &'static str, text: &str) {
     });
     drop(st);
     // Browser messages about the page (DevTools `Log` domain).
-    crate::inspector::log_entry(vm, level, text);
+    crate::inspector::log_entry(&env, level, text);
 }
 
 /// Adds an internal timer (a task after `timeout` ms that hidden pages do

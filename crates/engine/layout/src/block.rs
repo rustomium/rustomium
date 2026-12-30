@@ -162,6 +162,12 @@ pub(crate) struct PendingAbs {
     /// The box was passed up through a box clipping overflow (or with a
     /// `clip`) that is not its containing block: not painted at its slot.
     pub(crate) crossed_clip: bool,
+    /// The box was passed up through one that may be a stacking context.
+    pub(crate) nested: bool,
+    /// The box is painted at its slot inside a `clip-path` it was passed up
+    /// through: the clips around that do not make it leave the slot, where
+    /// nothing would confine it.
+    pub(crate) confined: bool,
 }
 
 /// The static-position rectangle of an absolutely positioned child of a
@@ -992,7 +998,7 @@ pub(crate) fn claim_abspos_slots(
     id: BoxId,
     pending: &mut [PendingAbs],
 ) {
-    let clips = frag.clips_overflow();
+    let clips = frag.clips_overflow() && !frag.confines_escaping();
     let mut slots = Vec::new();
     for p in pending.iter_mut() {
         let Some((parent, index)) = p.slot else {
@@ -1116,6 +1122,8 @@ pub(crate) fn layout_block_children_in(
                 slot: Some((id, u32::try_from(out.len()).unwrap_or(u32::MAX))),
                 in_slot: false,
                 crossed_clip: false,
+                nested: false,
+                confined: false,
             });
             continue;
         }

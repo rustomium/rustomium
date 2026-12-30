@@ -289,6 +289,64 @@ fn handlers_and_style_attributes() {
     );
 }
 
+/// An attribute that is no event handler content attribute is not looked at
+/// and never runs; one that a policy refuses leaves the handler there is.
+#[test]
+fn only_known_handlers_count() {
+    let html = r#"<p id=p onfoo="console.log('foo ran')" onfullscreenchange="console.log('no')"
+           onclick="console.log('clicked')"></p>
+        <script nonce=n>
+          const fire = (e, ...types) => types.forEach((t) => e.dispatchEvent(new Event(t)));
+          p.setAttribute('onbar', "console.log('bar ran')");
+          fire(p, 'foo', 'bar', 'fullscreenchange', 'click');
+          const m = document.createElementNS('http://www.w3.org/1998/Math/MathML', 'math');
+          m.setAttribute('onclick', "console.log('math')");
+          fire(m, 'click');
+          const other = document.createElementNS('urn:x', 'y');
+          other.setAttribute('onclick', "console.log('other')");
+          fire(other, 'click');
+          const d = document.createElement('div');
+          d.onclick = () => console.log('property');
+          d.setAttribute('onclick', "console.log('attribute')");
+          fire(d, 'click');
+          d.removeAttribute('onclick');
+          fire(d, 'click');
+          console.log('after', d.onclick);
+        </script>"#;
+    assert_eq!(
+        run("", html),
+        ["after null", "attribute", "clicked", "math"]
+    );
+    let watched = format!("{WATCH}{html}");
+    assert_eq!(
+        run("script-src 'unsafe-inline' 'nonce-n'", &watched),
+        [
+            "after null",
+            "property",
+            "violation script-src-attr inline document enforce",
+            "violation script-src-attr inline document enforce",
+            "violation script-src-attr inline p enforce",
+        ]
+    );
+}
+
+/// DevTools that are attached hear of what a policy blocks when it happens.
+#[test]
+fn devtools_hear_of_violations() {
+    let mut r = run_with("script-src 'nonce-n'", "", &[], "<p id=p></p>");
+    r.page.devtools_enable(Some(1));
+    r.page
+        .eval("p.setAttribute('onclick', 'console.log(1)')")
+        .expect("eval");
+    let (events, _) = r.page.devtools_take_out();
+    let entries: Vec<_> = events
+        .iter()
+        .filter(|(method, _)| method == "Log.entryAdded")
+        .collect();
+    assert_eq!(entries.len(), 1, "{events:?}");
+    assert!(entries[0].1.contains("Executing an inline event handler"));
+}
+
 #[test]
 fn report_only_policies_block_nothing() {
     let r = run_with(

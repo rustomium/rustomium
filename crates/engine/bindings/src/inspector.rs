@@ -22,7 +22,7 @@ use oxide_js::vm::object::PromiseState;
 use serde_json::{Map, json};
 
 use crate::rt::{CallCtx, JsResult, ObjRef, ObjectKind, PropertyKey, Throw, Value, Vm};
-use crate::state::env;
+use crate::state::{Env, env};
 
 /// Most objects kept in the table (older handles are released first).
 const MAX_OBJECTS: usize = 100_000;
@@ -108,7 +108,10 @@ pub fn take_out(vm: &Vm) -> (Vec<(String, Json)>, Vec<(u64, Result<Json, RpcErro
 }
 
 fn push_event(vm: &Vm, method: &str, params: Json) {
-    let env = env(vm);
+    push_event_of(&env(vm), method, params);
+}
+
+fn push_event_of(env: &Env, method: &str, params: Json) {
     let mut st = env.state.borrow_mut();
     if st.inspector.events.len() < 10_000 {
         st.inspector.events.push((method.to_owned(), params));
@@ -944,8 +947,7 @@ pub fn exception_thrown(vm: &mut Vm, v: &Value, text: &str) {
 
 /// Reports a browser message about the page (`Log.entryAdded`), unless it
 /// is the text of a console call or exception already reported.
-pub fn log_entry(vm: &Vm, level: &str, text: &str) {
-    let env = env(vm);
+pub fn log_entry(env: &Env, level: &str, text: &str) {
     let suppressed = {
         let st = env.state.borrow();
         !st.inspector.enabled || st.inspector.in_console_call
@@ -960,8 +962,8 @@ pub fn log_entry(vm: &Vm, level: &str, text: &str) {
         _ => "info",
     };
     let url = env.url.borrow().clone();
-    push_event(
-        vm,
+    push_event_of(
+        env,
         "Log.entryAdded",
         json!({ "entry": {
             "source": "javascript",

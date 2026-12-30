@@ -2739,6 +2739,8 @@ pub(crate) fn layout_grid(
                 slot,
                 in_slot: false,
                 crossed_clip: false,
+                nested: false,
+                confined: false,
             });
         }
     }

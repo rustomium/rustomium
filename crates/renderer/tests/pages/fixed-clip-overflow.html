@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<!-- Boxes with an `overflow` and a `clip-path`, each with a fixed
+     descendant: only the `clip-path` clips that (x.com's avatars). -->
+<title>loading</title>
+<style>
+  html { background: white }
+  body { margin: 0; height: 3000px }
+  .b { position: absolute; left: 20px; width: 40px; height: 40px }
+  .b u { display: block; width: 200px; height: 5px; background: rgb(0, 200, 0) }
+  .b i { position: fixed; left: 0; width: 200px; height: 10px; background: red }
+  #reset { position: fixed; left: 600px; top: 400px; width: 200px; height: 200px }
+</style>
+<script>
+  let n = 0;
+  const box = (overflow, shape) => {
+    const top = 10 + 50 * n;
+    document.write(`<div class=b style="top: ${top}px; overflow: ${overflow}; clip-path: ${shape}">
+      <u></u><i id=f${n} style="top: ${top + 10}px"></i></div>`);
+    n++;
+  };
+  for (const overflow of ["visible", "hidden", "clip", "auto"]) {
+    box(overflow, "border-box");
+    box(overflow, "inset(0 -20px 0 0)");
+  }
+  box("hidden", "none");
+  // In a box that clips overflow, as wide as the page.
+  for (const overflow of ["visible", "hidden"]) {
+    document.write('<div style="overflow: clip; position: absolute; width: 100%; height: 700px; pointer-events: none">');
+    box(overflow, "border-box");
+    document.write("</div>");
+  }
+  addEventListener("click", (e) => {
+    document.title = e.target.id === "reset" ? "reset" : "clicked " + e.target.id;
+  });
+  addEventListener("load", () => { document.title = "ready"; });
+</script>
+<div id=reset></div>

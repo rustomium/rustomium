@@ -107,7 +107,8 @@ pub struct BoxFragment {
     /// [`Self::abspos_slots`] (in its parent's stacking context, in tree
     /// order) instead of where its fragment is. Not set when a box between
     /// the containing block and the parent clips overflow (painting the box
-    /// inside such a box's stacking context would clip it).
+    /// inside such a box's stacking context would clip it), unless it has a
+    /// `clip-path` too ([`Self::confines_escaping`]) or is around one.
     pub in_slot: bool,
     /// An anchor-positioned box that moves with the scroll containers of
     /// its default anchor (CSS Anchor Positioning 1 §3.3, see
@@ -179,6 +180,14 @@ impl BoxFragment {
             && self.kind != BoxFragmentKind::Viewport
             && (self.style.overflow_x != Overflow::Visible
                 || self.style.overflow_y != Overflow::Visible)
+    }
+
+    /// Whether this box clips overflow but also has a `clip-path` shape. The
+    /// boxes whose containing block is outside it escape the former, not
+    /// the latter: they are painted and hit in its stacking context, outside
+    /// its overflow clip.
+    pub fn confines_escaping(&self) -> bool {
+        self.clips_overflow() && self.style.svg.clip_shape.is_some()
     }
 
     /// The `clip-path` basic shape (or reference box) of this box when its
@@ -512,7 +521,7 @@ impl BoxFragment {
 
 /// Whether a box with `style` may paint in a layer of its own (more boxes
 /// than do: `z-index` only counts for some).
-fn may_layer(style: &ComputedValues) -> bool {
+pub(crate) fn may_layer(style: &ComputedValues) -> bool {
     style.position != rustomium_style::computed::Position::Static
         || style.opacity < 1.0
         || style.z_index.is_some()
