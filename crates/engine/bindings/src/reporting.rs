@@ -2,7 +2,7 @@
 //! `ReportingObserver`s of a realm ([`REPORTING_PRELUDE`]) and to the
 //! endpoints the site names, and the `securitypolicyviolation` events.
 //!
-//! What finds a violation [queues](queue) it; a task ([`deliver`]) does the
+//! What finds a violation queues it; a task ([`deliver`]) does the
 //! rest.
 //!
 //! <https://w3c.github.io/reporting/>

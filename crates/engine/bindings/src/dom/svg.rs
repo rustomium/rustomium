@@ -7,7 +7,7 @@
 //! `SVGSVGElement.prototype` patching, which frameworks such as React and
 //! many analytics scripts depend on). Constants, and the members of
 //! `HTMLOrSVGElement` and `GlobalEventHandlers`, are native
-//! ([`install_shared_members`]); the rest is `svg.js`, loaded on first use
+//! (`install_shared_members`); the rest is `svg.js`, loaded on first use
 //! (`workers/lazy.rs`).
 
 use oxide_js::vm::{CallCtx, JsResult, ObjRef, PropertyKey, Value, Vm};

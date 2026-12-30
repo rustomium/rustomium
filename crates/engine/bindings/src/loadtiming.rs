@@ -141,7 +141,7 @@ fn clock_us(env: &Env) -> u64 {
     ((zero + clock).max(0.0) * 1000.0) as u64
 }
 
-/// The time to give a load that starts now (see [`settle`]).
+/// The time to give a load that starts now (see `settle`).
 pub fn start_clock(env: &Env) -> u64 {
     clock_us(env)
 }
@@ -354,7 +354,7 @@ fn push_timing(vm: &mut Vm, out: &mut Vec<Value>, t: &LoadTiming, origin: f64) {
 }
 
 /// Notes the navigation that made the document `doc` of a frame, until its
-/// window gets it ([`document_set`]).
+/// window gets it (`document_set`).
 pub fn note_navigation(env: &Env, doc: NodeId, mut navigation: Navigation, started: Option<u64>) {
     navigation.timing = settle(env, navigation.timing, started);
     env.state

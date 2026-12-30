@@ -10,7 +10,7 @@
 //!   they are created. [`settle`] goes through that log before anything
 //!   that depends on a policy: it reads the policies of `<meta>` elements,
 //!   refuses inline styles and event handlers, and hides nonces.
-//! - **Checks.** [`request`], [`inline_script`], [`code_generation`] and so
+//! - **Checks.** [`request`], [`inline_script`], `code_generation` and so
 //!   on say whether something is blocked, and queue the violations for
 //!   [`crate::reporting`].
 //!

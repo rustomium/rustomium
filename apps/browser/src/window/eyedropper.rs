@@ -144,7 +144,7 @@ impl Picker {
     fn open(event_loop: &ActiveEventLoop, tab: u64, id: u64) -> Result<Picker, String> {
         let still = os::still().ok_or("no picture of the screens")?;
         let size = PhysicalSize::new(still.size.0, still.size.1);
-        let mut attributes = Window::default_attributes()
+        let attributes = Window::default_attributes()
             .with_title("Pick a colour")
             .with_inner_size(size)
             .with_position(PhysicalPosition::new(still.at.0, still.at.1))
@@ -153,10 +153,10 @@ impl Picker {
             .with_window_level(WindowLevel::AlwaysOnTop)
             .with_visible(false);
         #[cfg(windows)]
-        {
+        let attributes = {
             use winit::platform::windows::WindowAttributesExtWindows;
-            attributes = attributes.with_skip_taskbar(true);
-        }
+            attributes.with_skip_taskbar(true)
+        };
         let window = event_loop
             .create_window(attributes)
             .map_err(|e| format!("cannot create the window: {e}"))?;

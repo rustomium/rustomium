@@ -902,7 +902,7 @@ impl Vm {
 
     /// `GetIterator`, `IterStep`, `IterClose` or `IterCloseQuiet` at `pc`
     /// of the top frame for compiled code when it starts, advances or ends
-    /// a lazy array iteration ([`Vm::lazy_array_iterator`]) without a
+    /// a lazy array iteration (`Vm::lazy_array_iterator`) without a
     /// property read: returns the next pc. [`EXEC_NOT_LIGHT`] (nothing
     /// done) otherwise. Never calls into JavaScript, allocates or resizes
     /// the stacks.

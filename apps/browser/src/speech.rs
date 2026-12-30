@@ -94,6 +94,8 @@ pub(crate) fn poll() -> Vec<(u64, u64, SpeechEvent)> {
 
 /// Where a speaker is.
 #[derive(Clone, Copy, Debug, PartialEq)]
+// (Only Windows has a speaker that says something.)
+#[cfg_attr(not(windows), allow(dead_code))]
 enum Progress {
     /// It says something, at this time in it.
     At(Duration),

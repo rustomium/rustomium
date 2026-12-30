@@ -26,6 +26,12 @@ Linux (AppImage).
 - Numbers with units and currency names take the right plural ("1E4 bits",
   "1 million US dollars"). imdb.com showed only an error because of it.
 
+### Security
+
+- Linux: another program of the same computer could cut the browser off from
+  D-Bus, which saved passwords and accessibility use (RUSTSEC-2026-0724 in
+  `zbus`).
+
 ### Known issues
 
 - The packages are not signed: Windows warns about an unknown publisher. There

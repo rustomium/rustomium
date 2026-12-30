@@ -3,7 +3,7 @@
 //! written in JavaScript ([`GEOLOCATION_PRELUDE`]). While a document waits
 //! for positions the browser reads them from the operating system
 //! ([`crate::browser::BrowserRequest::Geolocation`]) and sends each to the
-//! page ([`deliver`]). The browser asks the user, and checks the permission
+//! page (`deliver`). The browser asks the user, and checks the permission
 //! again before it sends one.
 
 use oxide_js::vm::{CallCtx, JsResult, RealmId, Value, Vm};

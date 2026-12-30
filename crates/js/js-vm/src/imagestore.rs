@@ -3,15 +3,15 @@
 //! A page is loaded in a VM of its own, and the pages of a site load the
 //! same scripts: the next page (or the same one, reloaded) would parse and
 //! compile again what this process compiled a moment ago. The code cache
-//! ([`crate::codecache`]) cannot help, as its code belongs to a VM. Where
+//! (`codecache`) cannot help, as its code belongs to a VM. Where
 //! the embedder asks for it ([`enable`]), the sources a VM compiled are
 //! handed to a background thread that serializes their bytecode
-//! ([`oxide_js_bytecode::image`]) once no source came for [`QUIET`] (the
+//! ([`oxide_js_bytecode::image`]) once no source came for `QUIET` (the
 //! page has loaded); a VM that meets one of them again decodes its
 //! top-level code, and each function when it is first called.
 //!
 //! The images are kept with their sources, which are compared (not only
-//! their hashes), up to [`MAX_BYTES`] in all, least recently used out
+//! their hashes), up to `MAX_BYTES` in all, least recently used out
 //! first. Code with tagged templates may not be shared within a VM (each
 //! evaluation has template objects of its own, so the code cache leaves it
 //! out), but every decoding makes new template sites: it has images too.

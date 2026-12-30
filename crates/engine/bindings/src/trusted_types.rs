@@ -5,7 +5,7 @@
 //!
 //! A page without such a policy pays one check per sink. The browser's own
 //! scripts may use the sinks; those that offer one to pages ask
-//! ([`n_trusted_string`]) before they do.
+//! (`n_trusted_string`) before they do.
 //!
 //! Spec: <https://w3c.github.io/trusted-types/dist/spec/>
 
