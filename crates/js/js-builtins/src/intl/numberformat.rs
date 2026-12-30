@@ -334,6 +334,42 @@ pub(crate) fn decimal_formatter(
         .ok()
 }
 
+/// The magnitude a formatted number shows, which picks the plural form of
+/// its unit or currency name: "1E4 bits" and "1 million US dollars" are ten
+/// thousand and a million of them, not one.
+#[derive(Default)]
+struct Counted {
+    significand: UnsignedDecimal,
+    /// Of scientific, engineering and compact notation (else 0).
+    exponent: i16,
+}
+
+impl Counted {
+    fn new(significand: UnsignedDecimal, exponent: i16) -> Self {
+        Self {
+            significand,
+            exponent,
+        }
+    }
+
+    fn operands(&self) -> PluralOperands {
+        plural_operands(&self.significand, self.exponent)
+    }
+}
+
+/// The plural operands of `significand` × 10^`exponent`, for a number
+/// written with that exponent (some locales have a form of its own for
+/// such numbers, e.g. French "many").
+pub(crate) fn plural_operands(significand: &UnsignedDecimal, exponent: i16) -> PluralOperands {
+    if exponent > 0 {
+        let e = u8::try_from(exponent).unwrap_or(u8::MAX);
+        return PluralOperands::from_significand_and_exponent(significand, e);
+    }
+    let mut d = Decimal::new(Sign::None, significand.clone());
+    d.absolute.multiply_pow10(exponent);
+    (&d).into()
+}
+
 /// Cardinal plural rules of a locale.
 pub(crate) fn plural_rules(loc: &Locale) -> Option<PluralRules> {
     let prefs: PluralRulesPreferences = loc.into();
@@ -1039,9 +1075,13 @@ impl NumberFormatData {
     /// PartitionNumberPattern (§15.5.4).
     pub(crate) fn format_parts(&self, x: &MathValue) -> Vec<FmtPart> {
         let negative = x.is_negative();
-        let (core, rounded_zero, plural_dec): (Vec<FmtPart>, bool, Decimal) = match x {
-            MathValue::NaN => (vec![("nan", self.nan_symbol())], true, Decimal::from(0)),
-            MathValue::Inf(_) => (vec![("infinity", "∞".to_string())], false, Decimal::from(0)),
+        let (core, rounded_zero, counted): (Vec<FmtPart>, bool, Counted) = match x {
+            MathValue::NaN => (vec![("nan", self.nan_symbol())], true, Counted::default()),
+            MathValue::Inf(_) => (
+                vec![("infinity", "∞".to_string())],
+                false,
+                Counted::default(),
+            ),
             MathValue::Finite(d) => {
                 let mut v = d.clone();
                 if self.style == "percent" {
@@ -1077,7 +1117,7 @@ impl NumberFormatData {
                     }
                     _ => {}
                 }
-                (parts, zero, r)
+                (parts, zero, Counted::new(r.absolute, e))
             }
         };
         let zero = rounded_zero;
@@ -1088,8 +1128,8 @@ impl NumberFormatData {
         };
         match self.style.as_str() {
             "percent" => self.wrap_percent(core, sign),
-            "currency" => self.wrap_currency(core, sign, &plural_dec),
-            "unit" => self.wrap_unit(core, sign, &plural_dec),
+            "currency" => self.wrap_currency(core, sign, &counted),
+            "unit" => self.wrap_unit(core, sign, &counted),
             _ => {
                 let (pre, post) = self.sign_parts(sign);
                 let mut out = pre;
@@ -1171,7 +1211,7 @@ impl NumberFormatData {
         }
     }
 
-    fn wrap_currency(&self, core: Vec<FmtPart>, sign: Sign, value: &Decimal) -> Vec<FmtPart> {
+    fn wrap_currency(&self, core: Vec<FmtPart>, sign: Sign, value: &Counted) -> Vec<FmtPart> {
         use icu_experimental::dimension::provider::currency::essentials::CurrencyEssentialsV1;
         use icu_experimental::dimension::provider::currency::extended::CurrencyExtendedDataV1;
         use icu_experimental::dimension::provider::currency::patterns::CurrencyPatternsDataV1;
@@ -1189,8 +1229,7 @@ impl NumberFormatData {
                 &code,
                 &self.data_locale,
             );
-            let dec = Decimal::new(Sign::None, value.absolute.clone());
-            let op: PluralOperands = (&dec).into();
+            let op = value.operands();
             let name = match (&ext, &self.plurals) {
                 (Some(e), Some(r)) => e.get().get(op, r).to_string(),
                 _ => code.clone(),
@@ -1281,7 +1320,7 @@ impl NumberFormatData {
         }
     }
 
-    fn unit_pattern(&self, unit: &str, value: &Decimal) -> Option<Vec<(bool, String)>> {
+    fn unit_pattern(&self, unit: &str, value: &Counted) -> Option<Vec<(bool, String)>> {
         use icu_experimental::dimension::provider::units::categorized_display_names::*;
         let width = match self.unit_display.as_str() {
             "long" => "long",
@@ -1297,8 +1336,7 @@ impl NumberFormatData {
                 $(
                     if found.is_none() {
                         if let Some(p) = load_attr_no_root::<$m>(b, &attr, loc) {
-                            let dec = Decimal::new(Sign::None, value.absolute.clone());
-                            let op: PluralOperands = (&dec).into();
+                            let op = value.operands();
                             let items: Vec<(bool, String)> = match &self.plurals {
                                 Some(r) => p.get().get(op, r).iter().map(|it| match it {
                                     PatternItem::Literal(s) => (false, s.to_string()),
@@ -1334,7 +1372,7 @@ impl NumberFormatData {
         )
     }
 
-    fn wrap_unit(&self, core: Vec<FmtPart>, sign: Sign, value: &Decimal) -> Vec<FmtPart> {
+    fn wrap_unit(&self, core: Vec<FmtPart>, sign: Sign, value: &Counted) -> Vec<FmtPart> {
         let unit = self.unit.clone().unwrap_or_default();
         let (sp, ss) = self.sign_parts(sign);
         let mut num = sp;
@@ -1357,7 +1395,7 @@ impl NumberFormatData {
                 }
             }
             None => {
-                let one = value.absolute.to_string() == "1";
+                let one = value.exponent == 0 && value.significand.to_string() == "1";
                 let (pre, post) = speed_pattern(&self.data_locale, &unit, &self.unit_display)
                     .unwrap_or_else(|| unit_fallback(&unit, &self.unit_display, one));
                 push_affix(&mut out, &pre, "unit");

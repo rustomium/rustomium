@@ -1,6 +1,6 @@
 //! `Intl.PluralRules` (ECMA-402 §16).
 
-use fixed_decimal::{Decimal, UnsignedDecimal};
+use fixed_decimal::Decimal;
 use icu_plurals::{
     PluralCategory, PluralOperands, PluralRules, PluralRulesPreferences, PluralRulesWithRanges,
 };
@@ -73,18 +73,7 @@ impl PluralRulesData {
             v.absolute.multiply_pow10(-exp);
         }
         let r = round_decimal(&self.digits, &v);
-        let abs: UnsignedDecimal = r.absolute;
-        if exp > 0 && self.notation == "compact" {
-            Some(PluralOperands::from_significand_and_exponent(
-                &abs,
-                exp.clamp(0, 255) as u8,
-            ))
-        } else {
-            Some(PluralOperands::from(&Decimal::new(
-                fixed_decimal::Sign::None,
-                abs,
-            )))
-        }
+        Some(super::numberformat::plural_operands(&r.absolute, exp))
     }
 
     fn select(&self, x: f64) -> &'static str {

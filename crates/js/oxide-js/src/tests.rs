@@ -630,6 +630,45 @@ fn intl_number_format() {
     );
 }
 
+/// The plural form goes by the whole number, not by the digits before its
+/// exponent. (FormatJS takes "1E4 bit" for a broken `Intl` and replaces it.)
+#[cfg(feature = "intl")]
+#[test]
+fn intl_plurals_count_the_exponent() {
+    assert_eq!(
+        run_utc(
+            "const f = (l, x, o) => print(new Intl.NumberFormat(l, o).format(x));
+             const unit = (unit, notation, compactDisplay = 'short') =>
+                 ({ style: 'unit', unit, unitDisplay: 'long', notation, compactDisplay });
+             const usd = (notation, compactDisplay = 'short') =>
+                 ({ style: 'currency', currency: 'USD', currencyDisplay: 'name', notation, compactDisplay });
+             f('en', 1e4, unit('bit', 'scientific'));
+             f('en', 1, unit('bit', 'scientific'));
+             f('en', 0.1, unit('bit', 'scientific'));
+             f('en', 1000, unit('meter', 'engineering'));
+             f('en', 1000, usd('compact'));
+             f('en', 1e6, usd('compact', 'long'));
+             f('it', 1e6, unit('meter', 'compact', 'long'));
+             f('ru', 21000, unit('meter', 'scientific'));
+             print(new Intl.PluralRules('en', { notation: 'scientific' }).select(1e6),
+                   new Intl.PluralRules('en', { notation: 'scientific' }).select(1),
+                   new Intl.PluralRules('fr', { notation: 'scientific' }).select(1e6),
+                   new Intl.PluralRules('fr', { notation: 'compact' }).select(1e6));"
+        ),
+        [
+            "1E4 bits",
+            "1E0 bit",
+            "1E-1 bits",
+            "1E3 meters",
+            "1K US dollars",
+            "1 million US dollars",
+            "1 milione metri",
+            "2,1E4 метров",
+            "other one many many"
+        ]
+    );
+}
+
 #[cfg(feature = "intl")]
 #[test]
 fn intl_collator_plural_list_relative() {
