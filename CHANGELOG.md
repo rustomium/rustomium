@@ -17,6 +17,8 @@ Linux (AppImage).
   page's process opened a WebRTC connection or wrote to another window.
 - A tab that plays videos could end the same way on a busy computer, for
   example on ikea.com.
+- A worker could stop forever, very rarely, when an answer from the network or
+  from IndexedDB came just as it went to sleep.
 - The `load` event and the loading indicator wait for the frames of a page.
 - Pages show the error page, texts and images that a frame gets as an answer.
 - Boxes with `position: fixed` stay inside an ancestor's `clip-path`: on x.com

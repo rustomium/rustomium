@@ -246,6 +246,9 @@ pub struct Inbox {
     id: u64,
     queue: Mutex<VecDeque<AgentMessage>>,
     ready: Condvar,
+    /// [`Inbox::notify`] was called since the last [`Inbox::wait`] (set
+    /// and taken with `queue` locked).
+    notified: AtomicBool,
     waker: Mutex<Option<Waker>>,
     closed: AtomicBool,
     /// Messages queued anywhere in the cluster (shared counter).
@@ -302,11 +305,14 @@ impl Inbox {
     }
 
     /// Blocks until a message is queued, [`Inbox::notify`] is called or the
-    /// timeout passes (`None`: no timeout). Returns whether messages are
-    /// queued.
+    /// timeout passes (`None`: no timeout). A notification since the last
+    /// call returns at once: what it announced (a storage event, a network
+    /// result) may have arrived after the caller last looked for it.
+    /// Returns whether messages are queued.
     pub fn wait(&self, timeout: Option<Duration>) -> bool {
         let q = lock(&self.queue);
-        if !q.is_empty() || self.closed.load(Ordering::Acquire) {
+        let notified = self.notified.swap(false, Ordering::AcqRel);
+        if notified || !q.is_empty() || self.closed.load(Ordering::Acquire) {
             return !q.is_empty();
         }
         let q = match timeout {
@@ -318,12 +324,15 @@ impl Inbox {
             }
             None => self.ready.wait(q).unwrap_or_else(PoisonError::into_inner),
         };
+        self.notified.store(false, Ordering::Release);
         !q.is_empty()
     }
 
-    /// Wakes a thread blocked in [`Inbox::wait`] (and the waker).
+    /// Wakes a thread blocked in [`Inbox::wait`], or lets its next call
+    /// return at once (and calls the waker).
     pub fn notify(&self) {
         let _guard = lock(&self.queue);
+        self.notified.store(true, Ordering::Release);
         self.ready.notify_all();
         drop(_guard);
         let waker = lock(&self.waker).clone();
@@ -700,6 +709,7 @@ impl Cluster {
             id: self.next_id(),
             queue: Mutex::new(VecDeque::new()),
             ready: Condvar::new(),
+            notified: AtomicBool::new(false),
             waker: Mutex::new(None),
             closed: AtomicBool::new(false),
             queued: self.queued.clone(),
@@ -1467,6 +1477,22 @@ mod tests {
         a.close();
         assert!(!a.push(AgentMessage::Wake));
         assert!(!c.is_busy());
+    }
+
+    #[test]
+    fn a_notification_before_the_wait_is_not_lost() {
+        let c = Cluster::default();
+        let a = c.new_inbox();
+        let long = Duration::from_secs(30);
+        a.notify();
+        let start = Instant::now();
+        assert!(!a.wait(Some(long)));
+        assert!(start.elapsed() < long);
+        // It ends one wait only.
+        let short = Duration::from_millis(30);
+        let start = Instant::now();
+        assert!(!a.wait(Some(short)));
+        assert!(start.elapsed() >= short / 2);
     }
 
     #[test]
