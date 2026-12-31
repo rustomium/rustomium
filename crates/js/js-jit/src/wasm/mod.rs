@@ -23,6 +23,11 @@
 //! code.
 
 mod codegen;
+// Hosts without guard pages have no fault handler to look accesses up.
+#[cfg_attr(
+    not(all(target_arch = "x86_64", any(windows, target_os = "linux"))),
+    allow(dead_code)
+)]
 mod guard;
 pub(crate) mod jscall;
 mod lazy;

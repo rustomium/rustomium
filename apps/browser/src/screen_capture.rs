@@ -2,7 +2,7 @@
 //! the surfaces the picker offers and their capture.
 //!
 //! Screens and windows are grabbed in the browser process (on Windows
-//! through Windows.Graphics.Capture, [`windows`]), not in the sandboxed
+//! through Windows.Graphics.Capture, `windows`), not in the sandboxed
 //! capture process: its job forbids the foreign window handles a window
 //! capture needs. Each capture runs on a thread of its own that converts
 //! the pictures to I420 and writes them, at the track's size and rate,

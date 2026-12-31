@@ -100,6 +100,60 @@ fn ticks_to_duration(ticks: u64, hz: u64) -> Duration {
     Duration::from_secs(ticks / hz) + Duration::from_nanos((ticks % hz) * 1_000_000_000 / hz)
 }
 
+/// Opts this process out of execution-speed power throttling (Windows
+/// EcoQoS, which the system applies to background processes and can slow a
+/// benchmark child by ~40 %). Answers whether throttling is now off;
+/// `false` on other platforms (nothing to turn off).
+pub fn disable_power_throttling() -> bool {
+    #[cfg(windows)]
+    {
+        super::windows::disable_power_throttling()
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+/// Installed physical memory in bytes, if the platform says (Windows:
+/// `GetPerformanceInfo`; Linux: `MemTotal` of `/proc/meminfo`; others:
+/// `None`). The browser sizes its renderer process budget by it.
+pub fn physical_memory() -> Option<u64> {
+    platform_physical_memory()
+}
+
+#[cfg(windows)]
+fn platform_physical_memory() -> Option<u64> {
+    super::windows::physical_memory()
+}
+
+#[cfg(target_os = "linux")]
+fn platform_physical_memory() -> Option<u64> {
+    let info = std::fs::read_to_string("/proc/meminfo").ok()?;
+    let kib: u64 = info
+        .lines()
+        .find_map(|l| l.strip_prefix("MemTotal:"))?
+        .split_whitespace()
+        .next()?
+        .parse()
+        .ok()?;
+    kib.checked_mul(1024)
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+fn platform_physical_memory() -> Option<u64> {
+    None
+}
+
+#[cfg(all(test, any(windows, target_os = "linux")))]
+mod physical_tests {
+    #[test]
+    fn physical_memory_is_known() {
+        let bytes = super::physical_memory().expect("physical memory");
+        assert!(bytes >= 256 << 20, "{bytes}");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -154,59 +208,5 @@ mod tests {
             assert_eq!(process_usage(me), None);
         }
         assert_eq!(process_usage(0), None);
-    }
-}
-
-/// Opts this process out of execution-speed power throttling (Windows
-/// EcoQoS, which the system applies to background processes and can slow a
-/// benchmark child by ~40 %). Answers whether throttling is now off;
-/// `false` on other platforms (nothing to turn off).
-pub fn disable_power_throttling() -> bool {
-    #[cfg(windows)]
-    {
-        super::windows::disable_power_throttling()
-    }
-    #[cfg(not(windows))]
-    {
-        false
-    }
-}
-
-/// Installed physical memory in bytes, if the platform says (Windows:
-/// `GetPerformanceInfo`; Linux: `MemTotal` of `/proc/meminfo`; others:
-/// `None`). The browser sizes its renderer process budget by it.
-pub fn physical_memory() -> Option<u64> {
-    platform_physical_memory()
-}
-
-#[cfg(windows)]
-fn platform_physical_memory() -> Option<u64> {
-    super::windows::physical_memory()
-}
-
-#[cfg(target_os = "linux")]
-fn platform_physical_memory() -> Option<u64> {
-    let info = std::fs::read_to_string("/proc/meminfo").ok()?;
-    let kib: u64 = info
-        .lines()
-        .find_map(|l| l.strip_prefix("MemTotal:"))?
-        .split_whitespace()
-        .next()?
-        .parse()
-        .ok()?;
-    kib.checked_mul(1024)
-}
-
-#[cfg(not(any(windows, target_os = "linux")))]
-fn platform_physical_memory() -> Option<u64> {
-    None
-}
-
-#[cfg(all(test, any(windows, target_os = "linux")))]
-mod physical_tests {
-    #[test]
-    fn physical_memory_is_known() {
-        let bytes = super::physical_memory().expect("physical memory");
-        assert!(bytes >= 256 << 20, "{bytes}");
     }
 }

@@ -242,7 +242,7 @@ fn foreign_faults_still_crash() {
             Some(0xC000_0005),
             "{kind}: not an access violation"
         );
-        #[cfg(unix)]
+        #[cfg(target_os = "linux")]
         {
             use std::os::unix::process::ExitStatusExt;
             assert_eq!(

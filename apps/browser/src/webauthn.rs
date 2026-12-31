@@ -5,7 +5,7 @@
 //! with the client data built here:
 //!
 //! - Windows: `webauthn.dll` (Windows Hello, security keys, phones), with
-//!   the browser window as the owner of its dialogs ([`windows`]);
+//!   the browser window as the owner of its dialogs (`windows`);
 //! - elsewhere: no authenticator yet (CTAP2 over USB HID is not
 //!   implemented): ceremonies fail with `NotAllowedError` and there is no
 //!   user-verifying platform authenticator.

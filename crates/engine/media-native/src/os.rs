@@ -102,6 +102,11 @@ impl OsVideoDecoder {
         Self::create(codec, 0, 0, true)
     }
 
+    // (Without an OS decoder it always returns early.)
+    #[cfg_attr(
+        not(any(windows, all(target_os = "linux", target_pointer_width = "64"))),
+        allow(unreachable_code)
+    )]
     fn create(
         codec: OsCodec,
         width: u32,
