@@ -267,6 +267,13 @@ debug = "line-tables-only"
 [profile.dev.package."*"]
 opt-level = 1
 
+# rav1d's debug check that its threads' borrows of a buffer do not overlap
+# counts two pixels left of the picture that its CDEF filter never reads
+# (`padding` without HAVE_LEFT), and so ends the process now and then.
+[profile.dev.package.rav1d]
+opt-level = 1
+debug-assertions = false
+
 # The regex validator bounds its native stack use; unoptimized frames are
 # several times larger, which would reject legitimately deep patterns
 # (test262 S15.10.2.8_A3_T15/T16 nest 200+ groups) in debug builds.

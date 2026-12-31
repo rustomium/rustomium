@@ -272,13 +272,13 @@ fn submit(job: &Job, p: &Owned, file: &std::path::Path) -> Result<(), String> {
     // SAFETY: as above.
     check(unsafe { PMCreatePrintSettings(&mut settings) }, "settings")?;
     let settings = Owned(settings);
-    // SAFETY: live session and printer.
     check(
+        // SAFETY: live session and printer.
         unsafe { PMSessionSetCurrentPMPrinter(session.0, p.0) },
         "choosing the printer",
     )?;
-    // SAFETY: live session and settings.
     check(
+        // SAFETY: live session and settings.
         unsafe { PMSessionDefaultPrintSettings(session.0, settings.0) },
         "default settings",
     )?;
@@ -298,8 +298,8 @@ fn submit(job: &Job, p: &Owned, file: &std::path::Path) -> Result<(), String> {
     check(made, "page format")?;
     let format = Owned(format);
     if paper.is_none() {
-        // SAFETY: live session and page format.
         check(
+            // SAFETY: live session and page format.
             unsafe { PMSessionDefaultPageFormat(session.0, format.0) },
             "default page format",
         )?;

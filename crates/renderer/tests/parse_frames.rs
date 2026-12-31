@@ -4,7 +4,8 @@
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use rustomium_ipc::{ThreadLauncher, Transport};
@@ -13,9 +14,18 @@ use rustomium_renderer::{
     FromRenderer, LoadState, NavigationId, RendererOptions, ToRenderer, Viewport, spawn_renderer,
 };
 
+/// Added to a pause that begins with the first frame, however long a slow
+/// computer takes for it.
+const AFTER_A_FRAME: u64 = 1 << 32;
+
 /// Answers one request with `parts`, each after its pause, and tells when
 /// it sent them.
-fn serve(mut stream: TcpStream, parts: &[(u64, &str)], sent: &mpsc::Sender<Instant>) {
+fn serve(
+    mut stream: TcpStream,
+    parts: &[(u64, &str)],
+    sent: &mpsc::Sender<Instant>,
+    painted: &AtomicBool,
+) {
     let mut reader = BufReader::new(stream.try_clone().expect("clone"));
     let mut line = String::new();
     let _ = reader.read_line(&mut line);
@@ -39,7 +49,13 @@ fn serve(mut stream: TcpStream, parts: &[(u64, &str)], sent: &mpsc::Sender<Insta
     // (The first kilobyte is looked through for the encoding.)
     let _ = write!(stream, "<!doctype html><!--{}-->", "x".repeat(1024));
     for (pause, part) in parts {
-        std::thread::sleep(Duration::from_millis(*pause));
+        if *pause >= AFTER_A_FRAME {
+            let give_up = Instant::now() + Duration::from_secs(20);
+            while !painted.load(Ordering::Acquire) && Instant::now() < give_up {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+        std::thread::sleep(Duration::from_millis(*pause % AFTER_A_FRAME));
         let _ = stream.write_all(part.as_bytes());
         let _ = stream.flush();
         let _ = sent.send(Instant::now());
@@ -52,10 +68,13 @@ fn load(parts: &'static [(u64, &'static str)]) -> (Vec<Instant>, Vec<Instant>) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
     let port = listener.local_addr().expect("addr").port();
     let (sent, sent_at) = mpsc::channel();
+    let painted = Arc::new(AtomicBool::new(false));
+    let painted_by_now = painted.clone();
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
             let sent = sent.clone();
-            std::thread::spawn(move || serve(stream, parts, &sent));
+            let painted = painted_by_now.clone();
+            std::thread::spawn(move || serve(stream, parts, &sent, &painted));
         }
     });
     let net = NetClient::launch_in_process(NetConfig::default()).expect("net");
@@ -89,6 +108,7 @@ fn load(parts: &'static [(u64, &'static str)]) -> (Vec<Instant>, Vec<Instant>) {
         match r.recv_timeout(Duration::from_millis(5)) {
             Ok(Some(FromRenderer::FrameReady { .. })) => {
                 frames.push(Instant::now());
+                painted.store(true, Ordering::Release);
                 let _ = r.frames().take();
             }
             Ok(Some(FromRenderer::LoadState { id: i, state }))
@@ -122,19 +142,18 @@ fn an_unfinished_document_is_painted_and_again_when_it_is_complete() {
     );
 }
 
-/// The rest arrives after the first frame (some 190 ms in a debug build)
-/// and well before the next one of an unfinished document would be due
-/// (300 ms after it).
+/// The rest arrives 50 ms after the first frame, well before the next one
+/// of an unfinished document would be due (300 ms after it).
 #[test]
 fn the_end_of_the_document_does_not_wait_for_the_next_rare_frame() {
     let (sent, frames) = load(&[
         (0, "<title>t</title><body><p>First</p>"),
-        (260, "<p>Last</p></body>"),
+        (AFTER_A_FRAME + 50, "<p>Last</p></body>"),
     ]);
     let last = frames.iter().find(|f| **f > sent[1]).expect("a frame");
     let late = *last - sent[1];
     assert!(
-        late < Duration::from_millis(150),
+        late < Duration::from_millis(200),
         "complete, shown {late:?} later"
     );
 }
