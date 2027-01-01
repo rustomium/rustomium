@@ -175,7 +175,7 @@ zune-jpeg = { version = "0.5.15", default-features = false, features = ["std", "
 cranelift-codegen = { version = "0.138.0", default-features = false, features = ["std", "host-arch"] }
 cranelift-frontend = { version = "0.138.0", default-features = false, features = ["std"] }
 cranelift-jit = { version = "0.138.0", default-features = false }
-cranelift-module = { version = "0.138.0", default-features = false, features = ["std"] }
+cranelift-module = { version = "0.139.1", default-features = false, features = ["std"] }
 cranelift-native = { version = "0.138.0", default-features = false, features = ["std"] }
 region = "3.0.2"
 wasmtime-internal-jit-icache-coherence = "=51.0.0"
