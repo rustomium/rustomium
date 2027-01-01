@@ -172,7 +172,7 @@ image-webp = { version = "0.2.4", default-features = false }
 zune-jpeg = { version = "0.5.15", default-features = false, features = ["std", "x86", "neon"] }
 
 # Baseline JIT (oxide-js-jit, decision D-07): Cranelift, Apache-2.0 WITH LLVM-exception.
-cranelift-codegen = { version = "0.138.0", default-features = false, features = ["std", "host-arch"] }
+cranelift-codegen = { version = "0.139.1", default-features = false, features = ["std", "host-arch"] }
 cranelift-frontend = { version = "0.138.0", default-features = false, features = ["std"] }
 cranelift-jit = { version = "0.138.0", default-features = false }
 cranelift-module = { version = "0.138.0", default-features = false, features = ["std"] }
